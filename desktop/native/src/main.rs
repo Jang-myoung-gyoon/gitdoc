@@ -2,6 +2,7 @@
 
 mod agent_setup;
 mod bridge;
+mod bug_report;
 mod editor_fonts;
 mod office_editor;
 mod pages;

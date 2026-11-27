@@ -16,6 +16,7 @@ from delimited import aligned_rows, key_columns, lines as table_lines, sheet as 
 from blank_documents import create_blank
 from desktop_link import document_path
 from desktop.agent_setup import agent_setup
+from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
 from editing import editable_office_blocks, read_pdf_notes
 from extract import comparison_text
@@ -341,6 +342,9 @@ canvas_editor = CanvasSession()
 
 OPERATIONS = {
     "agent_setup_preview": agent_setup.preview, "agent_setup_apply": agent_setup.apply,
+    "bug_report_status": reporter.status, "bug_report_start": reporter.start,
+    "bug_report_poll": reporter.poll, "bug_report_cancel": reporter.cancel,
+    "bug_report_submit": reporter.submit,
     "workspace": desktop_workspace, "desktop_review": set_desktop_review, "library": library, "detail": detail, "branch_compare": branch_comparison,
     "view": view, "page_notes": page_notes, "page_text": preview_text, "register": register, "create_blank": create_blank,
     "branch": create_branch, "submit": submit, "edit": edit, "edit_contents": edit_contents, "review": review,
