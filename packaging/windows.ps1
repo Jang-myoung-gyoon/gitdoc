@@ -54,6 +54,8 @@ if ($signerPins) {
     Set-Content -Path "$stage\app\WINDOWS_UPDATE_SIGNERS" -Value $pins -Encoding ascii
 }
 Copy-Item -Recurse templates, static "$stage\app"
+New-Item -ItemType Directory -Force "$stage\app\skills" | Out-Null
+Copy-Item .agents/skills/document-versions-desktop "$stage\app\skills" -Recurse
 Set-Content -Path "$stage\app\PACKAGED" -Value $version -Encoding ascii
 
 $archive = if ($env:GITDOC_PYTHON_ARCHIVE) { $env:GITDOC_PYTHON_ARCHIVE } else { "dist\cache\$pythonArchive" }
