@@ -238,6 +238,10 @@ body.document-reader { height: 100dvh; overflow: clip; }
   border: 1px solid var(--line); border-radius: 8px; background: var(--paper);
   box-shadow: 0 8px 24px #17253b30;
 }
+.reader-more[open] > .reader-popover {
+  max-height: calc(100dvh - var(--reader-toolbar-height) - 6px);
+  overflow-y: auto; overscroll-behavior: contain;
+}
 .reader-popover .document-actions { position: static; margin: 0 0 8px; padding: 4px; }
 .reader-details { overflow-wrap: anywhere; font-size: 13px; }
 .reading-viewport .document-dialog .viewer-change-list ol,
