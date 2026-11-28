@@ -74,6 +74,8 @@ The macOS signing and notarization steps run on version-tag pushes in the upstre
 
 To build locally, run `sh packaging/macos.sh` on an Apple Silicon Mac or `./packaging/windows.ps1` in PowerShell 7 with Inno Setup 6 installed. Output goes to `dist/`. The local macOS bundle uses ad-hoc signing.
 
+The [product icon source](static/gitdoc.svg) is shared by the web header and favicon, native app, and desktop packages. To regenerate the checked-in PNG, ICO, and ICNS, install `resvg` 0.45.1 on macOS and run `python packaging/generate-icons.py` in the project environment with Pillow installed.
+
 ## Reporting a bug
 
 Select **버그 신고** in the desktop header. Enter a title, reproduction steps, expected result, and actual result. Preview the public text and confirm before submitting. GitDoc version and operating system are optional. The form sends the displayed title and body.

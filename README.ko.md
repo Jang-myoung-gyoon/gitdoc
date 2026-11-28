@@ -74,6 +74,8 @@ macOS 서명 및 공증 단계는 원본 저장소의 버전 태그 푸시에서
 
 로컬에서는 Apple Silicon Mac에서 `sh packaging/macos.sh`, Inno Setup 6을 설치한 PowerShell 7에서 `./packaging/windows.ps1`을 실행합니다. 결과물은 `dist/`에 생깁니다. 로컬 macOS 번들은 ad-hoc 서명됩니다.
 
+웹 헤더와 파비콘, 데스크톱 앱과 설치 패키지는 [제품 아이콘 SVG](static/gitdoc.svg)를 공유합니다. PNG, ICO, ICNS를 다시 만들려면 macOS에 `resvg` 0.45.1을 설치하고 Pillow가 있는 프로젝트 환경에서 `python packaging/generate-icons.py`를 실행하세요.
+
 ## 버그 신고
 
 데스크톱 앱 상단에서 **버그 신고**를 누릅니다. 제목, 재현 방법, 기대 결과, 실제 결과를 입력하고 공개될 내용을 미리 본 뒤 확인합니다. GitDoc 버전과 운영체제는 선택 사항입니다. 입력 폼에서 보이는 제목과 본문을 전송합니다.
