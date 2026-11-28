@@ -60,6 +60,7 @@ jobs:
           python -m unittest discover -s tests -p test_pdf_objects.py -v
           python -m unittest discover -s tests -p test_agent_setup.py -v
           python -m unittest discover -s tests -p test_bug_report.py -v
+          python -m unittest discover -s tests -p 'test_branch_*.py' -v
 
   desktop-toolbar:
     runs-on: macos-15
