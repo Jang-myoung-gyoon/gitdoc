@@ -17,5 +17,6 @@ description: GitDoc 로컬 문서 저장소에서 MCP로 문서 검색·등록·
 - 렌더링한 문서는 `get_preview_info`로 페이지 위치를 확인한 뒤 `render_document_page`로 PNG 이미지를 받는다. 비교할 때는 `base_version_id`와 대상 `version_id`를 함께 지정한다. `list_visual_changes`는 시각적 변경 영역과 하단 표시 변경을, `inspect_workbook`은 셀과 병합 정보를, `export_document`는 원본과 호환 형식 내보내기를 제공한다. 같은 도구는 `docvers.py tool TOOL --json '{}'`로 실행할 수 있고, 이미지 결과는 `--output image.png`로 저장할 수 있다.
 - 사용자가 요청한 경우 `review_draft`, `merge_document_branches`, `restore_document_version`을 호출한다. 현재 브랜치와 버전 ID를 적용 전에 조회하고, 완료 뒤 상태와 버전 라벨을 MCP로 확인한다.
 - 화면 확인은 사람이 쓰는 UI를 개발하거나 사용자가 화면 열기를 요청한 경우에 사용한다. 창에서 문서 제목, 브랜치, 기준본·수정본의 버전과 선택된 페이지나 셀을 확인한다.
+- 사용자가 **$computer-use GitDoc 실제 조작 검증**을 명시하면 컴퓨터 유즈 스킬과 [GitDoc 실제 조작 검증](../../../docs/desktop-interaction-qa.md)을 함께 적용한다.
 
 같은 Mac에서 이전 `document_versions` 서버를 사용하던 경우 이 프로젝트의 `gitdoc` 서버를 선택한다. 현재 세션의 도구 목록에 새 스키마가 없으면 README 경로의 MCP 서버에 stdio 클라이언트로 연결한다.
