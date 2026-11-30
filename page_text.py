@@ -123,12 +123,17 @@ def tesseract_lines(command, image, size):
 
 
 def recognize(path, number):
+    return recognize_image(lambda: preview_png(path, number, prefer_pdfium=True))
+
+
+def recognize_image(read_image):
+    """Run the local OCR provider on lazily supplied PNG bytes."""
     helper = packaged_tool("gitdoc-ocr") or ROOT / ".build/GitDoc.app/Contents/MacOS/gitdoc-ocr"
     try:
         command = str(helper) if helper.is_file() else executable("tesseract", "DOCVERS_TESSERACT", helper)
     except PreviewError:
         return []
-    data = preview_png(path, number, prefer_pdfium=True)
+    data = read_image()
     with OCR_WORKERS, tempfile.TemporaryDirectory(prefix="gitdoc-ocr-") as folder:
         image = Path(folder) / "page.png"
         image.write_bytes(data)

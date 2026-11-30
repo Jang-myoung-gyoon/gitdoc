@@ -362,6 +362,11 @@ class EditPDFPage(BaseModel):
     file_path: str | None = Field(default=None, description="For insertion, an optional absolute PDF path; omit to insert a blank page.")
 
 
+class OCRPDFPage(BaseModel):
+    operation: Literal["ocr_page"]
+    page: Page
+
+
 class ParagraphStyle(BaseModel):
     bold: bool | None = None
     italic: bool | None = None
@@ -390,7 +395,7 @@ class ResolveDocxTrackedChange(BaseModel):
 
 
 Edit = Annotated[
-    ReplaceText | EditCell | PasteCells | EditPDFPage | EditOfficeBlocks | ResolveDocxTrackedChange,
+    ReplaceText | EditCell | PasteCells | EditPDFPage | OCRPDFPage | EditOfficeBlocks | ResolveDocxTrackedChange,
     Field(discriminator="operation"),
 ]
 
@@ -475,7 +480,11 @@ def submit_revision(document_id: int, base_version_id: int, file_path: str, reas
 @server.tool(annotations=write, structured_output=True)
 def edit_revision(document_id: int, base_version_id: int, edit: Edit, reason: str,
                   branch: str = "main") -> dict[str, object]:
-    """Edit text, resolve a tracked DOCX change, edit workbook cells or edit a PDF page. Paste uses tab-separated text; empty fields clear cells. Insert before a page or use page count + 1."""
+    """Edit text, resolve a tracked DOCX change, edit workbook cells or edit a PDF page.
+
+    Paste uses tab-separated text and clears empty fields. Insert before the selected page
+    or use page count + 1 to append. Use ocr_page to make an image-only PDF page searchable.
+    """
     mode = (
         "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks, ResolveDocxTrackedChange))
         else "cell" if isinstance(edit, (EditCell, PasteCells))
