@@ -446,11 +446,22 @@ mod tests {
         size: Vec2,
         events: Vec<Event>,
     ) -> (FullOutput, Option<Command>) {
+        frame_at(ctx, editor, size, events, None)
+    }
+
+    fn frame_at(
+        ctx: &Context,
+        editor: &mut Editor,
+        size: Vec2,
+        events: Vec<Event>,
+        time: Option<f64>,
+    ) -> (FullOutput, Option<Command>) {
         let mut command = None;
         let output = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 events,
+                time,
                 ..Default::default()
             },
             |ctx| {
@@ -1221,11 +1232,29 @@ mod tests {
 
     #[test]
     fn hangul_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
+        check_whitespace_click(Format::Hangul, "HWPX");
+    }
+
+    #[test]
+    fn word_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
+        for extension in ["DOC", "DOCX"] {
+            check_whitespace_click(Format::Word, extension);
+        }
+    }
+
+    #[test]
+    fn pptx_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
+        check_whitespace_click(Format::Slides, "PPTX");
+    }
+
+    fn check_whitespace_click(format: Format, extension: &str) {
         let ctx = Context::default();
         let size = vec2(1080.0, 870.0);
-        let mut editor = fixture(Format::Hangul, &ctx);
+        let mut editor = fixture(format, &ctx);
+        editor.extension = extension.into();
+        let (left, right) = if format == Format::Slides { (0.08, 0.78) } else { (0.2, 0.93) };
         editor.objects[0] = Object::read(&json!({
-            "id": 1, "box": [0.2, 0.25, 0.8, 0.34], "ink": [0.20, 0.25, 0.28, 0.34],
+            "id": 1, "box": [left, 0.25, 0.8, 0.34], "ink": [0.20, 0.25, 0.28, 0.34],
             "text": "A  B\nC",
             "baselines": [[0, 0.20, 0.28], [5, 0.20, 0.34]],
             "glyph_boxes": [
@@ -1242,19 +1271,45 @@ mod tests {
             _ => None,
         }).expect("rendered page texture");
         let point = |x, y| canvas.min + canvas.size() * vec2(x, y);
+        if format == Format::Slides {
+            assert!(click(&ctx, &mut editor, size, point(0.93, 0.27)).is_none());
+            assert!(editor.text.is_none());
+        }
         for (x, y, offset) in [
             (0.255, 0.27, 1), // Even close to B, a gap places the caret after A.
-            (0.93, 0.31, 6),  // Right margin and just above the second line.
+            (right, 0.31, 6), // Right margin and just above the second line.
             (0.11, 0.27, 0),  // Left margin before the first glyph.
-            (0.93, 0.27, 4),  // Right margin at the end of the first line.
+            (right, 0.27, 4), // Right margin at the end of the first line.
         ] {
             assert!(click(&ctx, &mut editor, size, point(x, y)).is_none());
             let id = super::super::text_id(editor.session, editor.history_page, editor.objects[0].target);
             for _ in 0..4 {
                 frame(&ctx, &mut editor, size, vec![]);
-                assert!(ctx.memory(|memory| memory.has_focus(id)));
-                assert_eq!(editor.selection(&ctx), Some([offset, offset]));
+                assert!(ctx.memory(|memory| memory.has_focus(id)), "{extension} {x}, {y}");
+                assert_eq!(editor.selection(&ctx), Some([offset, offset]), "{extension} {x}, {y}");
             }
+        }
+        let caret_since = editor.text.as_ref().unwrap().caret_since;
+        let id = super::super::text_id(editor.session, editor.history_page, editor.objects[0].target);
+        let cursor_style = &ctx.style().visuals.text_cursor;
+        let edge = point(0.28, 0.27);
+        for (elapsed, visible) in [
+            (0.15, true),
+            (f64::from(cursor_style.on_duration) + 0.05, false),
+            (f64::from(cursor_style.on_duration + cursor_style.off_duration) + 0.05, true),
+        ] {
+            let (display, _) = frame_at(&ctx, &mut editor, size, vec![], Some(caret_since + elapsed));
+            let drawn = display.shapes.iter().any(|entry| match &entry.shape {
+                Shape::LineSegment { points, .. } => {
+                    (points[0].x - edge.x).abs() < 1.0
+                        && (points[1].x - edge.x).abs() < 1.0
+                        && points[0].y < edge.y && edge.y < points[1].y
+                }
+                _ => false,
+            });
+            assert_eq!(drawn, visible, "{extension} at {elapsed}s");
+            assert!(ctx.memory(|memory| memory.has_focus(id)), "{extension} at {elapsed}s");
+            assert_eq!(editor.selection(&ctx), Some([4, 4]));
         }
         frame(&ctx, &mut editor, size, vec![Event::Text("!".into())]);
         assert_eq!(editor.text.as_ref().unwrap().value, "A  B!\nC");
@@ -1266,7 +1321,7 @@ mod tests {
             }
             _ => None,
         }).expect("second line of the active draft");
-        assert!(click(&ctx, &mut editor, size, pos2(point(0.93, 0.0).x, second_line_y)).is_none());
+        assert!(click(&ctx, &mut editor, size, pos2(point(right, 0.0).x, second_line_y)).is_none());
         frame(&ctx, &mut editor, size, vec![]);
         assert_eq!(editor.selection(&ctx), Some([7, 7]));
         frame(&ctx, &mut editor, size, vec![Event::Text("?".into())]);

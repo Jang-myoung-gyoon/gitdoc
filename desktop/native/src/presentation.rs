@@ -103,6 +103,7 @@ struct Text {
     focus: bool,
     cursor: Option<usize>,
     rendered_range: Option<text::CCursorRange>,
+    caret_since: f64,
 }
 
 pub enum Command {
@@ -139,7 +140,7 @@ pub struct Editor {
     pending_target: Option<Target>,
     pending_event: Option<Event>,
     object_drag: Option<Vec2>,
-    hangul_drag: Option<(Target, text::CCursor)>,
+    text_drag: Option<(Target, text::CCursor)>,
     resize_drag: Option<Vec2>,
     session: Id,
     history_page: usize,
@@ -199,7 +200,7 @@ impl Editor {
             pending_target: None,
             pending_event: None,
             object_drag: None,
-            hangul_drag: None,
+            text_drag: None,
             resize_drag: None,
             session,
             history_page: 0,
@@ -317,7 +318,7 @@ impl Editor {
         self.grid_removal = None;
         self.reveal_table = false;
         self.object_drag = None;
-        self.hangul_drag = None;
+        self.text_drag = None;
         self.resize_drag = None;
         self.selected = Target::read(&result["selected"])
             .or(self.pending_target.take())
@@ -568,12 +569,13 @@ impl Editor {
             focus: true,
             cursor,
             rendered_range: None,
+            caret_since: 0.0,
         });
     }
 
-    fn track_hangul_selection(&mut self, ui: &Ui, canvas: Rect) -> bool {
-        if self.format != Format::Hangul || self.waiting || self.text_edit().is_some() {
-            self.hangul_drag = None;
+    fn track_rendered_selection(&mut self, ui: &Ui, canvas: Rect) -> bool {
+        if self.waiting || self.text_edit().is_some() {
+            self.text_drag = None;
             return false;
         }
         let (position, pressed, released, down, shift) = ui.input(|input| {
@@ -589,7 +591,9 @@ impl Editor {
         if pressed
             && ui.rect_contains_pointer(canvas)
             && let Some(point) = position
-            && let Some((target, cursor)) = self.hangul_cursor_at(canvas, point)
+            && let Some((target, cursor)) = self.rendered_cursor_at(canvas, point)
+            && (self.format != Format::Slides
+                || (!shift && self.text.as_ref().is_some_and(|edit| edit.target == target)))
         {
             let anchor = self
                 .text
@@ -606,9 +610,9 @@ impl Editor {
             self.selected_table = None;
             self.selected_cell = None;
             self.selected_shape = None;
-            self.hangul_drag = Some((target, anchor));
+            self.text_drag = Some((target, anchor));
         }
-        let Some((target, anchor)) = self.hangul_drag else {
+        let Some((target, anchor)) = self.text_drag else {
             return false;
         };
         if let Some(point) = position
@@ -624,7 +628,7 @@ impl Editor {
             state.store(ui.ctx(), id);
         }
         if released || !down {
-            self.hangul_drag = None;
+            self.text_drag = None;
         }
         true
     }
@@ -1229,7 +1233,7 @@ impl Editor {
             ui.id().with("slide-canvas"),
             Sense::click_and_drag(),
         );
-        let mapped_pointer = self.track_hangul_selection(ui, canvas);
+        let mapped_pointer = self.track_rendered_selection(ui, canvas);
         let pointer = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos());
@@ -1378,6 +1382,7 @@ impl Editor {
             let background = ui.painter().add(Shape::Noop);
             let ctx = ui.ctx().clone();
             let id = text_id(self.session, self.history_page, edit.target);
+            let now = ctx.input(|input| input.time);
             if edit.focus && !mapped_pointer {
                 let range = edit.cursor.take()
                     .map(|cursor| text::CCursorRange::one(text::CCursor::new(cursor)))
@@ -1389,6 +1394,7 @@ impl Editor {
                 }
                 ctx.memory_mut(|memory| memory.request_focus(id));
                 edit.focus = false;
+                edit.caret_since = now;
             }
             if let Some(event) = self.pending_event.take() {
                 ctx.input_mut(|input| input.events.push(event));
@@ -1444,15 +1450,13 @@ impl Editor {
                     .layout(Layout::top_down(Align::Min)),
             );
             child.set_clip_rect(editor_visible);
-            let exact_geometry = self.format == Format::Hangul
-                && !object.glyph_boxes.is_empty()
+            let exact_geometry = !localized && !object.glyph_boxes.is_empty()
                 && edit.value == edit.original;
-            if self.format == Format::Hangul {
-                child.visuals_mut().text_cursor.blink = false;
-            }
+            // The canvas draws both kinds of caret so a mapped click restarts the blink.
+            child.visuals_mut().text_cursor.stroke = Stroke::NONE;
+            child.visuals_mut().text_cursor.blink = false;
             if exact_geometry {
                 child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
-                child.visuals_mut().text_cursor.stroke = Stroke::NONE;
             }
             let rendered = TextEdit::multiline(&mut edit.value)
                 .id(id)
@@ -1466,33 +1470,43 @@ impl Editor {
                 .interactive(!self.waiting && !mapped_pointer)
                 .layouter(&mut layout)
                 .show(&mut child);
-            if mapped_pointer && self.hangul_drag.is_none() {
+            if mapped_pointer && self.text_drag.is_none() {
                 // The hover-only widget can lose focus while the canvas owns the click.
                 edit.focus = true;
                 ctx.request_repaint();
             }
-            if exact_geometry && edit.value == edit.original {
-                if !mapped_pointer
-                    && rendered.response.has_focus()
-                    && let Some(range) = rendered.cursor_range
+            let focused = rendered.response.has_focus() && ctx.input(|input| input.focused);
+            if !mapped_pointer && focused && let Some(range) = rendered.cursor_range {
+                if rendered.response.gained_focus() || rendered.response.changed()
+                    || edit.rendered_range != Some(range)
                 {
-                    edit.rendered_range = Some(range);
+                    edit.caret_since = now;
                 }
+                edit.rendered_range = Some(range);
+            }
+            let caret_elapsed = if mapped_pointer {
+                Some(0.0)
+            } else {
+                focused.then_some(now - edit.caret_since)
+            };
+            if exact_geometry && edit.value == edit.original {
                 if let Some(range) = edit.rendered_range {
-                    object.paint_rendered_selection(
-                        ui,
-                        canvas,
-                        range,
-                        rendered.response.has_focus() || mapped_pointer,
-                    );
+                    object.paint_rendered_selection(ui, canvas, range, caret_elapsed);
                 }
+            } else if let (Some(range), Some(elapsed)) = (rendered.cursor_range, caret_elapsed) {
+                let rect = text_selection::text_cursor_state::cursor_rect(
+                    &rendered.galley, &range.primary, font_size,
+                ).translate(rendered.galley_pos.to_vec2());
+                let painter = ui.painter().with_clip_rect(
+                    editor_visible.intersect(rendered.text_clip_rect.expand(1.0)),
+                );
+                text_selection::visuals::paint_text_cursor(ui, &painter, rect, elapsed);
             }
             if localized || edit.value != edit.original {
                 ui.painter()
                     .set(background, Shape::rect_filled(ink_area, 0.0, color));
             }
-            if self.format == Format::Hangul && edit.value != edit.original {
-                edit.rendered_range = None;
+            if edit.value != edit.original {
                 if rendered.response.clicked()
                     && !rendered.response.double_clicked()
                     && !rendered.response.triple_clicked()
@@ -1570,25 +1584,27 @@ impl Editor {
         }
         if response.clicked() && !self.waiting && !mapped_pointer {
             self.selected_shape = None;
+            let multi = ui.input(|input| input.modifiers.shift);
             if self.format == Format::Hangul {
-                let extend = ui.input(|input| input.modifiers.shift);
-                self.select_table_at(canvas, pointer.filter(|_| hit.is_none()), extend);
+                self.select_table_at(canvas, pointer.filter(|_| hit.is_none()), multi);
             }
             if self.selected_table.is_some() && hit.is_none() {
                 return self.select(ui.ctx(), None, false, None);
             }
-            if self.format == Format::Hangul {
+            if self.format != Format::Slides || !multi {
                 let caret = draft_cursor
-                    .filter(|(target, _)| hit.is_none_or(|other| other == *target))
+                    .filter(|(target, _)| {
+                        if self.format == Format::Slides { hit == Some(*target) }
+                        else { hit.is_none_or(|other| other == *target) }
+                    })
                     .or_else(|| {
-                        let (target, cursor) = self.hangul_cursor_at(canvas, pointer?)?;
+                        let (target, cursor) = self.rendered_cursor_at(canvas, pointer?)?;
                         Some((target, cursor.index))
                     });
                 if let Some((target, cursor)) = caret {
                     return self.select(ui.ctx(), Some(target), false, Some(cursor));
                 }
             }
-            let multi = ui.input(|input| input.modifiers.shift);
             let cursor = hit.zip(pointer).and_then(|(target, position)| {
                 let object = self.objects.iter().find(|item| item.target == target)?;
                 let value = object.text.as_ref()?.replace('\u{000b}', "\n");
@@ -1629,7 +1645,7 @@ impl Editor {
             .map(|item| item.target)
     }
 
-    fn hangul_cursor_at(&self, canvas: Rect, point: Pos2) -> Option<(Target, text::CCursor)> {
+    fn rendered_cursor_at(&self, canvas: Rect, point: Pos2) -> Option<(Target, text::CCursor)> {
         if !canvas.contains(point)
             || self.page_tables.iter().any(|table| {
                 table.bounds.is_some_and(|bounds| project(canvas, bounds).contains(point))
@@ -1637,7 +1653,11 @@ impl Editor {
         {
             return None;
         }
+        // Slide whitespace belongs to the clicked shape, not another shape on the same line.
+        let slide_target = if self.format == Format::Slides { Some(self.hit(canvas, point)?) } else { None };
         self.objects.iter()
+            .filter(|object| slide_target.is_none_or(|target| object.target == target))
+            .filter(|object| !self.patched.contains(&object.target))
             .filter_map(|object| {
                 let (score, cursor) = object.rendered_hit(canvas, point, true)?;
                 Some((score, object.target, cursor))
@@ -1765,7 +1785,7 @@ impl Object {
         ui: &Ui,
         canvas: Rect,
         range: text::CCursorRange,
-        focused: bool,
+        caret_elapsed: Option<f64>,
     ) {
         let [first, last] = range.sorted_cursors();
         let painter = ui.painter().with_clip_rect(canvas);
@@ -1778,7 +1798,7 @@ impl Object {
             {
                 painter.rect_filled(project(canvas, *bounds), 0.0, shade);
             }
-        } else if focused {
+        } else if let Some(elapsed) = caret_elapsed {
             let cursor = range.primary;
             let next = self
                 .glyph_boxes
@@ -1801,9 +1821,10 @@ impl Object {
                 } else {
                     rect.right()
                 };
-                painter.line_segment(
-                    [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                    ui.visuals().text_cursor.stroke,
+                text_selection::visuals::paint_text_cursor(
+                    ui, &painter,
+                    Rect::from_min_max(pos2(x, rect.top()), pos2(x, rect.bottom())),
+                    elapsed,
                 );
             }
         }
