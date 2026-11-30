@@ -11,6 +11,8 @@ MACRO_CONTENT_TYPES = {
     "pptm": "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
 }
 DELIMITED_EXTENSIONS = ("csv", "tsv")
-WORKBOOK_EXTENSIONS = ("xls", "xlsx", "xlsm", *DELIMITED_EXTENSIONS)
+OFFICE_EDIT_FORMATS = {"ppt": "pptx", "odt": "docx", "odp": "pptx", "xls": "xlsx", "ods": "xlsx"}
+OFFICE_TEXT_EXTENSIONS = ("docx", "pptx", "docm", "pptm", "ppt", "odt", "odp")
+WORKBOOK_EXTENSIONS = ("xls", "xlsx", "xlsm", "ods", *DELIMITED_EXTENSIONS)
 EXTENSIONS = ("hwp", "hwpx", "doc", "docx", "pdf", "ppt", "pptx", *WORKBOOK_EXTENSIONS,
-              *ODF_MIMETYPES, "docm", "pptm")
+              "odt", "odp", "docm", "pptm")

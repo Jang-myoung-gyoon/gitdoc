@@ -10,15 +10,20 @@ from tempfile import TemporaryDirectory
 from lxml import etree
 from office_oxide import XlsxWriter, create_from_markdown
 from pptx import Presentation
+from pptx.util import Inches
 from pypdf import PdfWriter
 
+from desktop.exporting import convert_for_edit
 from desktop_link import desktop_url, document_path
 from editing import WORD, open_package, parse_part, rewrite_package
+from extract import ZIP_MARKERS
+from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS
 from preview import PreviewError, rhwp_command, run_converter
 from store import create_document, database, find_document
 from uploads import prepare_upload
 
-BLANK_FORMATS = ("docx", "pptx", "xlsx", "pdf", "hwp", "hwpx")
+BLANK_FORMATS = ("docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", *OFFICE_EDIT_FORMATS,
+                 *MACRO_CONTENT_TYPES, *DELIMITED_EXTENSIONS)
 RHWP_REQUIRED = (
     "한글 빈 문서에는 rhwp 0.9.0 이상이 필요합니다. PATH 또는 GitDoc 데이터 폴더의 "
     "tools/rhwp/rhwp (Windows는 rhwp.exe)에 설치하거나 DOCVERS_RHWP에 실행 파일 경로를 지정하세요."
@@ -60,6 +65,24 @@ def blank_hangul(extension):
 
 
 def blank_bytes(extension):
+    if extension in DELIMITED_EXTENSIONS:
+        return b'""\r\n'
+    if extension in MACRO_CONTENT_TYPES:
+        base = extension[:3] + "x"
+        data = blank_builtin_bytes(base, editable_slide=base == "pptx")
+        with open_package(data) as package:
+            name = "[Content_Types].xml"
+            types = parse_part(package, name)
+            override = types.find(f"./{{*}}Override[@PartName='/{ZIP_MARKERS[base]}']")
+            override.set("ContentType", MACRO_CONTENT_TYPES[extension])
+            return rewrite_package(package, {name: types})
+    if extension in OFFICE_EDIT_FORMATS:
+        base = OFFICE_EDIT_FORMATS[extension]
+        return convert_for_edit(base, extension, blank_builtin_bytes(base, editable_slide=base == "pptx"))
+    return blank_builtin_bytes(extension)
+
+
+def blank_builtin_bytes(extension, *, editable_slide=False):
     if extension in ("hwp", "hwpx"):
         return blank_hangul(extension)
     if extension == "docx":
@@ -87,14 +110,17 @@ def blank_bytes(extension):
         output = io.BytesIO()
         if extension == "pptx":
             presentation = Presentation()
-            presentation.slides.add_slide(presentation.slide_layouts[6])
+            slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+            if editable_slide:
+                box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(8), Inches(1))
+                box.text_frame.paragraphs[0].add_run()
             presentation.save(output)
         else:
             writer = PdfWriter()
             writer.add_blank_page(595.28, 841.89)
             writer.write(output)
         return output.getvalue()
-    raise ValueError("빈 문서는 DOCX, PPTX, XLSX, PDF, HWP, HWPX 형식으로 만들 수 있습니다.")
+    raise ValueError("새 문서를 만들 수 있는 형식을 선택하세요.")
 
 
 def create_blank(title, extension):

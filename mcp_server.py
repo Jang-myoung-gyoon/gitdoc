@@ -17,7 +17,7 @@ from desktop_link import checked_document_path, desktop_url, document_path
 from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
 from editing import MODES, cell_position, read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from preview import PreviewError, page_dimensions
 from store import (
     VERSION_FIELDS, branch_history, branch_list, create_document, database, find_branch, find_document, initialize, new_branch,
@@ -144,7 +144,7 @@ def get_document_capabilities() -> dict[str, object]:
              "page": ["right", "left", "note", "insert", "delete"]}
     return {**workspace_info(), "blank_formats": BLANK_FORMATS, "formats": {
         extension: {"direct_edits": edits.get(MODES.get(extension), []) + (
-                        ["edit_blocks"] if extension in ("docx", "pptx") else []),
+                        ["edit_blocks"] if extension in OFFICE_TEXT_EXTENSIONS else []),
                     "export_formats": export_formats(extension)}
         for extension in EXTENSIONS}}
 
@@ -381,7 +381,7 @@ Edit = Annotated[ReplaceText | EditCell | EditPDFPage | EditOfficeBlocks, Field(
 @server.tool(annotations=read_only, structured_output=True)
 def list_editable_blocks(document_id: int, version_id: int, offset: Offset = 0,
                          limit: Limit = 50) -> dict[str, object]:
-    """Read editable DOCX paragraphs or PPTX slide text. Block IDs refer to this exact version."""
+    """Read editable paragraphs or slide text. Block IDs refer to this exact version."""
     blocks = edit_contents(document_id, version_id)
     return {"blocks": blocks[offset:offset + limit], "total": len(blocks),
             "next_offset": offset + limit if offset + limit < len(blocks) else None}
@@ -407,7 +407,10 @@ def register_document(file_path: str, title: str) -> dict[str, object]:
 
 
 @server.tool(annotations=write, structured_output=True)
-def create_blank_document(title: str, extension: Literal["docx", "pptx", "xlsx", "pdf", "hwp", "hwpx"]) -> dict[str, object]:
+def create_blank_document(title: str, extension: Literal[
+    "docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", "ppt", "xls", "odt", "ods", "odp",
+    "docm", "xlsm", "pptm", "csv", "tsv",
+]) -> dict[str, object]:
     """Create a blank file in the current GitDoc workspace at v1.0.0."""
     result = create_blank(title, extension)
     return {**version_result(result["document_id"], result["version_id"]), **result}
@@ -443,7 +446,7 @@ def submit_revision(document_id: int, base_version_id: int, file_path: str, reas
 @server.tool(annotations=write, structured_output=True)
 def edit_revision(document_id: int, base_version_id: int, edit: Edit, reason: str,
                   branch: str = "main") -> dict[str, object]:
-    """Edit text, an XLSX cell, or a PDF page. Insert before the selected page or use page count + 1 to append."""
+    """Edit document text, a spreadsheet cell, a CSV/TSV text field, or a PDF page. Insert before the selected page or use page count + 1 to append."""
     mode = "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks)) else "cell" if isinstance(edit, EditCell) else "page"
     fields = edit.model_dump(exclude_none=True)
     file = fields.pop("file_path", None)

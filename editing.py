@@ -17,14 +17,17 @@ from office_oxide import EditableDocument, OfficeOxideError
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
+from delimited import TABLE_NAME, update_field
+from desktop.exporting import convert_for_edit
 from extract import ZIP_MARKERS, ordered_parts
+from formats import DELIMITED_EXTENSIONS, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from pdf_edit import edit_pdf_bytes
 from pdf_objects import edit_objects
 from pdf_text_edit import replace_pdf_text
 from preview import PreviewError, rhwp_command, run_converter
 
-MODES = {"hwp": "replace", "hwpx": "replace", "docx": "replace", "pptx": "replace",
-         "xlsx": "cell", "pdf": "page"}
+MODES = {**dict.fromkeys(("hwp", "hwpx", *OFFICE_TEXT_EXTENSIONS), "replace"),
+         **dict.fromkeys(WORKBOOK_EXTENSIONS, "cell"), "pdf": "page"}
 WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 SLIDE = "http://schemas.openxmlformats.org/drawingml/2006/main"
 MAX_REPLACEMENTS = 10000
@@ -146,7 +149,7 @@ def oxide_text_parts(extension, data, find, replacement, expected, count):
 
 def office_parts(archive, extension):
     names = archive.namelist()
-    if extension == "docx":
+    if extension in ("docx", "docm"):
         if "word/settings.xml" in names:
             settings = parse_part(archive, "word/settings.xml")
             if any(node.get(f"{{{WORD}}}enforcement") in ("1", "true", "on")
@@ -156,8 +159,8 @@ def office_parts(archive, extension):
                  if re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml", name)]
         paths.sort(key=lambda name: (name != "word/document.xml", name))
         return WORD, paths
-    if extension == "pptx":
-        return SLIDE, [path for _, path in ordered_parts(archive, ZIP_MARKERS["pptx"], "sldId", ())]
+    if extension in ("pptx", "pptm"):
+        return SLIDE, [path for _, path in ordered_parts(archive, ZIP_MARKERS[extension], "sldId", ())]
     raise ValueError("본문 편집을 지원하는 DOCX 또는 PPTX 문서를 선택하세요.")
 
 
@@ -177,11 +180,12 @@ def office_replace(extension, data, find, replacement):
                 count += changed
         if not count:
             raise ValueError("편집 가능한 텍스트에서 찾을 문구가 없습니다.")
-        parts = oxide_text_parts(extension, data, find, replacement, parts, count)
+        if extension in ("docx", "pptx"):
+            parts = oxide_text_parts(extension, data, find, replacement, parts, count)
         return rewrite_package(archive, parts)
 
 
-def office_blocks(archive, extension):
+def office_blocks(archive, extension, *, include_empty=False):
     namespace, paths = office_parts(archive, extension)
     tag = f"{{{namespace}}}"
     number = 0
@@ -194,15 +198,27 @@ def office_blocks(archive, extension):
             group = {"document": "본문", "footnotes": "각주", "endnotes": "미주"}.get(
                 name, name.replace("header", "머리글 ").replace("footer", "바닥글 "))
         for paragraph in root.iter(tag + "p"):
-            for runs in text_groups(paragraph, namespace):
+            groups = list(text_groups(paragraph, namespace))
+            if include_empty and not groups and all(
+                child.tag in {tag + "pPr", tag + "endParaRPr"} or
+                child.tag == tag + "r" and all(
+                    item.tag == tag + "rPr" or item.tag == tag + "t" and not item.text for item in child
+                ) for child in paragraph
+            ):
+                groups = [[]]
+            for runs in groups:
                 number += 1
                 yield number, group, path, root, tag, paragraph, runs
 
 
 def editable_office_blocks(extension, data):
+    target = OFFICE_EDIT_FORMATS.get(extension, extension)
+    if target != extension:
+        data = convert_for_edit(extension, target, data)
     with open_package(data) as archive:
         return [{"id": number, "section": section, "text": "".join(run.text for run in runs)}
-                for number, section, _, _, _, _, runs in office_blocks(archive, extension)]
+                for number, section, _, _, _, _, runs in office_blocks(
+                    archive, target, include_empty=extension not in ("docx", "pptx"))]
 
 
 def format_block(tag, paragraph, runs, style):
@@ -280,7 +296,7 @@ def format_block(tag, paragraph, runs, style):
                 etree.SubElement(fill, tag + "srgbClr", val=color)
 
 
-def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False):
+def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, include_empty=False):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 1000:
         raise ValueError("한 번에 변경할 텍스트 단락은 1~1,000개까지 선택하세요.")
     edits = {}
@@ -302,12 +318,21 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False):
         edits[block_id] = valid_text(change["text"], 20000, multiline=allow_line_breaks), style
     parts = {}
     with open_package(data) as archive:
-        for number, _, path, root, tag, paragraph, runs in office_blocks(archive, extension):
+        for number, _, path, root, tag, paragraph, runs in office_blocks(
+            archive, extension, include_empty=include_empty
+        ):
             if number not in edits:
                 continue
             replacement, style = edits.pop(number)
             original = "".join(run.text for run in runs)
-            if original != replacement:
+            if not runs and (replacement or style):
+                run = etree.Element(tag + "r")
+                end_properties = paragraph.find(tag + "endParaRPr")
+                paragraph.insert(paragraph.index(end_properties) if end_properties is not None else len(paragraph), run)
+                content = etree.SubElement(run, tag + "t", {XML_SPACE: "preserve"})
+                content.text = replacement
+                runs = [content]
+            elif original != replacement:
                 prefix = len(os.path.commonprefix((original, replacement)))
                 suffix = len(os.path.commonprefix((original[prefix:][::-1], replacement[prefix:][::-1])))
                 starts = [0]
@@ -495,22 +520,42 @@ def edit_pdf(data, fields, source=None):
 def modify_document(extension, data, fields, max_file):
     kind = MODES.get(extension)
     try:
-        if kind == "replace":
-            if fields.get("operation") == "edit_blocks":
-                return replace_office_blocks(extension, data, fields.get("changes"))
-            find = valid_text(fields.get("find", ""), 300)
-            replacement = valid_text(fields.get("replacement", ""), 2000)
-            if not find or find == replacement:
-                raise ValueError("찾을 문구와 바꿀 문구를 확인하세요.")
-            if extension in ("hwp", "hwpx"):
-                return hancom_replace(extension, data, find, replacement, max_file)
-            return office_replace(extension, data, find, replacement)
-        if kind == "cell":
-            return update_cell(data, fields.get("sheet", ""), fields.get("cell", "").strip().upper(),
-                               fields.get("value_kind"), valid_text(fields.get("value", ""), 10000,
-                                                                  multiline=True))
         if kind == "page":
             return edit_pdf(data, fields)[0]
+        if kind not in ("replace", "cell"):
+            raise ValueError("이 형식의 내장 편집을 지원하지 않습니다.")
+        target = OFFICE_EDIT_FORMATS.get(extension, extension)
+        if target != extension:
+            data = convert_for_edit(extension, target, data)
+        if kind == "replace":
+            if fields.get("operation") == "edit_blocks":
+                updated = replace_office_blocks(target, data, fields.get("changes"),
+                                                include_empty=extension not in ("docx", "pptx"))
+            else:
+                find = valid_text(fields.get("find", ""), 300)
+                replacement = valid_text(fields.get("replacement", ""), 2000)
+                if not find or find == replacement:
+                    raise ValueError("찾을 문구와 바꿀 문구를 확인하세요.")
+                if extension in ("hwp", "hwpx"):
+                    return hancom_replace(extension, data, find, replacement, max_file)
+                updated = office_replace(target, data, find, replacement)
+        else:
+            sheet = fields.get("sheet", "")
+            address = fields.get("cell", "").strip().upper()
+            value_kind = fields.get("value_kind")
+            value = valid_text(fields.get("value", ""), 10000, multiline=True)
+            if extension in DELIMITED_EXTENSIONS:
+                if sheet != TABLE_NAME or value_kind not in ("text", "clear"):
+                    raise ValueError("CSV·TSV의 데이터 시트에서는 텍스트 입력과 값 지우기를 사용할 수 있습니다.")
+                row, column = cell_position(address)
+                return update_field(extension, data, row - 1, column - 1, "" if value_kind == "clear" else value)
+            if extension == "xls":
+                row, column = cell_position(address)
+                if row > 65536 or column > 256:
+                    raise ValueError("XLS의 셀 주소는 A1~IV65536 범위로 입력하세요.")
+            updated = update_cell(data, sheet, address, value_kind, value)
+        if target != extension:
+            return convert_for_edit(target, extension, updated)
+        return updated
     except (BadZipFile, KeyError, etree.XMLSyntaxError, PyPdfError, OSError, RecursionError) as error:
         raise ValueError("문서 구조를 읽을 수 없습니다. 원본을 확인하세요.") from error
-    raise ValueError("이 형식의 내장 편집을 지원하지 않습니다.")

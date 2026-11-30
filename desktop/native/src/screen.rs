@@ -51,9 +51,14 @@ fn library_heading(ui: &mut Ui) -> (Response, Response) {
     .inner
 }
 
+fn cell_editable(extension: &str) -> bool {
+    matches!(extension, "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv")
+}
+
 fn blank_format(ui: &mut Ui, format: &mut String) {
     ui.label("파일 형식");
     ComboBox::from_id_salt("blank-format")
+        .height(380.0)
         .selected_text(format.to_ascii_uppercase())
         .show_ui(ui, |ui| {
             for (extension, label) in [
@@ -63,12 +68,24 @@ fn blank_format(ui: &mut Ui, format: &mut String) {
                 ("pdf", "PDF · 페이지"),
                 ("hwp", "HWP · 한글"),
                 ("hwpx", "HWPX · 한글"),
+                ("odt", "ODT · 문서"),
+                ("docm", "DOCM · 문서"),
+                ("ppt", "PPT · 프레젠테이션"),
+                ("odp", "ODP · 프레젠테이션"),
+                ("pptm", "PPTM · 프레젠테이션"),
+                ("xls", "XLS · 스프레드시트"),
+                ("ods", "ODS · 스프레드시트"),
+                ("xlsm", "XLSM · 스프레드시트"),
+                ("csv", "CSV · 쉼표로 구분된 표"),
+                ("tsv", "TSV · 탭으로 구분된 표"),
             ] {
                 ui.selectable_value(format, extension.into(), label);
             }
         });
     if matches!(format.as_str(), "hwp" | "hwpx") {
         ui.weak("한글 빈 문서를 만들려면 rhwp 0.9.0 이상이 필요합니다.");
+    } else if matches!(format.as_str(), "ppt" | "xls" | "odt" | "ods" | "odp") {
+        ui.weak("이 형식으로 만들려면 LibreOffice가 필요합니다.");
     }
 }
 
@@ -505,9 +522,10 @@ impl GitDoc {
             .map(|row| text(&row["extension"]))
             .unwrap_or("");
         let mode = match extension {
-            "docx" | "pptx" => "blocks",
+            "docx" | "pptx" | "docm" | "pptm" | "ppt" | "odt" | "odp" => "blocks",
             "hwp" | "hwpx" => "replace",
-            "xlsx" => "cell",
+            "csv" | "tsv" => "table",
+            extension if cell_editable(extension) => "cell",
             "pdf" => "page",
             _ => return,
         };
@@ -518,7 +536,11 @@ impl GitDoc {
             .get(self.pane.sheet)
             .cloned()
             .unwrap_or_default();
-        let address = self.pane.cell.clone();
+        let address = if self.pane.cell.is_empty() {
+            "A1".to_owned()
+        } else {
+            self.pane.cell.clone()
+        };
         let cell_value = rows(&self.pane.data["books"])
             .last()
             .and_then(|book| {
@@ -545,7 +567,7 @@ impl GitDoc {
             Action::Edit,
             match mode {
                 "page" => "PDF 페이지 도구",
-                "cell" => "셀 수정",
+                "cell" | "table" => "셀 수정",
                 _ => "텍스트 수정",
             },
             json!({"doc":self.doc,"branch":self.branch,"base":self.head()}),
@@ -553,7 +575,11 @@ impl GitDoc {
         if let Some(form) = &mut self.form {
             form.mode = mode.into();
             form.find_mode = find_only;
-            form.sheet = sheet_name;
+            form.sheet = if mode == "table" {
+                "데이터".into()
+            } else {
+                sheet_name
+            };
             form.cell = address;
             form.page = page;
             if let Some((kind, value)) = cell_input {
@@ -1318,13 +1344,18 @@ impl GitDoc {
             }
             let edit_label = match extension.as_str() {
                 "pptx" => Some("슬라이드 편집"),
-                "doc" | "docx" | "hwp" | "hwpx" => Some("본문 편집"),
-                "xlsx" => Some("셀 수정"),
+                "ppt" | "pptm" | "odp" => Some("슬라이드 텍스트 편집"),
+                "doc" | "docx" | "docm" | "odt" | "hwp" | "hwpx" => Some("본문 편집"),
+                extension if cell_editable(extension) => Some("셀 수정"),
                 "pdf" => Some("페이지 도구"),
                 _ => None,
             };
             if let Some(label) = edit_label
-                && ui.add_enabled(selected > 0 && selected == self.head(), Button::new(label)).clicked()
+                && ui.add_enabled(
+                    selected > 0 && selected == self.head()
+                        && !(matches!(extension.as_str(), "csv" | "tsv") && self.pane.data["row_key"].is_string()),
+                    Button::new(label)
+                ).clicked()
             {
                 self.edit_form();
             }
@@ -1960,7 +1991,8 @@ impl GitDoc {
         let can_edit_cell = self.ids.last() == Some(&self.head())
             && self
                 .record(self.head())
-                .is_some_and(|record| record["extension"] == "xlsx");
+                .is_some_and(|record| cell_editable(text(&record["extension"])))
+            && !self.pane.data["row_key"].is_string();
         let start = if self.pane.scroll_to {
             cell_position(&self.pane.cell).unwrap_or_default()
         } else {
@@ -2320,9 +2352,12 @@ impl GitDoc {
                             ui.text_edit_singleline(&mut form.replacement)
                                 .labelled_by(label.id);
                         }
-                        "cell" => {
-                            let label = ui.label("시트 이름");
-                            ui.text_edit_singleline(&mut form.sheet).labelled_by(label.id);
+                        "cell" | "table" => {
+                            let is_table = form.mode == "table";
+                            if !is_table {
+                                let label = ui.label("시트 이름");
+                                ui.text_edit_singleline(&mut form.sheet).labelled_by(label.id);
+                            }
                             let label = ui.label("셀 주소");
                             ui.text_edit_singleline(&mut form.cell).labelled_by(label.id);
                             ComboBox::from_id_salt("value-kind")
@@ -2339,11 +2374,13 @@ impl GitDoc {
                                         ("formula", "수식"),
                                         ("clear", "값 지우기"),
                                     ] {
-                                        ui.selectable_value(&mut form.kind, key.into(), label);
+                                        if !is_table || matches!(key, "text" | "clear") {
+                                            ui.selectable_value(&mut form.kind, key.into(), label);
+                                        }
                                     }
                                 });
                             if form.kind != "clear" {
-                                let label = ui.label("셀 값 또는 수식");
+                                let label = ui.label(if is_table { "셀 값" } else { "셀 값 또는 수식" });
                                 ui.text_edit_multiline(&mut form.replacement).labelled_by(label.id);
                             }
                         }
@@ -2497,7 +2534,7 @@ impl GitDoc {
                             .as_ref()
                             .and_then(|editor| editor.fields(form.page))
                             .unwrap_or_default(),
-                        "cell" => {
+                        "cell" | "table" => {
                             json!({"sheet":form.sheet,"cell":form.cell,"value_kind":form.kind,"value":form.replacement})
                         }
                         _ => {
@@ -2742,7 +2779,7 @@ mod tests {
     }
 
     #[test]
-    fn new_document_format_menu_selects_both_hangul_extensions() {
+    fn new_document_format_menu_selects_hangul_office_and_table_formats() {
         let ctx = Context::default();
         let frame = |format: &mut String, events| {
             ctx.run(RawInput { events, ..RawInput::default() }, |ctx| {
@@ -2764,7 +2801,13 @@ mod tests {
             }
         };
         let mut format = "docx".to_owned();
-        for (active, label, expected) in [("DOCX", "HWP · 한글", "hwp"), ("HWP", "HWPX · 한글", "hwpx")] {
+        for (active, label, expected) in [
+            ("DOCX", "HWP · 한글", "hwp"),
+            ("HWP", "HWPX · 한글", "hwpx"),
+            ("HWPX", "ODT · 문서", "odt"),
+            ("ODT", "PPTM · 프레젠테이션", "pptm"),
+            ("PPTM", "TSV · 탭으로 구분된 표", "tsv"),
+        ] {
             let popup = text_center(&frame(&mut format, vec![]), active);
             click(&mut format, popup);
             let option = text_center(&frame(&mut format, vec![]), label);

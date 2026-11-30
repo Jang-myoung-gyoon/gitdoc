@@ -35,7 +35,7 @@ jobs:
       - name: Install the document converters
         run: |
           sudo apt-get update
-          sudo apt-get install -y libreoffice-writer libreoffice-impress poppler-utils fonts-nanum
+          sudo apt-get install -y libreoffice-writer libreoffice-impress libreoffice-calc poppler-utils fonts-nanum
       - &install-rhwp
         name: Install rhwp 0.9.0 for native Hangul tests
         run: |
@@ -54,6 +54,7 @@ jobs:
           python -m unittest discover -s tests -p test_document_objects.py -v
           python -m unittest discover -s tests -p test_presentation_edit.py -v
           python -m unittest discover -s tests -p test_blank_documents.py -v
+          python -m unittest discover -s tests -p test_additional_formats.py -v
           python -m unittest discover -s tests -p test_hangul_format.py -v
           python -m unittest discover -s tests -p test_hangul_table_cells.py -v
           python -m unittest discover -s tests -p test_pdf_text_edit.py -v

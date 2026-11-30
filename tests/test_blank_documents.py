@@ -14,7 +14,6 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import store
-from blank_documents import BLANK_FORMATS
 from desktop.bridge import CanvasSession, create_blank, edit, library, view
 from editing import WORD, open_package, parse_part
 from mcp_server import create_blank_document, get_preview_info, list_branches, render_document_page
@@ -32,7 +31,7 @@ class BlankDocumentTests(unittest.TestCase):
 
     def test_both_entry_points_create_real_empty_documents(self):
         self.assertEqual(library(), [])
-        for index, extension in enumerate(ext for ext in BLANK_FORMATS if ext not in ("hwp", "hwpx")):
+        for index, extension in enumerate(("docx", "pptx", "xlsx", "pdf")):
             with self.subTest(extension=extension):
                 result = (create_blank if index % 2 else create_blank_document)("빈 문서", extension)
                 doc, version = result["document_id"], result["version_id"]
