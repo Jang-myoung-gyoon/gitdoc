@@ -28,7 +28,7 @@ from desktop.hangul_cells import (
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
 from desktop.hangul_format import (
-    CHARACTER, OPERATIONS as HANGUL_FORMATS, declared_font_names, format_paragraph,
+    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, declared_font_names, format_paragraph,
     formatting_catalog, text_with_breaks,
 )
 from font_policy import editor_font_families
@@ -373,6 +373,7 @@ class PagedEditor:
         self.page_shapes = []
         self.shape_xml = None
         self.hangul_formatting = set()
+        self.hangul_paragraph_formatting = set()
         self.hangul_fonts = []
         self.hwp_shapes_allowed = True
         if extension == "hwp":
@@ -406,7 +407,8 @@ class PagedEditor:
         width, height = sizes[number-1]
         texts, locations = self.texts, self.locations
         shapes, shape_xml = self.shapes, self.shape_xml
-        formatting, hangul_fonts = self.hangul_formatting, self.hangul_fonts
+        formatting = self.hangul_formatting
+        paragraph_formats, hangul_fonts = self.hangul_paragraph_formatting, self.hangul_fonts
         changed = key != self.current_key
         inline_limits = {}
         native_cells = None if changed else self.cell_catalog
@@ -419,8 +421,10 @@ class PagedEditor:
                     content = hangul_xml(source)
                     texts = dict(hwp_paragraphs(content))
                     shapes = shape_catalog(content, hangul=True) if self.hwp_shapes_allowed else []
-                    formatting, hangul_fonts = formatting_catalog(content) if self.hwp_shapes_allowed else (set(), [])
-                    shape_xml = content if (shapes or formatting) and extension == "hwp" else None
+                    formatting, paragraph_formats, hangul_fonts = (
+                        formatting_catalog(content) if self.hwp_shapes_allowed else (set(), set(), [])
+                    )
+                    shape_xml = content if (shapes or paragraph_formats) and extension == "hwp" else None
                 placement = json.loads(rhwp(["dump-pages", str(source), "-p", str(number-1), "--json"], folder))["pages"][0]
                 objects, tables, page_cells = hwp_locations(source, number, placement, texts)
                 if len(placement["columns"]) == 1:
@@ -481,7 +485,9 @@ class PagedEditor:
                             raise ValueError("표가 현재 쪽의 본문 영역을 벗어나 변경을 적용하지 않았습니다.")
                 for item in objects:
                     identity = item["id"]
-                    item["hangul_format"] = (identity >> 32, (identity & 0xffffffff) - 1) in formatting
+                    address = identity >> 32, (identity & 0xffffffff) - 1
+                    item["hangul_format"] = address in formatting
+                    item["hangul_paragraph_format"] = address in paragraph_formats
             else:
                 if changed:
                     locations = word_locations(data, pdf, count)
@@ -515,6 +521,7 @@ class PagedEditor:
         self.cell_catalog = native_cells
         self.texts, self.locations = texts, locations
         self.hangul_formatting, self.hangul_fonts = formatting, hangul_fonts
+        self.hangul_paragraph_formatting = paragraph_formats
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
                 "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
                 "image": str(png), "fonts": fonts, "font_families": editor_font_families()}
@@ -556,7 +563,7 @@ class PagedEditor:
                 del self.states[1]
             index = len(self.states)-1
         self.position = index
-        if self.extension in HANGUL_EXTENSIONS and operation in CHARACTER and selection:
+        if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS and selection:
             result["hangul_selection"] = selection
         if selected_shape is not None:
             result["shape_selection"] = selected_shape
@@ -770,16 +777,16 @@ class PagedEditor:
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS:
             identity = (target or {}).get("id")
             selected = next((item for item in self.page_objects if item["id"] == identity), None)
-            draft_font = (operation == "font" and text_edit
-                          and (text_edit.get("target") or {}).get("id") == identity)
+            draft_format = text_edit and (text_edit.get("target") or {}).get("id") == identity
+            capability = "hangul_paragraph_format" if operation in PARAGRAPH else "hangul_format"
             if (type(identity) is not int or not selected or not self.hwp_shapes_allowed
-                    or (text_edit and not draft_font)
-                    or not (selected.get("hangul_format") or (draft_font and not selected["text"]))):
-                raise ValueError("본문 입력을 먼저 저장하고, 서식을 적용할 문단을 선택하세요.")
+                    or (text_edit and not draft_format)
+                    or not (selected.get(capability) or (draft_format and not selected["text"]))):
+                raise ValueError("서식을 적용할 수 있는 본문 문단을 선택하세요.")
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
             data = self.shape_xml if self.extension == "hwp" else source
             text = self.texts[(section, paragraph)]
-            if draft_font:
+            if draft_format:
                 source = self.apply(source, None, text_edit, target, None)
                 text = valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
                 if self.extension == "hwp":

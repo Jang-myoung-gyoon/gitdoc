@@ -42,6 +42,82 @@ def record_state(content, extension):
 
 
 class HangulFormattingTests(unittest.TestCase):
+    def test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen(self):
+        try:
+            rhwp_command()
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as directory, patch.object(store, "DATABASE", Path(directory)/"format.sqlite"):
+            path = Path(directory) / "rich.hwpx"
+            store.initialize()
+            store.set_desktop_review(True)
+            original = blank_bytes("hwpx")
+            path.write_bytes(original)
+            record = register_document(str(path), "HWPX formatting fixture")["version"]
+            doc, base = record["document_id"], record["id"]
+            canvas = CanvasSession()
+            self.addCleanup(canvas.close)
+            before = canvas.open(doc, "main", base, 1)
+            target = {"id": before["objects"][0]["id"]}
+            text = "첫 줄\n두 번째 줄"
+            selection = [4, len(text)]
+            draft_text = {"target": target, "text": text}
+            bold = canvas.page(number=1, operation="bold", target=target, value=None,
+                               selection=selection, text_edit=draft_text)
+            self.assertEqual(bold["objects"][0]["text"], text)
+            self.assertEqual(bold["hangul_selection"], selection)
+            self.assertEqual(canvas.page(number=1, operation="undo")["objects"][0]["text"], "")
+            self.assertEqual(canvas.page(number=1, operation="redo")["objects"][0]["text"], text)
+            for operation, value in [
+                ("italic", None), ("underline", None), ("strike", None), ("size", 16),
+                ("width", 110), ("tracking", -5), ("color", "345ABC"),
+            ]:
+                canvas.page(number=1, operation=operation, target=target, value=value, selection=selection)
+            for operation, value in [
+                ("align", "distribute"), ("spacing", {"mode": "fixed", "points": 14}),
+                ("spacing", {"mode": "minimum", "points": 18}),
+                ("indent", -6), ("space_before", 6), ("space_after", 12),
+            ]:
+                edited = canvas.page(number=1, operation=operation, target=target, value=value,
+                                     selection=selection)
+                self.assertEqual(edited["hangul_selection"], selection)
+            draft = canvas.save("Verify HWPX character and paragraph formatting", 1)
+            with store.database(readonly=True) as db:
+                self.assertEqual(store.find_version(db, doc, base, "content")["content"], original)
+                saved = store.find_version(db, doc, draft["id"], "content")["content"]
+            with open_package(saved) as archive:
+                header = parse_part(archive, HEADER)
+                section = parse_part(archive, "Contents/section0.xml")
+            paragraph = section.find(HANGUL + "p")
+            runs = {text_with_breaks(child): run.get("charPrIDRef") for run in paragraph.findall(HANGUL + "run")
+                    for child in run.findall(HANGUL + "t")}
+            self.assertEqual("".join(runs), text)
+            chars = {item.get("id"): item for item in header.iter(HH + "charPr")}
+            selected = chars[runs["두 번째 줄"]]
+            self.assertIsNone(chars[runs["첫 줄\n"]].find(HH + "bold"))
+            self.assertIsNotNone(selected.find(HH + "bold"))
+            self.assertIsNotNone(selected.find(HH + "italic"))
+            for tag, attr, expected in (
+                ("underline", "type", "BOTTOM"), ("strikeout", "shape", "SOLID"),
+                ("ratio", "hangul", "110"), ("spacing", "hangul", "-5"),
+            ):
+                self.assertEqual(selected.find(HH + tag).get(attr), expected)
+            self.assertEqual((selected.get("height"), selected.get("textColor")), ("1600", "#345ABC"))
+            layout = next(item for item in header.iter(HH + "paraPr")
+                          if item.get("id") == paragraph.get("paraPrIDRef"))
+            self.assertEqual(layout.find(HH + "align").get("horizontal"), "DISTRIBUTE")
+            self.assertEqual({(item.get("type"), item.get("value")) for item in layout.iter(HH + "lineSpacing")},
+                             {("AT_LEAST", "900"), ("AT_LEAST", "1800")})
+            margins = {name: {item.get("value") for margin in layout.iter(HH + "margin")
+                              for item in margin if item.tag.endswith("}" + name)}
+                       for name in ("intent", "prev", "next")}
+            self.assertEqual(margins, {"intent": {"-300", "-600"}, "prev": {"300", "600"},
+                                       "next": {"600", "1200"}})
+            review_revision(doc, draft["id"], "approve", base)
+            reopened = canvas.open(doc, "main", draft["id"], 1)
+            self.assertEqual(reopened["objects"][0]["text"], text)
+            self.assertTrue(reopened["objects"][0]["hangul_format"])
+
     def test_applies_a_new_font_to_pending_text_across_a_line_break(self):
         try:
             rhwp_command()

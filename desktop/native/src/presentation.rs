@@ -49,6 +49,7 @@ struct Object {
     name: String,
     align: Vec<String>,
     hangul_format: bool,
+    hangul_paragraph_format: bool,
     fonts: Vec<Span>,
     baselines: Vec<(usize, f32, f32)>,
     glyph_boxes: Vec<(usize, [f32; 4])>,
@@ -68,6 +69,7 @@ impl Object {
             text: value["text"].as_str().map(str::to_owned),
             name: value["name"].as_str().unwrap_or("").to_owned(),
             hangul_format: value["hangul_format"] == true,
+            hangul_paragraph_format: value["hangul_paragraph_format"] == true,
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
             fonts: serde_json::from_value(value["fonts"].clone()).unwrap_or_default(),
             baselines: serde_json::from_value(value["baselines"].clone()).unwrap_or_default(),
@@ -706,13 +708,15 @@ impl Editor {
     }
 
     fn font_picker(&mut self, ui: &mut Ui, action: &mut Option<(&str, Value)>) {
-        let editable = self.selected.is_some_and(|target| {
+        let editable = if self.format == Format::Hangul {
+            self.can_format_hangul()
+        } else {
+            self.selected.is_some_and(|target| {
             self.objects.iter().any(|object| {
                 object.target == target && object.text.is_some()
-                    && (self.format != Format::Hangul || object.hangul_format
-                        || (object.text.as_deref() == Some("") && self.text_edit().is_some()))
             })
-        });
+            })
+        };
         let button = ui.add_enabled(editable, Button::new("글꼴"));
         let opening = button.clicked();
         if opening {

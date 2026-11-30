@@ -96,25 +96,28 @@ impl Editor {
     }
 
     pub(super) fn can_format_hangul(&self) -> bool {
-        self.text_edit().is_none()
-            && self.selected.is_some_and(|target| {
-                self.objects
-                    .iter()
-                    .any(|object| object.target == target && object.hangul_format)
+        self.selected.is_some_and(|target| {
+            let draft = self.text.as_ref().filter(|edit| edit.target == target);
+            self.objects.iter().any(|object| {
+                object.target == target
+                    && draft.is_none_or(|edit| !edit.value.trim().is_empty())
+                    && (object.hangul_format
+                        || (object.text.as_deref() == Some("") && draft.is_some()))
             })
+        })
     }
 
-    fn hangul_format_tools(&mut self, ui: &mut Ui, action: &mut Option<(&str, Value)>) {
-        let enabled = self.can_format_hangul();
-        let color_range = self
-            .text
-            .as_ref()
-            .and_then(|edit| edit.rendered_range)
-            .is_some_and(|range| !range.is_empty());
-        self.font_picker(ui, action);
-        ui.add_enabled_ui(enabled, |ui| {
+    fn hangul_format_tools(&mut self, ui: &mut Ui, action: &mut Option<(&'static str, Value)>) {
+        let character_enabled = self.can_format_hangul();
+        let paragraph_enabled = self.selected.is_some_and(|target| {
+            self.objects.iter().any(|object| object.target == target
+                && (object.hangul_paragraph_format || object.hangul_format))
+        });
+        let color_range = self.selection(ui.ctx()).is_some_and(|[start, end]| start < end);
+        ui.add_enabled_ui(character_enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("글자");
+                self.font_picker(ui, action);
                 ui.menu_button("글자 크기", |ui| {
                     for size in [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72] {
                         if ui.button(format!("{size} pt")).clicked() {
@@ -127,6 +130,7 @@ impl Editor {
                     ("B 진하게", "Ctrl/⌘+B", "bold"),
                     ("I 기울임", "Ctrl/⌘+I", "italic"),
                     ("U 밑줄", "Ctrl/⌘+U", "underline"),
+                    ("취소선", "선택한 글자에 취소선을 적용합니다.", "strike"),
                 ] {
                     button(ui, true, label, tooltip, || {
                         *action = Some((operation, Value::Null))
@@ -145,13 +149,25 @@ impl Editor {
                                 ui.close();
                             }
                         }
+                        ui.separator();
+                        let mut rgb = [self.color.r(), self.color.g(), self.color.b()];
+                        ui.color_edit_button_srgb(&mut rgb);
+                        self.color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                        if ui.button("사용자 지정 색 적용").clicked() {
+                            *action = Some(("color", json!(format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]))));
+                            ui.close();
+                        }
                     })
                     .response
                     .on_disabled_hover_text(
                         "화면에서 위치를 확인할 수 있는 본문 글자를 먼저 선택하세요.",
                     );
                 });
+                format_number_menu(ui, action, "장평", "width", &[50, 75, 90, 100, 110, 125, 150, 200], "%");
+                format_number_menu(ui, action, "자간", "tracking", &[-20, -10, -5, 0, 5, 10, 20], "%");
             });
+        });
+        ui.add_enabled_ui(paragraph_enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("문단");
                 for (label, value) in [
@@ -159,6 +175,7 @@ impl Editor {
                     ("왼쪽", "left"),
                     ("가운데", "center"),
                     ("오른쪽", "right"),
+                    ("배분", "distribute"),
                 ] {
                     button(ui, true, label, "문단 정렬", || {
                         *action = Some(("align", json!(value)))
@@ -171,19 +188,46 @@ impl Editor {
                             ui.close();
                         }
                     }
+                    for (label, mode) in [("고정", "fixed"), ("최소", "minimum")] {
+                        ui.menu_button(label, |ui| {
+                            for points in [8, 10, 12, 14, 16, 18, 20, 24, 30] {
+                                if ui.button(format!("{points} pt")).clicked() {
+                                    *action = Some(("spacing", json!({"mode": mode, "points": points})));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                 });
+                format_number_menu(ui, action, "첫 줄 들여쓰기", "indent", &[-18, -12, -6, 0, 6, 12, 18, 24], " pt");
+                format_number_menu(ui, action, "문단 위 간격", "space_before", &[0, 3, 6, 9, 12, 18, 24], " pt");
+                format_number_menu(ui, action, "문단 아래 간격", "space_after", &[0, 3, 6, 9, 12, 18, 24], " pt");
             });
         });
         // Starting a selection enables the controls while the mouse is still over the page.
         // Keep the canvas in place as the hint disappears.
         ui.add_visible(
-            !enabled,
+            !character_enabled && !paragraph_enabled,
             Label::new(
                 RichText::new(
-                    "서식을 적용할 본문 문단을 선택하세요. 입력 중인 글자는 먼저 반영해야 합니다.",
+                    "서식을 적용할 본문 문단을 선택하세요.",
                 )
                 .weak(),
             ),
         );
     }
+}
+
+fn format_number_menu(
+    ui: &mut Ui, action: &mut Option<(&'static str, Value)>, label: &str,
+    operation: &'static str, values: &[i32], unit: &str,
+) {
+    ui.menu_button(label, |ui| {
+        for &value in values {
+            if ui.button(format!("{value}{unit}")).clicked() {
+                *action = Some((operation, json!(value)));
+                ui.close();
+            }
+        }
+    });
 }

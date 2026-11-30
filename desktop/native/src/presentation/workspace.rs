@@ -752,6 +752,7 @@ mod tests {
         editor.objects[0].hangul_format = true;
         let target = editor.objects[0].target;
         editor.start_text(target, None);
+        editor.text.as_mut().unwrap().value = "Body revised".into();
         let id = crate::presentation::text_id(editor.session, editor.history_page, target);
         let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
         state.cursor.set_char_range(Some(text::CCursorRange::two(
@@ -767,7 +768,8 @@ mod tests {
         let bold = find_text(&ui.shapes, "B 진하게");
         assert!(matches!(click(&ctx, &mut editor, size, bold),
             Some(Command::Page(params)) if params["operation"] == "bold"
-                && params["target"]["id"] == 1 && params["selection"] == json!([1, 3])));
+                && params["target"]["id"] == 1 && params["selection"] == json!([1, 3])
+                && params["text_edit"]["text"] == "Body revised"));
 
         let file =
             std::env::temp_dir().join(format!("gitdoc-format-test-{}.png", std::process::id()));
@@ -776,7 +778,7 @@ mod tests {
             &ctx,
             &json!({
                 "image": file, "width": 612, "height": 792, "page": 1, "count": 3,
-                "objects": [{"id": 1, "box": [0.2, 0.3, 0.8, 0.4], "text": "Body",
+                "objects": [{"id": 1, "box": [0.2, 0.3, 0.8, 0.4], "text": "Body revised",
                              "name": "Body", "hangul_format": true}],
                 "hangul_selection": [1, 3]
             }),
