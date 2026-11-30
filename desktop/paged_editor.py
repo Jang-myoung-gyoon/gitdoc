@@ -37,7 +37,8 @@ from font_policy import editor_font_families
 from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, prepare_legacy_shapes, shape_catalog, verify_inline_hwp,
 )
-from editing import WORD, editable_office_blocks, office_blocks, open_package, parse_part, replace_office_blocks, valid_text
+from editing import (WORD, editable_office_blocks, multiline_insertions, office_blocks,
+                     open_package, parse_part, replace_office_blocks, valid_text)
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, rhwp_command, run_converter
 from uploads import MAX_FILE
@@ -277,8 +278,16 @@ def change_hwp(source, original, value, section, paragraph):
     after = value[left:len(value)-right]
     if not before and not after:
         return source.read_bytes()
-    flags = ["--section", str(section), "--para", str(paragraph),
-             "--offset", str(offset+left)]
+    coordinates = ["--section", str(section), "--para", str(paragraph)]
+    if insertions := multiline_insertions(before, after):
+        # Insert from the end so characters between line breaks keep their original runs.
+        for index, (position, text) in enumerate(reversed(insertions)):
+            output = folder / f"lines-{index}{source.suffix}"
+            rhwp(["edit", "insert-text", str(source), *coordinates, "--offset", str(offset+left+position),
+                  "--text", text, "-o", str(output)], folder)
+            source = output
+        return source.read_bytes()
+    flags = [*coordinates, "--offset", str(offset+left)]
     if before:
         output = folder/f"deleted{source.suffix}"
         rhwp(["edit", "delete-text", str(source), *flags, "--count", str(len(before)), "-o", str(output)], folder)

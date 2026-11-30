@@ -153,9 +153,9 @@ impl Fonts {
                 .collect();
 
             let (prefix, old_suffix, new_suffix) = change_bounds(reference, input);
-            let line_break_offsets = inserted_line_break_offsets(reference, input);
+            let inserted_offsets = multiline_insertion_offsets(reference, input);
             let style_at = |i| {
-                let index = if let Some(index) = line_break_offsets.as_ref().and_then(|map| map.get(i)) {
+                let index = if let Some(index) = inserted_offsets.as_ref().and_then(|map| map.get(i)) {
                     *index
                 } else if i < prefix {
                     i
@@ -186,8 +186,10 @@ impl Fonts {
     }
 }
 
-fn inserted_line_break_offsets(before: &str, after: &str) -> Option<Vec<usize>> {
-    if after.len() <= before.len() || !after.contains('\n') {
+fn multiline_insertion_offsets(before: &str, after: &str) -> Option<Vec<usize>> {
+    if after.len() <= before.len()
+        || after.bytes().filter(|byte| *byte == b'\n').count() <= before.bytes().filter(|byte| *byte == b'\n').count()
+    {
         return None;
     }
     let mut original = before.chars().enumerate().peekable();
@@ -199,8 +201,6 @@ fn inserted_line_break_offsets(before: &str, after: &str) -> Option<Vec<usize>> 
         {
             last = index;
             original.next();
-        } else if character != '\n' {
-            return None;
         }
         offsets.push(last);
     }
@@ -227,7 +227,7 @@ pub(crate) fn change_bounds(before: &str, after: &str) -> (usize, usize, usize) 
 
 #[cfg(test)]
 mod tests {
-    use super::{change_bounds, inserted_line_break_offsets};
+    use super::{change_bounds, multiline_insertion_offsets};
 
     #[test]
     fn insertion_and_replacement_keep_unicode_suffix_indexes() {
@@ -239,9 +239,13 @@ mod tests {
     #[test]
     fn separate_line_breaks_keep_each_original_font_run() {
         assert_eq!(
-            inserted_line_break_offsets("한A글B", "한\nA글\nB"),
+            multiline_insertion_offsets("한A글B", "한\nA글\nB"),
             Some(vec![0, 0, 1, 2, 2, 3]),
         );
-        assert_eq!(inserted_line_break_offsets("한A글B", "한\n바뀐B"), None);
+        assert_eq!(
+            multiline_insertion_offsets("가나 다라 마바", "가나\n첫 다라\n둘 마바"),
+            Some(vec![0, 1, 1, 1, 2, 3, 4, 4, 4, 5, 6, 7]),
+        );
+        assert_eq!(multiline_insertion_offsets("한A글B", "한\n바뀐B"), None);
     }
 }

@@ -1663,6 +1663,42 @@ mod tests {
     }
 
     #[test]
+    fn hangul_enter_and_typing_keep_the_middle_font_span() {
+        let ctx = Context::default();
+        let size = vec2(1050.0, 820.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.3, 0.8, 0.34], "text": "가나 다라 마바",
+            "size": 10, "fonts": [[0, "", 10, null], [3, "", 18, null], [5, "", 10, null]],
+        })).unwrap();
+        editor.start_text(editor.objects[0].target, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        let font = |output: FullOutput, value: &str| {
+            let byte = value.find('다').unwrap();
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == value => text.galley.job.sections
+                    .iter().find(|section| section.byte_range.contains(&byte))
+                    .map(|section| section.format.font_id.clone()),
+                _ => None,
+            }).unwrap()
+        };
+        let before = font(frame(&ctx, &mut editor, size, vec![]).0, "가나 다라 마바");
+        let key = |key| Event::Key {
+            key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![key(Key::Enter)]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("첫".into())]);
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, size, vec![key(Key::ArrowRight)]);
+        }
+        frame(&ctx, &mut editor, size, vec![key(Key::Enter)]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("둘".into())]);
+        let (after, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "가나\n첫 다라\n둘 마바");
+        assert_eq!(font(after, "가나\n첫 다라\n둘 마바"), before);
+    }
+
+    #[test]
     fn hangul_paragraph_navigation_reselects_without_losing_unsaved_text() {
         let ctx = Context::default();
         let size = vec2(940.0, 720.0);

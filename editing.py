@@ -116,6 +116,14 @@ def edit_runs(runs, find, replacement, limit):
 
 
 def replace_run_span(runs, starts, start, end, replacement):
+    if start == end:
+        # At a run boundary, new text inherits the formatting of the preceding character.
+        index = max(0, bisect_left(starts, start) - 1)
+        node = runs[index]
+        offset = start - starts[index]
+        value = node.text or ""
+        node.text = value[:offset] + replacement + value[offset:]
+        return
     first = min(len(runs) - 1, bisect_right(starts, start) - 1)
     last = max(first, bisect_left(starts, end) - 1)
     left, right = runs[first], runs[last]
@@ -125,6 +133,24 @@ def replace_run_span(runs, starts, start, end, replacement):
         right.text = suffix
         for node in runs[first + 1:last]:
             node.text = ""
+
+
+def multiline_insertions(before, after):
+    """Return insertion-only edits that preserve the text around added line breaks."""
+    if after.count("\n") <= before.count("\n") or len(after) <= len(before):
+        return None
+    edits = []
+    next_character = 0
+    for index, char in enumerate(before):
+        match = after.find(char, next_character)
+        if match < 0:
+            return None
+        if match > next_character:
+            edits.append((index, after[next_character:match]))
+        next_character = match + 1
+    if next_character < len(after):
+        edits.append((len(before), after[next_character:]))
+    return edits
 
 
 def oxide_text_parts(extension, data, find, replacement, expected, count):
@@ -411,8 +437,14 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
                 starts = [0]
                 for run in runs:
                     starts.append(starts[-1] + len(run.text))
-                replace_run_span(runs, starts, prefix, len(original) - suffix,
-                                 replacement[prefix:len(replacement) - suffix])
+                old_middle = original[prefix:len(original) - suffix]
+                new_middle = replacement[prefix:len(replacement) - suffix]
+                if insertions := multiline_insertions(old_middle, new_middle):
+                    for position, text in reversed(insertions):
+                        offset = prefix + position
+                        replace_run_span(runs, starts, offset, offset, text)
+                else:
+                    replace_run_span(runs, starts, prefix, len(original) - suffix, new_middle)
                 for run in runs:
                     if run.text and run.text.strip() != run.text:
                         run.set(XML_SPACE, "preserve")

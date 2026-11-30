@@ -78,7 +78,7 @@ impl Object {
             fonts: serde_json::from_value(value["fonts"].clone()).unwrap_or_default(),
             baselines: serde_json::from_value(value["baselines"].clone()).unwrap_or_default(),
             glyph_boxes: serde_json::from_value(value["glyph_boxes"].clone()).unwrap_or_default(),
-            font_reference: value["text"].as_str().unwrap_or("").into(),
+            font_reference: value["text"].as_str().unwrap_or("").replace('\u{000b}', "\n"),
         })
     }
 }
