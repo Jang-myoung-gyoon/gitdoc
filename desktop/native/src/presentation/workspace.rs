@@ -97,6 +97,20 @@ impl Editor {
             })
             .inner;
 
+        if ui.add_enabled(!self.waiting, Button::new("찾기·바꾸기"))
+            .on_hover_text("찾기 Ctrl/⌘+F · 바꾸기 Ctrl+H / ⌘⇧H").clicked()
+        {
+            self.open_find(true);
+        }
+        let (find_action, closed) = self.find_replace.show(ui, self.session, self.waiting);
+        if closed {
+            self.error = None;
+            self.focus_text(ui.ctx());
+        }
+        if find_action.is_some() {
+            action = find_action;
+        }
+
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -620,6 +634,39 @@ mod tests {
                                  && params["value"] == "arrow"
                                  && (format != Format::Hangul || params["selection"] == json!([2, 2]))));
         }
+    }
+
+    #[test]
+    fn editor_find_shortcuts_and_toolbar_route_to_the_canvas_session() {
+        let ctx = Context::default();
+        let size = vec2(760.0, 840.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        let key = |key, modifiers| Event::Key {
+            key, modifiers, physical_key: None, pressed: true, repeat: false,
+        };
+        let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
+        find_text(&initial.shapes, "찾기·바꾸기");
+        let (find, _) = frame(&ctx, &mut editor, size, vec![key(Key::F, Modifiers::COMMAND)]);
+        find_text(&find.shapes, "찾을 문구");
+        assert!(ctx.memory(|memory| memory.has_focus(editor.session.with("find-text"))));
+        frame(&ctx, &mut editor, size, vec![Event::Text("Body".into())]);
+        assert!(matches!(frame(&ctx, &mut editor, size, vec![key(Key::Enter, Modifiers::NONE)]).1,
+                         Some(Command::Page(params)) if params["operation"] == "find"
+                             && params["value"]["find"] == "Body"));
+        editor.waiting = false;
+        let (replace, _) = frame(&ctx, &mut editor, size,
+                                 vec![key(Key::H, Modifiers::COMMAND | Modifiers::SHIFT)]);
+        find_text(&replace.shapes, "바꿀 문구");
+        let all = find_text(&replace.shapes, "모두 바꾸기");
+        assert!(matches!(click(&ctx, &mut editor, size, all),
+                         Some(Command::Page(params)) if params["operation"] == "replace_all"
+                             && params["value"] == json!({"find":"Body", "replacement":""})));
+        editor.waiting = false;
+        let (closed, _) = frame(&ctx, &mut editor, size, vec![key(Key::Escape, Modifiers::NONE)]);
+        let toolbar = find_text(&closed.shapes, "찾기·바꾸기");
+        assert!(click(&ctx, &mut editor, size, toolbar).is_none());
+        let (panel, _) = frame(&ctx, &mut editor, size, vec![]);
+        find_text(&panel.shapes, "모두 바꾸기");
     }
 
     #[test]

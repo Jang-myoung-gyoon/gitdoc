@@ -20,6 +20,7 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Pt
 
 from desktop.edit_history import TextCheckpoint, append_edit
+from desktop.find_replace import find_next, replace_all
 from desktop.editor_fonts import use_rendered_fonts
 from editing import SLIDE, format_block, open_package, replace_run_span, valid_text, XML_SPACE
 from font_policy import editor_font_families
@@ -495,21 +496,36 @@ class Deck:
                 result = self.render(deck, index)
         else:
             selected = None
-            if operation and operation != "page":
+            found = {}
+            output = None
+            if operation == "find":
+                page, found = find_next(number, len(deck.slides), fields["value"],
+                                        lambda page: objects(deck.slides[page - 1].shapes,
+                                                             deck.slide_width, deck.slide_height))
+                index = page - 1
+                if text_edit is not None:
+                    output = save(deck)
+            elif operation == "replace_all":
+                pending = save(deck) if text_edit is not None else source
+                output = replace_all("pptx", pending, fields["value"])
+                found = {"replace_applied": True}
+            elif operation and operation != "page":
                 index, selected = self.apply(deck, index, operation, **fields)
-            changed = text_edit is not None or (operation and operation != "page")
-            output = save(deck) if changed else None
+                output = save(deck)
+            elif text_edit is not None:
+                output = save(deck)
             if patch_text and operation == "align" and selected is not None:
                 shape = find_shape(deck.slides[index].shapes, selected["id"])
                 result = {"patch": dict(selected, **text_properties(
                     frame_at(shape, selected), deck.slide_width, deck.slide_height, (1, 1)))}
             else:
                 result = self.render(Presentation(io.BytesIO(output)) if output is not None else deck, index, output)
+            result.update(found)
             if selected is not None:
                 result["selected"] = selected
             if output is not None and output != source:
                 self.position = append_edit(self.states, self.position, source, output, text_edit, anchor=edit_index,
-                                            separate_operation=operation not in (None, "page"))
+                                            separate_operation=operation not in (None, "page", "find"))
                 self.data = output
         return dict(result, undo=self.position > 0, redo=self.position+1 < len(self.states),
                     dirty=self.position > 0)

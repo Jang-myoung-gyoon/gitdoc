@@ -135,6 +135,7 @@ struct Form {
     docx_changes: Option<Value>,
     docx_change: Option<i64>,
     find_mode: bool,
+    focus_find: bool,
 }
 
 impl Form {
@@ -162,6 +163,7 @@ impl Form {
             docx_changes: None,
             docx_change: None,
             find_mode: false,
+            focus_find: false,
         }
     }
     fn needs_file(&self) -> bool {
@@ -450,10 +452,10 @@ impl GitDoc {
         self.form = Some(Form::new(action, title, values));
     }
     fn edit_form(&mut self) {
-        self.open_editor(false);
+        self.open_editor();
     }
 
-    fn open_editor(&mut self, find_only: bool) {
+    fn open_editor(&mut self) {
         let page = self.target_page();
         let extension = self.record(self.head()).map(|row| text(&row["extension"])).unwrap_or("");
         let format = match extension {
@@ -462,7 +464,7 @@ impl GitDoc {
             "hwp" | "hwpx" => Some(presentation::Format::Hangul),
             _ => None,
         };
-        if !find_only && let Some(format) = format {
+        if let Some(format) = format {
             let label = extension.to_ascii_uppercase();
             self.epoch += 1;
             let args = json!({"doc": self.doc, "branch": self.branch, "base": self.head(), "number": page});
@@ -476,7 +478,7 @@ impl GitDoc {
             }
             return;
         }
-        self.open_editor_form(find_only);
+        self.open_editor_form();
     }
 
     fn open_pdf_text(&mut self) {
@@ -540,7 +542,7 @@ impl GitDoc {
         }
     }
 
-    fn open_editor_form(&mut self, find_only: bool) {
+    fn open_editor_form(&mut self) {
         let page = self.target_page();
         let extension = self
             .record(self.head())
@@ -548,13 +550,12 @@ impl GitDoc {
             .unwrap_or("");
         let mode = match extension {
             "docx" | "pptx" | "docm" | "pptm" | "ppt" | "odt" | "odp" => "blocks",
-            "hwp" | "hwpx" => "replace",
             "csv" | "tsv" => "table",
             extension if cell_editable(extension) => "cell",
             "pdf" => "page",
             _ => return,
         };
-        let open_blocks = mode == "blocks" && !find_only;
+        let open_blocks = mode == "blocks";
         let sheet_name = self
             .pane
             .sheets
@@ -599,7 +600,6 @@ impl GitDoc {
         );
         if let Some(form) = &mut self.form {
             form.mode = mode.into();
-            form.find_mode = find_only;
             form.sheet = if mode == "table" {
                 "데이터".into()
             } else {
@@ -1405,17 +1405,12 @@ impl GitDoc {
             if extension == "docx"
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("텍스트 수정")).clicked()
             {
-                self.open_editor_form(false);
+                self.open_editor_form();
             }
             if extension == "docx"
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("변경 추적 검토")).clicked()
             {
                 self.open_docx_review();
-            }
-            if matches!(extension.as_str(), "hwp" | "hwpx" | "pptx")
-                && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("찾기·바꾸기")).clicked()
-            {
-                self.open_editor(true);
             }
             if ui.add_enabled(approved && selected!=self.head(),Button::new("이 버전 복원")).clicked() {
                 self.open_form(Action::Restore,"이 버전 복원",json!({"doc":self.doc,"branch":self.branch,"base":self.head(),"version":selected}));
@@ -2295,6 +2290,12 @@ impl GitDoc {
         let Some(form) = &mut self.form else {
             return;
         };
+        if form.mode == "blocks" && !form.submitting
+            && presentation::find_replace::shortcut(ctx).is_some()
+        {
+            form.find_mode = true;
+            form.focus_find = true;
+        }
         let editor_width = (ctx.content_rect().width() - 90.0).min(1060.0);
         let preview = self
             .pane
@@ -2349,7 +2350,9 @@ impl GitDoc {
                     if form.mode == "blocks" {
                         ui.horizontal(|ui| {
                             ui.selectable_value(&mut form.find_mode, false, "본문 편집");
-                            ui.selectable_value(&mut form.find_mode, true, "찾기·바꾸기");
+                            if ui.selectable_value(&mut form.find_mode, true, "찾기·바꾸기").clicked() {
+                                form.focus_find = true;
+                            }
                         });
                     }
                     match if form.mode == "blocks" && form.find_mode { "replace" } else { &form.mode } {
@@ -2412,10 +2415,11 @@ impl GitDoc {
                         }
                         "replace" => {
                             let label = ui.label("찾을 문구");
-                            ui.text_edit_singleline(&mut form.find)
+                            let response = ui.add(TextEdit::singleline(&mut form.find).char_limit(300))
                                 .labelled_by(label.id);
+                            if std::mem::take(&mut form.focus_find) { response.request_focus(); }
                             let label = ui.label("바꿀 문구");
-                            ui.text_edit_singleline(&mut form.replacement)
+                            ui.add(TextEdit::singleline(&mut form.replacement).char_limit(2000))
                                 .labelled_by(label.id);
                         }
                         "cell" | "table" => {
@@ -2592,7 +2596,7 @@ impl GitDoc {
                     args["fields"] = match form.mode.as_str() {
                         "blocks" if !form.find_mode => json!({"operation":"edit_blocks",
                             "changes":form.office.as_ref().map(Editor::edits)}),
-                        "blocks" | "replace" => {
+                        "blocks" => {
                             json!({"find":form.find,"replacement":form.replacement})
                         }
                         "pdf_text" => form
@@ -3055,7 +3059,7 @@ mod tests {
         app.detail["versions"] = json!([{"id":82,"extension":"pdf"}]);
         app.pane.page = 2;
         app.pane.page_pairs = vec![vec![Some(1)], vec![Some(2)]];
-        app.open_editor_form(false);
+        app.open_editor_form();
         click(&mut app, "오른쪽 회전");
         click(&mut app, "스캔 페이지 OCR");
         click(&mut app, "수정안 저장");

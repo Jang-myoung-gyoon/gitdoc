@@ -19,6 +19,7 @@ from desktop.document_objects import (
 from desktop.edit_history import TextCheckpoint, append_edit
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
+from desktop.find_replace import find_next, replace_all
 from desktop.hangul_cell_appearance import (
     PAINT_MISMATCH, paint_references, paint_request, plan_cell_paint, verify_cell_paint,
 )
@@ -534,6 +535,7 @@ class PagedEditor:
         index = self.position
         source = self.data
         insertion_anchor = None
+        found = {}
         text_anchor = None
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             identity = (text_edit.get("target") or target or {}).get("id")
@@ -545,6 +547,16 @@ class PagedEditor:
         elif operation == "redo":
             index = min(len(self.states)-1, index+1)
             updated = self.states[index]
+        elif operation == "find":
+            updated = self.apply(source, None, text_edit, target, None) if text_edit else source
+            number, found = self.find_text(updated, number, value)
+        elif operation == "replace_all":
+            pending = self.apply(source, None, text_edit, target, None) if text_edit else source
+            extension = "docx" if self.extension == "doc" else self.extension
+            if extension in HANGUL_EXTENSIONS and not self.hwp_shapes_allowed:
+                raise ValueError("보호된 한글 문서는 바꿀 수 없습니다.")
+            updated = replace_all(extension, pending, value)
+            found = {"replace_applied": True}
         elif (text_edit or operation) and not (operation == "page" and not text_edit):
             updated = self.apply(source, operation, text_edit, target, value, selection)
             if self.extension in HANGUL_EXTENSIONS and operation in ("table", "shape"):
@@ -579,9 +591,10 @@ class PagedEditor:
             layout = {"address": value["address"], "coordinates": coordinates,
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
         result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout)
+        result.update(found)
         if index == self.position and updated != source:
             index = append_edit(self.states, index, source, updated, text_edit, anchor=text_anchor,
-                                separate_operation=operation not in (None, "page"))
+                                separate_operation=operation not in (None, "page", "find"))
         self.position = index
         self.data = updated
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS and selection:
@@ -597,6 +610,37 @@ class PagedEditor:
         if layout is not None:
             result["table_selection"] = {key: value[key] for key in ("address", "coordinate", "end") if key in value}
         return dict(result, undo=index > 0, redo=index+1 < len(self.states), dirty=index > 0)
+
+    def find_text(self, data, number, value):
+        if self.extension not in HANGUL_EXTENSIONS:
+            locations = self.locations
+            if data != self.data:
+                digest = hashlib.sha256(data).hexdigest()
+                pdf = preview_path("docx", digest, lambda: data)
+                locations = word_locations(data, pdf, len(page_dimensions(pdf)))
+            return find_next(min(number, len(locations)), len(locations), value, lambda page: locations[page - 1])
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            folder = Path(work)
+            source = folder / f"document.{self.extension}"
+            source.write_bytes(data)
+            texts = self.texts if data == self.data else dict(hwp_paragraphs(hangul_xml(source)))
+            count = self.page_count
+            if data != self.data:
+                key = hashlib.sha256(data).hexdigest()
+                try:
+                    pdf = preview_path(self.extension, key, lambda: data, hangul_editor=True)
+                except PreviewError:
+                    pdf = preview_path(self.extension, key, lambda: data)
+                count = len(page_dimensions(pdf))
+
+            def page_objects(page):
+                if page == self.current_page and data == self.data:
+                    return self.page_objects
+                placement = json.loads(rhwp(["dump-pages", str(source), "-p", str(page - 1), "--json"],
+                                            folder))["pages"][0]
+                return hwp_locations(source, page, placement, texts)[0]
+
+            return find_next(min(number, count), count, value, page_objects)
 
     def inserted_caret(self, identity, body_text, offset, *, table):
         visible = {item["id"]: item["text"] for item in self.page_objects

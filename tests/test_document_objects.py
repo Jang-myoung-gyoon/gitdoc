@@ -199,6 +199,31 @@ class DocumentObjectTests(unittest.TestCase):
                         finally:
                             canvas.close()
 
+    def test_paged_canvas_find_and_replace_keep_pending_text_and_undo(self):
+        for extension in ("doc", "docx", "hwp", "hwpx"):
+            with self.subTest(extension=extension):
+                editor = PagedEditor(extension, (self.folder / f"sample.{extension}").read_bytes())
+                self.addCleanup(editor.close)
+                initial = editor.page(1)
+                original = editor.data
+                target = {"id": next(item["id"] for item in initial["objects"] if item["text"] == "GitDoc object demo")}
+                found = editor.page(1, operation="find", value={"find": "object"})
+                self.assertEqual((found["selected"], found["text_selection"]), (target, [7, 13]))
+                self.assertFalse(found["dirty"])
+                edit = {"target": target, "text": "object object", "undo": []}
+                with self.assertRaisesRegex(ValueError, "찾을 문구가 없습니다"):
+                    editor.page(1, operation="find", value={"find": "missing"}, text_edit=edit)
+                self.assertEqual(editor.data, original)
+                found = editor.page(1, operation="find", value={"find": "object"}, text_edit=edit)
+                self.assertEqual(found["text_selection"], [0, 6])
+                next_hit = editor.page(1, operation="find", value={"find": "object", "after": found["find_hit"]})
+                self.assertEqual(next_hit["text_selection"], [7, 13])
+                replaced = editor.page(1, operation="replace_all", value={"find": "object", "replacement": "본문"})
+                self.assertTrue(replaced["replace_applied"])
+                self.assertTrue(any(item["text"] == "본문 본문" for item in replaced["objects"]))
+                undone = editor.page(1, operation="undo")
+                self.assertTrue(any(item["text"] == "object object" for item in undone["objects"]))
+
     def test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph(self):
         for extension in ("hwp", "hwpx"):
             with self.subTest(extension=extension):

@@ -1,3 +1,4 @@
+pub(crate) mod find_replace;
 mod hangul_ribbon;
 mod shape_tools;
 mod table_cells;
@@ -144,6 +145,7 @@ pub struct Editor {
     pending_target: Option<Target>,
     pending_event: Option<Event>,
     pending_insertion: Option<(&'static str, Value)>,
+    find_replace: find_replace::FindReplace,
     object_drag: Option<Vec2>,
     text_drag: Option<(Target, text::CCursor)>,
     resize_drag: Option<Vec2>,
@@ -206,6 +208,7 @@ impl Editor {
             pending_target: None,
             pending_event: None,
             pending_insertion: None,
+            find_replace: find_replace::FindReplace::default(),
             object_drag: None,
             text_drag: None,
             resize_drag: None,
@@ -247,6 +250,8 @@ impl Editor {
     }
 
     pub fn update(&mut self, ctx: &Context, result: &Value) -> Result<(), String> {
+        self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
+        self.find_replace.applied = result["replace_applied"] == true;
         self.undo = result["undo"] == true;
         self.redo = result["redo"] == true;
         self.dirty = result["dirty"] == true;
@@ -339,8 +344,9 @@ impl Editor {
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
         self.text = None;
+        let find_selection = result["text_selection"].is_array();
         let next_text = self.next_text.take().or_else(|| {
-            if self.format == Format::Hangul && result["hangul_selection"].is_array() {
+            if find_selection || self.format == Format::Hangul && result["hangul_selection"].is_array() {
                 Target::read(&result["selected"]).map(|target| (target, None))
             } else {
                 None
@@ -348,8 +354,11 @@ impl Editor {
         });
         if let Some((target, cursor)) = next_text {
             self.start_text(target, cursor);
+            if find_selection {
+                self.reveal = Some(target);
+            }
             if let Ok([first, last]) =
-                serde_json::from_value::<[usize; 2]>(result["hangul_selection"].clone())
+                serde_json::from_value::<[usize; 2]>(result[if find_selection { "text_selection" } else { "hangul_selection" }].clone())
             {
                 let id = text_id(self.session, self.history_page, target);
                 let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
@@ -359,6 +368,9 @@ impl Editor {
                 state.store(ctx, id);
                 if let Some(edit) = &mut self.text {
                     edit.rendered_range = Some(range);
+                    if find_selection {
+                        edit.focus = false;
+                    }
                 }
             }
         }
@@ -555,6 +567,8 @@ impl Editor {
             && !matches!(
                 operation,
                 "page"
+                    | "find"
+                    | "replace_all"
                     | "undo"
                     | "redo"
                     | "new_slide"
@@ -1083,6 +1097,17 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        if !self.waiting && !self.saving && !self.closing
+            && self.cell_draft.is_none() && self.grid_removal.is_none()
+        {
+            if self.find_replace.close_on_escape(ui.ctx()) {
+                self.focus_text(ui.ctx());
+                self.error = None;
+            }
+            if let Some(replace) = find_replace::shortcut(ui.ctx()) {
+                self.open_find(replace);
+            }
+        }
         if self.pending_insertion.is_some()
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
@@ -1154,6 +1179,13 @@ impl Editor {
         }
     }
 
+    fn open_find(&mut self, replace: bool) {
+        self.find_replace.open(replace);
+        self.find_replace.applied = false;
+        self.pending_insertion = None;
+        self.error = None;
+    }
+
     fn can_step_history(&self, redo: bool) -> bool {
         if let Some(edit) = &self.text {
             if edit.history.composing() {
@@ -1188,6 +1220,7 @@ impl Editor {
     fn history_shortcut(&self, ctx: &Context) -> Option<bool> {
         if self.waiting || self.saving || self.closing || self.cell_draft.is_some()
             || self.grid_removal.is_some() || self.pending_insertion.is_some()
+            || self.find_replace.field_focused(ctx, self.session)
         {
             return None;
         }

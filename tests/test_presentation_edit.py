@@ -68,6 +68,21 @@ class PresentationEditorTests(unittest.TestCase):
             self.assertEqual(para.text, value)
         self.assertEqual(para.alignment.name, "RIGHT")
 
+    def test_find_next_wraps_across_slides_and_replacement_is_undoable(self):
+        self.deck.page(1, "duplicate_slide")
+        first = self.deck.page(1, "find", value={"find": "second"})
+        self.assertEqual((first["page"], first["text_selection"]), (1, [6, 12]))
+        second = self.deck.page(1, "find", value={"find": "second", "after": first["find_hit"]})
+        self.assertEqual((second["page"], second["selected"]), (2, self.target))
+        wrapped = self.deck.page(2, "find", value={"find": "second", "after": second["find_hit"]})
+        self.assertEqual(wrapped["page"], 1)
+        result = self.deck.page(1, "replace_all", value={"find": "second", "replacement": "셋째"},
+                                text_edit={"target": self.target, "text": "Draft second", "undo": []})
+        self.assertTrue(result["replace_applied"])
+        self.assertEqual([slide.shapes[0].text for slide in self.read().slides], ["Draft 셋째", "First 셋째"])
+        self.deck.page(1, "undo")
+        self.assertEqual([slide.shapes[0].text for slide in self.read().slides], ["Draft second", "First second"])
+
     def test_enter_preserves_existing_font_runs_and_new_paragraph_inheritance(self):
         slide = self.read()
         first, second = slide.slides[0].shapes[0].text_frame.paragraphs[0].runs
