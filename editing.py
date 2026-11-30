@@ -1,5 +1,6 @@
 """Modify a copy of a document for GitDoc's existing draft review flow."""
 
+import csv
 import io
 import json
 import os
@@ -17,7 +18,7 @@ from office_oxide import EditableDocument, OfficeOxideError
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
-from delimited import TABLE_NAME, update_field
+from delimited import TABLE_NAME, address as cell_address, update_fields
 from desktop.exporting import convert_for_edit
 from extract import ZIP_MARKERS, ordered_parts
 from formats import DELIMITED_EXTENSIONS, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
@@ -403,8 +404,29 @@ def cell_position(address):
     return int(row), col
 
 
-def update_cell(data, sheet_name, address, kind, value):
-    row, col = cell_position(address)
+MAX_PASTE_CELLS = 1000
+MAX_PASTE_TEXT = 256 * 1024
+
+
+def paste_cells(anchor, text):
+    if not text or len(text) > MAX_PASTE_TEXT:
+        raise ValueError("붙여넣을 셀을 입력하세요. 한 번에 최대 262,144자까지 붙여넣을 수 있습니다.")
+    row, column = cell_position(anchor.strip().upper())
+    edits = []
+    try:
+        for y, record in enumerate(csv.reader(io.StringIO(text, newline=""), delimiter="\t", strict=True)):
+            # A blank line in clipboard text represents one empty cell.
+            for x, value in enumerate(record or [""]):
+                if len(edits) == MAX_PASTE_CELLS:
+                    raise ValueError("한 번에 최대 1,000개 셀을 붙여넣을 수 있습니다.")
+                edits.append((cell_address(row + y - 1, column + x - 1),
+                              "clear" if not value else "text", value))
+    except csv.Error as error:
+        raise ValueError("붙여넣기 데이터의 따옴표 또는 필드 경계를 확인하세요.") from error
+    return edits
+
+
+def verify_cell_value(kind, value):
     if kind not in ("text", "number", "formula", "clear"):
         raise ValueError("셀 값 종류를 선택하세요.")
     if kind == "number":
@@ -413,6 +435,54 @@ def update_cell(data, sheet_name, address, kind, value):
             raise ValueError("숫자 형식이 올바르지 않습니다.")
     if kind == "formula" and (not value.startswith("=") or not value[1:].strip()):
         raise ValueError("수식은 =으로 시작해야 합니다.")
+
+
+def write_sheet_cell(sheet_data, namespace, address, kind, value, row, col, shared):
+    row_node = next((node for node in sheet_data if node.get("r") == str(row)), None)
+    cell = next((node for node in row_node if node.get("r") == address), None) if row_node is not None else None
+    if kind == "clear" and (cell is None or all(
+            cell.find("{*}" + name) is None for name in ("f", "v", "is"))):
+        return False
+    if row_node is None:
+        row_node = etree.Element(namespace + "row", r=str(row))
+        next_row = next((node for node in sheet_data if int(node.get("r", 0)) > row), None)
+        sheet_data.insert(sheet_data.index(next_row) if next_row is not None else len(sheet_data), row_node)
+    if cell is None:
+        cell = etree.Element(namespace + "c", r=address)
+        next_cell = next((node for node in row_node if node.tag == namespace + "c"
+                          and cell_position(node.get("r", ""))[1] > col), None)
+        row_node.insert(row_node.index(next_cell) if next_cell is not None else len(row_node), cell)
+    formula = cell.find("{*}f")
+    if formula is not None and formula.get("t") in ("array", "shared", "dataTable"):
+        raise ValueError("공유·배열 수식 셀은 기존 편집기에서 수정하세요.")
+    cached = cell.findtext("{*}v")
+    same_number = kind == "number" and cell.get("t", "n") == "n" and cached == value and formula is None
+    same_formula = kind == "formula" and formula is not None and formula.text == value[1:]
+    same_text = kind == "text" and formula is None and (
+        cell.get("t") == "inlineStr" and "".join(
+            node.text or "" for node in cell.findall("./{*}is//{*}t")
+        ) == value
+        or cell.get("t") == "s" and cached in shared and shared[cached] == value
+    )
+    if same_number or same_formula or same_text:
+        return False
+    for child in list(cell):
+        if child.tag in (namespace + "v", namespace + "f", namespace + "is"):
+            cell.remove(child)
+    cell.attrib.pop("t", None)
+    if kind == "text":
+        cell.set("t", "inlineStr")
+        inline = etree.Element(namespace + "is")
+        etree.SubElement(inline, namespace + "t", {XML_SPACE: "preserve"}).text = value
+        cell.insert(0, inline)
+    elif kind != "clear":
+        new = etree.Element(namespace + ("f" if kind == "formula" else "v"))
+        new.text = value[1:] if kind == "formula" else value
+        cell.insert(0, new)
+    return True
+
+
+def update_cells(data, sheet_name, edits):
     with open_package(data) as archive:
         paths = {name: path for (name,), path in
                  ordered_parts(archive, ZIP_MARKERS["xlsx"], "sheet", ("name",))}
@@ -420,63 +490,48 @@ def update_cell(data, sheet_name, address, kind, value):
             raise ValueError("시트를 찾을 수 없습니다.")
         path = paths[sheet_name]
         root = parse_part(archive, path)
-        for merged in root.findall("./{*}mergeCells/{*}mergeCell"):
-            addresses = merged.get("ref", "").split(":")
-            if len(addresses) != 2:
-                continue
-            top, left = cell_position(addresses[0])
-            bottom, right = cell_position(addresses[1])
-            if top <= row <= bottom and left <= col <= right and address != addresses[0]:
-                raise ValueError("병합 셀의 왼쪽 위 주소에서 편집하세요.")
         if root.find("{*}sheetProtection") is not None:
             raise ValueError("보호된 시트입니다.")
         sheet_data = root.find("{*}sheetData")
         if sheet_data is None:
             raise ValueError("편집할 수 없는 시트입니다.")
         namespace = root.tag.rsplit("}", 1)[0] + "}"
-        row_node = next((node for node in sheet_data if node.get("r") == str(row)), None)
-        cell = next((node for node in row_node if node.get("r") == address), None) if row_node is not None else None
-        if kind == "clear" and (cell is None or all(
-                cell.find("{*}" + name) is None for name in ("f", "v", "is"))):
-            raise ValueError("이 셀은 이미 비어 있습니다.")
-        if row_node is None:
-            row_node = etree.Element(namespace + "row", r=str(row))
-            next_row = next((node for node in sheet_data if int(node.get("r", 0)) > row), None)
-            sheet_data.insert(sheet_data.index(next_row) if next_row is not None else len(sheet_data), row_node)
-        if cell is None:
-            cell = etree.Element(namespace + "c", r=address)
-            next_cell = next((node for node in row_node if node.tag == namespace + "c"
-                              and cell_position(node.get("r", ""))[1] > col), None)
-            row_node.insert(row_node.index(next_cell) if next_cell is not None else len(row_node), cell)
-        formula = cell.find("{*}f")
-        if formula is not None and formula.get("t") in ("array", "shared", "dataTable"):
-            raise ValueError("공유·배열 수식 셀은 기존 편집기에서 수정하세요.")
-        cached = cell.findtext("{*}v")
-        same_number = kind == "number" and cell.get("t", "n") == "n" and cached == value and formula is None
-        same_formula = kind == "formula" and formula is not None and formula.text == value[1:]
-        if same_number or same_formula:
-            raise ValueError("셀 값이 바뀌지 않았습니다.")
-        for child in list(cell):
-            if child.tag in (namespace + "v", namespace + "f", namespace + "is"):
-                cell.remove(child)
-        cell.attrib.pop("t", None)
-        if kind == "text":
-            cell.set("t", "inlineStr")
-            inline = etree.Element(namespace + "is")
-            etree.SubElement(inline, namespace + "t", {XML_SPACE: "preserve"}).text = value
-            cell.insert(0, inline)
-        elif kind != "clear":
-            new = etree.Element(namespace + ("f" if kind == "formula" else "v"))
-            new.text = value[1:] if kind == "formula" else value
-            cell.insert(0, new)
+        merged_ranges = []
+        for merged in root.findall("./{*}mergeCells/{*}mergeCell"):
+            endpoints = merged.get("ref", "").split(":")
+            if len(endpoints) == 2:
+                merged_ranges.append((*cell_position(endpoints[0]), *cell_position(endpoints[1])))
+        formula_ranges = []
+        for formula in sheet_data.findall(".//{*}f"):
+            endpoints = formula.get("ref", "").split(":")
+            if formula.get("t") in ("array", "shared", "dataTable") and len(endpoints) == 2:
+                formula_ranges.append((*cell_position(endpoints[0]), *cell_position(endpoints[1])))
+        shared = {}
+        if "xl/sharedStrings.xml" in archive.namelist():
+            strings = parse_part(archive, "xl/sharedStrings.xml")
+            shared = {str(index): "".join(node.text or "" for node in item.findall(".//{*}t"))
+                      for index, item in enumerate(strings.findall("{*}si"))}
         dimensions = root.find("{*}dimension")
-        if dimensions is not None:
-            addresses = dimensions.get("ref", "").split(":")
-            if addresses:
-                first_row, first_col = cell_position(addresses[0])
-                last_row, last_col = cell_position(addresses[-1])
-                if not (first_row <= row <= last_row and first_col <= col <= last_col):
-                    root.remove(dimensions)
+        limits = None
+        if dimensions is not None and dimensions.get("ref"):
+            endpoints = dimensions.get("ref").split(":")
+            limits = (*cell_position(endpoints[0]), *cell_position(endpoints[-1]))
+        changed = False
+        for address, kind, value, row, col in edits:
+            if any(top <= row <= bottom and left <= col <= right and (row, col) != (top, left)
+                   for top, left, bottom, right in merged_ranges):
+                raise ValueError("병합 셀의 왼쪽 위 주소에서 편집하세요.")
+            if any(top <= row <= bottom and left <= col <= right
+                   for top, left, bottom, right in formula_ranges):
+                raise ValueError("공유·배열 수식 셀은 기존 편집기에서 수정하세요.")
+            if not write_sheet_cell(sheet_data, namespace, address, kind, value, row, col, shared):
+                continue
+            changed = True
+            if limits and not (limits[0] <= row <= limits[2] and limits[1] <= col <= limits[3]):
+                root.remove(dimensions)
+                limits = None
+        if not changed:
+            raise ValueError("셀 값이 바뀌지 않았습니다.")
         workbook_path = ZIP_MARKERS["xlsx"]
         workbook = parse_part(archive, workbook_path)
         calculation = workbook.find("{*}calcPr")
@@ -541,19 +596,27 @@ def modify_document(extension, data, fields, max_file):
                 updated = office_replace(target, data, find, replacement)
         else:
             sheet = fields.get("sheet", "")
-            address = fields.get("cell", "").strip().upper()
-            value_kind = fields.get("value_kind")
-            value = valid_text(fields.get("value", ""), 10000, multiline=True)
-            if extension in DELIMITED_EXTENSIONS:
-                if sheet != TABLE_NAME or value_kind not in ("text", "clear"):
-                    raise ValueError("CSV·TSV의 데이터 시트에서는 텍스트 입력과 값 지우기를 사용할 수 있습니다.")
-                row, column = cell_position(address)
-                return update_field(extension, data, row - 1, column - 1, "" if value_kind == "clear" else value)
-            if extension == "xls":
-                row, column = cell_position(address)
-                if row > 65536 or column > 256:
+            if fields.get("operation") == "paste_cells":
+                edits = paste_cells(fields.get("cell", ""), fields.get("clipboard", ""))
+            else:
+                edits = [(fields.get("cell", "").strip().upper(), fields.get("value_kind"),
+                          fields.get("value", ""))]
+            validated = []
+            for address, value_kind, value in edits:
+                row, col = cell_position(address)
+                value = valid_text(value, 10000, multiline=True)
+                verify_cell_value(value_kind, value)
+                if extension == "xls" and (row > 65536 or col > 256):
                     raise ValueError("XLS의 셀 주소는 A1~IV65536 범위로 입력하세요.")
-            updated = update_cell(data, sheet, address, value_kind, value)
+                validated.append((address, value_kind, value, row, col))
+            if extension in DELIMITED_EXTENSIONS:
+                if sheet != TABLE_NAME or any(kind not in ("text", "clear") for _, kind, _, _, _ in validated):
+                    raise ValueError("CSV·TSV의 데이터 시트에서는 텍스트 입력과 값 지우기를 사용할 수 있습니다.")
+                return update_fields(extension, data, (
+                    (row - 1, col - 1, "" if kind == "clear" else value)
+                    for _, kind, value, row, col in validated
+                ))
+            updated = update_cells(data, sheet, validated)
         if target != extension:
             return convert_for_edit(target, extension, updated)
         return updated

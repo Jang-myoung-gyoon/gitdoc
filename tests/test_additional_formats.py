@@ -90,6 +90,31 @@ class AdditionalFormatTests(unittest.TestCase):
                 self.assertFalse(cells.get("A1", [""])[0])
                 self.assertEqual(float(cells["A2"][0]), 0)
 
+    def test_mcp_pastes_a_range_in_one_revision_and_keeps_a_workbook_formula_outside_it(self):
+        for extension, sheet in (("xlsx", "Sheet1"), ("xlsm", "Sheet1"), ("csv", TABLE_NAME), ("tsv", TABLE_NAME)):
+            with self.subTest(extension=extension):
+                initial = self.call("create_blank_document", title="Range", extension=extension)
+                doc, base = initial["document_id"], initial["version_id"]
+                paste = {"operation": "paste_cells", "sheet": sheet, "cell": "B2",
+                         "clipboard": '가\t"인용 ""값"""\n\t=1+1'}
+                version = self.call("edit_revision", document_id=doc, base_version_id=base,
+                                    edit=paste, reason="Paste a range")["version"]
+                cells = view(doc, [version["id"]])["books"][0][0]["cells"]
+                self.assertEqual(cells["B2"][0], "가")
+                self.assertEqual(cells["C2"][0], '인용 "값"')
+                self.assertNotIn("B3", cells)
+                self.assertEqual(cells["C3"][:2], ["=1+1", None])
+                self.assertEqual(version["status"], "pending")
+        data = blank_bytes("xlsx")
+        data = modify_document("xlsx", data, {"sheet": "Sheet1", "cell": "A1",
+                               "value_kind": "formula", "value": "=3*2"}, MAX_FILE)
+        edited = modify_document("xlsx", data, paste | {"sheet": "Sheet1"}, MAX_FILE)
+        self.assertEqual(read_workbook("xlsx", edited)[0]["cells"]["A1"][1], "3*2")
+        with self.assertRaisesRegex(ValueError, "1,000개"):
+            modify_document("xlsx", data, paste | {"sheet": "Sheet1", "clipboard": "x\t" * 1000}, MAX_FILE)
+        with self.assertRaisesRegex(ValueError, "셀 주소"):
+            modify_document("xlsx", data, paste | {"sheet": "Sheet1", "cell": "XFD1048576"}, MAX_FILE)
+
     def test_macro_files_keep_all_unedited_package_parts(self):
         for extension, part in (("docm", "word/document.xml"), ("pptm", "ppt/slides/slide1.xml"),
                                 ("xlsm", "xl/worksheets/sheet1.xml")):

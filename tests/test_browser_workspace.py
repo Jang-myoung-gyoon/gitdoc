@@ -4,8 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app import aligned_tables, app
+from app import aligned_tables, app, approval_token, workbook_token
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_url, workspace_port
+from delimited import TABLE_NAME, table_rows
 from desktop.bridge import open_browser_view
 import store
 from uploads import prepare_upload
@@ -26,10 +27,42 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertIn('<form method="get"', library)
                 self.assertNotIn('method="post"', library)
 
-    def test_web_viewer_exposes_approval_as_its_only_write_route(self):
-        self.assertEqual([rule.endpoint for rule in app.url_map.iter_rules() if "POST" in rule.methods], ["approve"])
+    def test_web_viewer_limits_its_write_routes(self):
+        self.assertEqual({rule.endpoint for rule in app.url_map.iter_rules() if "POST" in rule.methods},
+                         {"approve", "paste_workbook"})
         with app.test_client() as client:
             self.assertEqual(client.post(f"{WORKSPACE_PREFIX}/documents/1/edit").status_code, 404)
+
+    def test_web_paste_creates_one_same_format_draft_and_requires_the_current_head(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "range.sqlite"):
+            store.initialize()
+            with store.database(write=True) as db:
+                doc = store.create_document(db, "Range", prepare_upload("sample.tsv", b"a\tb\nc\td\n"))
+                base = store.find_document(db, doc)["current_id"]
+            detail = f"{WORKSPACE_PREFIX}/documents/{doc}"
+            endpoint = f"{detail}/versions/{base}/workbook/paste"
+            headers = {"Origin": "http://localhost"}
+            payload = {"branch": "main", "token": workbook_token(doc, base, "main"),
+                       "sheet": TABLE_NAME, "cell": "A1", "clipboard": 'x\t"two\nlines"\n\tz'}
+            with app.test_client() as client:
+                html = client.get(detail).get_data(as_text=True)
+                self.assertIn("셀 범위 편집", html)
+                self.assertIn(endpoint, html)
+                self.assertEqual(client.post(endpoint, json=payload).status_code, 403)
+                self.assertEqual(client.post(endpoint, json=dict(payload, token="0" * 64), headers=headers).status_code, 403)
+                result = client.post(endpoint, json=payload, headers=headers)
+                self.assertEqual(result.status_code, 200)
+                self.assertNotIn("data-workbook-paste-form", client.get(result.json["url"]).get_data(as_text=True))
+                draft = int(re.search(r"target=(\d+)", result.json["url"])[1])
+                self.assertEqual(client.post(f"{detail}/versions/{draft}/approve",
+                                             data={"base": base, "token": approval_token(doc, draft, base)},
+                                             headers=headers).status_code, 303)
+                self.assertEqual(client.post(endpoint, json=payload, headers=headers).status_code, 409)
+            with store.database(readonly=True) as db:
+                item = store.find_version(db, doc, draft, "extension, content, base_id")
+                self.assertEqual((item["extension"], item["base_id"]), ("tsv", base))
+                self.assertEqual(table_rows("tsv", item["content"]), [["x", "two\nlines"], ["", "z"]])
+                self.assertEqual(len(store.branch_history(db, store.find_branch(db, doc, "main"))), 2)
 
     def test_web_approval_uses_the_same_head_when_desktop_review_is_off(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "test.sqlite"):

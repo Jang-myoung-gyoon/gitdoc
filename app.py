@@ -23,7 +23,7 @@ from store import (
     detached_branch_document, find_branch, find_document, find_version, initialize, merge_state,
     search_documents, text_diff, view_branch,
 )
-from workflow import MissingEntity, review_revision
+from workflow import MissingEntity, review_revision, save_document_edit
 
 app = Flask(__name__)
 app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS, workspace=workspace_info())
@@ -90,7 +90,7 @@ def local_time(value):
 
 @app.get("/healthz")
 def health():
-    return jsonify(store=STORE_ID, web_approval=True, **workspace_info())
+    return jsonify(store=STORE_ID, web_approval=True, web_workbook_edit=True, **workspace_info())
 
 
 def comparison_history(db, active, original, updated):
@@ -213,6 +213,38 @@ def approve(document_id, version_id):
     except ValueError as error:
         return render_template("error.html", message=str(error)), 409
     return redirect(url_for("compare", document_id=document_id, branch=name, base=base, target=version_id), code=303)
+
+
+@app.template_global()
+def workbook_token(document_id, base, name):
+    scope = f"{STORE_ID}:workbook:{document_id}:{base}:{name}".encode()
+    return hmac.digest(REVIEW_KEY, scope, "sha256").hex()
+
+
+@app.post("/documents/<int:document_id>/versions/<int:version_id>/workbook/paste")
+def paste_workbook(document_id, version_id):
+    request.max_content_length = 2 * 1024 * 1024
+    fields = request.get_json(silent=True)
+    keys = ("branch", "token", "sheet", "cell", "clipboard")
+    if not isinstance(fields, dict) or any(not isinstance(fields.get(key), str) for key in keys):
+        return jsonify(error="붙여넣기 요청을 확인하세요."), 400
+    name, token = fields["branch"], fields["token"]
+    if (len(token) != 64 or not token.isascii() or
+            request.headers.get("Origin") != request.host_url.rstrip("/") or
+            not hmac.compare_digest(token, workbook_token(document_id, version_id, name))):
+        return jsonify(error="최신 확정본을 다시 열고 붙여넣으세요."), 403
+    try:
+        saved = save_document_edit(
+            document_id, name, version_id,
+            {**{key: fields[key] for key in ("sheet", "cell", "clipboard")}, "operation": "paste_cells"},
+            "셀 범위 편집", expected_mode="cell",
+        )
+    except MissingEntity:
+        abort(404)
+    except ValueError as error:
+        return jsonify(error=str(error)), 409
+    return jsonify(url=url_for("compare", document_id=document_id, branch=name, base=version_id,
+                               target=saved, sheet=fields["sheet"], cell=fields["cell"].strip().upper()))
 
 
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/file")

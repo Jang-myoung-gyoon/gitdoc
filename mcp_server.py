@@ -15,7 +15,7 @@ from desktop.exporting import export_formats
 from blank_documents import BLANK_FORMATS, create_blank
 from desktop_link import checked_document_path, desktop_url, document_path
 from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
-from editing import MODES, cell_position, read_pdf_notes
+from editing import MAX_PASTE_TEXT, MODES, cell_position, read_pdf_notes
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from preview import PreviewError, page_dimensions
@@ -140,7 +140,7 @@ def read_version(document_id: int, version_id: int, offset: Offset = 0,
 @server.tool(annotations=read_only, structured_output=True)
 def get_document_capabilities() -> dict[str, object]:
     """Identify the workspace and list GitDoc's registration, direct-edit and export formats."""
-    edits = {"replace": ["replace_text"], "cell": ["edit_cell"],
+    edits = {"replace": ["replace_text"], "cell": ["edit_cell", "paste_cells"],
              "page": ["right", "left", "note", "insert", "delete"]}
     return {**workspace_info(), "blank_formats": BLANK_FORMATS, "formats": {
         extension: {"direct_edits": edits.get(MODES.get(extension), []) + (
@@ -347,6 +347,13 @@ class EditCell(BaseModel):
     value: str = ""
 
 
+class PasteCells(BaseModel):
+    operation: Literal["paste_cells"]
+    sheet: str
+    cell: str
+    clipboard: Annotated[str, Field(min_length=1, max_length=MAX_PASTE_TEXT)]
+
+
 class EditPDFPage(BaseModel):
     operation: Literal["right", "left", "note", "insert", "delete"]
     page: Annotated[int, Field(ge=1)]
@@ -375,7 +382,7 @@ class EditOfficeBlocks(BaseModel):
     changes: Annotated[list[ParagraphChange], Field(min_length=1, max_length=1000)]
 
 
-Edit = Annotated[ReplaceText | EditCell | EditPDFPage | EditOfficeBlocks, Field(discriminator="operation")]
+Edit = Annotated[ReplaceText | EditCell | PasteCells | EditPDFPage | EditOfficeBlocks, Field(discriminator="operation")]
 
 
 @server.tool(annotations=read_only, structured_output=True)
@@ -446,8 +453,8 @@ def submit_revision(document_id: int, base_version_id: int, file_path: str, reas
 @server.tool(annotations=write, structured_output=True)
 def edit_revision(document_id: int, base_version_id: int, edit: Edit, reason: str,
                   branch: str = "main") -> dict[str, object]:
-    """Edit document text, a spreadsheet cell, a CSV/TSV text field, or a PDF page. Insert before the selected page or use page count + 1 to append."""
-    mode = "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks)) else "cell" if isinstance(edit, EditCell) else "page"
+    """Edit document text, workbook cells or a PDF page. Paste uses tab-separated text and clears empty fields. Insert before the selected page or use page count + 1 to append."""
+    mode = "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks)) else "cell" if isinstance(edit, (EditCell, PasteCells)) else "page"
     fields = edit.model_dump(exclude_none=True)
     file = fields.pop("file_path", None)
     version_id = save_document_edit(document_id, branch, base_version_id, fields, reason,

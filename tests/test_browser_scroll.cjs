@@ -254,7 +254,42 @@ async function run(config) {
     assert.equal(await menu.evaluate(node => node.open), false);
     stable(beforeMenu, await readPosition(page, true));
 
-    console.log('Shared sheet positioning, toolbar actions, mobile touch scrolling, and short-viewport overflow passed.');
+    await page.setViewportSize({width: 1120, height: 710});
+    await page.goto(config.origin + config.routes.xlsx[0]);
+    const workbook = page.locator('[data-workbook]');
+    await workbook.locator('[data-address="B2"]').click();
+    await workbook.locator('[data-address="C3"]').click({modifiers: ['Shift']});
+    assert.equal(await workbook.locator('.range-cell').count(), 4);
+    await page.keyboard.press('Shift+ArrowDown');
+    assert.equal(await workbook.locator('.range-cell').count(), 6);
+    await page.keyboard.press('Shift+ArrowUp');
+    const clip = await page.locator('[data-sheet-scroll]').evaluate(node => {
+      const data = new DataTransfer();
+      node.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true}));
+      return data.getData('text/plain');
+    });
+    assert.equal(clip, '2:2\t2:3\n3:2\t3:3');
+    await page.getByRole('button', {name: '셀 범위 편집'}).click();
+    const edit = page.getByRole('dialog', {name: '셀 범위 편집'});
+    await edit.getByRole('button', {name: '선택 범위 비우기'}).click();
+    assert.equal(await edit.getByLabel('셀 값').inputValue(), '\t\n\t');
+    await page.keyboard.press('Escape');
+    await page.locator('[data-sheet-scroll]').evaluate(node => {
+      node.focus();
+      const data = new DataTransfer();
+      data.setData('text/plain', 'changed\t2:3\n3:2\tupdated');
+      node.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    });
+    assert.equal(await edit.getByLabel('시작 셀').inputValue(), 'B2');
+    await Promise.all([page.waitForURL(/\/compare\?/), edit.getByRole('button', {name: '수정안 저장'}).click()]);
+    const revised = page.locator('[data-workbook]').nth(1);
+    await revised.locator('[data-address="B2"]').waitFor();
+    assert.equal(await revised.locator('[data-address="B2"]').innerText(), 'changed');
+    assert.equal(await revised.locator('[data-address="C3"]').innerText(), 'updated');
+    assert.equal(await revised.locator('.changed-cell').count(), 2);
+    assert.equal(await page.getByRole('button', {name: '셀 범위 편집'}).count(), 0);
+
+    console.log('Shared sheet positioning, toolbar actions, mobile touch scrolling, short-viewport overflow, and range editing passed.');
   } finally {
     await browser.close();
   }

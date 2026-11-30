@@ -295,3 +295,11 @@ body.document-reader { height: 100dvh; overflow: clip; }
   .reader-identity > .screen-title, .reader-filename { min-width: 12px; }
   .reader-controls [data-cell-form] button { display: none; }
 }
+
+.workbook-paste-form { display: grid; gap: .65rem; }
+.workbook-paste-form label { display: grid; gap: .25rem; }
+.workbook-paste-form input { width: 7rem; }
+.workbook-paste-form textarea { width: 100%; min-height: 8rem; resize: vertical; font: inherit; }
+.workbook-paste-form p { margin: 0; }
+.workbook-paste-form button { justify-self: start; }
+.sheet-table .range-cell { box-shadow: inset 0 0 0 999px #1773c319; }

@@ -120,6 +120,32 @@ function changesFor(name, left, right) {
   });
 }
 
+function clipboardField(value) {
+  return /["\t\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
+}
+
+function selectedRange(first, last) {
+  return {
+    top: Math.min(first.row, last.row), bottom: Math.max(first.row, last.row),
+    left: Math.min(first.col, last.col), right: Math.max(first.col, last.col),
+  };
+}
+
+function rangeClipboard(range, sheet) {
+  const { top, bottom, left, right } = range;
+  if ((bottom - top + 1) * (right - left + 1) > 1000) return null;
+  const rows = [];
+  for (let row = top; row <= bottom; row += 1) {
+    const cells = [];
+    for (let col = left; col <= right; col += 1) {
+      const [value = null, formula = null] = sheet?.cells[columnName(col) + row] || [];
+      cells.push(clipboardField(String(value ?? (formula == null ? '' : '=' + formula))));
+    }
+    rows.push(cells.join('\t') || '""');
+  }
+  return rows.join('\n');
+}
+
 async function mountWorkbook(root) {
   const scroll = root.querySelector('[data-sheet-scroll]');
   const panes = scroll.querySelector('.sheet-panes');
@@ -137,6 +163,10 @@ async function mountWorkbook(root) {
   const prev = root.querySelector('[data-previous-change]');
   const next = root.querySelector('[data-next-change]');
   const form = root.querySelector('[data-cell-form]');
+  const editButton = root.querySelector('[data-workbook-paste]');
+  const pasteForm = root.querySelector('[data-workbook-paste-form]');
+  const pasteDialog = pasteForm?.closest('dialog');
+  const alert = root.querySelector('[data-reader-alert]');
   const books = await Promise.all(sides.map(async side => {
     const response = await fetch(side.url);
     const info = await response.json();
@@ -152,6 +182,8 @@ async function mountWorkbook(root) {
   const changes = names.flatMap(name => sheetChanges.get(name));
   let activeSheet;
   let current = -1;
+  let anchor;
+  let focus;
 
   function updateHorizontalOffset() {
     panes.style.setProperty('--sheet-offset', scroll.scrollLeft + 'px');
@@ -185,10 +217,103 @@ async function mountWorkbook(root) {
     }, { sheet: name, cell: displayedAddress, cell_side: side });
   }
 
+  function highlightRange() {
+    if (!anchor || !focus) return;
+    const { top, bottom, left, right } = selectedRange(anchor, focus);
+    for (const node of root.querySelectorAll('td[data-address]')) {
+      const address = parseCell(node.dataset.address);
+      const selected = address.row >= top && address.row <= bottom && address.col >= left && address.col <= right;
+      node.classList.toggle('range-cell', selected);
+    }
+  }
+
+  function openPaste(clipboard) {
+    const start = anchor || { row: 1, col: 1 };
+    const range = selectedRange(start, focus || start);
+    pasteForm.elements.cell.value = columnName(range.left) + range.top;
+    const existing = books[0].get(activeSheet)?.cells[pasteForm.elements.cell.value];
+    const oneCell = range.top === range.bottom && range.left === range.right;
+    const textCell = oneCell && existing?.[3] === 'text' && existing[1] == null;
+    pasteForm.elements.clipboard.value = clipboard ?? (textCell ? clipboardField(existing[0] ?? '') : '');
+    pasteForm.querySelector('[data-paste-status]').textContent = '';
+    openDocumentDialog(pasteDialog, editButton);
+    pasteForm.elements.clipboard.focus();
+    pasteForm.elements.clipboard.select();
+  }
+
+  if (editButton) {
+    editButton.disabled = false;
+    editButton.addEventListener('click', () => openPaste());
+    pasteForm.querySelector('[data-clear-paste]').addEventListener('click', () => {
+      const start = anchor || { row: 1, col: 1 };
+      const clipboard = rangeClipboard(selectedRange(start, focus || start), null);
+      const notice = pasteForm.querySelector('[data-paste-status]');
+      if (clipboard === null) {
+        notice.textContent = '한 번에 최대 1,000개 셀을 지울 수 있습니다.';
+        return;
+      }
+      pasteForm.elements.clipboard.value = clipboard;
+      notice.textContent = '선택한 범위를 비우려면 수정안을 저장하세요.';
+    });
+    pasteForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = pasteForm.querySelector('[type="submit"]');
+      const notice = pasteForm.querySelector('[data-paste-status]');
+      button.disabled = true;
+      notice.textContent = '수정안을 저장하는 중입니다.';
+      try {
+        const response = await fetch(pasteForm.dataset.endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            branch: pasteForm.dataset.branch, token: pasteForm.dataset.token, sheet: activeSheet,
+            cell: pasteForm.elements.cell.value, clipboard: pasteForm.elements.clipboard.value,
+          }),
+        });
+        if (response.status === 413) throw new Error('붙여넣기 데이터가 너무 큽니다.');
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        location.assign(result.url);
+      } catch (error) {
+        notice.textContent = error.message || '수정안을 저장하지 못했습니다.';
+        button.disabled = false;
+      }
+    });
+    scroll.addEventListener('paste', event => {
+      if (!event.clipboardData) return;
+      event.preventDefault();
+      openPaste(event.clipboardData.getData('text/plain'));
+    });
+    scroll.addEventListener('copy', event => {
+      if (!anchor || !focus || !event.clipboardData || window.getSelection()?.toString()) return;
+      event.preventDefault();
+      const clipboard = rangeClipboard(selectedRange(anchor, focus), books[0].get(activeSheet));
+      if (clipboard === null) alert.textContent = '한 번에 최대 1,000개 셀을 복사할 수 있습니다.';
+      else event.clipboardData.setData('text/plain', clipboard);
+    });
+    scroll.addEventListener('keydown', event => {
+      const offsets = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+      if (event.target !== scroll || event.metaKey || event.ctrlKey || event.altKey || !offsets[event.key]) return;
+      event.preventDefault();
+      const start = focus || { row: 1, col: 1 };
+      const [dy, dx] = offsets[event.key];
+      const row = Math.max(1, Math.min(1048576, start.row + dy));
+      const col = Math.max(1, Math.min(16384, start.col + dx));
+      const address = columnName(col) + row;
+      const rangeStart = event.shiftKey ? (anchor || start) : null;
+      show(activeSheet, address);
+      if (rangeStart) {
+        anchor = rangeStart;
+        highlightRange();
+      }
+    });
+  }
+
   function show(name, address = '', index = -1, selectedSide = null) {
     activeSheet = name;
     current = index;
     const cell = parseCell(address);
+    if (editButton) anchor = focus = cell;
     const row = Math.max(1, (cell?.row || 1) - 5);
     const col = Math.max(1, (cell?.col || 1) - 2);
     const changed = new Set(sheetChanges.get(name).map(change => change.address));
@@ -299,6 +424,12 @@ async function mountWorkbook(root) {
       target.setAttribute('aria-current', 'true');
       form.elements.cell.value = address;
       identifyCell(side, activeSheet, address);
+      if (editButton) {
+        focus = parseCell(address);
+        if (!event.shiftKey || !anchor) anchor = focus;
+        highlightRange();
+        scroll.focus({ preventScroll: true });
+      }
     });
   });
   const params = new URLSearchParams(location.search);

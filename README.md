@@ -101,7 +101,7 @@ The viewer listens on loopback, normally `127.0.0.1:8796`. Open its URL in a bro
 
 ## Version history and comparison
 
-Use the browser's pinned toolbar to switch branches or inspect version history without losing your place. Use the desktop sidebar to submit a proposal.
+Use the browser's pinned toolbar to switch branches or inspect version history without losing your place. Use the desktop sidebar to submit a file proposal. In a current workbook, select a cell or Shift-select a range, then choose **셀 범위 편집**. Arrow keys move the selection and Shift with arrow keys extends it. Copy and paste tab-separated values with standard shortcuts. **선택 범위 비우기** stages a clear, and **수정안 저장** creates one pending revision in the original format. Pasted nonempty values are stored as text and empty fields clear existing cells. Paste up to 1,000 cells at a time. This works with XLS, XLSX, XLSM, ODS, CSV and TSV. MCP also accepts `paste_cells` through `edit_revision`, with `sheet`, starting `cell` and `clipboard` fields.
 
 In the browser, select text on a rendered page or click a spreadsheet cell, then select **수정 위치 복사**. Paste the JSON into an agent conversation. It contains the exact document and version, selected text and rendered page coordinates, or the sheet and source cell address. The included link reopens the location.
 

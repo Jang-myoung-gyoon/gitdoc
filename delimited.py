@@ -71,23 +71,26 @@ def normalized_table(extension, data):
     return output.getvalue().encode("utf-8")
 
 
-def update_field(extension, data, row, column, value):
+def update_fields(extension, data, changes):
     table = table_rows(extension, data)
-    current = table[row][column] if row < len(table) and column < len(table[row]) else ""
-    if current == value:
-        raise ValueError("셀 값이 바뀌지 않았습니다.")
     count = sum(max(1, len(record)) for record in table)
-    old_width = len(table[row]) if row < len(table) else 0
-    extra = max(0, row - len(table)) + max(0, column + 1 - max(1, old_width))
-    if row >= len(table):
-        extra += 1
-    if count + extra > MAX_TABLE_FIELDS:
-        raise ValueError("표 편집의 셀 한도를 초과했습니다.")
-    while len(table) <= row:
-        table.append([])
-    record = table[row]
-    record.extend([""] * max(0, column + 1 - len(record)))
-    record[column] = value
+    edited = False
+    for row, column, value in changes:
+        current = table[row][column] if row < len(table) and column < len(table[row]) else ""
+        if current == value:
+            continue
+        old_width = len(table[row]) if row < len(table) else 0
+        count += max(0, row + 1 - len(table)) + max(0, column + 1 - max(1, old_width))
+        if count > MAX_TABLE_FIELDS:
+            raise ValueError("표 편집의 셀 한도를 초과했습니다.")
+        while len(table) <= row:
+            table.append([])
+        record = table[row]
+        record.extend([""] * max(0, column + 1 - len(record)))
+        record[column] = value
+        edited = True
+    if not edited:
+        raise ValueError("셀 값이 바뀌지 않았습니다.")
     _, encoding, bom = decode(data)
     output = io.StringIO(newline="")
     csv.writer(output, delimiter=SEPARATORS[extension]).writerows(table)
