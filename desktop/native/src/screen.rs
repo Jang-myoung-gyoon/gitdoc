@@ -132,6 +132,8 @@ struct Form {
     office: Option<Editor>,
     pdf_text: Option<PdfTextEditor>,
     pdf_objects: Option<PdfObjects>,
+    docx_changes: Option<Value>,
+    docx_change: Option<i64>,
     find_mode: bool,
 }
 
@@ -157,6 +159,8 @@ impl Form {
             office: None,
             pdf_text: None,
             pdf_objects: None,
+            docx_changes: None,
+            docx_change: None,
             find_mode: false,
         }
     }
@@ -515,6 +519,27 @@ impl GitDoc {
         }
     }
 
+    fn open_docx_review(&mut self) {
+        let head = self.head();
+        self.open_form(
+            Action::Edit,
+            "DOCX 변경 추적 검토",
+            json!({"doc":self.doc,"branch":self.branch,"base":head}),
+        );
+        if let Some(form) = &mut self.form {
+            form.mode = "docx_review".into();
+            form.kind = "accept".into();
+        }
+        if !self.request(
+            "docx_revision_targets",
+            self.epoch,
+            json!({"doc":self.doc,"version":head}),
+        ) && let Some(form) = &mut self.form
+        {
+            form.error = Some(self.notice.clone());
+        }
+    }
+
     fn open_editor_form(&mut self, find_only: bool) {
         let page = self.target_page();
         let extension = self
@@ -639,7 +664,8 @@ impl GitDoc {
         }
         let wanted = match reply.op {
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
-            | "edit_contents" | "pdf_text_targets" | "deck_open" | "deck_page" | "deck_save" => {
+            | "edit_contents" | "pdf_text_targets" | "docx_revision_targets"
+            | "deck_open" | "deck_page" | "deck_save" => {
                 reply.scope == self.epoch
             }
             _ => true,
@@ -714,11 +740,13 @@ impl GitDoc {
                 }
                 if matches!(
                     reply.op,
-                    "edit" | "rewind" | "edit_contents" | "create_blank" | "pdf_text_targets" | "split_branch"
+                    "edit" | "rewind" | "edit_contents" | "create_blank" | "pdf_text_targets"
+                    | "docx_revision_targets" | "split_branch"
                 ) && let Some(form) = self
                     .form
                     .as_mut()
-                    .filter(|form| form.submitting || form.mode == "blocks")
+                    .filter(|form| form.submitting || form.mode == "blocks"
+                        || (reply.op == "docx_revision_targets" && form.mode == "docx_review"))
                 {
                     form.submitting = false;
                     form.error = Some(error);
@@ -737,6 +765,11 @@ impl GitDoc {
             "edit_contents" => {
                 if let Some(form) = self.form.as_mut().filter(|form| form.mode == "blocks") {
                     form.office = Some(Editor::new(&result));
+                }
+            }
+            "docx_revision_targets" => {
+                if let Some(form) = self.form.as_mut().filter(|form| form.mode == "docx_review") {
+                    form.docx_changes = Some(result);
                 }
             }
             "workspace" => {
@@ -1373,6 +1406,11 @@ impl GitDoc {
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("텍스트 수정")).clicked()
             {
                 self.open_editor_form(false);
+            }
+            if extension == "docx"
+                && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("변경 추적 검토")).clicked()
+            {
+                self.open_docx_review();
             }
             if matches!(extension.as_str(), "hwp" | "hwpx" | "pptx")
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("찾기·바꾸기")).clicked()
@@ -2347,6 +2385,31 @@ impl GitDoc {
                                 })));
                             }
                         }
+                        "docx_review" => {
+                            if let Some(changes) = &form.docx_changes {
+                                if rows(changes).is_empty() {
+                                    ui.label("검토할 수 있는 본문 삽입·삭제가 없습니다.");
+                                } else {
+                                    ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                                        for change in rows(changes) {
+                                            let number = id(&change["id"]);
+                                            let kind = if change["kind"] == "insertion" { "삽입" } else { "삭제" };
+                                            let suffix = if change["text_truncated"] == true { "…" } else { "" };
+                                            let description = format!("{}단락 · {} · {}\n{}{}",
+                                                id(&change["paragraph"]), kind,
+                                                text(&change["author"]), text(&change["text"]), suffix);
+                                            ui.selectable_value(&mut form.docx_change, Some(number), description);
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.selectable_value(&mut form.kind, "accept".into(), "변경 수락");
+                                        ui.selectable_value(&mut form.kind, "reject".into(), "변경 거절");
+                                    });
+                                }
+                            } else if form.error.is_none() {
+                                ui.label("변경 추적을 불러오는 중…");
+                            }
+                        }
                         "replace" => {
                             let label = ui.label("찾을 문구");
                             ui.text_edit_singleline(&mut form.find)
@@ -2401,6 +2464,7 @@ impl GitDoc {
                                     "left" => "왼쪽 회전",
                                     "insert" => "페이지 삽입",
                                     "delete" => "페이지 삭제",
+                                    "ocr_page" => "스캔 페이지 OCR",
                                     _ => "오른쪽 회전",
                                 })
                                 .show_ui(ui, |ui| {
@@ -2410,6 +2474,7 @@ impl GitDoc {
                                         ("note", "메모 추가"),
                                         ("insert", "페이지 삽입"),
                                         ("delete", "페이지 삭제"),
+                                        ("ocr_page", "스캔 페이지 OCR"),
                                     ] {
                                         ui.selectable_value(&mut form.kind, key.into(), label);
                                     }
@@ -2418,6 +2483,8 @@ impl GitDoc {
                                 ui.text_edit_multiline(&mut form.replacement);
                             } else if form.kind == "delete" {
                                 ui.label("지정한 쪽을 새 수정안에서 제거합니다.");
+                            } else if form.kind == "ocr_page" {
+                                ui.label("지정한 스캔 쪽의 원본 이미지 위에 숨은 검색용 텍스트를 추가합니다.");
                             } else if form.kind == "insert" {
                                 ui.label("지정한 쪽 앞에 삽입합니다. 맨 뒤에 넣으려면 마지막 쪽 번호에 1을 더하세요.");
                                 if let Some(file) = &form.file {
@@ -2466,6 +2533,7 @@ impl GitDoc {
                     && (!required_name || !form.name.trim().is_empty())
                     && (form.mode != "pdf_text" || form.pdf_text.as_ref().and_then(|editor| editor.fields(form.page)).is_some())
                     && (form.mode != "pdf_objects" || form.pdf_objects.as_ref().and_then(|editor| editor.fields(form.page)).is_some())
+                    && (form.mode != "docx_review" || form.docx_change.is_some())
                     && (form.action != Action::SplitBranch || form.confirmed)
                     && (form.mode != "blocks" || if form.find_mode {
                         !form.find.is_empty() && form.find != form.replacement
@@ -2537,6 +2605,11 @@ impl GitDoc {
                             .as_ref()
                             .and_then(|editor| editor.fields(form.page))
                             .unwrap_or_default(),
+                        "docx_review" => json!({"operation":"resolve_docx_tracked_change",
+                            "change_id":form.docx_change,"action":form.kind}),
+                        "page" if form.kind == "ocr_page" => {
+                            json!({"operation":"ocr_page","page":form.page})
+                        }
                         "cell" | "table" => {
                             json!({"sheet":form.sheet,"cell":form.cell,"value_kind":form.kind,"value":form.replacement})
                         }
@@ -2919,5 +2992,76 @@ mod tests {
             sheet_changes(rows(&books), &["예산".into(), "근거".into()]),
             vec![("예산".into(), "A1".into())]
         );
+    }
+
+    #[test]
+    fn editor_dialogs_send_scoped_docx_review_and_pdf_ocr_requests() {
+        use std::sync::mpsc::channel;
+
+        let (send, requests) = channel();
+        let (_, read) = channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
+                                    TextureOptions::LINEAR);
+        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        app.branch = "draft".into();
+        app.detail = json!({"branch":{"head_id":82}});
+        app.open_docx_review();
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "docx_revision_targets");
+        assert_eq!(request.params, json!({"doc":5,"version":82}));
+        app.form.as_mut().unwrap().docx_changes = Some(json!([
+            {"id":1,"paragraph":1,"kind":"insertion","author":"QA","text":"New phrase"},
+            {"id":2,"paragraph":2,"kind":"deletion","author":"QA","text":"Old phrase"},
+        ]));
+
+        let frame = |app: &mut GitDoc, events| {
+            ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(680.0, 640.0))),
+                events,
+                ..Default::default()
+            }, |ctx| app.edit_dialog(ctx))
+        };
+        let click = |app: &mut GitDoc, label: &str| {
+            frame(app, vec![]);
+            let output = frame(app, vec![]);
+            let pos = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text.contains(label) => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing {label}"));
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerMoved(pos), Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                }]);
+            }
+        };
+        click(&mut app, "수정안 저장");
+        assert!(requests.try_recv().is_err());
+        click(&mut app, "Old phrase");
+        click(&mut app, "변경 거절");
+        click(&mut app, "수정안 저장");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "edit");
+        assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"reason":"",
+            "fields":{"operation":"resolve_docx_tracked_change","change_id":2,"action":"reject"}}));
+
+        app.form = None;
+        app.busy = 0;
+        app.detail["versions"] = json!([{"id":82,"extension":"pdf"}]);
+        app.pane.page = 2;
+        app.pane.page_pairs = vec![vec![Some(1)], vec![Some(2)]];
+        app.open_editor_form(false);
+        click(&mut app, "오른쪽 회전");
+        click(&mut app, "스캔 페이지 OCR");
+        click(&mut app, "수정안 저장");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "edit");
+        assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"reason":"",
+            "fields":{"operation":"ocr_page","page":2}}));
     }
 }

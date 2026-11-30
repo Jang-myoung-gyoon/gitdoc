@@ -12,6 +12,8 @@ from pypdf.errors import PyPdfError
 from pypdfium2 import PdfDocument, PdfiumError, PdfTextObj, raw
 from pypdfium2._helpers.bitmap import PdfPosConv
 
+from preview import PDFIUM_LOCK
+
 UNSUPPORTED = "이 PDF 본문 개체는 원래 모양을 보존해 수정할 수 없습니다."
 PROTECTED = "암호, 서명, 양식 또는 편집 제한이 있는 PDF의 본문은 수정할 수 없습니다."
 
@@ -93,7 +95,7 @@ def paragraphs(objects, text):
 def pdf_text_targets(data, number):
     try:
         checked_reader(data)
-        with PdfDocument(data) as pdf:
+        with PDFIUM_LOCK, PdfDocument(data) as pdf:
             if type(number) is not int or not 1 <= number <= len(pdf):
                 raise ValueError("PDF 페이지 번호를 확인하세요.")
             with closing(pdf[number - 1]) as page, closing(page.get_textpage()) as textpage:
@@ -151,7 +153,7 @@ def replace_pdf_text(data, number, index, original, replacement, *, paragraph=Fa
     try:
         reader = checked_reader(data)
         output = io.BytesIO()
-        with PdfDocument(data) as pdf:
+        with PDFIUM_LOCK, PdfDocument(data) as pdf:
             if not 1 <= number <= len(pdf):
                 raise ValueError("PDF 페이지 번호를 확인하세요.")
             with closing(pdf[number - 1]) as page:
@@ -187,7 +189,7 @@ def replace_pdf_text(data, number, index, original, replacement, *, paragraph=Fa
                 page.gen_content()
                 pdf.save(output, flags=raw.FPDF_NO_INCREMENTAL)
         updated = output.getvalue()
-        with PdfDocument(updated) as pdf:
+        with PDFIUM_LOCK, PdfDocument(updated) as pdf:
             if len(pdf) != len(reader.pages):
                 raise ValueError(UNSUPPORTED)
             with closing(pdf[number - 1]) as page, closing(page.get_textpage()) as texts:

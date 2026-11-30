@@ -19,7 +19,7 @@ from document_render import use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
 from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
-from editing import editable_office_blocks, read_pdf_notes
+from editing import docx_tracked_changes, editable_office_blocks, read_pdf_notes
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions, reused_pages
@@ -288,6 +288,14 @@ def edit_contents(doc, version):
     return editable_office_blocks(record["extension"], record["content"])
 
 
+def docx_revision_targets(doc, version):
+    with database(readonly=True) as db:
+        record = item(db, doc, version, "extension, content")
+    if record["extension"] != "docx":
+        raise ValueError("DOCX 문서를 선택하세요.")
+    return docx_tracked_changes(record["content"])
+
+
 def restore(doc, branch, version, base, reason):
     return restore_revision(doc, branch, version, base, reason)
 
@@ -372,7 +380,7 @@ OPERATIONS = {
     "view": view, "page_notes": page_notes, "page_text": preview_text, "pdf_changes": pdf_changes, "register": register, "create_blank": create_blank,
     "branch": create_branch, "split_branch": split_branch, "submit": submit, "edit": edit, "edit_contents": edit_contents, "review": review,
     "restore": restore, "rewind": rewind, "save": save_file, "print": print_preview, "merge": merge,
-    "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects,
+    "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects, "docx_revision_targets": docx_revision_targets,
     "browser": open_browser_view, "font_raster": font_raster,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,

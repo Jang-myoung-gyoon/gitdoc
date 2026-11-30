@@ -10,12 +10,12 @@ from pydantic import BaseModel, Field
 
 from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
-from desktop.bridge import content, edit_contents, page_path, save_file, versions
+from desktop.bridge import content, docx_revision_targets, edit_contents, edit_pdf_contents, page_path, save_file, versions
 from desktop.exporting import export_formats
 from blank_documents import BLANK_FORMATS, create_blank
 from desktop_link import checked_document_path, desktop_url, document_path
 from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
-from editing import MAX_PASTE_TEXT, MODES, cell_position, docx_tracked_changes, read_pdf_notes
+from editing import MAX_PASTE_TEXT, MODES, cell_position, read_pdf_notes
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from preview import PreviewError, page_dimensions
@@ -141,7 +141,7 @@ def read_version(document_id: int, version_id: int, offset: Offset = 0,
 def get_document_capabilities() -> dict[str, object]:
     """Identify the workspace and list GitDoc's registration, direct-edit and export formats."""
     edits = {"replace": ["replace_text"], "cell": ["edit_cell", "paste_cells"],
-             "page": ["right", "left", "note", "insert", "delete"]}
+             "page": ["right", "left", "note", "insert", "delete", "ocr_page", "replace_text_paragraph"]}
     return {**workspace_info(), "blank_formats": BLANK_FORMATS, "formats": {
         extension: {"direct_edits": edits.get(MODES.get(extension), []) + (
                         ["edit_blocks"] if extension in OFFICE_TEXT_EXTENSIONS else []) + (
@@ -367,6 +367,14 @@ class OCRPDFPage(BaseModel):
     page: Page
 
 
+class ReplacePDFParagraph(BaseModel):
+    operation: Literal["replace_text_paragraph"]
+    page: Page
+    index: Offset
+    original: Annotated[str, Field(min_length=1, max_length=2000)]
+    replacement: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
 class ParagraphStyle(BaseModel):
     bold: bool | None = None
     italic: bool | None = None
@@ -395,7 +403,8 @@ class ResolveDocxTrackedChange(BaseModel):
 
 
 Edit = Annotated[
-    ReplaceText | EditCell | PasteCells | EditPDFPage | OCRPDFPage | EditOfficeBlocks | ResolveDocxTrackedChange,
+    ReplaceText | EditCell | PasteCells | EditPDFPage | OCRPDFPage | ReplacePDFParagraph
+    | EditOfficeBlocks | ResolveDocxTrackedChange,
     Field(discriminator="operation"),
 ]
 
@@ -410,13 +419,19 @@ def list_editable_blocks(document_id: int, version_id: int, offset: Offset = 0,
 
 
 @server.tool(annotations=read_only, structured_output=True)
+def list_pdf_text_targets(document_id: int, version_id: int, page: Page,
+                          offset: Offset = 0, limit: Limit = 50) -> dict[str, object]:
+    """Read text lines and eligible paragraph ranges for this exact PDF version and page."""
+    targets = edit_pdf_contents(document_id, version_id, page)
+    return {"targets": targets[offset:offset + limit], "total": len(targets),
+            "next_offset": offset + limit if offset + limit < len(targets) else None}
+
+
+@server.tool(annotations=read_only, structured_output=True)
 def list_docx_tracked_changes(document_id: int, version_id: int, offset: Offset = 0,
                               limit: Limit = 50) -> dict[str, object]:
     """List editable tracked text insertions and deletions in a DOCX body. IDs belong to this exact version."""
-    record, = versions(document_id, [version_id])
-    if record["extension"] != "docx":
-        raise ValueError("변경 추적을 읽으려면 DOCX 문서를 선택하세요.")
-    changes = docx_tracked_changes(content(document_id, version_id))
+    changes = docx_revision_targets(document_id, version_id)
     return {"changes": changes[offset:offset + limit], "total": len(changes),
             "next_offset": offset + limit if offset + limit < len(changes) else None}
 
@@ -538,7 +553,8 @@ if __name__ == "__main__":
         allowed = {"search_documents", "list_branches", "list_versions", "read_version",
                    "get_document_capabilities", "get_preview_info", "render_document_page",
                    "list_visual_changes", "get_pdf_notes", "inspect_workbook", "compare_versions",
-                   "compare_branches", "list_editable_blocks", "list_docx_tracked_changes"}
+                   "compare_branches", "list_editable_blocks", "list_docx_tracked_changes",
+                   "list_pdf_text_targets"}
         for tool in asyncio.run(server.list_tools()):
             if tool.name not in allowed:
                 server.remove_tool(tool.name)
