@@ -157,7 +157,9 @@ impl Editor {
                         }
                     })
                     .response
-                    .on_disabled_hover_text("화면에서 위치를 확인할 수 있는 본문 글자를 먼저 선택하세요.");
+                    .on_disabled_hover_text(
+                        "화면에서 위치를 확인할 수 있는 본문 글자를 먼저 선택하세요.",
+                    );
                 });
             });
             ui.horizontal_wrapped(|ui| {
@@ -182,8 +184,16 @@ impl Editor {
                 });
             });
         });
-        if !enabled {
-            ui.weak("서식을 적용할 본문 문단을 선택하세요. 입력 중인 글자는 먼저 반영해야 합니다.");
-        }
+        // Starting a selection enables the controls while the mouse is still over the page.
+        // Keep the canvas in place as the hint disappears.
+        ui.add_visible(
+            !enabled,
+            Label::new(
+                RichText::new(
+                    "서식을 적용할 본문 문단을 선택하세요. 입력 중인 글자는 먼저 반영해야 합니다.",
+                )
+                .weak(),
+            ),
+        );
     }
 }
