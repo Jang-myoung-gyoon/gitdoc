@@ -54,6 +54,8 @@ if ($signerPins) {
     Set-Content -Path "$stage\app\WINDOWS_UPDATE_SIGNERS" -Value $pins -Encoding ascii
 }
 Copy-Item -Recurse templates, static "$stage\app"
+New-Item -ItemType Directory -Force "$stage\app\skills" | Out-Null
+Copy-Item .agents/skills/document-versions-desktop "$stage\app\skills" -Recurse
 Set-Content -Path "$stage\app\PACKAGED" -Value $version -Encoding ascii
 
 $archive = if ($env:GITDOC_PYTHON_ARCHIVE) { $env:GITDOC_PYTHON_ARCHIVE } else { "dist\cache\$pythonArchive" }
@@ -83,6 +85,6 @@ $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
 if (-not (Test-Path $iscc)) { throw "Inno Setup 6 (iscc) is required." }
 $root = (Get-Location).Path
-& $iscc /Qp "/DAppVersion=$version" "/DSourceDir=$root\$stage" "/DOutputDir=$root\dist" packaging\gitdoc.iss
+& $iscc /Qp "/DAppVersion=$version" "/DSourceDir=$root\$stage" "/DOutputDir=$root\dist" "/DProductIcon=$root\desktop\icons\gitdoc.ico" packaging\gitdoc.iss
 Check "Inno Setup failed"
 Write-Output "dist\GitDoc-$version-windows-x64-setup.exe"

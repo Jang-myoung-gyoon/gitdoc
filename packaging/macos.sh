@@ -30,6 +30,7 @@ assemble() {
     mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/app/desktop" dist/cache
 
     cp desktop/Info.plist "$bundle/Contents/Info.plist"
+    cp desktop/icons/GitDoc.icns "$bundle/Contents/Resources/"
     plist() { /usr/libexec/PlistBuddy -c "$1" "$bundle/Contents/Info.plist"; }
     plist "Set :CFBundleShortVersionString $version"
     plist "Set :CFBundleVersion $version"
@@ -67,6 +68,8 @@ print(base64.b64encode(key).decode("ascii"))
     app="$bundle/Contents/Resources/app"
     cp ./*.py LICENSE "$app/"
     cp desktop/*.py "$app/desktop/"
+    mkdir -p "$app/skills"
+    cp -R .agents/skills/document-versions-desktop "$app/skills/"
     cp -R templates static "$app/"
     echo "$version" > "$app/PACKAGED"
 

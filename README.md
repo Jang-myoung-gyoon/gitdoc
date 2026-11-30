@@ -74,6 +74,16 @@ The macOS signing and notarization steps run on version-tag pushes in the upstre
 
 To build locally, run `sh packaging/macos.sh` on an Apple Silicon Mac or `./packaging/windows.ps1` in PowerShell 7 with Inno Setup 6 installed. Output goes to `dist/`. The local macOS bundle uses ad-hoc signing.
 
+The [product icon source](static/gitdoc.svg) is shared by the web header and favicon, native app, and desktop packages. To regenerate the checked-in PNG, ICO, and ICNS, install `resvg` 0.45.1 on macOS and run `python packaging/generate-icons.py` in the project environment with Pillow installed.
+
+## Reporting a bug
+
+Select **버그 신고** in the desktop header. Enter a title, reproduction steps, expected result, and actual result. Preview the public text and confirm before submitting. GitDoc version and operating system are optional. The form sends the displayed title and body.
+
+Direct submission uses your GitHub account. To enable it, set `DOCVERS_GITHUB_APP_CLIENT_ID` in the app process environment to the public client ID of a GitHub App with device flow enabled. Install the GitHub App on the GitDoc repository only, with repository **Issues: Read and write**, and enable expiring user access tokens. Keep the signing key and client secret outside the app. Access tokens are held in memory for the current app session. GitHub enforces both the user's and the app's permissions. Verify that a non-collaborator can authorize the app and submit in a test repository before enabling this for a public build. [GitHub device flow and token permissions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app), [issue creation permissions](https://docs.github.com/en/rest/issues/issues#create-an-issue).
+
+**GitHub 작성 화면 열기 (직접 등록)** opens a filled issue draft in your browser. Review and submit it there. After a lost response, GitDoc preserves the draft in the current app session and blocks repeat transmission of the same body and title. Check the issue list to see whether GitHub received it.
+
 ## Browser viewer
 
 The document viewer fills the browser window. Page and sheet controls, version history, and comparison navigation stay above the scrolling document area. Use **더보기** for file actions, branch tools, the change list, and location copying.
@@ -114,7 +124,7 @@ Drag across text on a rendered page, then press **Cmd+C** on macOS or **Ctrl+C**
 
 Inserted and deleted pages appear separately with a placeholder on the side where the page is absent. Pages with identical rendered content remain paired after a shift. Repeated footer-only differences are still highlighted and shown separately from the main change count. Hangul and Office layout depends on the converter and installed fonts. The spreadsheet view shows values and XLSX formulas, with differences in cell values, merged ranges, and some formatting. Use print-layout preview to review charts and printed pages. Original downloads are available for encrypted files or files that fail to render. GitDoc keeps DOCM, XLSM, and PPTM bytes intact and disables macro execution in the conversion profile. ODS uses page comparison. CSV uses commas and TSV uses tabs. Both accept UTF-8, BOM-marked UTF-16, and CP949. To compare reordered rows, choose a common header in the same column position with unique, nonblank values on both sides. The table view supports up to 25,000 fields per version. The original and PDF export remain available for larger tables.
 
-Use **＋ 새 문서** in **문서함** to create a blank DOCX, PPTX, XLSX, PDF, HWP, or HWPX at `main` / `v1.0.0`. Creating HWP or HWPX requires [rhwp v0.9.0 or later](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0). For blank creation, GitDoc uses a compatible version on PATH or checks `tools/rhwp/rhwp` (`rhwp.exe` on Windows) in the GitDoc data folder. A nonempty `DOCVERS_RHWP` takes precedence and must point to a supported version. Click the first blank paragraph on the new page to begin writing. The local MCP tool `create_blank_document` uses the same service and returns the new document and version IDs and the desktop link. **＋ 문서 등록** imports a file from disk.
+Use **＋ 새 문서** in **문서함** to create a blank DOCX, PPTX, XLSX, PDF, HWP, or HWPX at `main` / `v1.0.0`. Creating HWP or HWPX requires [rhwp v0.9.0 or later](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0). GitDoc uses the same tool selection for creation, preview and editing. When PATH has an older version and the GitDoc data folder has a compatible `tools/rhwp/rhwp` (`rhwp.exe` on Windows), GitDoc uses the compatible tool. A nonempty `DOCVERS_RHWP` takes precedence. Blank creation checks that its version is 0.9.0 or later. Click the first blank paragraph on the new page to begin writing. The local MCP tool `create_blank_document` uses the same service and returns the new document and version IDs and the desktop link. **＋ 문서 등록** imports a file from disk.
 
 ## Fonts in document previews
 
@@ -145,6 +155,8 @@ Spreadsheet units are cell values and extracted formulas keyed by sheet and addr
 ## Editing in the app
 
 In the desktop version history, right-click a commit to rewind the current branch to that version or to remove that commit and the newer commits from the branch. GitDoc asks for confirmation and creates a `recovery-…` branch at the old head. A regular restore instead records the old contents as a new version. The rewind is also available through `reset_document_branch`.
+
+Select a non-main branch under **브랜치** and choose **새 문서로 분리…**. Enter a title and confirm removal of that branch from the original document. The new document has its own `main`, starting at `v1.0.0` from the split point, followed by the copied versions, with a link to its origin. Old links that specify a version ID still open the original record. Pending reviews and branch dependencies or merge history outside the transferable range must be resolved before splitting. The MCP tool is `split_document_branch` and requires the branch ID, expected head ID and explicit confirmation.
 
 Open **텍스트 수정** from an approved version to change its text beside the preview. Saving opens the comparison with the previous version. If the head changes while editing, start again from the latest version.
 
@@ -193,6 +205,10 @@ To insert pages, enter the page number they should go before. Enter the current 
 
 [office_oxide](https://github.com/yfedoseev/office_oxide) handles compatible Word and PowerPoint find-and-replace edits. GitDoc edits the document XML directly for individual text blocks, formatting, and spreadsheet cells. Save several text block changes together as one draft, then review the rendered comparison. The equivalent MCP workflow is `list_editable_blocks` followed by `edit_revision` with `operation: edit_blocks`.
 
+For PDFs, **본문 수정** opens an editor for supported existing text objects on the current page. Select the highlighted text or choose it from the list, enter one replacement line that fits, and save it as a new PDF version. The editor verifies the saved text and the unchanged area around the edit. Scanned pages, interactive forms, signed or encrypted files, and unsupported font encodings have limited or unavailable text editing.
+
+Open **개체 편집** on the current PDF page to insert a text box, rectangle, ellipse, triangle, or arrow. Click opposite corners of its box. Select an object created in this editor to move or delete it, or use **실행 취소** and **다시 실행** before saving. Text boxes support Korean and English when an installed font allows PDF embedding. Saving creates a PDF version with extractable text and vector paths and preserves the source version.
+
 ## Exporting versions
 
 Open **Save** to export the selected version. Every supported format can be saved as PDF. Extra choices depend on the source format.
@@ -226,6 +242,8 @@ docvers commit -m 'Update budget details'
 Edit checked-out originals in your usual editor. Branch switching protects uncommitted changes. Use review or merge to apply changes to `main`.
 
 ## MCP and the desktop skill
+
+In **Settings → 에이전트 연결**, choose Codex or Claude Code and copy the installation prompt, or run the local preflight. Confirm the displayed argument array, skill path, and workspace before installing. The connection gives the local agent read-only tool access to that single document database. Restart the agent to load the new skill. Use the same dialog to remove the matching configuration and skill. Move the Mac app out of its disk image before registering. When the CLI is unavailable, use the copied prompt for manual setup. [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), [Claude Code MCP](https://code.claude.com/docs/en/mcp), [Claude Code skills](https://code.claude.com/docs/en/skills).
 
 ```sh
 codex mcp add gitdoc -- "$PWD/.venv/bin/python" "$PWD/mcp_server.py"

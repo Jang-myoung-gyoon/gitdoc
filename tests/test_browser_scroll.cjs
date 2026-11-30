@@ -233,7 +233,28 @@ async function run(config) {
       }
       stable(beforeTouch, await readPosition(mobile, false));
     }
-    console.log('Shared sheet positioning, toolbar actions, and mobile touch scrolling passed.');
+    await page.setViewportSize({width: 390, height: 180});
+    await page.goto(config.origin + config.routes.hwp[1]);
+    await renderedHangulPage(page, 1, 2);
+    const beforeMenu = await readPosition(page, true);
+    const menu = page.locator('.reader-more');
+    const popup = menu.locator('.reader-popover');
+    await menu.locator('summary').click();
+    assert.ok(await popup.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight &&
+      node.scrollHeight > node.clientHeight));
+    await popup.hover();
+    await page.mouse.wheel(0, 500);
+    await page.waitForFunction(() => document.querySelector('.reader-popover').scrollTop > 0);
+    const withMenu = await readPosition(page, true);
+    assert.deepEqual(withMenu.owner, beforeMenu.owner);
+    assert.deepEqual(withMenu.window, beforeMenu.window);
+    assert.deepEqual(withMenu.outer, beforeMenu.outer);
+    assert.deepEqual(withMenu.toolbar, beforeMenu.toolbar);
+    await page.keyboard.press('Escape');
+    assert.equal(await menu.evaluate(node => node.open), false);
+    stable(beforeMenu, await readPosition(page, true));
+
+    console.log('Shared sheet positioning, toolbar actions, mobile touch scrolling, and short-viewport overflow passed.');
   } finally {
     await browser.close();
   }

@@ -96,9 +96,11 @@ class DocumentObjectTests(unittest.TestCase):
         for extension in ("hwp", "hwpx"):
             path = self.folder / f"caret.{extension}"
             original = path.read_bytes()
-            for operation, value, kind in (("table", [2, 3], "tbl"), ("shape", "arrow", "polygon")):
-                with self.subTest(extension=extension, operation=operation):
-                    entry = register_document(str(path), f"Caret {extension} {operation}")["version"]
+            cases = (("table", [2, 3], "tbl", 0), ("table", [2, 3], "tbl", 6),
+                     ("shape", "arrow", "polygon", 6))
+            for operation, value, kind, offset in cases:
+                with self.subTest(extension=extension, operation=operation, offset=offset):
+                    entry = register_document(str(path), f"Caret {extension} {operation} {offset}")["version"]
                     doc, base = entry["document_id"], entry["id"]
                     canvas = CanvasSession()
                     self.addCleanup(canvas.close)
@@ -113,7 +115,6 @@ class DocumentObjectTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "커서"):
                             canvas.page(number=1, operation=operation, value=value, target=target, selection=selection)
                         self.assertEqual(canvas.working.data, original)
-                    offset = 6
                     with patch.dict(paragraph, glyph_boxes=[]):
                         with self.assertRaisesRegex(ValueError, "글자 위치"):
                             canvas.page(number=1, operation=operation, value=value,

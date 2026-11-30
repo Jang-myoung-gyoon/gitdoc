@@ -1,9 +1,13 @@
 use crate::{
     Destination,
+    agent_setup::AgentSetup,
     bridge::{Bridge, Message, Reply},
+    bug_report::{self, BugReport},
     office_editor::Editor,
     paper::{self, PaperRow},
     paper_text::{self, Lines},
+    pdf_objects::PdfObjects,
+    pdf_text_tools::PdfTextEditor,
     presentation,
     updates::Updates,
 };
@@ -81,6 +85,7 @@ enum Action {
     Register,
     CreateBlank,
     Branch,
+    SplitBranch,
     Submit,
     Edit,
     Approve,
@@ -105,8 +110,11 @@ struct Form {
     replacement: String,
     page: usize,
     submitting: bool,
+    confirmed: bool,
     error: Option<String>,
     office: Option<Editor>,
+    pdf_text: Option<PdfTextEditor>,
+    pdf_objects: Option<PdfObjects>,
     find_mode: bool,
 }
 
@@ -127,8 +135,11 @@ impl Form {
             replacement: String::new(),
             page: 1,
             submitting: false,
+            confirmed: false,
             error: None,
             office: None,
+            pdf_text: None,
+            pdf_objects: None,
             find_mode: false,
         }
     }
@@ -179,6 +190,9 @@ struct Pane {
 pub struct GitDoc {
     bridge: Bridge,
     updates: Updates,
+    agent_setup: AgentSetup,
+    bug_report: BugReport,
+    brand_icon: TextureHandle,
     busy: usize,
     epoch: u64,
     doc: i64,
@@ -206,10 +220,18 @@ pub struct GitDoc {
 }
 
 impl GitDoc {
-    pub fn new(bridge: Bridge, destination: Result<Destination, String>, updates: Updates) -> Self {
+    pub fn new(
+        bridge: Bridge,
+        destination: Result<Destination, String>,
+        updates: Updates,
+        brand_icon: TextureHandle,
+    ) -> Self {
         let mut app = Self {
             bridge,
             updates,
+            agent_setup: AgentSetup::default(),
+            bug_report: BugReport::default(),
+            brand_icon,
             busy: 0,
             epoch: 0,
             doc: 0,
@@ -261,6 +283,20 @@ impl GitDoc {
         } else {
             self.notify("문서 처리 엔진이 연결되지 않았습니다.", true);
             false
+        }
+    }
+    fn request_bug_report(&mut self, (op, params): bug_report::Request) {
+        if self
+            .bridge
+            .send
+            .send(Message {
+                op,
+                scope: 0,
+                params,
+            })
+            .is_err()
+        {
+            self.bug_report.connection_failed();
         }
     }
     fn refresh(&mut self) {
@@ -421,6 +457,46 @@ impl GitDoc {
         self.open_editor_form(find_only);
     }
 
+    fn open_pdf_text(&mut self) {
+        let page = self.target_page();
+        self.open_form(
+            Action::Edit,
+            "PDF 본문 수정",
+            json!({"doc":self.doc,"branch":self.branch,"base":self.head()}),
+        );
+        if let Some(form) = &mut self.form {
+            form.mode = "pdf_text".into();
+            form.page = page;
+            form.pdf_text = Some(PdfTextEditor::default());
+        }
+        self.request(
+            "pdf_text_targets",
+            self.epoch,
+            json!({"doc":self.doc,"version":self.head(),"page":page}),
+        );
+    }
+
+    fn open_pdf_objects(&mut self) {
+        let page = self.target_page();
+        let editor = PdfObjects::new();
+        let scope = editor.scope();
+        self.open_form(
+            Action::Edit,
+            "PDF 개체 편집",
+            json!({"doc":self.doc,"branch":self.branch,"base":self.head()}),
+        );
+        if let Some(form) = &mut self.form {
+            form.mode = "pdf_objects".into();
+            form.page = page;
+            form.pdf_objects = Some(editor);
+        }
+        if !self.request("pdf_objects", scope, json!({"doc":self.doc,"version":self.head(),"page":page}))
+            && let Some(editor) = self.form.as_mut().and_then(|form| form.pdf_objects.as_mut())
+        {
+            editor.request_failed(self.notice.clone());
+        }
+    }
+
     fn open_editor_form(&mut self, find_only: bool) {
         let page = self.target_page();
         let extension = self
@@ -507,6 +583,14 @@ impl GitDoc {
     }
 
     fn receive(&mut self, ctx: &Context, frame: &eframe::Frame, reply: Reply) {
+        if reply.op.starts_with("agent_setup_") {
+            self.agent_setup.receive(reply.op, reply.result);
+            return;
+        }
+        if reply.op.starts_with("bug_report_") {
+            self.bug_report.receive(reply.op, reply.result);
+            return;
+        }
         if !matches!(reply.op, "page" | "changes" | "page_text") {
             self.busy = self.busy.saturating_sub(1);
         }
@@ -518,9 +602,17 @@ impl GitDoc {
             }
             return;
         }
+        if reply.op == "pdf_objects" {
+            if let Some(editor) = self.form.as_mut().and_then(|form| form.pdf_objects.as_mut())
+                && editor.scope() == reply.scope
+            {
+                editor.load(ctx, reply.result, reply.images.into_iter().next().flatten());
+            }
+            return;
+        }
         let wanted = match reply.op {
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
-            | "edit_contents" | "deck_open" | "deck_page" | "deck_save" => {
+            | "edit_contents" | "pdf_text_targets" | "deck_open" | "deck_page" | "deck_save" => {
                 reply.scope == self.epoch
             }
             _ => true,
@@ -595,7 +687,7 @@ impl GitDoc {
                 }
                 if matches!(
                     reply.op,
-                    "edit" | "rewind" | "edit_contents" | "create_blank"
+                    "edit" | "rewind" | "edit_contents" | "create_blank" | "pdf_text_targets" | "split_branch"
                 ) && let Some(form) = self
                     .form
                     .as_mut()
@@ -610,6 +702,11 @@ impl GitDoc {
             }
         };
         match reply.op {
+            "pdf_text_targets" => {
+                if let Some(editor) = self.form.as_mut().and_then(|form| form.pdf_text.as_mut()) {
+                    editor.load(result);
+                }
+            }
             "edit_contents" => {
                 if let Some(form) = self.form.as_mut().filter(|form| form.mode == "blocks") {
                     form.office = Some(Editor::new(&result));
@@ -776,6 +873,12 @@ impl GitDoc {
                 );
                 self.notify("브랜치를 만들었습니다.", false);
             }
+            "split_branch" => {
+                self.form = None;
+                self.refresh();
+                self.open_doc(id(&result["document_id"]), Destination::default());
+                self.notify("선택한 브랜치를 새 문서로 분리했습니다.", false);
+            }
             "submit" | "edit" => {
                 if reply.op != "submit" {
                     self.form = None;
@@ -851,10 +954,16 @@ impl GitDoc {
         TopBottomPanel::top("title").show(ctx, |ui| {
             ui.add_space(5.0);
             ui.horizontal(|ui| {
+                ui.image((self.brand_icon.id(), vec2(24.0, 24.0)));
                 ui.heading("GitDoc");
                 ui.separator();
                 ui.label(&self.workspace);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if bug_report::report_button(ui).clicked()
+                        && let Some(request) = self.bug_report.prepare()
+                    {
+                        self.request_bug_report(request);
+                    }
                     if self.deck.is_some() {
                         return;
                     }
@@ -872,6 +981,10 @@ impl GitDoc {
                         ui.separator();
                         let idle = self.form.is_none() && self.deck.is_none() && self.busy == 0;
                         self.updates.control(ui, idle);
+                        if ui.button("에이전트 연결…").clicked() {
+                            self.agent_setup.open = true;
+                            ui.close();
+                        }
                     });
                     if ui.button("＋ 문서 등록").clicked() {
                         self.register_form(None);
@@ -909,6 +1022,7 @@ impl GitDoc {
         let mut branch = None;
         let mut selected = None;
         let mut rewind = None;
+        let mut origin = None;
         SidePanel::left("library")
             .resizable(true)
             .default_width(290.0)
@@ -981,6 +1095,32 @@ impl GitDoc {
                         );
                     }
                 });
+                let branch_record = &self.detail["branch"];
+                if self.branch != "main" {
+                    let pending = rows(&self.detail["branches"])
+                        .iter().find(|row| row["id"] == branch_record["id"])
+                        .is_some_and(|row| count(&row["pending"]) > 0);
+                    if ui.add_enabled(!pending, Button::new("새 문서로 분리…"))
+                        .on_hover_text("현재 브랜치를 독립 문서의 main으로 옮깁니다.")
+                        .on_disabled_hover_text("검토 대기 중인 수정안을 먼저 승인하거나 반려하세요.")
+                        .clicked()
+                    {
+                        self.open_form(Action::SplitBranch, "새 문서로 분리", json!({
+                            "document_id": self.doc, "name": self.branch,
+                            "branch_id": id(&branch_record["id"]), "expected_head": self.head(),
+                            "source_title": self.detail["title"], "source_version": branch_record["version_label"]
+                        }));
+                    }
+                }
+                let split = &self.detail["split_origin"];
+                if id(&split["source_document_id"]) > 0 {
+                    ui.label(format!("분리 출처 · {} / {} · {}",
+                        text(&split["source_title"]), text(&split["source_branch"]),
+                        text(&split["source_version_label"])));
+                    if ui.link("분리 전 버전 보기").clicked() {
+                        origin = Some((id(&split["source_document_id"]), id(&split["source_head_id"])));
+                    }
+                }
                 if rows(&self.detail["branches"]).len() > 1 {
                     ui.horizontal_wrapped(|ui| {
                         ComboBox::from_id_salt("merge-branch")
@@ -1084,6 +1224,14 @@ impl GitDoc {
             self.open_form(Action::Rewind, title, json!({
                 "doc":self.doc, "branch":self.branch, "version":version, "base":self.head(), "label":label
             }));
+        } else if let Some((doc, version)) = origin {
+            self.open_doc(
+                doc,
+                Destination {
+                    ids: vec![version],
+                    ..Default::default()
+                },
+            );
         } else if chosen > 0 {
             self.open_doc(chosen, Destination::default());
         } else if let Some(branch) = branch {
@@ -1178,6 +1326,16 @@ impl GitDoc {
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new(label)).clicked()
             {
                 self.edit_form();
+            }
+            if extension == "pdf"
+                && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("본문 수정")).clicked()
+            {
+                self.open_pdf_text();
+            }
+            if extension == "pdf"
+                && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("개체 편집")).clicked()
+            {
+                self.open_pdf_objects();
             }
             if extension == "docx"
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("텍스트 수정")).clicked()
@@ -2073,8 +2231,9 @@ impl GitDoc {
         let wide_editor = form.mode == "blocks" && editor_width >= 850.0 && preview.is_some();
         let mut save = false;
         let mut cancel = false;
+        let mut pdf_request = None;
         let modal = Modal::new(Id::new(("form", form.title))).show(ctx, |ui| {
-            ui.set_width(if wide_editor { editor_width } else if form.mode == "blocks" { editor_width.min(620.0) } else { 390.0 });
+            ui.set_width(if wide_editor { editor_width } else if matches!(form.mode.as_str(), "blocks" | "pdf_objects") { editor_width.clamp(230.0, 670.0) } else { 390.0 });
             ui.heading(form.title);
             ui.add_enabled_ui(!form.submitting, |ui| {
                 if form.needs_file() {
@@ -2097,6 +2256,14 @@ impl GitDoc {
                 }
                 if form.action == Action::CreateBlank {
                     blank_format(ui, &mut form.kind);
+                }
+                if form.action == Action::SplitBranch {
+                    ui.label(format!("{} / {} · {}", text(&form.values["source_title"]),
+                        text(&form.values["name"]), text(&form.values["source_version"])));
+                    let label = ui.label("새 문서 제목");
+                    ui.add(TextEdit::singleline(&mut form.name).char_limit(120)).labelled_by(label.id);
+                    ui.label("분리한 이력은 새 문서의 main에 저장됩니다. 기존 버전 ID로 원본 기록을 열 수 있습니다.");
+                    ui.checkbox(&mut form.confirmed, "원본 문서에서 이 브랜치를 제거합니다.");
                 }
                 if form.action == Action::Rewind {
                     ui.label(format!("{} 브랜치의 확정본을 {}으로 옮깁니다.",
@@ -2125,6 +2292,22 @@ impl GitDoc {
                                 }
                             } else if form.error.is_none() {
                                 ui.label("편집할 본문을 불러오는 중…");
+                            }
+                        }
+                        "pdf_text" => {
+                            if let Some(editor) = &mut form.pdf_text {
+                                editor.show(ui, preview, form.error.is_some());
+                            }
+                        }
+                        "pdf_objects" => {
+                            if let Some(editor) = &mut form.pdf_objects
+                                && let Some(objects) = editor.show(ui)
+                            {
+                                form.error = None;
+                                pdf_request = Some((editor.scope(), json!({
+                                    "doc":form.values["doc"], "version":form.values["base"],
+                                    "page":form.page, "objects":objects,
+                                })));
                             }
                         }
                         "replace" => {
@@ -2218,7 +2401,7 @@ impl GitDoc {
                     form.action,
                     Action::Submit | Action::Merge | Action::Restore
                 );
-                let required_name = matches!(form.action, Action::Register | Action::CreateBlank | Action::Branch);
+                let required_name = matches!(form.action, Action::Register | Action::CreateBlank | Action::Branch | Action::SplitBranch);
                 let mut submit_from_reason = false;
                 if required_reason || matches!(form.action, Action::Edit | Action::Approve | Action::Reject) {
                     let label = ui.label(if required_reason {
@@ -2239,6 +2422,9 @@ impl GitDoc {
                 let valid = (!form.needs_file() || form.file.is_some())
                     && (!required_reason || !form.reason.trim().is_empty())
                     && (!required_name || !form.name.trim().is_empty())
+                    && (form.mode != "pdf_text" || form.pdf_text.as_ref().and_then(|editor| editor.fields(form.page)).is_some())
+                    && (form.mode != "pdf_objects" || form.pdf_objects.as_ref().and_then(|editor| editor.fields(form.page)).is_some())
+                    && (form.action != Action::SplitBranch || form.confirmed)
                     && (form.mode != "blocks" || if form.find_mode {
                         !form.find.is_empty() && form.find != form.replacement
                     } else { form.office.as_ref().is_some_and(Editor::has_changes) });
@@ -2246,6 +2432,7 @@ impl GitDoc {
                     save = ui.add_enabled(valid, Button::new(match form.action {
                         Action::Edit => "수정안 저장",
                         Action::CreateBlank => "만들기",
+                        Action::SplitBranch => "분리하기",
                         _ => "확인",
                     })).clicked() || valid && submit_from_reason;
                     cancel = ui.button("취소").clicked();
@@ -2254,7 +2441,8 @@ impl GitDoc {
             if form.submitting {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("수정안을 저장하는 중…");
+                    ui.label(if form.action == Action::SplitBranch { "브랜치를 분리하는 중…" }
+                             else { "수정안을 저장하는 중…" });
                 });
             }
             if let Some(error) = &form.error {
@@ -2281,6 +2469,14 @@ impl GitDoc {
                     args["name"] = json!(form.name);
                     "branch"
                 }
+                Action::SplitBranch => {
+                    let values = args.as_object_mut().expect("split arguments");
+                    values.remove("source_title");
+                    values.remove("source_version");
+                    args["title"] = json!(form.name);
+                    args["confirmed"] = json!(form.confirmed);
+                    "split_branch"
+                }
                 Action::Submit => "submit",
                 Action::Edit => {
                     args["fields"] = match form.mode.as_str() {
@@ -2289,6 +2485,16 @@ impl GitDoc {
                         "blocks" | "replace" => {
                             json!({"find":form.find,"replacement":form.replacement})
                         }
+                        "pdf_text" => form
+                            .pdf_text
+                            .as_ref()
+                            .and_then(|editor| editor.fields(form.page))
+                            .unwrap_or_default(),
+                        "pdf_objects" => form
+                            .pdf_objects
+                            .as_ref()
+                            .and_then(|editor| editor.fields(form.page))
+                            .unwrap_or_default(),
                         "cell" => {
                             json!({"sheet":form.sheet,"cell":form.cell,"value_kind":form.kind,"value":form.replacement})
                         }
@@ -2329,7 +2535,7 @@ impl GitDoc {
             }
             if matches!(
                 form.action,
-                Action::Edit | Action::Rewind | Action::CreateBlank
+                Action::Edit | Action::Rewind | Action::CreateBlank | Action::SplitBranch
             ) {
                 let sent = self.request(operation, 0, args);
                 if let Some(form) = &mut self.form {
@@ -2342,6 +2548,11 @@ impl GitDoc {
             }
         } else if cancel || escape {
             self.form = None;
+        } else if let Some((scope, params)) = pdf_request
+            && !self.request("pdf_objects", scope, params)
+            && let Some(editor) = self.form.as_mut().and_then(|form| form.pdf_objects.as_mut())
+        {
+            editor.request_failed(self.notice.clone());
         }
     }
 }
@@ -2385,6 +2596,23 @@ impl eframe::App for GitDoc {
         self.sidebar(ctx);
         self.central(ctx);
         self.edit_dialog(ctx);
+        if let Some((op, params)) = self.agent_setup.show(ctx)
+            && self
+                .bridge
+                .send
+                .send(Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .is_err()
+        {
+            self.agent_setup
+                .receive(op, Err("에이전트 설치 처리기에 연결할 수 없습니다.".into()));
+        }
+        if let Some(request) = self.bug_report.show(ctx) {
+            self.request_bug_report(request);
+        }
     }
 }
 
@@ -2549,6 +2777,91 @@ mod tests {
         assert_eq!(column_name(27), "AB");
         assert_eq!(cell_position("XFE1"), None);
         assert_eq!(cell_position("A0"), None);
+    }
+    #[test]
+    fn branch_split_sidebar_requires_confirmation_and_sends_checked_head() {
+        use std::sync::mpsc::channel;
+
+        let (send, requests) = channel();
+        let (_, read) = channel();
+        let ctx = Context::default();
+        let updates = Updates::new(std::path::Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon",
+            ColorImage::filled([1, 1], Color32::WHITE),
+            TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        app.branch = "draft".into();
+        app.detail = json!({
+            "title": "Original", "branch": {"id": 17, "head_id": 82, "version_label": "v1.2.0"},
+            "branches": [{"id": 13, "name": "main", "pending": 0}, {"id": 17, "name": "draft", "pending": 0}]
+        });
+        fn frame(ctx: &Context, app: &mut GitDoc, events: Vec<Event>) -> FullOutput {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(620.0, 690.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.sidebar(ui);
+                    app.edit_dialog(ui);
+                },
+            )
+        }
+        fn click(ctx: &Context, app: &mut GitDoc, label: &str) {
+            let output = frame(ctx, app, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            for pressed in [true, false] {
+                frame(
+                    ctx,
+                    app,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "새 문서로 분리…");
+        assert!(app.form.is_some());
+        click(&ctx, &mut app, "취소");
+        assert!(app.form.is_none());
+        assert!(requests.try_recv().is_err());
+
+        click(&ctx, &mut app, "새 문서로 분리…");
+        app.form.as_mut().unwrap().name = "Independent".into();
+        click(&ctx, &mut app, "분리하기");
+        assert!(requests.try_recv().is_err());
+        click(&ctx, &mut app, "원본 문서에서 이 브랜치를 제거합니다.");
+        click(&ctx, &mut app, "분리하기");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "split_branch");
+        assert_eq!(
+            request.params,
+            json!({
+                "document_id": 5, "name": "draft", "branch_id": 17, "expected_head": 82,
+                "title": "Independent", "confirmed": true
+            })
+        );
     }
     #[test]
     fn aligns_sheets_by_name() {

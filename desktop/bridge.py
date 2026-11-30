@@ -15,6 +15,8 @@ from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
 from blank_documents import create_blank
 from desktop_link import document_path
+from desktop.agent_setup import agent_setup
+from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
 from editing import editable_office_blocks, read_pdf_notes
 from extract import comparison_text
@@ -24,11 +26,14 @@ from page_text import page_text
 from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
 from store import (
     VERSION_FIELDS, branch_history, branch_list, create_document, database, desktop_review_enabled, find_branch,
-    find_document, find_version, first_parent_ids, initialize, merge_state, new_branch, search_documents, set_desktop_review, text_diff,
+    detached_branch_document, find_document, find_version, first_parent_ids, initialize, merge_state, new_branch,
+    search_documents, set_desktop_review, split_origin, text_diff, view_branch,
 )
 from uploads import load_local_file, prepare_upload
 from workbook import read_workbook
-from workflow import merge_revision, require, reset_branch, restore_revision, review_revision, save_document_edit, save_proposal
+from pdf_text_edit import pdf_text_targets
+from pdf_objects import edit_objects, open_objects
+from workflow import merge_revision, require, reset_branch, restore_revision, review_revision, save_document_edit, save_proposal, split_branch
 
 
 def item(db, doc, version, fields=VERSION_FIELDS):
@@ -43,13 +48,19 @@ def library(query=""):
 def detail(doc, branch=None, version=None):
     with database() as db:
         document = require(find_document(db, doc), "문서")
-        if branch is None and version is not None:
-            branch = item(db, doc, version)["branch_name"]
-        active = require(find_branch(db, doc, branch or "main"), "브랜치")
+        opened = item(db, doc, version) if version is not None else None
+        active = view_branch(db, doc, branch, opened)
+        if active is None and branch and (detached := detached_branch_document(db, doc, branch)):
+            raise ValueError(f"분리된 브랜치입니다. 새 문서 ID: {detached['document_id']}")
+        active = require(active, "브랜치")
+        history = [dict(row) for row in branch_history(db, active)]
+        if opened and opened["split_document_id"] is not None and all(row["id"] != version for row in history):
+            history.append(dict(opened))
+        origin = split_origin(db, doc)
         return {
             "title": document["title"], "branch": dict(active),
             "branches": [dict(row) for row in branch_list(db, doc)],
-            "versions": [dict(row) for row in branch_history(db, active)],
+            "versions": history, "split_origin": dict(origin) if origin else None,
             "first_parents": first_parent_ids(db, active["head_id"]),
         }
 
@@ -233,6 +244,28 @@ def desktop_workspace():
         return dict(workspace_info(), desktop_review=desktop_review_enabled(db))
 
 
+def edit_pdf_contents(doc, version, page):
+    with database(readonly=True) as db:
+        record = item(db, doc, version, "extension, content")
+    if record["extension"] != "pdf":
+        raise ValueError("PDF 문서를 선택하세요.")
+    return pdf_text_targets(record["content"], page)
+
+
+def pdf_objects(doc, version, page, objects=None):
+    with database(readonly=True) as db:
+        record = item(db, doc, version, "extension, content")
+    if record["extension"] != "pdf":
+        raise ValueError("PDF 문서를 선택하세요.")
+    data = record["content"]
+    if objects is not None:
+        data = edit_objects(data, page, objects)
+    targets, image = open_objects(data, page)
+    path = Path(font_raster_folder().name) / "pdf-objects.png"
+    image.save(path, format="PNG")
+    return {"objects": targets, "image": str(path)}
+
+
 def edit_contents(doc, version):
     with database(readonly=True) as db:
         record = item(db, doc, version, "extension, content")
@@ -315,10 +348,15 @@ canvas_editor = CanvasSession()
 
 
 OPERATIONS = {
+    "agent_setup_preview": agent_setup.preview, "agent_setup_apply": agent_setup.apply,
+    "bug_report_status": reporter.status, "bug_report_start": reporter.start,
+    "bug_report_poll": reporter.poll, "bug_report_cancel": reporter.cancel,
+    "bug_report_submit": reporter.submit,
     "workspace": desktop_workspace, "desktop_review": set_desktop_review, "library": library, "detail": detail, "branch_compare": branch_comparison,
     "view": view, "page_notes": page_notes, "page_text": preview_text, "register": register, "create_blank": create_blank,
-    "branch": create_branch, "submit": submit, "edit": edit, "edit_contents": edit_contents, "review": review,
+    "branch": create_branch, "split_branch": split_branch, "submit": submit, "edit": edit, "edit_contents": edit_contents, "review": review,
     "restore": restore, "rewind": rewind, "save": save_file, "print": print_preview, "merge": merge,
+    "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects,
     "browser": open_browser_view, "font_raster": font_raster,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,

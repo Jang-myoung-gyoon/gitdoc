@@ -18,7 +18,7 @@ from pypdfium2 import PdfDocument, PdfiumError, raw
 from delimited import SEPARATORS, normalized_table
 from font_policy import font_directories, font_environment, generic_fallback, office_replacements, policy_key
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
-from store import DATA, DATABASE
+from store import DATA, DATABASE, user_data
 
 CACHE = DATABASE.parent / "previews-v2"
 BUNDLED_BIN = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override"
@@ -30,6 +30,7 @@ OFFICE_FILTERS = {
 WORKERS = BoundedSemaphore(2)
 PDFIUM_LOCK = Lock()
 MAX_PREVIEW = 100 * 1024 * 1024
+RHWP_CURRENT = (0, 9, 0)
 
 
 class PreviewError(Exception):
@@ -95,8 +96,52 @@ def office_profile(folder, replacements=None):
     return profile
 
 
-def rhwp_command():
-    return executable("rhwp", "DOCVERS_RHWP", DATA / "tools/rhwp/rhwp")
+@lru_cache(maxsize=16)
+def rhwp_version(command, _fingerprint):
+    with tempfile.TemporaryDirectory(prefix="gitdoc-rhwp-version-") as directory:
+        output = run_converter([command, "--version"], Path(directory),
+                               env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
+    match = re.fullmatch(rb"rhwp v(\d+)\.(\d+)\.(\d+)(?:\+[\w.-]+)?", output.strip())
+    if not match:
+        raise PreviewError("rhwp 버전을 확인할 수 없습니다.")
+    return tuple(map(int, match.groups()))
+
+
+def rhwp_command(*, require_current=False):
+    override = os.environ.get("DOCVERS_RHWP")
+    if override:
+        if not require_current:
+            return override
+        candidates = [override]
+    else:
+        candidates = []
+        try:
+            candidates.append(executable("rhwp", "DOCVERS_RHWP", DATA / "tools/rhwp/rhwp"))
+        except PreviewError:
+            pass
+        name = "rhwp.exe" if os.name == "nt" else "rhwp"
+        for root in (DATA, user_data()):
+            path = root / "tools" / "rhwp" / name
+            if path.is_file():
+                candidates.append(str(path))
+    candidates = list(dict.fromkeys(candidates))
+    if len(candidates) == 1 and not require_current:
+        return candidates[0]
+    for command in candidates:
+        path = Path(shutil.which(command) or command).absolute()
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        try:
+            if rhwp_version(str(path), stamp) >= RHWP_CURRENT:
+                return str(path)
+        except PreviewError:
+            continue
+    if candidates and not require_current:
+        return candidates[0]
+    raise PreviewError("지원되는 rhwp를 찾을 수 없습니다.")
 
 
 def convert(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
