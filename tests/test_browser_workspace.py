@@ -2,18 +2,30 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unicodedata import normalize
 from unittest.mock import patch
 
 from app import aligned_tables, app, approval_token, workbook_token
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_url, workspace_port
 from delimited import TABLE_NAME, table_rows
-from desktop.bridge import open_browser_view
+from desktop.bridge import desktop_workspace, open_browser_view
 import store
 from uploads import prepare_upload
 from workflow import save_proposal
 
 
 class BrowserWorkspaceTests(unittest.TestCase):
+    def test_workspace_label_composes_a_decomposed_database_filename(self):
+        title = "커서 동작 확인"
+        path = Path(normalize("NFD", title) + ".sqlite3")
+        self.assertNotEqual(path.stem, title)
+        with patch("browser_viewer.DATABASE", path), patch("desktop.bridge.database"):
+            self.assertEqual(desktop_workspace()["workspace_name"], title)
+            with app.test_client() as client:
+                workspace = client.get(f"{WORKSPACE_PREFIX}/healthz").json
+                self.assertEqual(workspace["workspace_name"], title)
+                self.assertEqual(workspace["workspace_id"], STORE_ID)
+
     def test_workspace_mount_keeps_links_scoped_and_rejects_a_foreign_store(self):
         with app.test_client() as client:
             response = client.get(f"{WORKSPACE_PREFIX}/static/app.css")

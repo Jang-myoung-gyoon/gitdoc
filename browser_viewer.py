@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import webbrowser
+from unicodedata import normalize
 
 from store import DATABASE, DEFAULT_DATABASE, ROOT
 
@@ -17,7 +18,7 @@ WORKSPACE_PREFIX = f"/workspace/{STORE_ID}"
 
 
 def workspace_info():
-    name = "기본 문서함" if DATABASE == DEFAULT_DATABASE else DATABASE.stem
+    name = "기본 문서함" if DATABASE == DEFAULT_DATABASE else normalize("NFC", DATABASE.stem)
     return {"workspace_id": STORE_ID, "workspace_name": name}
 
 
