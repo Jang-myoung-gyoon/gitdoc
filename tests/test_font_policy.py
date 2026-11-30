@@ -54,6 +54,10 @@ class FontPolicyTests(unittest.TestCase):
         latin = ("Arial", 12, (200, 20, 20))
         self.assertEqual(font_spans("한글 A", [korean, korean, latin]),
                          [[0, *korean], [3, *latin]])
+        unnamed = ("", 15, (32, 32, 32))
+        self.assertEqual(font_spans("한글 A", [unnamed, unnamed, latin],
+                                    ["HCR Batang"] * 4),
+                         [[0, *korean], [3, *latin]])
 
     def test_editor_loads_matching_nanum_faces_without_system_fonts(self):
         from fontTools.ttLib import TTFont

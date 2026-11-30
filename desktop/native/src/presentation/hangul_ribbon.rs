@@ -48,6 +48,7 @@ impl Editor {
                         self.hangul_history_tools(ui, &mut action);
                         ui.separator();
                         ui.strong("서식");
+                        self.font_picker(ui, &mut action);
                         if ui.button("글자 · 문단 모양").clicked() {
                             self.hangul_tab = HangulTab::Format;
                         }
@@ -110,21 +111,10 @@ impl Editor {
             .as_ref()
             .and_then(|edit| edit.rendered_range)
             .is_some_and(|range| !range.is_empty());
+        self.font_picker(ui, action);
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("글자");
-                if !self.hangul_fonts.is_empty() {
-                    ui.menu_button("글꼴", |ui| {
-                        for face in &self.hangul_fonts {
-                            if ui.button(face).clicked() {
-                                *action = Some(("font", json!(face)));
-                                ui.close();
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("문서에 등록된 공통 글꼴을 문단 전체에 적용합니다.");
-                }
                 ui.menu_button("글자 크기", |ui| {
                     for size in [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72] {
                         if ui.button(format!("{size} pt")).clicked() {

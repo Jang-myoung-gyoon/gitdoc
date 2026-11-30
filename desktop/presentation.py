@@ -21,6 +21,7 @@ from pptx.util import Pt
 
 from desktop.editor_fonts import use_rendered_fonts
 from editing import SLIDE, format_block, open_package, replace_run_span, valid_text, XML_SPACE
+from font_policy import editor_font_families
 from page_text import embedded_text
 from preview import (CACHE, PreviewError, convert, page_dimensions, preview_cache_path, preview_path,
                      preview_png, publish_preview)
@@ -448,7 +449,8 @@ class Deck:
             pass
         fonts = use_rendered_fonts(items, pdf, page, Path(self.directory.name) / "fonts")
         return {"page": index+1, "count": len(slides), "width": width/EMU, "height": height/EMU,
-                "objects": items, "image": str(png), "fonts": fonts}
+                "objects": items, "image": str(png), "fonts": fonts,
+                "font_families": editor_font_families()}
 
     def prime_preview(self, digest):
         if self.base_preview is None:

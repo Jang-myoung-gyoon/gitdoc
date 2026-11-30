@@ -16,7 +16,7 @@ def compact(text):
     return "".join(char for char in normalize("NFKC", text) if not char.isspace())
 
 
-def font_spans(text, styles):
+def font_spans(text, styles, declared=()):
     if not styles:
         return []
     spans = []
@@ -28,13 +28,15 @@ def font_spans(text, styles):
         if offset >= len(styles):
             break
         style = styles[offset]
+        if not style[0] and index < len(declared):
+            style = (declared[index], *style[1:])
         if not spans or tuple(spans[-1][1:]) != style:
             spans.append([0 if not spans else index, *style])
         offset += len(matching)
     return spans
 
 
-def use_rendered_fonts(objects, pdf, page, directory):
+def use_rendered_fonts(objects, pdf, page, directory, *, declared_fonts=None):
     try:
         lines = embedded_text(pdf, page, styled=True)
     except (OSError, ValueError, PdfiumError):
@@ -65,7 +67,10 @@ def use_rendered_fonts(objects, pdf, page, directory):
             start = letters.find(needle, start+len(needle))
         if len(matches) == 1:
             matched = matches[0]
-            item["fonts"] = font_spans(text, [glyph[2] for glyph in matched])
+            styles = [glyph[2] for glyph in matched]
+            declared = declared_fonts(item["id"], text) if declared_fonts and any(
+                not style[0] for style in styles) else ()
+            item["fonts"] = font_spans(text, styles, declared)
             item["baselines"] = baselines(text, matched)
             boxes = []
             offset = 0

@@ -27,7 +27,11 @@ from desktop.hangul_cells import (
     cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, subdivision_axes, subdivision_children,
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
-from desktop.hangul_format import CHARACTER, OPERATIONS as HANGUL_FORMATS, format_paragraph, formatting_catalog
+from desktop.hangul_format import (
+    CHARACTER, OPERATIONS as HANGUL_FORMATS, declared_font_names, format_paragraph,
+    formatting_catalog, text_with_breaks,
+)
+from font_policy import editor_font_families
 from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, prepare_legacy_shapes, shape_catalog, verify_inline_hwp,
 )
@@ -99,9 +103,7 @@ def hwp_paragraphs(data):
                 chunks = []
                 for item in node.iter():
                     if item.tag.endswith("}t") and next(item.iterancestors(tag=node.tag), None) is node:
-                        chunks.append(item.text or "")
-                        for control in item.findall("{*}lineBreak"):
-                            chunks.extend(("\n", control.tail or ""))
+                        chunks.append(text_with_breaks(item))
                 yield (section, paragraph), "".join(chunks)
 
 
@@ -499,7 +501,11 @@ class PagedEditor:
             raise ValueError("도형을 현재 쪽의 같은 문단 안에 배치할 수 없어 변경을 적용하지 않았습니다.")
         png = Path(self.directory.name)/"document.png"
         png.write_bytes(preview_png(pdf, number, prefer_pdfium=True))
-        fonts = use_rendered_fonts(objects, pdf, number, Path(self.directory.name) / "fonts")
+        font_xml = data if extension == "hwpx" else shape_xml if extension == "hwp" else None
+        fonts = use_rendered_fonts(
+            objects, pdf, number, Path(self.directory.name) / "fonts",
+            declared_fonts=(lambda identity, text: declared_font_names(font_xml, identity, text)) if font_xml else None,
+        )
         self.current_key = key
         self.current_page = number
         self.page_objects = objects
@@ -510,7 +516,8 @@ class PagedEditor:
         self.texts, self.locations = texts, locations
         self.hangul_formatting, self.hangul_fonts = formatting, hangul_fonts
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
-                "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts, "image": str(png), "fonts": fonts}
+                "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
+                "image": str(png), "fonts": fonts, "font_families": editor_font_families()}
 
     def page(self, number, operation=None, text_edit=None, target=None, value=None, selection=None, **_):
         index = self.position
@@ -762,12 +769,26 @@ class PagedEditor:
     def apply(self, source, operation, text_edit, target, value, selection=None):
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS:
             identity = (target or {}).get("id")
-            if text_edit or type(identity) is not int or not any(item["id"] == identity and item.get("hangul_format")
-                                                                 for item in self.page_objects):
+            selected = next((item for item in self.page_objects if item["id"] == identity), None)
+            draft_font = (operation == "font" and text_edit
+                          and (text_edit.get("target") or {}).get("id") == identity)
+            if (type(identity) is not int or not selected or not self.hwp_shapes_allowed
+                    or (text_edit and not draft_font)
+                    or not (selected.get("hangul_format") or (draft_font and not selected["text"]))):
                 raise ValueError("본문 입력을 먼저 저장하고, 서식을 적용할 문단을 선택하세요.")
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
             data = self.shape_xml if self.extension == "hwp" else source
             text = self.texts[(section, paragraph)]
+            if draft_font:
+                source = self.apply(source, None, text_edit, target, None)
+                text = valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
+                if self.extension == "hwp":
+                    with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                        document = Path(work) / "draft.hwp"
+                        document.write_bytes(source)
+                        data = hangul_xml(document)
+                else:
+                    data = source
             if operation in CHARACTER and selection is not None:
                 if (not isinstance(selection, list) or len(selection) != 2
                         or any(type(index) is not int for index in selection)

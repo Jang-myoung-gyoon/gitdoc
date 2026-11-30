@@ -160,7 +160,8 @@ pub struct Editor {
     selected_shape: Option<usize>,
     shape_size: [u32; 2],
     hangul_tab: hangul_ribbon::HangulTab,
-    hangul_fonts: Vec<String>,
+    font_families: Vec<String>,
+    font_query: String,
     edit_digest: String,
     selected_table: Option<usize>,
     selected_cell: Option<usize>,
@@ -220,7 +221,8 @@ impl Editor {
             selected_shape: None,
             shape_size: [0, 0],
             hangul_tab: Default::default(),
-            hangul_fonts: Vec::new(),
+            font_families: Vec::new(),
+            font_query: String::new(),
             edit_digest: String::new(),
             selected_table: None,
             selected_cell: None,
@@ -295,8 +297,13 @@ impl Editor {
                 .iter()
                 .any(|item| item.target.id == *id && item.parent.is_none())
         });
-        self.hangul_fonts =
+        self.font_families =
+            serde_json::from_value(result["font_families"].clone()).unwrap_or_default();
+        let hangul_fonts: Vec<String> =
             serde_json::from_value(result["hangul_fonts"].clone()).unwrap_or_default();
+        self.font_families.extend(hangul_fonts);
+        self.font_families.sort_by_cached_key(|name| name.to_lowercase());
+        self.font_families.dedup();
         self.page_tables = serde_json::from_value(result["tables"].clone()).unwrap_or_default();
         self.page_shapes = serde_json::from_value(result["shapes"].clone()).unwrap_or_default();
         self.selected_shape = serde_json::from_value::<Vec<u32>>(result["shape_selection"].clone())
@@ -698,6 +705,50 @@ impl Editor {
         None
     }
 
+    fn font_picker(&mut self, ui: &mut Ui, action: &mut Option<(&str, Value)>) {
+        let editable = self.selected.is_some_and(|target| {
+            self.objects.iter().any(|object| {
+                object.target == target && object.text.is_some()
+                    && (self.format != Format::Hangul || object.hangul_format
+                        || (object.text.as_deref() == Some("") && self.text_edit().is_some()))
+            })
+        });
+        let button = ui.add_enabled(editable, Button::new("글꼴"));
+        let opening = button.clicked();
+        if opening {
+            self.font_query.clear();
+        }
+        Popup::menu(&button).show(|ui| {
+            ui.set_min_width(210.0);
+            ui.label(format!("현재 글꼴 · {}", self.font));
+            let search = ui.add(TextEdit::singleline(&mut self.font_query).hint_text("글꼴 검색"));
+            if opening {
+                search.request_focus();
+            }
+            let filter = self.font_query.trim().to_lowercase();
+            ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+                let mut found = false;
+                for family in &self.font_families {
+                    if family.to_lowercase().contains(&filter) {
+                        found = true;
+                        if ui.selectable_label(family == &self.font, family).clicked() {
+                            *action = Some(("font", json!(family)));
+                            ui.close();
+                        }
+                    }
+                }
+                if !found {
+                    ui.label("일치하는 글꼴 없음");
+                }
+            });
+        });
+        button.on_hover_text(if self.format == Format::Word {
+            "현재 편집 중인 문단의 글꼴을 바꿉니다."
+        } else {
+            "선택한 글자나 문단의 글꼴을 바꿉니다."
+        });
+    }
+
     fn tool(&mut self, ui: &mut Ui) -> Option<(&'static str, Value)> {
         if self.format == Format::Hangul {
             return self.hangul_tools(ui);
@@ -754,29 +805,8 @@ impl Editor {
                     || action = Some(("paste", Value::Null)),
                 );
                 ui.separator();
+                self.font_picker(ui, &mut action);
                 ui.add_enabled_ui(text, |ui| {
-                    let font_button = ui.add_sized(
-                        [140.0, ui.spacing().interact_size.y],
-                        Button::new(self.font.clone()).truncate(),
-                    );
-                    Popup::menu(&font_button).show(|ui| {
-                        for value in [
-                            "Aptos",
-                            "Arial",
-                            "Pretendard",
-                            "Noto Sans CJK KR",
-                            "Apple SD Gothic Neo",
-                            "Malgun Gothic",
-                            "Times New Roman",
-                        ] {
-                            if ui.button(value).clicked() {
-                                self.font = value.into();
-                                action = Some(("font", json!(value)));
-                                ui.close();
-                            }
-                        }
-                    });
-                    font_button.on_hover_text(format!("글꼴 · {}", self.font));
                     let size_button = ui.add_sized(
                         [36.0, ui.spacing().interact_size.y],
                         Button::new(self.font_size.to_string()).truncate(),

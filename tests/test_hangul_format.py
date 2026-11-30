@@ -8,7 +8,7 @@ from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession
 from desktop.document_objects import HANGUL
 from desktop.exporting import convert_format
-from desktop.hangul_format import HEADER, HH, format_paragraph
+from desktop.hangul_format import HEADER, HH, format_paragraph, text_with_breaks
 from desktop.paged_editor import rhwp
 from editing import open_package, parse_part
 from mcp_server import get_preview_info, register_document, render_document_page
@@ -42,6 +42,56 @@ def record_state(content, extension):
 
 
 class HangulFormattingTests(unittest.TestCase):
+    def test_applies_a_new_font_to_pending_text_across_a_line_break(self):
+        try:
+            rhwp_command()
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as directory, patch.object(store, "DATABASE", Path(directory)/"font.sqlite3"):
+            root = Path(directory)
+            store.initialize()
+            store.set_desktop_review(True)
+            for extension in ("hwp", "hwpx"):
+                with self.subTest(extension=extension):
+                    file = root / f"sample.{extension}"
+                    original = blank_bytes(extension)
+                    file.write_bytes(original)
+                    version = register_document(str(file), f"Font {extension}")["version"]
+                    doc, base = version["document_id"], version["id"]
+                    canvas = CanvasSession()
+                    self.addCleanup(canvas.close)
+                    result = canvas.open(doc, "main", base, 1)
+                    self.assertIn("NanumMyeongjo", result["font_families"])
+                    self.assertNotIn("NanumMyeongjo", result["hangul_fonts"])
+                    target = {"id": result["objects"][0]["id"]}
+                    value = "첫 줄\n다음 줄"
+                    edited = canvas.page(number=1, operation="font", target=target, value="NanumMyeongjo",
+                                         text_edit={"target": target, "text": value}, selection=[4, len(value)])
+                    self.assertEqual(edited["objects"][0]["text"], value)
+                    self.assertEqual(edited["hangul_selection"], [4, len(value)])
+                    draft = canvas.save("Set font for second line", 1)
+                    with store.database(readonly=True) as db:
+                        self.assertEqual(store.find_version(db, doc, base, "content")["content"], original)
+                        saved = store.find_version(db, doc, draft["id"], "content")["content"]
+                    if extension == "hwp":
+                        saved = convert_format("hwp", "hwpx", saved)
+                    with open_package(saved) as archive:
+                        header = parse_part(archive, HEADER)
+                        section = parse_part(archive, "Contents/section0.xml")
+                    faces = next(group for group in header.iter(HH + "fontface") if group.get("lang") == "HANGUL")
+                    names = {f.get("id"): f.get("face") for f in faces.findall(HH + "font")}
+                    chars = {p.get("id"): p.find(HH + "fontRef").get("hangul") for p in header.iter(HH + "charPr")}
+                    runs = [(text_with_breaks(run.find(HANGUL + "t")), names[chars[run.get("charPrIDRef")]])
+                            for run in section.find(HANGUL + "p").findall(HANGUL + "run")
+                            if run.find(HANGUL + "t") is not None]
+                    self.assertEqual("".join(text for text, _ in runs), value)
+                    self.assertEqual({name for text, name in runs if "다음" in text}, {"NanumMyeongjo"})
+                    self.assertTrue(all(name != "NanumMyeongjo" for text, name in runs if "첫" in text))
+                    review_revision(doc, draft["id"], "approve", base)
+                    reopened = canvas.open(doc, "main", draft["id"], 1)
+                    self.assertEqual(reopened["objects"][0]["text"], value)
+                    self.assertIn("NanumMyeongjo", reopened["hangul_fonts"])
+
     def test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen(self):
         try:
             rhwp_command()

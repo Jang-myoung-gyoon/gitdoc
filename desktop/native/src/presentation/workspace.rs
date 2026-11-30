@@ -1231,6 +1231,32 @@ mod tests {
     }
 
     #[test]
+    fn font_picker_searches_families_and_keeps_the_pending_hangul_text() {
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            let size = vec2(940.0, 720.0);
+            let mut editor = fixture(format, &ctx);
+            editor.font_families = vec!["Arial".into(), "Courier New".into()];
+            editor.objects[0].hangul_format = true;
+            let target = editor.objects[0].target;
+            editor.start_text(target, Some(4));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, vec![Event::Text(" changed".into())]);
+            let (main, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(click(&ctx, &mut editor, size, find_text(&main.shapes, "글꼴")).is_none());
+            frame(&ctx, &mut editor, size, vec![Event::Text("cour".into())]);
+            let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            let visible = find_text(&menu.shapes, "Courier New");
+            assert!(!menu.shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == "Arial")
+            }));
+            assert!(matches!(click(&ctx, &mut editor, size, visible), Some(Command::Page(params))
+                if params["operation"] == "font" && params["value"] == "Courier New"
+                    && params["target"]["id"] == 1 && params["text_edit"]["text"] == "Body changed"));
+        }
+    }
+
+    #[test]
     fn hangul_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
         check_whitespace_click(Format::Hangul, "HWPX");
     }

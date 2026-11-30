@@ -142,6 +142,12 @@ def installed_fonts():
     return scan_fonts(font_directories(), int(monotonic() // 3))
 
 
+def editor_font_families():
+    _, families, _ = installed_fonts()
+    bundled = {"NanumMyeongjo"} if (EDITOR_FONTS / "NanumMyeongjo-Regular.ttf").is_file() else set()
+    return sorted(set(families) | bundled, key=str.casefold)
+
+
 def substitutions_path():
     return DATABASE.parent / "font-substitutions.json"
 
