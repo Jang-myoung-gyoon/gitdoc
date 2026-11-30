@@ -753,14 +753,22 @@ mod tests {
         .unwrap();
         let texture = editor.image.as_ref().unwrap().id();
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
-        let canvas = display
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                epaint::Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
-                _ => None,
-            })
-            .expect("rendered page texture");
+        let format = find_text(&display.shapes, "서식");
+        assert!(click(&ctx, &mut editor, size, format).is_none());
+        let canvas_bounds = |display: &FullOutput| {
+            display
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    epaint::Shape::Mesh(mesh) if mesh.texture_id == texture => {
+                        Some(mesh.calc_bounds())
+                    }
+                    _ => None,
+                })
+                .expect("rendered page texture")
+        };
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let canvas = canvas_bounds(&display);
         let point = |x, y| canvas.min + canvas.size() * vec2(x, y);
         let start = point(0.237, 0.33);
         let end = point(0.223, 0.27);
@@ -781,11 +789,9 @@ mod tests {
             .is_none()
         );
         assert_eq!(editor.selection(&ctx), Some([7, 7]));
-        assert!(
-            frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)])
-                .1
-                .is_none()
-        );
+        let (dragged, action) = frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]);
+        assert!(action.is_none());
+        assert_eq!(canvas_bounds(&dragged), canvas);
         assert!(
             frame(&ctx, &mut editor, size, vec![mouse(end, false)])
                 .1
