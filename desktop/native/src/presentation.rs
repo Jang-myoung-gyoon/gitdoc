@@ -319,7 +319,11 @@ impl Editor {
         let hangul_fonts: Vec<String> =
             serde_json::from_value(result["hangul_fonts"].clone()).unwrap_or_default();
         self.font_families.extend(hangul_fonts);
-        self.font_families.sort_by_cached_key(|name| name.to_lowercase());
+        let hangul_font_families: HashSet<String> =
+            serde_json::from_value(result["hangul_font_families"].clone()).unwrap_or_default();
+        self.font_families.sort_by_cached_key(|name| {
+            (!hangul_font_families.contains(name), name.to_lowercase())
+        });
         self.font_families.dedup();
         self.page_tables = serde_json::from_value(result["tables"].clone()).unwrap_or_default();
         self.page_shapes = serde_json::from_value(result["shapes"].clone()).unwrap_or_default();
@@ -837,7 +841,11 @@ impl Editor {
                 search.request_focus();
             }
             let filter = self.font_query.trim().to_lowercase();
-            ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+            let mut list = ScrollArea::vertical().max_height(230.0);
+            if self.format == Format::Hangul && (opening || search.changed()) {
+                list = list.vertical_scroll_offset(0.0);
+            }
+            list.show(ui, |ui| {
                 let mut found = false;
                 for family in &self.font_families {
                     if family.to_lowercase().contains(&filter) {

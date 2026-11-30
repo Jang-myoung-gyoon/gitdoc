@@ -148,6 +148,33 @@ def editor_font_families():
     return sorted(set(families) | bundled, key=str.casefold)
 
 
+@lru_cache(maxsize=3)
+def hangul_families(manifest):
+    sample = tuple(map(ord, "가나다라마바사아자차카타파하한글"))
+    supported = {"NanumMyeongjo"} if (EDITOR_FONTS / "NanumMyeongjo-Regular.ttf").is_file() else set()
+    entries = {(entry["family"], entry["path"], entry["index"]) for entry in face_index(manifest).values()}
+    for family, path, index in sorted(entries):
+        if family.startswith(".") or family in supported:
+            continue
+        try:
+            with TTFont(path, fontNumber=index, lazy=True) as font:
+                cmap = font.getBestCmap() or {}
+                # A fallback font may map every syllable to the same placeholder.
+                glyphs = {cmap.get(codepoint) for codepoint in sample} - {None, ".notdef"}
+                if len(glyphs) == len(sample):
+                    supported.add(family)
+        except (KeyError, OSError, TTLibError, ValueError):
+            continue
+    return supported
+
+
+def editor_hangul_font_families(document_fonts):
+    aliases, _, manifest = installed_fonts()
+    supported = hangul_families(manifest)
+    return sorted(supported | {name for name in document_fonts
+                               if aliases.get(family_key(name)) in supported}, key=str.casefold)
+
+
 def substitutions_path():
     return DATABASE.parent / "font-substitutions.json"
 

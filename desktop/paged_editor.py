@@ -33,7 +33,7 @@ from desktop.hangul_format import (
     CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, declared_font_reader, format_paragraph,
     formatting_catalog, text_with_breaks,
 )
-from font_policy import editor_font_families
+from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, prepare_legacy_shapes, shape_catalog, verify_inline_hwp,
 )
@@ -569,7 +569,9 @@ class PagedEditor:
         self.hangul_paragraph_formatting = paragraph_formats
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
                 "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
-                "image": str(png), "fonts": fonts, "font_families": editor_font_families()}
+                "image": str(png), "fonts": fonts, "font_families": editor_font_families(),
+                "hangul_font_families": editor_hangul_font_families(hangul_fonts)
+                if extension in HANGUL_EXTENSIONS else []}
 
     def page(self, number, operation=None, text_edit=None, target=None, value=None, selection=None, **_):
         index = self.position

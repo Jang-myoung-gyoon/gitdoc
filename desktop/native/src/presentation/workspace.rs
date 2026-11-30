@@ -1558,15 +1558,27 @@ mod tests {
             frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]);
             frame(&ctx, &mut editor, size, vec![pointer(end, false)]);
             assert_eq!(editor.selection(&ctx), Some([2, 4]));
+            let korean_fonts = initial["hangul_font_families"].as_array().unwrap();
+            let other_gothic = editor
+                .font_families
+                .iter()
+                .find(|family| {
+                    !family.starts_with('.')
+                        && family.to_lowercase().contains("gothic")
+                        && !korean_fonts.iter().any(|font| font == *family)
+                })
+                .expect("a Gothic family without Hangul support on macOS")
+                .clone();
             let (main, _) = frame(&ctx, &mut editor, size, vec![]);
             assert!(click(&ctx, &mut editor, size, find_text(&main.shapes, "글꼴")).is_none());
             frame(
                 &ctx,
                 &mut editor,
                 size,
-                vec![Event::Text("gothic neo".into())],
+                vec![Event::Text("gothic".into())],
             );
             let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(find_text(&menu.shapes, face).y < find_text(&menu.shapes, &other_gothic).y);
             let Some(Command::Page(params)) =
                 click(&ctx, &mut editor, size, find_text(&menu.shapes, face))
             else {
