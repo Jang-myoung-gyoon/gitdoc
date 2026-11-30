@@ -14,11 +14,11 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import store
-from blank_documents import BLANK_FORMATS, blank_rhwp_command
+from blank_documents import BLANK_FORMATS
 from desktop.bridge import CanvasSession, create_blank, edit, library, view
 from editing import WORD, open_package, parse_part
 from mcp_server import create_blank_document, get_preview_info, list_branches, render_document_page
-from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command
+from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command, rhwp_version
 
 
 class BlankDocumentTests(unittest.TestCase):
@@ -101,46 +101,53 @@ class BlankDocumentTests(unittest.TestCase):
 
     def test_missing_or_old_rhwp_does_not_register_a_document(self):
         root = store.DATABASE.parent
-        with patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("blank_documents.DATA", root/"source"), \
-                patch("blank_documents.user_data", return_value=root/"installed"), \
-                patch("blank_documents.rhwp_command", side_effect=PreviewError("missing")):
+        with patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("preview.DATA", root/"source"), \
+                patch("preview.user_data", return_value=root/"installed"), \
+                patch("preview.executable", side_effect=PreviewError("missing")):
             for extension in ("hwp", "hwpx"):
                 with self.assertRaisesRegex(ValueError, r"rhwp 0\.9\.0.*tools/rhwp/rhwp"):
                     create_blank("새 한글", extension)
         self.assertEqual(library(), [])
 
-    def test_hangul_creation_skips_old_path_and_respects_explicit_override(self):
+    def test_hangul_creation_and_editing_choose_the_same_current_tool(self):
         root = store.DATABASE.parent
         installed = root/"installed"
         fallback = installed/"tools/rhwp"/("rhwp.exe" if os.name == "nt" else "rhwp")
         fallback.parent.mkdir(parents=True)
-        fallback.touch()
-        versions = {"on-PATH": b"rhwp v0.8.7\n", str(fallback): b"rhwp v0.9.0\n",
-                    "test-prerelease": b"rhwp v0.9.0-rc.1\n", "explicit": b"rhwp v0.9.1\n"}
+        on_path, explicit, prerelease = (root/name for name in ("on-PATH", "explicit", "test-prerelease"))
+        versions = {str(on_path): b"rhwp v0.8.7\n", str(fallback): b"rhwp v0.9.0\n",
+                    str(prerelease): b"rhwp v0.9.0-rc.1\n", str(explicit): b"rhwp v0.9.1\n"}
+        for name in versions:
+            Path(name).touch()
+        self.addCleanup(rhwp_version.cache_clear)
 
         def probe(args, _folder, env):
             if args[0] not in versions:
                 raise PreviewError("missing")
             return versions[args[0]]
 
-        with patch("blank_documents.DATA", root/"source"), patch("blank_documents.user_data", return_value=installed), \
-                patch("blank_documents.rhwp_command", return_value="on-PATH"), \
-                patch("blank_documents.run_converter", side_effect=probe) as run:
-            self.assertEqual(blank_rhwp_command(root, {}), str(fallback))
-            self.assertEqual([item.args[0][0] for item in run.call_args_list], ["on-PATH", str(fallback)])
+        with patch("preview.DATA", root/"source"), patch("preview.user_data", return_value=installed), \
+                patch("preview.executable", return_value=str(on_path)), patch.dict(os.environ, {"DOCVERS_RHWP": ""}), \
+                patch("preview.run_converter", side_effect=probe) as run:
+            self.assertEqual(rhwp_command(require_current=True), str(fallback))
+            self.assertEqual(rhwp_command(), str(fallback))
+            self.assertEqual([item.args[0][0] for item in run.call_args_list], [str(on_path), str(fallback)])
             run.reset_mock()
-            self.assertEqual(blank_rhwp_command(root, {"DOCVERS_RHWP": "explicit"}), "explicit")
-            self.assertEqual([item.args[0][0] for item in run.call_args_list], ["explicit"])
-            for bad in ("on-PATH", "broken", "test-prerelease"):
-                with self.subTest(override=bad), patch.dict(os.environ, {"DOCVERS_RHWP": bad}):
-                    run.reset_mock()
+            with patch.dict(os.environ, {"DOCVERS_RHWP": str(explicit)}):
+                self.assertEqual(rhwp_command(require_current=True), str(explicit))
+            self.assertEqual([item.args[0][0] for item in run.call_args_list], [str(explicit)])
+            for bad in (on_path, root/"broken", prerelease):
+                with self.subTest(override=bad), patch.dict(os.environ, {"DOCVERS_RHWP": str(bad)}):
+                    self.assertEqual(rhwp_command(), str(bad))
                     with self.assertRaisesRegex(ValueError, r"DOCVERS_RHWP.*rhwp 0\.9\.0"):
                         create_blank("새 한글", "hwp")
-                    self.assertEqual([item.args[0][0] for item in run.call_args_list], [bad])
-            versions["on-PATH"] = b"rhwp v0.9.1\n"
+            versions[str(on_path)] = b"rhwp v0.9.1\n"
+            on_path.write_text("upgraded")
             run.reset_mock()
-            self.assertEqual(blank_rhwp_command(root, {}), "on-PATH")
-            self.assertEqual([item.args[0][0] for item in run.call_args_list], ["on-PATH"])
+            self.assertEqual(rhwp_command(), str(on_path))
+            self.assertEqual([item.args[0][0] for item in run.call_args_list], [str(on_path)])
+            fallback.unlink()
+            self.assertEqual(rhwp_command(), str(on_path))
         self.assertEqual(library(), [])
 
     def test_hangul_desktop_canvas_and_mcp_protocol_round_trip(self):
