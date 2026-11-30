@@ -1,13 +1,18 @@
+import io
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from pptx import Presentation
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject
 
+import store
 from extract import comparison_text
-from page_alignment import aligned_pages, cached_fingerprints, fingerprints, match_pages, matching_blocks, recurring_footers
+from uploads import prepare_upload
+from workflow import save_proposal
+from page_alignment import aligned_pages, cached_fingerprints, comparison_pages, fingerprints, match_pages, matching_blocks, recurring_footers
 
 
 def write_pdf(path, offsets):
@@ -21,6 +26,27 @@ def write_pdf(path, offsets):
 
 
 class PageAlignmentTests(unittest.TestCase):
+    def test_pptx_reorder_pairs_same_slides_without_reporting_page_gaps(self):
+        presentation = Presentation()
+        for _ in range(3):
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+        original, moved = io.BytesIO(), io.BytesIO()
+        presentation.save(original)
+        order = presentation.slides._sldIdLst
+        order[1].addprevious(order[2])
+        presentation.save(moved)
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "slides.sqlite"):
+            store.initialize()
+            with store.database(write=True) as db:
+                doc = store.create_document(db, "Slides", prepare_upload("slides.pptx", original.getvalue()))
+                base = store.find_document(db, doc)["current_id"]
+            target = save_proposal(doc, "main", base, prepare_upload("slides.pptx", moved.getvalue()), "Move slide")
+            left, right = Path(folder) / "original.pdf", Path(folder) / "moved.pdf"
+            write_pdf(left, [20, 160, 360])
+            write_pdf(right, [20, 360, 160])
+            self.assertEqual(comparison_pages(doc, [base, target], [left, right], [3, 3]),
+                             ([[1, 1], [3, 2], [2, 3]], [None, "reordered", "reordered"]))
+
     def test_fingerprints_survive_a_fresh_process_cache_and_recover_from_corruption(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "original.pdf"

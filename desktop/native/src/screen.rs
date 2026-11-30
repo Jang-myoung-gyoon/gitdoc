@@ -1807,8 +1807,11 @@ impl GitDoc {
         if self.ids.len() != 2 || !rows(&self.pane.data["counts"]).iter().all(|n| count(n) > 0) {
             return None;
         }
-        let recorded = self.pane.data["sources"][number - 1] == "recorded";
-        match (pair.as_slice(), recorded) {
+        let source = &self.pane.data["sources"][number - 1];
+        if source == "reordered" {
+            return Some("슬라이드 순서 변경");
+        }
+        match (pair.as_slice(), source == "recorded") {
             ([None, Some(_)], true) => Some("삽입 · GitDoc 편집 기록"),
             ([Some(_), None], true) => Some("삭제 · GitDoc 편집 기록"),
             ([None, Some(_)], false) => Some("삽입 · 자동 판정"),

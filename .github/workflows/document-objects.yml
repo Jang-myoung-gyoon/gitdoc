@@ -53,6 +53,8 @@ jobs:
         run: |
           python -m unittest discover -s tests -p test_document_objects.py -v
           python -m unittest discover -s tests -p test_presentation_edit.py -v
+          python -m unittest discover -s tests -p test_page_alignment.py -v
+          python -m unittest discover -s tests -p test_browser_workspace.py -v
           python -m unittest discover -s tests -p test_blank_documents.py -v
           python -m unittest discover -s tests -p test_additional_formats.py -v
           python -m unittest discover -s tests -p test_hangul_format.py -v
