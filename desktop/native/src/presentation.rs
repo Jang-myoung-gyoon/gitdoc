@@ -1484,11 +1484,15 @@ impl Editor {
                     .layout(Layout::top_down(Align::Min)),
             );
             child.set_clip_rect(editor_visible);
-            let exact_geometry = !localized && !object.glyph_boxes.is_empty()
-                && edit.value == edit.original;
+            let raster_text_visible = !localized && edit.value == edit.original;
+            let exact_geometry = raster_text_visible && !object.glyph_boxes.is_empty();
             // The canvas draws both kinds of caret so a mapped click restarts the blink.
             child.visuals_mut().text_cursor.stroke = Stroke::NONE;
             child.visuals_mut().text_cursor.blink = false;
+            if raster_text_visible {
+                // egui recolors selected glyphs even if the text layouter drew them transparent.
+                child.visuals_mut().selection.stroke.color = Color32::TRANSPARENT;
+            }
             if exact_geometry {
                 child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
             }

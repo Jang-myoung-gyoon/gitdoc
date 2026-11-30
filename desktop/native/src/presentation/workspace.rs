@@ -853,6 +853,19 @@ mod tests {
         assert!(!editor.changed());
 
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let overlay = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text == "한A 글\nB끝" => Some(&text.galley),
+            _ => None,
+        }).expect("text overlay after releasing the selection");
+        assert!(overlay.rows.iter().all(|row| {
+            row.visuals.mesh.vertices[row.visuals.glyph_vertex_range.clone()]
+                .iter()
+                .all(|vertex| vertex.color.a() == 0)
+        }), "selecting existing text must not draw a second set of glyphs");
+        assert!(display.shapes.iter().any(|entry| {
+            matches!(&entry.shape, Shape::Rect(rect)
+                if rect.fill == Color32::from_rgba_unmultiplied(61, 124, 232, 76))
+        }));
         let tab = find_text(&display.shapes, "서식");
         assert!(click(&ctx, &mut editor, size, tab).is_none());
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
@@ -1409,6 +1422,8 @@ mod tests {
         }
         let (first, _) = rendered_text(&before, "First");
         let (edited, clip) = rendered_text(&after, "First\nSecond");
+        assert!(edited.galley.rows[1].visuals.mesh.vertices.iter()
+            .any(|vertex| vertex.color.a() != 0));
         assert_eq!(edited.galley.job.sections[0].format.font_id,
                    first.galley.job.sections[0].format.font_id);
         let second = &edited.galley.rows[1];
