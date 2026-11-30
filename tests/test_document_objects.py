@@ -10,11 +10,12 @@ from PIL import Image, ImageChops
 from pypdfium2 import PdfDocument, raw
 
 import store
+from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession
 from desktop.document_objects import DRAWING, HANGUL, WORD_SHAPES, WORD_TAG
 from desktop.exporting import convert_format
 from desktop.hangul_format import HEADER, HH, format_paragraph, property_signature
-from desktop.paged_editor import PagedEditor, rhwp
+from desktop.paged_editor import PagedEditor, hangul_insert_order, rhwp
 from editing import open_package, parse_part
 from extract import matches_format
 from mcp_server import get_preview_info, register_document, render_document_page
@@ -150,6 +151,53 @@ class DocumentObjectTests(unittest.TestCase):
                     if operation == "table":
                         self.assertEqual(len(reopened["tables"]), 1)
                     self.assertIsNone(ImageChops.difference(self.image(reopened), inserted_image).getbbox())
+
+    def test_hangul_insertion_preserves_multiline_draft_and_restores_caret(self):
+        text = "첫째 줄\n둘째 줄"
+        for extension in ("hwp", "hwpx"):
+            original = blank_bytes(extension)
+            cases = (("table", [2, 2], "tbl", 7, text, text[7:], 0),
+                     ("table", [2, 2], "tbl", 0, text, text, 0),
+                     ("shape", "rectangle", "rect", 7, text, text, 7),
+                     ("table", [2, 2], "tbl", 0, "", None, None),
+                     ("shape", "rectangle", "rect", 0, "", None, None))
+            for operation, value, tag, offset, draft, restored, caret in cases:
+                with self.subTest(extension=extension, operation=operation, offset=offset, draft=bool(draft)):
+                    with tempfile.TemporaryDirectory(dir=self.folder) as cache:
+                        path = Path(cache) / f"insertion.{extension}"
+                        path.write_bytes(original)
+                        version = register_document(str(path), "Hangul insertion")["version"]
+                        doc, base = version["document_id"], version["id"]
+                        canvas = CanvasSession()
+                        try:
+                            initial = canvas.open(doc, "main", base, 1)
+                            target = {"id": next(item["id"] for item in initial["objects"] if item["text"] == "")}
+                            edit = {"target": target, "text": draft} if draft else None
+                            changed = canvas.page(number=1, operation=operation, value=value, target=target,
+                                                  selection=[offset, offset], text_edit=edit)
+                            if restored is not None:
+                                self.assertEqual(changed["hangul_selection"], [caret, caret])
+                                identity = changed["selected"]["id"]
+                                self.assertEqual(next(item["text"] for item in changed["objects"]
+                                                      if item["id"] == identity), restored)
+                            self.assertFalse(canvas.page(number=1, operation="undo")["dirty"])
+                            self.assertEqual(canvas.working.data, original)
+                            self.assertTrue(canvas.page(number=1, operation="redo")["dirty"])
+                            proposal = canvas.save("Insert Hangul object", 1)["id"]
+                            with store.database(readonly=True) as db:
+                                saved = store.find_version(db, doc, proposal, "content, extension")
+                            self.assertEqual(saved["extension"], extension)
+                            package = saved["content"]
+                            if extension == "hwp":
+                                package = convert_format("hwp", "hwpx", package)
+                            self.assertEqual(hangul_insert_order(package, 0)[:2], (draft, [(offset, tag)]))
+                            review_revision(doc, proposal, "approve", base)
+                            reopened = canvas.open(doc, "main", proposal, 1)
+                            if operation == "table":
+                                self.assertEqual(len(reopened["tables"]), 1)
+                            self.assertTrue(Path(reopened["image"]).is_file())
+                        finally:
+                            canvas.close()
 
     def test_move_and_resize_the_selected_hangul_inline_shape(self):
         text = "앞문장한ABC 뒷문장"

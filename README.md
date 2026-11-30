@@ -192,7 +192,7 @@ Open **슬라이드 편집** from the current approved PPTX version and click te
 
 Save with **수정안 저장**, **Cmd+S** on macOS, or **Ctrl+S** on Windows. The change reason is optional. Press **Enter** in the reason field to save. Changing text-box alignment redraws only that box on the editing canvas. When the slide order stays the same at save time, GitDoc renders the changed slides and reuses the verified unchanged pages for the comparison preview.
 
-Open **본문 편집** in DOC, DOCX, HWP, or HWPX. Use **표** to select 1–12 rows and columns, or **도형** to insert a rectangle, ellipse, triangle, or right arrow. In Hangul, place the caret at a verified position in body text before choosing **입력**. GitDoc inserts the object at that text boundary. Shapes inserted at a paragraph end use the standalone shape controls. Use **수정안 저장** to save a new version in the original format, then review the comparison.
+Open **본문 편집** in DOC, DOCX, HWP, or HWPX. Use **표** to select 1–12 rows and columns, or **도형** to insert a rectangle, ellipse, triangle, or right arrow. In Hangul, the body caret stays visible while you use **입력**, and the object is inserted at that position. If there is no insertion caret, choose the table or shape first, then click its position in the body. Press **Esc** to cancel. Shapes inserted at a paragraph end use the standalone shape controls. Use **수정안 저장** to save a new version in the original format, then review the comparison.
 
 In HWP and HWPX, click a table or select it from **기존 표**. GitDoc outlines the selection. In DOC and DOCX, use **문서 표** to select a top-level body table by its order, dimensions, and text. **표 전체 삭제** removes the selected table and its contents. Undo is available before saving.
 

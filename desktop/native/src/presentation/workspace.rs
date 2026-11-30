@@ -100,6 +100,19 @@ impl Editor {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        if let Some((operation, _)) = self.pending_insertion {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if operation == "table" {
+                    "본문에서 표를 삽입할 위치를 클릭하세요."
+                } else {
+                    "본문에서 도형을 삽입할 위치를 클릭하세요."
+                });
+                if ui.button("삽입 취소").clicked() {
+                    self.pending_insertion = None;
+                    self.error = None;
+                }
+            });
+        }
         ui.add_space(4.0);
         let spacing = ui.spacing().item_spacing.y;
         let body_height = (ui.available_height() - 46.0 - spacing).max(80.0);
@@ -581,6 +594,9 @@ mod tests {
             );
             assert!(click(&ctx, &mut editor, size, table).is_none());
             let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            if format == Format::Hangul {
+                assert_eq!(editor.selection(&ctx), Some([2, 2]));
+            }
             let insert = find_text(&menu.shapes, "표 삽입");
             assert!(matches!(click(&ctx, &mut editor, size, insert),
                              Some(Command::Page(params)) if params["operation"] == "table"
@@ -603,6 +619,60 @@ mod tests {
                              Some(Command::Page(params)) if params["operation"] == "shape"
                                  && params["value"] == "arrow"
                                  && (format != Format::Hangul || params["selection"] == json!([2, 2]))));
+        }
+    }
+
+    #[test]
+    fn hangul_insertion_without_a_caret_waits_for_a_canvas_click() {
+        for (operation, control, menu_item, prompt, body, offset) in [
+            ("table", "▦ 표", "표 삽입", "본문에서 표를 삽입할 위치를 클릭하세요.", "A\nB", 2),
+            ("shape", "◇ 도형", "화살표", "본문에서 도형을 삽입할 위치를 클릭하세요.", "", 0),
+        ] {
+            let ctx = Context::default();
+            let size = vec2(1080.0, 870.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.objects[0] = Object::read(&json!({
+                "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": body,
+                "glyph_boxes": if body.is_empty() { json!([]) } else {
+                    json!([[0, [0.20, 0.26, 0.22, 0.28]], [2, [0.20, 0.32, 0.22, 0.34]]])
+                },
+            })).unwrap();
+            let texture = editor.image.as_ref().unwrap().id();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
+            let tool = find_text(&initial.shapes, control);
+            assert!(click(&ctx, &mut editor, size, tool).is_none());
+            let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            let item = find_text(&menu.shapes, menu_item);
+            assert!(click(&ctx, &mut editor, size, item).is_none());
+            let (picking, _) = frame(&ctx, &mut editor, size, vec![]);
+            find_text(&picking.shapes, prompt);
+            assert!(editor.text.is_none());
+            frame(&ctx, &mut editor, size, vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert!(editor.pending_insertion.is_none());
+            let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(click(&ctx, &mut editor, size, find_text(&initial.shapes, control)).is_none());
+            let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(click(&ctx, &mut editor, size, find_text(&menu.shapes, menu_item)).is_none());
+            let (picking, _) = frame(&ctx, &mut editor, size, vec![]);
+            let canvas = picking.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            assert!(click(&ctx, &mut editor, size, canvas.min + canvas.size() * vec2(0.3, 0.1)).is_none());
+            assert!(editor.pending_insertion.is_some());
+            let point = canvas.min + canvas.size() * vec2(0.201, 0.33);
+            assert!(matches!(click(&ctx, &mut editor, size, point),
+                             Some(Command::Page(params)) if params["operation"] == operation
+                                 && params["target"] == json!({"id": 1})
+                                 && params["selection"] == json!([offset, offset])));
+            assert!(editor.pending_insertion.is_none());
         }
     }
 
@@ -1351,6 +1421,20 @@ mod tests {
             assert_eq!(drawn, visible, "{extension} at {elapsed}s");
             assert!(ctx.memory(|memory| memory.has_focus(id)), "{extension} at {elapsed}s");
             assert_eq!(editor.selection(&ctx), Some([4, 4]));
+        }
+        if format == Format::Hangul {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(display.shapes.iter().any(|entry| match &entry.shape {
+                Shape::LineSegment { points, .. } => {
+                    (points[0].x - edge.x).abs() < 1.0
+                        && (points[1].x - edge.x).abs() < 1.0
+                        && points[0].y < edge.y && edge.y < points[1].y
+                }
+                _ => false,
+            }));
+            assert_eq!(editor.selection(&ctx), Some([4, 4]));
+            editor.focus_text(&ctx);
         }
         frame(&ctx, &mut editor, size, vec![Event::Text("!".into())]);
         assert_eq!(editor.text.as_ref().unwrap().value, "A  B!\nC");

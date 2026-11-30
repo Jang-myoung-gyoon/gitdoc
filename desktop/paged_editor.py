@@ -13,7 +13,7 @@ from pathlib import Path
 import olefile
 
 from desktop.document_objects import (
-    HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
+    HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
 )
 from desktop.editor_fonts import use_rendered_fonts
@@ -283,7 +283,12 @@ def hangul_insert_order(data, section):
             for node in run:
                 kind = node.tag.rsplit("}", 1)[-1]
                 if kind == "t":
-                    value = "".join(node.itertext())
+                    # Keep every text fragment and count line-break elements as caret positions.
+                    value = (node.text or "") + "".join(
+                        ("\n" if child.tag == HANGUL + "lineBreak" else "")
+                        + "".join(child.itertext(with_tail=False)) + (child.tail or "")
+                        for child in node
+                    )
                     offset += len(value)
                     runs.append(value)
                 elif kind in ("tbl", "rect", "ellipse", "polygon", "line"):
@@ -295,7 +300,9 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
     source = folder/f"document.{extension}"
     source.write_bytes(data)
     original_xml = hangul_xml(source)
-    standalone = operation == "shape" and caret == len(body_text)
+    if dict(hwp_paragraphs(original_xml)).get((section, paragraph)) != body_text:
+        raise ValueError("삽입할 본문의 위치를 다시 선택하세요.")
+    standalone = operation == "shape" and bool(body_text) and caret == len(body_text)
     leading_table = operation == "table" and caret == 0 and bool(body_text)
     native_paragraph = paragraph + int(standalone)
     coordinates = ["--section", str(section), "--para", str(native_paragraph)]
@@ -529,6 +536,7 @@ class PagedEditor:
     def page(self, number, operation=None, text_edit=None, target=None, value=None, selection=None, **_):
         index = self.position
         source = self.data
+        insertion_anchor = None
         if operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
@@ -537,6 +545,12 @@ class PagedEditor:
             updated = self.states[index]
         elif (text_edit or operation) and not (operation == "page" and not text_edit):
             updated = self.apply(source, operation, text_edit, target, value, selection)
+            if self.extension in HANGUL_EXTENSIONS and operation in ("table", "shape"):
+                identity = target["id"]
+                original = next(item["text"] for item in self.page_objects if item["id"] == identity)
+                body_text = (valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
+                             if text_edit and text_edit["target"]["id"] == identity else original)
+                insertion_anchor = identity, body_text, selection[0]
         else:
             updated = source
         if len(updated) > MAX_FILE:
@@ -565,11 +579,36 @@ class PagedEditor:
         self.position = index
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS and selection:
             result["hangul_selection"] = selection
+        if insertion_anchor is not None:
+            caret = self.inserted_caret(*insertion_anchor, table=operation == "table")
+            if caret is not None:
+                identity, offset = caret
+                result["selected"] = {"id": identity}
+                result["hangul_selection"] = [offset, offset]
         if selected_shape is not None:
             result["shape_selection"] = selected_shape
         if layout is not None:
             result["table_selection"] = {key: value[key] for key in ("address", "coordinate", "end") if key in value}
         return dict(result, undo=index > 0, redo=index+1 < len(self.states), dirty=index > 0)
+
+    def inserted_caret(self, identity, body_text, offset, *, table):
+        visible = {item["id"]: item["text"] for item in self.page_objects
+                   if item.get("glyph_boxes") or item["text"] == ""}
+        if visible.get(identity) == body_text:
+            return identity, offset
+        if table:
+            # rhwp splits a paragraph around a table, with empty control paragraphs in between.
+            section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+            prefix, suffix = body_text[:offset], body_text[offset:]
+            if self.texts.get((section, paragraph)) == prefix and suffix:
+                following = paragraph + 1
+                while self.texts.get((section, following)) == "":
+                    following += 1
+                after = hwp_id(section, following)
+                if visible.get(after) == suffix:
+                    return after, 0
+                if prefix and visible.get(identity) == prefix:
+                    return identity, offset
 
     def change_cell_layout(self, source, chosen, coordinate, value):
         change, amount = value.get("change"), value.get("value")
@@ -904,18 +943,25 @@ class PagedEditor:
                 selected = next((item for item in self.page_objects if item["id"] == identity), None)
                 if not self.hwp_shapes_allowed:
                     raise ValueError("보호된 한글 문서에는 표나 도형을 삽입할 수 없습니다.")
-                if text_edit:
-                    raise ValueError("입력 중인 본문을 먼저 반영한 뒤 표나 도형을 삽입하세요.")
-                if selected and not selected.get("glyph_boxes"):
+                if selected and selected["text"] and not selected.get("glyph_boxes"):
                     raise ValueError("이 문단은 화면의 글자 위치와 원본을 정확히 연결할 수 없습니다.")
+                body_text = selected["text"] if selected else ""
+                if text_edit:
+                    draft = (text_edit.get("target") or {}).get("id")
+                    if not any(item["id"] == draft for item in self.page_objects):
+                        raise ValueError("입력 중인 본문을 다시 선택하세요.")
+                    if draft == identity:
+                        body_text = valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
                 if (not selected or not isinstance(selection, list) or len(selection) != 2
                         or any(type(offset) is not int for offset in selection)
-                        or selection[0] != selection[1] or not 0 <= selection[0] <= len(selected["text"])):
+                        or selection[0] != selection[1] or not 0 <= selection[0] <= len(body_text)):
                     raise ValueError("한글 본문에 커서를 놓아 표나 도형을 삽입할 위치를 지정하세요.")
+                if text_edit:
+                    source = self.apply(source, None, text_edit, target, None)
                 section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
                 with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
                     return insert_hangul_object(Path(work), self.extension, source, operation, value,
-                                                section, paragraph, selection[0], selected["text"])
+                                                section, paragraph, selection[0], body_text)
             if text_edit:
                 source = self.apply(source, None, text_edit, None, None)
             candidates = [item["id"] for item in self.page_objects]

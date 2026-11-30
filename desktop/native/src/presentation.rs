@@ -141,6 +141,7 @@ pub struct Editor {
     next_text: Option<(Target, Option<usize>)>,
     pending_target: Option<Target>,
     pending_event: Option<Event>,
+    pending_insertion: Option<(&'static str, Value)>,
     object_drag: Option<Vec2>,
     text_drag: Option<(Target, text::CCursor)>,
     resize_drag: Option<Vec2>,
@@ -202,6 +203,7 @@ impl Editor {
             next_text: None,
             pending_target: None,
             pending_event: None,
+            pending_insertion: None,
             object_drag: None,
             text_drag: None,
             resize_drag: None,
@@ -282,6 +284,7 @@ impl Editor {
         let page = result["page"].as_u64().unwrap_or(1) as usize;
         if self.page != page {
             self.multiple.clear();
+            self.pending_insertion = None;
         }
         self.page = page;
         self.history_page = self.history_page.wrapping_add(1);
@@ -333,7 +336,14 @@ impl Editor {
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
         self.text = None;
-        if let Some((target, cursor)) = self.next_text.take() {
+        let next_text = self.next_text.take().or_else(|| {
+            if self.format == Format::Hangul && result["hangul_selection"].is_array() {
+                Target::read(&result["selected"]).map(|target| (target, None))
+            } else {
+                None
+            }
+        });
+        if let Some((target, cursor)) = next_text {
             self.start_text(target, cursor);
             if let Ok([first, last]) =
                 serde_json::from_value::<[usize; 2]>(result["hangul_selection"].clone())
@@ -385,6 +395,22 @@ impl Editor {
         })?;
         let [first, last] = range.sorted_cursors();
         Some([first.index, last.index])
+    }
+
+    fn can_anchor_insertion(&self, target: Target) -> bool {
+        self.objects.iter().any(|item| {
+            item.target == target
+                && (item.text.as_deref() == Some("") || !item.glyph_boxes.is_empty())
+        })
+    }
+
+    fn has_insertion_caret(&self, ctx: &Context) -> bool {
+        let Some(edit) = &self.text else { return false };
+        self.selected == Some(edit.target)
+            && self.can_anchor_insertion(edit.target)
+            && self.selection(ctx).is_some_and(|[first, last]| {
+                first == last && last <= edit.value.chars().count()
+            })
     }
 
     fn insertion_tools(&mut self, ui: &mut Ui, action: &mut Option<(&str, Value)>) {
@@ -502,7 +528,21 @@ impl Editor {
     }
 
     fn request(&mut self, ctx: &Context, operation: &str, value: Value) -> Command {
-        let target = self.selected.map(Target::json);
+        self.request_at(ctx, operation, value, None)
+    }
+
+    fn request_at(
+        &mut self,
+        ctx: &Context,
+        operation: &str,
+        value: Value,
+        insertion_point: Option<(Target, usize)>,
+    ) -> Command {
+        let (target, selection) = match insertion_point {
+            Some((target, offset)) => (Some(target), Some([offset, offset])),
+            None => (self.selected, self.selection(ctx)),
+        };
+        let target = target.map(Target::json);
         let paged_insertion =
             self.format != Format::Slides && matches!(operation, "table" | "shape");
         let same = !paged_insertion
@@ -532,7 +572,12 @@ impl Editor {
             );
         self.pending_target = if same { self.selected } else { None };
         if same && operation != "move_object" {
-            self.next_text = self.text.as_ref().map(|edit| (edit.target, None));
+            let caret = selection.filter(|[start, end]| start == end)
+                .map(|[start, _]| start);
+            self.next_text = self.text.as_ref().map(|edit| (edit.target, caret));
+        }
+        if operation == "page" {
+            self.pending_insertion = None;
         }
         let number = if operation == "page" {
             value.as_u64().unwrap_or(self.page as u64)
@@ -540,7 +585,7 @@ impl Editor {
             self.page as u64
         };
         let mut params = json!({"number": number, "operation": operation, "value": value,
-            "target": target, "ids": self.multiple, "selection": self.selection(ctx),
+            "target": target, "ids": self.multiple, "selection": selection,
             "patch_text": operation == "align" && self.image.is_some() && self.format == Format::Slides});
         // Text belongs to the current slide, including when navigating away.
         if let Some(edit) = self
@@ -1031,6 +1076,12 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        if self.pending_insertion.is_some()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.pending_insertion = None;
+            self.error = None;
+        }
         let (mut action, command) = self.workspace(ui, title, version);
 
         if self.waiting {
@@ -1082,7 +1133,18 @@ impl Editor {
                     None
                 }
             }
-            Some((name, value)) => Some(self.request(ui.ctx(), name, value)),
+            Some((name @ ("table" | "shape"), value))
+                if self.format == Format::Hangul && !self.has_insertion_caret(ui.ctx()) =>
+            {
+                self.pending_insertion = Some((name, value));
+                self.error = None;
+                ui.ctx().request_repaint();
+                None
+            }
+            Some((name, value)) => {
+                self.pending_insertion = None;
+                Some(self.request(ui.ctx(), name, value))
+            }
             None => command,
         }
     }
@@ -1267,12 +1329,22 @@ impl Editor {
             ui.id().with("slide-canvas"),
             Sense::click_and_drag(),
         );
-        let mapped_pointer = self.track_rendered_selection(ui, canvas);
+        let picking = self.pending_insertion.is_some();
+        let picker_click = if picking && !self.waiting && ui.rect_contains_pointer(canvas) {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            ui.input(|input| {
+                input.pointer.button_clicked(PointerButton::Primary)
+                    .then(|| input.pointer.interact_pos()).flatten()
+            })
+        } else {
+            None
+        };
+        let mapped_pointer = !picking && self.track_rendered_selection(ui, canvas);
         let pointer = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos());
         let hit = pointer.and_then(|point| self.hit(canvas, point));
-        if hit.is_some() && !self.waiting {
+        if hit.is_some() && !self.waiting && !picking {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
         let border = Color32::from_rgb(63, 158, 249);
@@ -1399,6 +1471,7 @@ impl Editor {
         }
         let mut finish = false;
         let mut draft_cursor = None;
+        let mut draft_insertion = None;
         if let Some(edit) = &mut self.text
             && let Some(object) = self.objects.iter().find(|item| item.target == edit.target)
         {
@@ -1505,7 +1578,7 @@ impl Editor {
                 .desired_rows(1)
                 .text_color(foreground)
                 .char_limit(20000)
-                .interactive(!self.waiting && !mapped_pointer)
+                .interactive(!self.waiting && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
             if mapped_pointer && self.text_drag.is_none() {
@@ -1513,7 +1586,8 @@ impl Editor {
                 edit.focus = true;
                 ctx.request_repaint();
             }
-            let focused = rendered.response.has_focus() && ctx.input(|input| input.focused);
+            let viewport_focused = ctx.input(|input| input.focused);
+            let focused = rendered.response.has_focus() && viewport_focused;
             if !mapped_pointer && focused && let Some(range) = rendered.cursor_range {
                 if rendered.response.gained_focus() || rendered.response.changed()
                     || edit.rendered_range != Some(range)
@@ -1524,14 +1598,19 @@ impl Editor {
             }
             let caret_elapsed = if mapped_pointer {
                 Some(0.0)
+            } else if focused {
+                Some(now - edit.caret_since)
             } else {
-                focused.then_some(now - edit.caret_since)
+                (self.format == Format::Hangul && viewport_focused
+                    && !self.waiting && !self.saving && !self.closing).then_some(0.0)
             };
             if exact_geometry && edit.value == edit.original {
                 if let Some(range) = edit.rendered_range {
                     object.paint_rendered_selection(ui, canvas, range, caret_elapsed);
                 }
-            } else if let (Some(range), Some(elapsed)) = (rendered.cursor_range, caret_elapsed) {
+            } else if let (Some(range), Some(elapsed)) =
+                (rendered.cursor_range.or(edit.rendered_range), caret_elapsed)
+            {
                 let rect = text_selection::text_cursor_state::cursor_rect(
                     &rendered.galley, &range.primary, font_size,
                 ).translate(rendered.galley_pos.to_vec2());
@@ -1545,6 +1624,16 @@ impl Editor {
                     .set(background, Shape::rect_filled(ink_area, 0.0, color));
             }
             if edit.value != edit.original {
+                if let Some(point) = picker_click
+                    && editor_visible.contains(point)
+                    && rendered.galley.rows.iter().any(|row| {
+                        let y = point.y - rendered.galley_pos.y;
+                        row.min_y() <= y && y <= row.max_y()
+                    })
+                {
+                    draft_insertion = Some((edit.target,
+                        rendered.galley.cursor_from_pos(point - rendered.galley_pos)));
+                }
                 if rendered.response.clicked()
                     && !rendered.response.double_clicked()
                     && !rendered.response.triple_clicked()
@@ -1605,6 +1694,24 @@ impl Editor {
                     );
                 }
             }
+        }
+        if picking {
+            if let Some(point) = picker_click {
+                let target = draft_insertion
+                    .or_else(|| self.rendered_cursor_at(canvas, point))
+                    .or_else(|| self.hit(canvas, point)
+                        .filter(|target| self.objects.iter().any(|item| {
+                            item.target == *target && item.text.as_deref() == Some("")
+                        }))
+                        .map(|target| (target, text::CCursor::new(0))));
+                if let Some((target, cursor)) = target.filter(|(target, _)| self.can_anchor_insertion(*target)) {
+                    let (operation, value) = self.pending_insertion.take()?;
+                    // Keep any active draft intact until the edit and insertion both succeed.
+                    return Some(self.request_at(ui.ctx(), operation, value, Some((target, cursor.index))));
+                }
+                self.error = Some("삽입 위치를 확인할 수 있는 본문 줄을 클릭하세요.".into());
+            }
+            return None;
         }
         if finish {
             let selected = self.selected;
