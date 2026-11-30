@@ -1,6 +1,6 @@
 """Render and inspect the local viewer's aligned pages without a browser."""
 
-from functools import lru_cache
+from functools import lru_cache, partial
 from io import BytesIO
 from itertools import combinations
 
@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw
 
 from page_alignment import comparison_pages, footer_regions
 from pdf_visual_text import color_delta, ignore_text_reflow
-from preview import page_dimensions, preview_png, requires_poppler
+from preview import page_dimensions, pdfium_png, preview_png, requires_poppler
 
 
 def preview_layout(document_id, ids):
@@ -110,19 +110,20 @@ def changed_regions(before, after, text_context=None):
     return merge_regions(regions, mask.size) if regions else []
 
 
-def page_images(paths, pair, prefer_pdfium):
-    return [Image.open(BytesIO(preview_png(path, page, prefer_pdfium=prefer_pdfium))).convert("RGB")
+def page_images(paths, pair, prefer_pdfium, *, native_raster=False):
+    render = pdfium_png if native_raster else partial(preview_png, prefer_pdfium=prefer_pdfium)
+    return [Image.open(BytesIO(render(path, page))).convert("RGB")
             if page is not None else None for path, page in zip(paths, pair)]
 
 
 @lru_cache(maxsize=128)
-def visual_difference(paths, pair, footer, prefer_pdfium, *, pdf_text=False):
+def visual_difference(paths, pair, footer, prefer_pdfium, *, pdf_text=False, native_raster=False):
     if paths[0] == paths[1] and pair[0] == pair[1]:
         return [], False
     if None in pair:
         return [(0, 0, 1, 1)], False
-    return compare_images(page_images(paths, pair, prefer_pdfium), footer,
-                          (paths, pair) if pdf_text else None)
+    images = page_images(paths, pair, prefer_pdfium, native_raster=native_raster)
+    return compare_images(images, footer, (paths, pair) if pdf_text else None)
 
 
 def compare_images(images, footer, text_context=None):
