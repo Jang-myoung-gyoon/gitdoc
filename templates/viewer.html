@@ -40,7 +40,10 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
 <section class="visual-viewer reading-viewport" data-visual-viewer data-document-id="{{ document_id }}"
          data-workspace-id="{{ workspace.workspace_id }}" data-location-url="{{ destination }}"
          data-print-layout="{{ 'true' if request.args.get('view') == 'pages' else 'false' }}"
-         {% if comparing %}data-page-alignment="{{ url_for('page_alignment', document_id=document_id, base=before.id, target=after.id) }}"{% endif %} aria-labelledby="visual-title">
+         {% if comparing %}data-page-alignment="{{ url_for('page_alignment', document_id=document_id, base=before.id, target=after.id) }}"{% endif %}
+         {% if comparing and before.extension == 'pdf' and after.extension == 'pdf' %}
+         data-pdf-changes="{{ url_for('pdf_page_changes', document_id=document_id, base=before.id, target=after.id) }}"
+         {% endif %} aria-labelledby="visual-title">
   <div class="reader-controls" aria-label="문서 보기 도구">
     {{ reader_identity(title, branch, before, after, confirmed) }}
     <h2 id="visual-title" class="sr-only">{{ "문서 페이지 대조" if comparing else "문서 뷰어" }}</h2>

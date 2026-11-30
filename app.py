@@ -10,6 +10,7 @@ from werkzeug.exceptions import SecurityError
 
 from browser_viewer import HOST, STORE_ID, WORKSPACE_PREFIX, browser_port, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
+from document_render import use_pdfium, visual_difference
 from editing import read_pdf_notes
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
@@ -304,6 +305,24 @@ def page_alignment(document_id):
         return jsonify(error=str(error)), 422
     pairs, sources = comparison_pages(document_id, ids, paths, counts)
     return jsonify(pairs=pairs, sources=sources, footers=footer_regions(paths, pairs))
+
+
+@app.get("/documents/<int:document_id>/pdf-page-changes")
+def pdf_page_changes(document_id):
+    ids = [request.args.get(key, type=int) for key in ("base", "target")]
+    pages = tuple(request.args.get(key, type=int) for key in ("left", "right"))
+    if not all(ids) or not all(pages):
+        abort(400)
+    try:
+        records, paths = zip(*(document_preview(document_id, number) for number in ids))
+        if any(record["extension"] != "pdf" for record in records):
+            abort(404)
+        if any(not 1 <= number <= len(page_dimensions(path)) for path, number in zip(paths, pages)):
+            abort(404)
+        regions, _ = visual_difference(paths, pages, None, use_pdfium(paths), pdf_text=True)
+    except (PreviewError, OSError) as error:
+        return jsonify(error=str(error)), 422
+    return jsonify(regions=regions)
 
 
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview")

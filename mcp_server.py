@@ -187,14 +187,15 @@ def list_visual_changes(document_id: int, base_version_id: int, target_version_i
                         offset: Offset = 0,
                         limit: Annotated[int, Field(ge=1, le=20)] = 10) -> dict[str, object]:
     """Scan a window of aligned positions for visual changes. Follow next_offset to scan further."""
-    _, paths, _, pairs, sources, footers = preview_layout(document_id, [base_version_id, target_version_id])
+    records, paths, _, pairs, sources, footers = preview_layout(document_id, [base_version_id, target_version_id])
+    pdf_text = all(record["extension"] == "pdf" for record in records)
     prefer_pdfium = use_pdfium(paths)
     changes = []
     failures = []
     stop = min(len(pairs), offset + limit)
     for i in range(offset, stop):
         try:
-            regions, footer_only = visual_difference(paths, tuple(pairs[i]), footers[i], prefer_pdfium)
+            regions, footer_only = visual_difference(paths, tuple(pairs[i]), footers[i], prefer_pdfium, pdf_text=pdf_text)
         except (PreviewError, OSError) as error:
             failures.append({"position": i + 1, "error": str(error)})
             continue

@@ -15,6 +15,7 @@ from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
 from blank_documents import create_blank
 from desktop_link import document_path
+from document_render import use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
 from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
@@ -131,6 +132,7 @@ def view(doc, ids, mode="auto", row_key=None):
                 footers=footer_regions(paths, pairs), reused=reused_pages(paths, pairs),
                 substitute_fonts=poppler_available() and any(path and unembedded_fonts(Path(path)) for path in paths),
                 pdfium_directory=str(Path(pypdfium2_raw.__file__).resolve().parent),
+                pdf_comparison=len(records) == 2 and all(row["extension"] == "pdf" for row in records),
                 pdf_notes=len(records) == 1 and records[0]["extension"] == "pdf")
 
 
@@ -164,6 +166,17 @@ def font_raster(path, number):
     output = Path(font_raster_folder().name) / "page.png"
     output.write_bytes(preview_png(source, number))
     return str(output)
+
+
+def pdf_changes(paths, pages, footer=None):
+    sources = tuple(Path(path).resolve() for path in paths)
+    if len(sources) != 2 or any(path.parent != CACHE.resolve() or path.suffix != ".pdf" for path in sources):
+        raise ValueError("미리보기 파일 경로를 확인하세요.")
+    if len(pages) != 2 or any(type(page) is not int or page < 1 for page in pages):
+        raise ValueError("비교 페이지 번호를 확인하세요.")
+    hint = tuple(footer) if footer else None
+    regions, footer_only = visual_difference(sources, tuple(pages), hint, use_pdfium(sources), pdf_text=True)
+    return {"regions": regions, "footer_only": footer_only}
 
 
 def preview_text(paths, pages, number):
@@ -353,7 +366,7 @@ OPERATIONS = {
     "bug_report_poll": reporter.poll, "bug_report_cancel": reporter.cancel,
     "bug_report_submit": reporter.submit,
     "workspace": desktop_workspace, "desktop_review": set_desktop_review, "library": library, "detail": detail, "branch_compare": branch_comparison,
-    "view": view, "page_notes": page_notes, "page_text": preview_text, "register": register, "create_blank": create_blank,
+    "view": view, "page_notes": page_notes, "page_text": preview_text, "pdf_changes": pdf_changes, "register": register, "create_blank": create_blank,
     "branch": create_branch, "split_branch": split_branch, "submit": submit, "edit": edit, "edit_contents": edit_contents, "review": review,
     "restore": restore, "rewind": rewind, "save": save_file, "print": print_preview, "merge": merge,
     "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects,

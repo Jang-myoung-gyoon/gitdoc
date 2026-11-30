@@ -4,14 +4,16 @@ from functools import lru_cache
 from io import BytesIO
 from itertools import combinations
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageDraw
 
-from desktop.bridge import page_path, versions
 from page_alignment import comparison_pages, footer_regions
+from pdf_visual_text import color_delta, ignore_text_reflow
 from preview import page_dimensions, preview_png, requires_poppler
 
 
 def preview_layout(document_id, ids):
+    from desktop.bridge import page_path, versions
+
     records = versions(document_id, ids)
     paths = tuple(page_path(record) for record in records)
     dimensions = [page_dimensions(path) for path in paths]
@@ -64,15 +66,20 @@ def merge_regions(regions, size):
             for x0, y0, x1, y1 in sorted(regions, key=lambda r: (r[1], r[0], r[3], r[2]))]
 
 
-def changed_regions(before, after):
+def changed_regions(before, after, text_context=None):
     if before.size != after.size:
         return [(0, 0, 1, 1)]
-    red, green, blue = ImageChops.difference(before, after).split()
-    mask = ImageChops.lighter(red, ImageChops.lighter(green, blue)).point(
-        [0] * 28 + [255] * 228, "L")
+    mask = color_delta(before, after).point([0] * 28 + [255] * 228, "L")
     bounds = mask.getbbox()
     if bounds is None:
         return []
+    if text_context is not None:
+        first, second = ignore_text_reflow(before, after, *text_context)
+        if first is not before:
+            mask = color_delta(first, second).point([0] * 28 + [255] * 228, "L")
+            bounds = mask.getbbox()
+            if bounds is None:
+                return []
     # Match the browser's threshold of three changed pixels per 12 px tile.
     tile = 12
     width, height = mask.size
@@ -109,17 +116,19 @@ def page_images(paths, pair, prefer_pdfium):
 
 
 @lru_cache(maxsize=128)
-def visual_difference(paths, pair, footer, prefer_pdfium):
+def visual_difference(paths, pair, footer, prefer_pdfium, *, pdf_text=False):
     if paths[0] == paths[1] and pair[0] == pair[1]:
         return [], False
-    return compare_images(page_images(paths, pair, prefer_pdfium), footer) if None not in pair else (
-        [(0, 0, 1, 1)], False)
+    if None in pair:
+        return [(0, 0, 1, 1)], False
+    return compare_images(page_images(paths, pair, prefer_pdfium), footer,
+                          (paths, pair) if pdf_text else None)
 
 
-def compare_images(images, footer):
+def compare_images(images, footer, text_context=None):
     if None in images:
         return [(0, 0, 1, 1)], False
-    regions = changed_regions(*images)
+    regions = changed_regions(*images, text_context)
     only_footer = bool(footer and regions and all(
         x0 >= footer[0] and y0 >= footer[1] and x1 <= footer[2] and y1 <= footer[3]
         for x0, y0, x1, y1 in regions))
@@ -137,7 +146,8 @@ def render_page(document_id, ids, position, max_side, highlight=True, change=Non
     pair = tuple(pairs[position - 1])
     prefer_pdfium = use_pdfium(paths)
     images = page_images(paths, pair, prefer_pdfium)
-    regions, footer_only = compare_images(images, footers[position - 1]) if len(pair) == 2 else ([], False)
+    text_context = (paths, pair) if all(record["extension"] == "pdf" for record in records) else None
+    regions, footer_only = compare_images(images, footers[position - 1], text_context) if len(pair) == 2 else ([], False)
     if change is not None and (footer_only or not 1 <= change <= len(regions)):
         raise ValueError("이 위치에 해당 번호의 본문 변경 영역이 없습니다.")
     for index, page in enumerate(images):

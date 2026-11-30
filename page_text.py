@@ -29,7 +29,7 @@ def printable_lines(lines):
     return [line for line in lines if any(glyph[0].strip() for glyph in line)]
 
 
-def embedded_text(path, number, *, styled=False):
+def embedded_text(path, number, *, styled=False, tight=False):
     with PDFIUM_LOCK, PdfDocument(path) as document:
         page = document[number - 1]
         text = page.get_textpage()
@@ -63,7 +63,7 @@ def embedded_text(path, number, *, styled=False):
                 continue
             value = chr(code)
             try:
-                box = to_device(*text.get_charbox(index, loose=True))
+                box = to_device(*text.get_charbox(index, loose=not tight))
             except PdfiumError:
                 box = None
             if box is None and value.isspace() and line:
