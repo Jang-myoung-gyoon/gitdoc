@@ -7,7 +7,7 @@ import os
 import re
 import tempfile
 from bisect import bisect_left, bisect_right
-from copy import copy
+from copy import copy, deepcopy
 from itertools import islice
 from math import isfinite
 from pathlib import Path
@@ -395,7 +395,55 @@ def format_block(tag, paragraph, runs, style):
                 etree.SubElement(fill, tag + "srgbClr", val=color)
 
 
-def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, include_empty=False):
+def split_selected_word_runs(tag, runs, selection):
+    start, end = selection
+    all_runs, selected = [], []
+    offset = 0
+    for content in runs:
+        value = content.text or ""
+        left, right = max(0, start - offset), min(len(value), end - offset)
+        offset += len(value)
+        if left >= right:
+            all_runs.append(content)
+        else:
+            run = content.getparent()
+            if run.tag != tag + "r":
+                raise ValueError("이 글자 범위의 글꼴을 바꿀 수 없습니다.")
+            properties = run.find(tag + "rPr")
+            position = run.index(content)
+            before = [child for child in run[:position] if child is not properties]
+            after = list(run[position + 1:])
+            if not before and not after and left == 0 and right == len(value):
+                all_runs.append(content)
+                selected.append(content)
+                continue
+            for preceding, fragment_text, following, is_selected in (
+                (before, value[:left], [], False), ([], value[left:right], [], True),
+                ([], value[right:], after, False),
+            ):
+                if not preceding and not following and not fragment_text:
+                    continue
+                fragment = run.makeelement(run.tag, attrib=dict(run.attrib))
+                if properties is not None:
+                    fragment.append(deepcopy(properties))
+                fragment.extend(preceding)
+                if fragment_text:
+                    node = deepcopy(content)
+                    node.text = fragment_text
+                    if node.text.strip() != node.text:
+                        node.set(XML_SPACE, "preserve")
+                    all_runs.append(node)
+                    if is_selected:
+                        selected.append(node)
+                    fragment.append(node)
+                fragment.extend(following)
+                run.addprevious(fragment)
+            run.getparent().remove(run)
+    return all_runs, selected
+
+
+def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, include_empty=False,
+                          font_selection=None):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 1000:
         raise ValueError("한 번에 변경할 텍스트 단락은 1~1,000개까지 선택하세요.")
     edits = {}
@@ -425,10 +473,12 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
             replacement, style = edits.pop(number)
             original = "".join(run.text for run in runs)
             if not runs and (replacement or style):
-                run = etree.Element(tag + "r")
-                end_properties = paragraph.find(tag + "endParaRPr")
-                paragraph.insert(paragraph.index(end_properties) if end_properties is not None else len(paragraph), run)
-                content = etree.SubElement(run, tag + "t", {XML_SPACE: "preserve"})
+                content = paragraph.find(f"{tag}r/{tag}t")
+                if content is None:
+                    run = etree.Element(tag + "r")
+                    end_properties = paragraph.find(tag + "endParaRPr")
+                    paragraph.insert(paragraph.index(end_properties) if end_properties is not None else len(paragraph), run)
+                    content = etree.SubElement(run, tag + "t", {XML_SPACE: "preserve"})
                 content.text = replacement
                 runs = [content]
             elif original != replacement:
@@ -449,7 +499,10 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
                     if run.text and run.text.strip() != run.text:
                         run.set(XML_SPACE, "preserve")
             if style:
-                format_block(tag, paragraph, runs, style)
+                targets = runs
+                if font_selection is not None:
+                    runs, targets = split_selected_word_runs(tag, runs, font_selection)
+                format_block(tag, paragraph, targets, style)
             if allow_line_breaks:
                 for run in runs:
                     lines = (run.text or "").split("\n")

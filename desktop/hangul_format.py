@@ -2,6 +2,7 @@
 
 import re
 from copy import deepcopy
+from functools import lru_cache
 
 from lxml import etree
 
@@ -82,29 +83,50 @@ def add_font(header, face):
     return font_map(header)
 
 
-def declared_font_names(data, identity, expected):
-    section, index = identity >> 32, (identity & 0xffffffff) - 1
+def declared_font_reader(data):
     with open_package(data) as archive:
         header = parse_part(archive, HEADER)
-        root = parse_part(archive, f"Contents/section{section}.xml")
-    paragraphs = root.findall(HANGUL + "p")
-    if not 0 <= index < len(paragraphs):
-        return []
+
+    @lru_cache(maxsize=8)
+    def read_paragraphs(section):
+        with open_package(data) as archive:
+            root = parse_part(archive, f"Contents/section{section}.xml")
+            return root.findall(HANGUL + "p")
+
     faces = {group.get("lang", "").lower(): {
         font.get("id"): font.get("face", "") for font in group.findall(HH + "font")
     } for group in header.findall(f"{HH}refList/{HH}fontfaces/{HH}fontface")}
     properties = {node.get("id"): dict(ref.attrib) for node in
                   header.findall(f"{HH}refList/{HH}charProperties/{HH}charPr")
                   if (ref := node.find(HH + "fontRef")) is not None}
-    chunks, names = [], []
-    for run in paragraphs[index].findall(HANGUL + "run"):
-        value = "".join(text_with_breaks(node) for node in run.findall(HANGUL + "t"))
-        chunks.append(value)
-        mapping = properties.get(run.get("charPrIDRef"), {})
-        for char in value:
-            language = "latin" if char.isascii() else "hangul"
-            names.append(faces.get(language, {}).get(mapping.get(language), ""))
-    return names if "".join(chunks) == expected else []
+
+    def names_at(identity, expected):
+        section, index = identity >> 32, (identity & 0xffffffff) - 1
+        paragraphs = read_paragraphs(section)
+        if not 0 <= index < len(paragraphs):
+            return []
+        chunks, names = [], []
+        for run in paragraphs[index].findall(HANGUL + "run"):
+            value = "".join(text_with_breaks(node) for node in run.findall(HANGUL + "t"))
+            chunks.append(value)
+            mapping = properties.get(run.get("charPrIDRef"), {})
+            for char in value:
+                language = "latin" if char.isascii() else "hangul"
+                names.append(faces.get(language, {}).get(mapping.get(language), ""))
+        if "".join(chunks) != expected:
+            return []
+        if not expected:
+            run = paragraphs[index].find(HANGUL + "run")
+            if run is not None:
+                mapping = properties.get(run.get("charPrIDRef"), {})
+                return [faces.get("hangul", {}).get(mapping.get("hangul"), "")]
+        return names
+
+    return names_at
+
+
+def declared_font_names(data, identity, expected):
+    return declared_font_reader(data)(identity, expected)
 
 
 def formatting_catalog(data):
@@ -305,6 +327,8 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
             changed = clone_properties(group, nodes, [paragraph], "paraPrIDRef",
                              lambda node: paragraph_update(node, operation, value))
         elif operation in CHARACTER:
+            if not runs and operation == "font" and original == "" and selection is None:
+                runs = paragraph.findall(HANGUL + "run")
             if not runs:
                 raise ValueError(UNSUPPORTED)
             if selection is not None:

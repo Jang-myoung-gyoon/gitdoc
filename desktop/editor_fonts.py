@@ -47,7 +47,15 @@ def use_rendered_fonts(objects, pdf, page, directory, *, declared_fonts=None):
     requested = {}
     for item in objects:
         text = item.get("text", "")
+        declared = declared_fonts(item["id"], text) if declared_fonts and "text" in item else ()
+        if declared:
+            item["font_names"] = [[index, name] for index, name in enumerate(declared)
+                                  if index == 0 or name != declared[index - 1]]
         if not text:
+            if declared and declared[0]:
+                item["fonts"] = [[0, declared[0], item["size"], None]]
+            for _, name, _, _ in item.get("fonts", ()):
+                requested[name] = True
             continue
         needle = compact(text)
         if not needle:
@@ -68,8 +76,6 @@ def use_rendered_fonts(objects, pdf, page, directory, *, declared_fonts=None):
         if len(matches) == 1:
             matched = matches[0]
             styles = [glyph[2] for glyph in matched]
-            declared = declared_fonts(item["id"], text) if declared_fonts and any(
-                not style[0] for style in styles) else ()
             item["fonts"] = font_spans(text, styles, declared)
             item["baselines"] = baselines(text, matched)
             boxes = []

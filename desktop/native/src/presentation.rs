@@ -54,6 +54,7 @@ struct Object {
     hangul_format: bool,
     hangul_paragraph_format: bool,
     fonts: Vec<Span>,
+    font_names: Vec<(usize, String)>,
     baselines: Vec<(usize, f32, f32)>,
     glyph_boxes: Vec<(usize, [f32; 4])>,
     font_reference: String,
@@ -76,6 +77,7 @@ impl Object {
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
             fonts: serde_json::from_value(value["fonts"].clone()).unwrap_or_default(),
+            font_names: serde_json::from_value(value["font_names"].clone()).unwrap_or_default(),
             baselines: serde_json::from_value(value["baselines"].clone()).unwrap_or_default(),
             glyph_boxes: serde_json::from_value(value["glyph_boxes"].clone()).unwrap_or_default(),
             font_reference: value["text"].as_str().unwrap_or("").replace('\u{000b}', "\n"),
@@ -359,9 +361,12 @@ impl Editor {
             if find_selection {
                 self.reveal = Some(target);
             }
-            if let Ok([first, last]) =
-                serde_json::from_value::<[usize; 2]>(result[if find_selection { "text_selection" } else { "hangul_selection" }].clone())
-            {
+            let selection = cursor.map(|index| [index, index]).or_else(|| {
+                serde_json::from_value::<[usize; 2]>(
+                    result[if find_selection { "text_selection" } else { "hangul_selection" }].clone(),
+                ).ok()
+            });
+            if let Some([first, last]) = selection {
                 let id = text_id(self.session, self.history_page, target);
                 let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
                 let range =
@@ -594,8 +599,8 @@ impl Editor {
             );
         self.pending_target = if same { self.selected } else { None };
         if same && operation != "move_object" {
-            let caret = selection.filter(|[start, end]| start == end)
-                .map(|[start, _]| start);
+            let caret = selection.filter(|[start, end]| start == end || operation == "font")
+                .map(|[_, end]| end);
             self.next_text = self.text.as_ref().map(|edit| (edit.target, caret));
         }
         if operation == "page" {
@@ -778,11 +783,18 @@ impl Editor {
     fn font_picker(&mut self, ui: &mut Ui, action: &mut Option<(&str, Value)>) {
         let editable = if self.format == Format::Hangul {
             self.can_format_hangul()
+                || self.text.as_ref().is_some_and(|edit| {
+                    self.selected == Some(edit.target)
+                        && self
+                            .objects
+                            .iter()
+                            .any(|item| item.target == edit.target && item.blank_caret)
+                })
         } else {
             self.selected.is_some_and(|target| {
-            self.objects.iter().any(|object| {
-                object.target == target && object.text.is_some()
-            })
+                self.objects
+                    .iter()
+                    .any(|object| object.target == target && object.text.is_some())
             })
         };
         let button = ui.add_enabled(editable, Button::new("글꼴"));
@@ -790,9 +802,36 @@ impl Editor {
         if opening {
             self.font_query.clear();
         }
+        let current_font = self
+            .selected
+            .and_then(|target| self.objects.iter().find(|item| item.target == target))
+            .and_then(|item| {
+                let index = self.selection(ui.ctx()).map_or(0, |[first, last]| {
+                    if first == last {
+                        first.saturating_sub(1)
+                    } else {
+                        first
+                    }
+                });
+                item.font_names
+                    .iter()
+                    .rev()
+                    .find(|(offset, _)| *offset <= index)
+                    .map(|(_, name)| name.as_str())
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| {
+                        item.fonts
+                            .iter()
+                            .rev()
+                            .find(|span| span.0 <= index)
+                            .map(|span| self.typefaces.label(&span.1))
+                    })
+            })
+            .unwrap_or(&self.font)
+            .to_owned();
         Popup::menu(&button).show(|ui| {
             ui.set_min_width(210.0);
-            ui.label(format!("현재 글꼴 · {}", self.font));
+            ui.label(format!("현재 글꼴 · {current_font}"));
             let search = ui.add(TextEdit::singleline(&mut self.font_query).hint_text("글꼴 검색"));
             if opening {
                 search.request_focus();
@@ -803,7 +842,10 @@ impl Editor {
                 for family in &self.font_families {
                     if family.to_lowercase().contains(&filter) {
                         found = true;
-                        if ui.selectable_label(family == &self.font, family).clicked() {
+                        if ui
+                            .selectable_label(family == &current_font, family)
+                            .clicked()
+                        {
                             *action = Some(("font", json!(family)));
                             ui.close();
                         }
@@ -814,11 +856,7 @@ impl Editor {
                 }
             });
         });
-        button.on_hover_text(if self.format == Format::Word {
-            "현재 편집 중인 문단의 글꼴을 바꿉니다."
-        } else {
-            "선택한 글자나 문단의 글꼴을 바꿉니다."
-        });
+        button.on_hover_text("선택한 글자나 문단의 글꼴을 바꿉니다.");
     }
 
     fn tool(&mut self, ui: &mut Ui) -> Option<(&'static str, Value)> {

@@ -174,7 +174,7 @@ PPTX opens with slide navigation and slide and object tools. DOC and DOCX open w
 
 Click whitespace beside a body line in a Word or Hangul document, or inside a PowerPoint text box, to place the caret after the closest character to the left. Clicking to the left of the line puts the caret at its start. The caret blinks while the editor keeps keyboard focus.
 
-Click editable text and open **글꼴** to search available fonts. In HWP and HWPX, the menu is in **편집** and **서식** and includes fonts already registered in the document. The change applies to the selected text or the current paragraph in Hangul, the current editable paragraph in Word, or the selected text or active text box in PPTX.
+Click editable text and open **글꼴** to search available fonts. In HWP and HWPX, the menu is in **편집** and **서식** and includes fonts already registered in the document. The font applies to the selected characters. With a caret, it applies to the current paragraph in Hangul or Word and the active text box in PPTX. In a blank Hangul or Word paragraph, choose a font before typing. Applying a font to selected text moves the caret to the end of that range so Enter continues in the chosen font.
 
 | Format | In-app edits |
 | --- | --- |

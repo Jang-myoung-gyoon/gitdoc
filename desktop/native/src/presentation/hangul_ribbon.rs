@@ -114,10 +114,10 @@ impl Editor {
                 && (object.hangul_paragraph_format || object.hangul_format))
         });
         let color_range = self.selection(ui.ctx()).is_some_and(|[start, end]| start < end);
-        ui.add_enabled_ui(character_enabled, |ui| {
-            ui.horizontal_wrapped(|ui| {
+        ui.horizontal_wrapped(|ui| {
                 ui.strong("글자");
                 self.font_picker(ui, action);
+            ui.add_enabled_ui(character_enabled, |ui| {
                 ui.menu_button("글자 크기", |ui| {
                     for size in [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72] {
                         if ui.button(format!("{size} pt")).clicked() {

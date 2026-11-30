@@ -1463,6 +1463,158 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
+    fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
+        let database =
+            std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
+        assert!(database.is_absolute() && !database.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
+        let call = |op, params| {
+            bridge
+                .send
+                .send(crate::bridge::Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .unwrap();
+            let reply = bridge
+                .read
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap()
+        };
+        let size = vec2(1200.0, 960.0);
+        let face = "Apple SD Gothic Neo";
+        let text = "가나다라마바";
+        for extension in ["hwp", "hwpx"] {
+            let created = call(
+                "create_blank",
+                json!({"title":format!("Font QA {extension}"), "extension":extension}),
+            );
+            let doc = created["document_id"].clone();
+            let open = |base| {
+                call(
+                    "deck_open",
+                    json!({"doc":doc, "branch":"main", "base":base, "number":1}),
+                )
+            };
+            let blank = open(created["version_id"].clone());
+            let target = Target::read(&blank["objects"][0]).unwrap();
+            let initial = call(
+                "deck_page",
+                json!({"number":1, "text_edit":{"target":target.json(), "text":text}}),
+            );
+            let mut editor = Editor::new(
+                1,
+                Id::new(extension),
+                Format::Hangul,
+                extension.to_uppercase(),
+            );
+            editor.update(&ctx, &initial).unwrap();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = display
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .unwrap();
+            let point = |index, fraction| {
+                let (_, [left, top, right, bottom]) = editor.objects[0]
+                    .glyph_boxes
+                    .iter()
+                    .find(|(offset, _)| *offset == index)
+                    .unwrap();
+                canvas.min
+                    + canvas.size() * vec2(left + (right - left) * fraction, (top + bottom) / 2.0)
+            };
+            let start = point(2, 0.2);
+            let end = point(3, 0.8);
+            let pointer = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::PointerMoved(start), pointer(start, true)],
+            );
+            frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]);
+            frame(&ctx, &mut editor, size, vec![pointer(end, false)]);
+            assert_eq!(editor.selection(&ctx), Some([2, 4]));
+            let (main, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(click(&ctx, &mut editor, size, find_text(&main.shapes, "글꼴")).is_none());
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::Text("gothic neo".into())],
+            );
+            let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            let Some(Command::Page(params)) =
+                click(&ctx, &mut editor, size, find_text(&menu.shapes, face))
+            else {
+                panic!("Font did not send a page edit for {extension}");
+            };
+            assert_eq!(params["selection"], json!([2, 4]));
+            let changed = call("deck_page", params);
+            let item = &changed["objects"][0];
+            assert_eq!(item["font_names"][1], json!([2, face]));
+            assert_eq!(item["font_names"][2][0], 4);
+            assert!(
+                item["fonts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|span| span[1] == face)
+            );
+            editor.update(&ctx, &changed).unwrap();
+            assert_eq!(editor.selection(&ctx), Some([4, 4]));
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            frame(&ctx, &mut editor, size, vec![Event::Text("새줄".into())]);
+            let draft = editor.text_edit().unwrap();
+            assert_eq!(draft["text"], "가나다라\n새줄마바", "{extension}");
+            let saved = call(
+                "deck_save",
+                json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
+            );
+            let reopened = open(saved["id"].clone());
+            assert_eq!(reopened["objects"][0]["text"], "가나다라\n새줄마바");
+            assert_eq!(reopened["objects"][0]["font_names"][1], json!([2, face]));
+            assert_eq!(reopened["objects"][0]["font_names"][2][0], 7);
+            editor.release_fonts(&ctx);
+            call("deck_close", json!({}));
+        }
+    }
+
+    #[test]
     fn font_picker_searches_families_and_keeps_the_pending_hangul_text() {
         for format in [Format::Hangul, Format::Word, Format::Slides] {
             let ctx = Context::default();

@@ -30,7 +30,7 @@ from desktop.hangul_cells import (
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
 from desktop.hangul_format import (
-    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, declared_font_names, format_paragraph,
+    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, declared_font_reader, format_paragraph,
     formatting_catalog, text_with_breaks,
 )
 from font_policy import editor_font_families
@@ -87,8 +87,12 @@ def word_locations(data, pdf, count):
             left = min(.45, max(0, left_twips / (20 * width)))
             top = min(.8, max(0, top_twips / (20 * height)))
             bounds = [left, top, .85, min(1, top + 14 / height)]
-            locations[0].append({"id": identity, "text": "", "name": "빈 문단", "box": bounds,
-                                 "size": 11, "blank_caret": True})
+            item = {"id": identity, "text": "", "name": "빈 문단", "box": bounds,
+                    "size": 11, "blank_caret": True}
+            face = paragraph.find(f"{tag}r/{tag}rPr/{tag}rFonts")
+            if face is not None and (name := face.get(tag + "eastAsia") or face.get(tag + "ascii")):
+                item.update(fonts=[[0, name, item["size"], None]], font_names=[[0, name]])
+            locations[0].append(item)
             return locations
     glyphs = []
     for number in range(1, count+1):
@@ -551,7 +555,7 @@ class PagedEditor:
         font_xml = data if extension == "hwpx" else shape_xml if extension == "hwp" else None
         fonts = use_rendered_fonts(
             objects, pdf, number, Path(self.directory.name) / "fonts",
-            declared_fonts=(lambda identity, text: declared_font_names(font_xml, identity, text)) if font_xml else None,
+            declared_fonts=declared_font_reader(font_xml) if font_xml else None,
         )
         self.current_key = key
         self.current_page = number
@@ -913,9 +917,10 @@ class PagedEditor:
             selected = next((item for item in self.page_objects if item["id"] == identity), None)
             draft_format = text_edit and (text_edit.get("target") or {}).get("id") == identity
             capability = "hangul_paragraph_format" if operation in PARAGRAPH else "hangul_format"
+            blank_font = operation == "font" and selected and selected.get("blank_caret")
             if (type(identity) is not int or not selected or not self.hwp_shapes_allowed
                     or (text_edit and not draft_format)
-                    or not (selected.get(capability) or (draft_format and not selected["text"]))):
+                    or not (selected.get(capability) or blank_font or (draft_format and not selected["text"]))):
                 raise ValueError("서식을 적용할 수 있는 본문 문단을 선택하세요.")
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
             data = self.shape_xml if self.extension == "hwp" else source
@@ -1100,7 +1105,15 @@ class PagedEditor:
             elif operation in ("font", "size", "color", "align"):
                 style[operation] = value
         content = original if edited is None else edited
+        font_selection = None
+        if operation == "font" and selection is not None:
+            if (not isinstance(selection, list) or len(selection) != 2
+                    or any(type(index) is not int for index in selection)
+                    or not 0 <= selection[0] <= selection[1] <= len(content)):
+                raise ValueError("글꼴을 바꿀 글자 범위를 다시 선택하세요.")
+            if selection[0] != selection[1]:
+                font_selection = selection
         if not style and content == original:
             return source
         return replace_office_blocks("docx", source, [{"id": identity, "text": content, "style": style}],
-                                     allow_line_breaks=True, include_empty=include_empty)
+                                     allow_line_breaks=True, include_empty=include_empty, font_selection=font_selection)
