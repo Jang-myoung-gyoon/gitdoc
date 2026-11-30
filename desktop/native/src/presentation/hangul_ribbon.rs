@@ -81,14 +81,14 @@ impl Editor {
     fn hangul_history_tools(&self, ui: &mut Ui, action: &mut Option<(&'static str, Value)>) {
         button(
             ui,
-            self.undo || self.text_edit().is_some(),
+            self.can_step_history(false),
             "↶ 실행 취소",
             "Ctrl/⌘+Z",
             || *action = Some(("undo_tool", Value::Null)),
         );
         button(
             ui,
-            self.redo || self.text.is_some(),
+            self.can_step_history(true),
             "↷ 다시 실행",
             "Ctrl/⌘+Shift+Z",
             || *action = Some(("redo_tool", Value::Null)),

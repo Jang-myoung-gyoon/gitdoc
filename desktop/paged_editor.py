@@ -16,6 +16,7 @@ from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
 )
+from desktop.edit_history import TextCheckpoint, append_edit
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
 from desktop.hangul_cell_appearance import (
@@ -41,7 +42,6 @@ from preview import PreviewError, page_dimensions, preview_path, preview_png, rh
 from uploads import MAX_FILE
 
 HANGUL_EXTENSIONS = ("hwp", "hwpx")
-MAX_HISTORY = 128 * 1024 * 1024
 SHAPE_EDITS = ("delete_shape", "shape_up", "shape_down", "shape_size")
 # HWP 5 FileHeader properties: password, distribution, DRM and certificate flags.
 HWP_READ_ONLY = sum(1 << bit for bit in (1, 2, 4, 7, 8, 9, 10))
@@ -365,7 +365,8 @@ class PagedEditor:
                     for path in legacy.listdir() for part in path
                 ):
                     raise ValueError("암호가 걸렸거나 매크로가 포함된 DOC입니다.")
-        self.states = [convert_format("doc", "docx", data) if extension == "doc" else data]
+        self.data = convert_format("doc", "docx", data) if extension == "doc" else data
+        self.states = [self.data]
         self.position = 0
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-document-")
         self.current_key = None
@@ -387,10 +388,6 @@ class PagedEditor:
             with olefile.OleFileIO(io.BytesIO(data)) as document:
                 header = document.openstream("FileHeader").read(40)
                 self.hwp_shapes_allowed = len(header) == 40 and not int.from_bytes(header[36:40], "little") & HWP_READ_ONLY
-
-    @property
-    def data(self):
-        return self.states[self.position]
 
     def final_data(self):
         return convert_format("docx", "doc", self.data) if self.extension == "doc" else self.data
@@ -537,6 +534,11 @@ class PagedEditor:
         index = self.position
         source = self.data
         insertion_anchor = None
+        text_anchor = None
+        if text_edit and self.extension in HANGUL_EXTENSIONS:
+            identity = (text_edit.get("target") or target or {}).get("id")
+            if type(identity) is int:
+                text_anchor = self.texts.get((identity >> 32, (identity & 0xffffffff) - 1))
         if operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
@@ -553,6 +555,13 @@ class PagedEditor:
                 insertion_anchor = identity, body_text, selection[0]
         else:
             updated = source
+        if isinstance(updated, TextCheckpoint):
+            if self.extension in HANGUL_EXTENSIONS:
+                identity = updated.target["id"]
+                updated = self.replace_hangul_text(updated.source, identity, updated.anchor, updated.value)
+            else:
+                updated = self.apply(updated.source, None, {"target": updated.target, "text": updated.value},
+                                     None, None)
         if len(updated) > MAX_FILE:
             raise ValueError("문서가 최대 파일 크기를 초과했습니다.")
         selected_shape = None
@@ -571,12 +580,10 @@ class PagedEditor:
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
         result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout)
         if index == self.position and updated != source:
-            del self.states[index+1:]
-            self.states.append(updated)
-            while len(self.states) > 24 or len(self.states) > 2 and sum(map(len, self.states)) > MAX_HISTORY:
-                del self.states[1]
-            index = len(self.states)-1
+            index = append_edit(self.states, index, source, updated, text_edit, anchor=text_anchor,
+                                separate_operation=operation not in (None, "page"))
         self.position = index
+        self.data = updated
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS and selection:
             result["hangul_selection"] = selection
         if insertion_anchor is not None:
@@ -609,6 +616,14 @@ class PagedEditor:
                     return after, 0
                 if prefix and visible.get(identity) == prefix:
                     return identity, offset
+
+    def replace_hangul_text(self, source, identity, original, edited):
+        section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            folder = Path(work)
+            input_file = folder / f"document.{self.extension}"
+            input_file.write_bytes(source)
+            return change_hwp(input_file, original, edited, section, paragraph)
 
     def change_cell_layout(self, source, chosen, coordinate, value):
         change, amount = value.get("change"), value.get("value")
@@ -981,11 +996,7 @@ class PagedEditor:
                 not original and not any(item["id"] == identity for item in self.page_objects)
             ):
                 raise ValueError("편집할 한글 문단을 확인하세요.")
-            with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
-                folder = Path(work)
-                input_file = folder/f"document.{self.extension}"
-                input_file.write_bytes(source)
-                return change_hwp(input_file, original, edited, section, paragraph)
+            return self.replace_hangul_text(source, identity, original, edited)
         with open_package(source) as archive:
             block = next((item for item in office_blocks(archive, "docx") if item[0] == identity), None)
             if block is None:

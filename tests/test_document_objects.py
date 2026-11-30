@@ -199,6 +199,30 @@ class DocumentObjectTests(unittest.TestCase):
                         finally:
                             canvas.close()
 
+    def test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph(self):
+        for extension in ("hwp", "hwpx"):
+            with self.subTest(extension=extension):
+                original = blank_bytes(extension)
+                editor = PagedEditor(extension, original)
+                self.addCleanup(editor.close)
+                page = editor.page(1)
+                target = {"id": next(item["id"] for item in page["objects"] if item["text"] == "")}
+                editor.page(1, text_edit={"target": target, "text": "첫째 둘째\n셋째",
+                                          "undo": ["첫째 ", "첫째 둘째", "첫째 둘째\n"]})
+                for expected in ("첫째 둘째\n", "첫째 둘째", "첫째 ", ""):
+                    page = editor.page(1, operation="undo")
+                    self.assertEqual(next(item["text"] for item in page["objects"] if item["id"] == target["id"]),
+                                     expected)
+                self.assertFalse(page["dirty"])
+                self.assertEqual(editor.data, original)
+                for expected in ("첫째 ", "첫째 둘째", "첫째 둘째\n", "첫째 둘째\n셋째"):
+                    page = editor.page(1, operation="redo")
+                    self.assertEqual(next(item["text"] for item in page["objects"] if item["id"] == target["id"]),
+                                     expected)
+                editor.page(1, operation="undo")
+                edited = editor.page(1, text_edit={"target": target, "text": "새 편집"})
+                self.assertFalse(edited["redo"])
+
     def test_move_and_resize_the_selected_hangul_inline_shape(self):
         text = "앞문장한ABC 뒷문장"
         rhwp(["edit", "insert-text", "blank.hwp", "--text", text, "-o", "inline.hwp"], self.folder)

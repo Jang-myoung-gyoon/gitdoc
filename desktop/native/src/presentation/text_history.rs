@@ -1,0 +1,167 @@
+use eframe::egui::{Event, ImeEvent, Key, text::CCursorRange};
+use std::collections::VecDeque;
+
+const MAX_STEPS: usize = 100;
+const MAX_DOCUMENT_STEPS: usize = 23;
+
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    pub value: String,
+    pub cursor: CCursorRange,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Word,
+    Separator,
+    Separate,
+}
+
+struct Step {
+    before: Snapshot,
+    after: Snapshot,
+    kind: Kind,
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
+    composition: Option<Snapshot>,
+    join_typing: bool,
+}
+
+impl History {
+    pub fn can_step(&self, redo: bool) -> bool {
+        if redo {
+            !self.redo.is_empty()
+        } else {
+            !self.undo.is_empty()
+        }
+    }
+
+    pub fn step(&mut self, redo: bool) -> Option<Snapshot> {
+        self.join_typing = false;
+        if redo {
+            let step = self.redo.pop()?;
+            let snapshot = step.after.clone();
+            self.undo.push_back(step);
+            Some(snapshot)
+        } else {
+            let step = self.undo.pop_back()?;
+            let snapshot = step.before.clone();
+            self.redo.push(step);
+            Some(snapshot)
+        }
+    }
+
+    pub fn composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
+    pub fn break_group(&mut self) {
+        self.join_typing = false;
+    }
+
+    pub fn committed_steps(&self, original: &str) -> Vec<&str> {
+        let mut steps = self
+            .undo
+            .iter()
+            .skip(self.undo.len().saturating_sub(MAX_DOCUMENT_STEPS))
+            .peekable();
+        if steps
+            .peek()
+            .is_some_and(|step| step.before.value == original)
+        {
+            steps.next();
+        }
+        steps.map(|step| step.before.value.as_str()).collect()
+    }
+
+    pub fn record(&mut self, mut before: Snapshot, after: Snapshot, events: &[Event]) {
+        let mut typing = false;
+        let mut separate = false;
+        for event in events {
+            match event {
+                Event::Ime(ImeEvent::Preedit(value)) if !value.is_empty() => {
+                    self.composition.get_or_insert_with(|| before.clone());
+                }
+                Event::Ime(ImeEvent::Commit(_)) => {
+                    if let Some(original) = self.composition.take() {
+                        before = original;
+                    }
+                    typing = true;
+                }
+                Event::Ime(ImeEvent::Disabled) => {
+                    if let Some(original) = self.composition.take() {
+                        before = original;
+                    }
+                }
+                Event::Text(_) => typing = true,
+                Event::Paste(_)
+                | Event::Cut
+                | Event::Key {
+                    key: Key::Enter | Key::Backspace | Key::Delete,
+                    pressed: true,
+                    ..
+                } => {
+                    separate = true;
+                }
+                _ => {}
+            }
+        }
+        if self.composing() {
+            return;
+        }
+        if before.value == after.value {
+            if before.cursor != after.cursor {
+                self.join_typing = false;
+            }
+            return;
+        }
+        let kind = if typing && !separate {
+            typing_kind(&before, &after)
+        } else {
+            Kind::Separate
+        };
+        self.redo.clear();
+        if self.join_typing
+            && kind != Kind::Separate
+            && let Some(step) = self.undo.back_mut()
+            && step.kind == kind
+            && step.after.cursor == before.cursor
+            && step.after.value == before.value
+        {
+            step.after = after;
+        } else {
+            self.undo.push_back(Step {
+                before,
+                after,
+                kind,
+            });
+            if self.undo.len() > MAX_STEPS {
+                self.undo.pop_front();
+            }
+        }
+        self.join_typing = kind != Kind::Separate;
+    }
+}
+
+fn typing_kind(before: &Snapshot, after: &Snapshot) -> Kind {
+    if !before.cursor.is_empty() || !after.cursor.is_empty() {
+        return Kind::Separate;
+    }
+    let start = before.cursor.primary.index;
+    let end = after.cursor.primary.index;
+    if end <= start || after.value.chars().count() != before.value.chars().count() + end - start {
+        return Kind::Separate;
+    }
+    let mut inserted = after.value.chars().skip(start).take(end - start);
+    if inserted.clone().all(char::is_alphanumeric) {
+        Kind::Word
+    } else if inserted.all(|ch| !ch.is_alphanumeric() && ch != '\n' && ch != '\r') {
+        Kind::Separator
+    } else {
+        Kind::Separate
+    }
+}

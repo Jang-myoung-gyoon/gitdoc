@@ -623,6 +623,70 @@ mod tests {
     }
 
     #[test]
+    fn canvas_undo_steps_through_words_paste_and_line_breaks() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.start_text(editor.objects[0].target, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        let key = |key, modifiers| Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        for value in [" ", "첫", "째", " ", "둘", "째"] {
+            frame(&ctx, &mut editor, size, vec![Event::Text(value.into())]);
+        }
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 둘째");
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
+        assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, ctrl)]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 ");
+        assert_eq!(editor.selection(&ctx), Some([8, 8]));
+        assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, Modifiers::COMMAND)]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째");
+        assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 ");
+
+        frame(&ctx, &mut editor, size, vec![key(Key::Enter, Modifiers::NONE)]);
+        frame(&ctx, &mut editor, size, vec![Event::Paste("여러 단어".into())]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 \n여러 단어");
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let undo = find_text(&display.shapes, "↶ 실행 취소");
+        assert!(click(&ctx, &mut editor, size, undo).is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 \n");
+        assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, ctrl)]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 ");
+        assert_eq!(editor.text_edit().unwrap()["undo"], json!(["Body ", "Body 첫째"]));
+    }
+
+    #[test]
+    fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.start_text(editor.objects[0].target, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![Event::Text(" ".into())]);
+        for syllable in ["한", "글"] {
+            for event in [
+                ImeEvent::Enabled,
+                ImeEvent::Preedit("ㅎ".into()),
+                ImeEvent::Preedit(syllable.into()),
+                ImeEvent::Commit(syllable.into()),
+            ] {
+                frame(&ctx, &mut editor, size, vec![Event::Ime(event)]);
+            }
+        }
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 한글");
+        assert!(editor.step_history(&ctx, false).is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body ");
+        assert!(editor.step_history(&ctx, true).is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 한글");
+    }
+
+    #[test]
     fn hangul_insertion_without_a_caret_waits_for_a_canvas_click() {
         for (operation, control, menu_item, prompt, body, offset) in [
             ("table", "▦ 표", "표 삽입", "본문에서 표를 삽입할 위치를 클릭하세요.", "A\nB", 2),

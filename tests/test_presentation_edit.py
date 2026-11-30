@@ -51,6 +51,23 @@ class PresentationEditorTests(unittest.TestCase):
         self.assertNotIn("image", result)
         self.assertEqual(self.read().slides[0].shapes[0].text_frame.paragraphs[0].alignment.name, "RIGHT")
 
+    def test_committed_typing_groups_survive_an_alignment_change(self):
+        self.deck.page(1, "align", target=self.target, value="right", patch_text=True,
+                       text_edit={"target": self.target, "text": "First second third",
+                                  "undo": ["First second "]})
+        para = self.read().slides[0].shapes[0].text_frame.paragraphs[0]
+        self.assertEqual(para.alignment.name, "RIGHT")
+        for value in ("First second third", "First second ", "First second"):
+            self.deck.page(1, "undo")
+            para = self.read().slides[0].shapes[0].text_frame.paragraphs[0]
+            self.assertEqual(para.text, value)
+            self.assertIsNone(para.alignment)
+        for value in ("First second ", "First second third", "First second third"):
+            self.deck.page(1, "redo")
+            para = self.read().slides[0].shapes[0].text_frame.paragraphs[0]
+            self.assertEqual(para.text, value)
+        self.assertEqual(para.alignment.name, "RIGHT")
+
     def test_enter_preserves_existing_font_runs_and_new_paragraph_inheritance(self):
         slide = self.read()
         first, second = slide.slides[0].shapes[0].text_frame.paragraphs[0].runs

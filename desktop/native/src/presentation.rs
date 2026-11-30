@@ -1,6 +1,7 @@
 mod hangul_ribbon;
 mod shape_tools;
 mod table_cells;
+mod text_history;
 mod workspace;
 
 use crate::editor_fonts::{Fonts, Span, change_bounds};
@@ -106,6 +107,7 @@ struct Text {
     cursor: Option<usize>,
     rendered_range: Option<text::CCursorRange>,
     caret_since: f64,
+    history: text_history::History,
 }
 
 pub enum Command {
@@ -259,6 +261,7 @@ impl Editor {
             item.text = result["patch"]["text"].as_str().map(str::to_owned);
             if let Some(edit) = self.text.as_mut().filter(|edit| edit.target == target) {
                 edit.original.clone_from(&edit.value);
+                edit.history = text_history::History::default();
                 edit.focus = true;
             }
             self.next_text = None;
@@ -379,7 +382,10 @@ impl Editor {
         self.text
             .as_ref()
             .filter(|edit| edit.value != edit.original)
-            .map(|edit| json!({"target": edit.target.json(), "text": edit.value}))
+            .map(|edit| json!({
+                "target": edit.target.json(), "text": edit.value,
+                "undo": edit.history.committed_steps(&edit.original),
+            }))
     }
 
     fn changed(&self) -> bool {
@@ -624,6 +630,7 @@ impl Editor {
             cursor,
             rendered_range: None,
             caret_since: 0.0,
+            history: text_history::History::default(),
         });
     }
 
@@ -823,14 +830,14 @@ impl Editor {
             ui.horizontal_wrapped(|ui| {
                 button(
                     ui,
-                    self.undo || self.text_edit().is_some(),
+                    self.can_step_history(false),
                     "↶",
                     "실행 취소",
                     || action = Some(("undo_tool", Value::Null)),
                 );
                 button(
                     ui,
-                    self.redo || self.text.is_some(),
+                    self.can_step_history(true),
                     "↷",
                     "다시 실행",
                     || action = Some(("redo_tool", Value::Null)),
@@ -1082,6 +1089,7 @@ impl Editor {
             self.pending_insertion = None;
             self.error = None;
         }
+        let history_key = self.history_shortcut(ui.ctx());
         let (mut action, command) = self.workspace(ui, title, version);
 
         if self.waiting {
@@ -1099,6 +1107,9 @@ impl Editor {
         if self.saving || self.closing {
             return None;
         }
+        if let Some(redo) = history_key {
+            return self.step_history(ui.ctx(), redo);
+        }
         action = action.or_else(|| self.shortcuts(ui.ctx()));
         match action {
             Some(("select", value)) => {
@@ -1107,31 +1118,17 @@ impl Editor {
                 self.reveal = target;
                 self.select(ui.ctx(), target, false, None)
             }
-            Some((operation @ ("copy" | "cut" | "paste" | "undo_tool" | "redo_tool"), _)) => {
-                if operation == "paste" {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
-                    self.focus_text(ui.ctx());
-                    None
-                } else if let Some((event, can_apply)) = self.edit_event(operation) {
-                    if can_apply {
-                        self.focus_text(ui.ctx());
-                        self.pending_event = Some(event);
-                        ui.ctx().request_repaint();
-                        None
-                    } else {
-                        Some(self.request(
-                            ui.ctx(),
-                            if operation == "undo_tool" {
-                                "undo"
-                            } else {
-                                "redo"
-                            },
-                            Value::Null,
-                        ))
-                    }
-                } else {
-                    None
+            Some(("undo_tool", _)) => self.step_history(ui.ctx(), false),
+            Some(("redo_tool", _)) => self.step_history(ui.ctx(), true),
+            Some((operation @ ("copy" | "cut" | "paste"), _)) => {
+                self.focus_text(ui.ctx());
+                match operation {
+                    "paste" => ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste),
+                    "cut" => self.pending_event = Some(Event::Cut),
+                    _ => self.pending_event = Some(Event::Copy),
                 }
+                ui.ctx().request_repaint();
+                None
             }
             Some((name @ ("table" | "shape"), value))
                 if self.format == Format::Hangul && !self.has_insertion_caret(ui.ctx()) =>
@@ -1157,31 +1154,64 @@ impl Editor {
         }
     }
 
-    fn edit_event(&self, operation: &str) -> Option<(Event, bool)> {
-        match operation {
-            "copy" => Some((Event::Copy, self.text.is_some())),
-            "cut" => Some((Event::Cut, self.text.is_some())),
-            "undo_tool" | "redo_tool" => {
-                let redo = operation == "redo_tool";
-                let local =
-                    self.text_edit().is_some() || (redo && self.text.is_some() && !self.redo);
-                Some((
-                    Event::Key {
-                        key: Key::Z,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Modifiers {
-                            shift: redo,
-                            command: true,
-                            ..Modifiers::NONE
-                        },
-                    },
-                    local,
-                ))
+    fn can_step_history(&self, redo: bool) -> bool {
+        if let Some(edit) = &self.text {
+            if edit.history.composing() {
+                return false;
             }
-            _ => None,
+            if edit.history.can_step(redo) || edit.value != edit.original {
+                return edit.history.can_step(redo);
+            }
         }
+        if redo { self.redo } else { self.undo }
+    }
+
+    fn step_history(&mut self, ctx: &Context, redo: bool) -> Option<Command> {
+        if !self.can_step_history(redo) {
+            return None;
+        }
+        if let Some(edit) = &mut self.text
+            && let Some(snapshot) = edit.history.step(redo)
+        {
+            let id = text_id(self.session, self.history_page, edit.target);
+            edit.value = snapshot.value;
+            edit.rendered_range = Some(snapshot.cursor);
+            edit.cursor = None;
+            edit.focus = true;
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            ctx.request_repaint();
+            return None;
+        }
+        Some(self.request(ctx, if redo { "redo" } else { "undo" }, Value::Null))
+    }
+
+    fn history_shortcut(&self, ctx: &Context) -> Option<bool> {
+        if self.waiting || self.saving || self.closing || self.cell_draft.is_some()
+            || self.grid_removal.is_some() || self.pending_insertion.is_some()
+        {
+            return None;
+        }
+        if let Some(edit) = &self.text {
+            let id = text_id(self.session, self.history_page, edit.target);
+            if ctx.memory(|memory| memory.focused().is_some_and(|focus| focus != id)) {
+                return None;
+            }
+        }
+        ctx.input_mut(|input| {
+            let mut action = None;
+            input.events.retain(|event| {
+                if let Event::Key { key, modifiers, pressed: true, .. } = event
+                    && !modifiers.alt && (modifiers.command || modifiers.ctrl)
+                    && (*key == Key::Z || (*key == Key::Y && !modifiers.shift))
+                {
+                    action = Some(*key == Key::Y || modifiers.shift);
+                    false
+                } else {
+                    true
+                }
+            });
+            action
+        })
     }
 
     fn dialog(&mut self, ctx: &Context) -> Option<Command> {
@@ -1245,15 +1275,6 @@ impl Editor {
             }
         }
         if self.text.is_none() {
-            if self.redo
-                && (consume(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-                    || consume(Modifiers::COMMAND, Key::Y))
-            {
-                return Some(("redo", Value::Null));
-            }
-            if self.undo && consume(Modifiers::COMMAND, Key::Z) {
-                return Some(("undo", Value::Null));
-            }
             if self.selected.is_some() && self.format == Format::Slides {
                 if consume(Modifiers::NONE, Key::Delete) || consume(Modifiers::NONE, Key::Backspace)
                 {
@@ -1490,6 +1511,9 @@ impl Editor {
             let ctx = ui.ctx().clone();
             let id = text_id(self.session, self.history_page, edit.target);
             let now = ctx.input(|input| input.time);
+            if mapped_pointer || edit.cursor.is_some() {
+                edit.history.break_group();
+            }
             if edit.focus && !mapped_pointer {
                 let range = edit.cursor.take()
                     .map(|cursor| text::CCursorRange::one(text::CCursor::new(cursor)))
@@ -1506,6 +1530,15 @@ impl Editor {
             if let Some(event) = self.pending_event.take() {
                 ctx.input_mut(|input| input.events.push(event));
             }
+            let track_history = !self.waiting && !mapped_pointer && !picking
+                && ctx.memory(|memory| memory.has_focus(id));
+            let before = track_history.then(|| text_history::Snapshot {
+                value: edit.value.clone(),
+                cursor: TextEdit::load_state(&ctx, id)
+                    .and_then(|state| state.cursor.char_range())
+                    .or(edit.rendered_range)
+                    .unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(edit.value.chars().count()))),
+            });
             let scale = canvas.width() / self.width;
             let typefaces = &self.typefaces;
             let original = &edit.original;
@@ -1588,6 +1621,12 @@ impl Editor {
             }
             let viewport_focused = ctx.input(|input| input.focused);
             let focused = rendered.response.has_focus() && viewport_focused;
+            if let Some(before) = before && let Some(cursor) = rendered.cursor_range {
+                ctx.input(|input| edit.history.record(before, text_history::Snapshot {
+                    value: edit.value.clone(),
+                    cursor,
+                }, &input.events));
+            }
             if !mapped_pointer && focused && let Some(range) = rendered.cursor_range {
                 if rendered.response.gained_focus() || rendered.response.changed()
                     || edit.rendered_range != Some(range)

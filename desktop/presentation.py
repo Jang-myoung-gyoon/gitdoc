@@ -19,6 +19,7 @@ from pptx.oxml.xmlchemy import OxmlElement
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Pt
 
+from desktop.edit_history import TextCheckpoint, append_edit
 from desktop.editor_fonts import use_rendered_fonts
 from editing import SLIDE, format_block, open_package, replace_run_span, valid_text, XML_SPACE
 from font_policy import editor_font_families
@@ -33,7 +34,6 @@ ALIGN = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER,
 SHAPES = {"rectangle": MSO_SHAPE.RECTANGLE, "ellipse": MSO_SHAPE.OVAL,
           "triangle": MSO_SHAPE.ISOSCELES_TRIANGLE, "arrow": MSO_SHAPE.RIGHT_ARROW}
 EMU = 12700
-MAX_HISTORY = 128 * 1024 * 1024
 
 
 def save(presentation):
@@ -381,6 +381,7 @@ class Deck:
     def __init__(self, data, digest=None):
         with open_package(data):
             pass
+        self.data = data
         self.states = [data]
         self.position = 0
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-slide-")
@@ -396,10 +397,6 @@ class Deck:
                     self.base_preview = path
             except (OSError, PreviewError):
                 pass
-
-    @property
-    def data(self):
-        return self.states[self.position]
 
     def close(self):
         self.directory.cleanup()
@@ -475,24 +472,25 @@ class Deck:
                     reuse_fingerprints(self.base_preview, preview_cache_path("pptx", digest), sources)
 
     def page(self, number, operation=None, text_edit=None, text_page=None, patch_text=False, **fields):
-        deck = Presentation(io.BytesIO(self.data))
+        source = self.data
+        deck = Presentation(io.BytesIO(source))
         index = number - 1
         if not 0 <= index < len(deck.slides):
             raise ValueError("슬라이드 번호를 확인하세요.")
+        edit_index = index if text_page is None else text_page - 1
         if text_edit is not None:
-            target = text_edit["target"]
-            edit_index = index if text_page is None else text_page - 1
-            shape = find_shape(deck.slides[edit_index].shapes, target["id"])
-            if shape is None:
-                raise ValueError("편집할 개체를 찾을 수 없습니다.")
-            value = text_edit["text"].replace("\t", " ").replace("\r", "")
-            value = valid_text(value.replace("\v", "\n"), 20000, multiline=True)
-            resize_paragraphs(frame_at(shape, target), value.split("\n"))
+            self.edit_text(deck, edit_index, text_edit["target"], text_edit["text"])
         if operation in ("undo", "redo"):
             position = self.position + (-1 if operation == "undo" else 1)
             if 0 <= position < len(self.states):
-                result = self.render(Presentation(io.BytesIO(self.states[position])), index, self.states[position])
+                state = self.states[position]
+                if isinstance(state, TextCheckpoint):
+                    checkpoint = Presentation(io.BytesIO(state.source))
+                    self.edit_text(checkpoint, state.anchor, state.target, state.value)
+                    state = save(checkpoint)
+                result = self.render(Presentation(io.BytesIO(state)), index, state)
                 self.position = position
+                self.data = state
             else:
                 result = self.render(deck, index)
         else:
@@ -509,15 +507,19 @@ class Deck:
                 result = self.render(Presentation(io.BytesIO(output)) if output is not None else deck, index, output)
             if selected is not None:
                 result["selected"] = selected
-            if output is not None and output != self.data:
-                del self.states[self.position+1:]
-                self.states.append(output)
-                if len(self.states) > 24 or sum(map(len, self.states)) > MAX_HISTORY:
-                    while len(self.states) > 2 and (len(self.states) > 24 or sum(map(len, self.states)) > MAX_HISTORY):
-                        del self.states[1]
-                self.position = len(self.states)-1
+            if output is not None and output != source:
+                self.position = append_edit(self.states, self.position, source, output, text_edit, anchor=edit_index,
+                                            separate_operation=operation not in (None, "page"))
+                self.data = output
         return dict(result, undo=self.position > 0, redo=self.position+1 < len(self.states),
                     dirty=self.position > 0)
+
+    def edit_text(self, deck, index, target, value):
+        shape = find_shape(deck.slides[index].shapes, target["id"])
+        if shape is None:
+            raise ValueError("편집할 개체를 찾을 수 없습니다.")
+        value = valid_text(value.replace("\t", " ").replace("\r", "").replace("\v", "\n"), 20000, multiline=True)
+        resize_paragraphs(frame_at(shape, target), value.split("\n"))
 
     def apply(self, deck, index, operation, target=None, ids=(), value=None, selection=None):
         slide = deck.slides[index]
