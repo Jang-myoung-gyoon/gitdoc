@@ -15,20 +15,19 @@ from mcp_server import get_preview_info, register_document, render_document_page
 from pdf_text_edit import pdf_text_targets, replace_pdf_text
 
 
-def sample():
-    def add_line(pdf, page, font, text, y):
+def sample(rows=(("Alpha original", 30, 170), ("Alpha original", 30, 100), ("Keep this text", 30, 55))):
+    def add_line(pdf, page, font, text, x, y):
         data = text.encode("utf-16-le") + b"\x00\x00"
         obj = raw.FPDFPageObj_CreateTextObj(pdf, font, 18)
         assert raw.FPDFText_SetText(obj, (ctypes.c_ushort * (len(data)//2)).from_buffer_copy(data))
-        raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, 30, y)
+        raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, x, y)
         raw.FPDFPage_InsertObject(page, obj)
     source = io.BytesIO()
     with PdfDocument.new() as pdf:
         font = raw.FPDFText_LoadStandardFont(pdf, b"Helvetica")
         with closing(pdf.new_page(360, 240)) as page:
-            add_line(pdf, page, font, "Alpha original", 170)
-            add_line(pdf, page, font, "Alpha original", 100)
-            add_line(pdf, page, font, "Keep this text", 55)
+            for text, x, y in rows:
+                add_line(pdf, page, font, text, x, y)
             page.gen_content()
         pdf.save(source)
     return source.getvalue()
@@ -65,6 +64,45 @@ class PdfTextEditTests(unittest.TestCase):
             self.assertEqual(get_preview_info(doc, saved["id"], base)["page_counts"], [1, 1])
             _, png = render_document_page(doc, saved["id"], base_version_id=base)
             self.assertEqual(png.to_image_content().mimeType, "image/png")
+
+    def test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):
+            store.initialize()
+            store.set_desktop_review(True)
+            path = Path(folder)/"source.pdf"
+            original = sample((("Alpha original", 30, 170), ("Keep middle line", 30, 145),
+                               ("Third original", 30, 120), ("Keep this text", 180, 95)))
+            path.write_bytes(original)
+            version = register_document(str(path), "PDF paragraph QA")["version"]
+            doc, base = version["document_id"], version["id"]
+            targets = edit_pdf_contents(doc, base, 1)
+            self.assertEqual([t.get("paragraph_index") for t in targets], [0, 0, 0, None])
+            self.assertEqual(targets[2]["paragraph_text"], "Alpha original\nKeep middle line\nThird original")
+            self.assertLess(targets[2]["paragraph_box"][1], targets[2]["box"][1])
+            fields = dict(operation="replace_text_paragraph", page=1, index=targets[2]["paragraph_index"],
+                          original=targets[2]["paragraph_text"], replacement="New alpha\nKeep middle line\nNew third")
+            saved = edit(doc, "main", base, fields, "Change two lines")
+            self.assertEqual(saved["status"], "pending")
+            with store.database(readonly=True) as db:
+                self.assertEqual(store.find_version(db, doc, base, "content")["content"], original)
+                changed = store.find_version(db, doc, saved["id"], "content, extension")
+            self.assertEqual(changed["extension"], "pdf")
+            reopened = PdfReader(io.BytesIO(changed["content"])).pages[0]
+            self.assertEqual(reopened.extract_text().splitlines(),
+                             ["New alpha", "Keep middle line", "New third", "Keep this text"])
+            self.assertEqual(get_preview_info(doc, saved["id"], base)["page_counts"], [1, 1])
+            _, png = render_document_page(doc, saved["id"], base_version_id=base)
+            self.assertEqual(png.to_image_content().mimeType, "image/png")
+
+    def test_paragraph_rejects_wrong_line_count_overflow_and_cross_group_selection(self):
+        original = sample((("Alpha original", 30, 170), ("Beta original", 30, 145), ("Keep text", 180, 120)))
+        with self.assertRaisesRegex(ValueError, "줄 수"):
+            replace_pdf_text(original, 1, 0, "Alpha original\nBeta original", "One line", paragraph=True)
+        with self.assertRaisesRegex(ValueError, "본문 상자"):
+            replace_pdf_text(original, 1, 0, "Alpha original\nBeta original", "Alpha\n" + "W" * 30,
+                             paragraph=True)
+        with self.assertRaisesRegex(ValueError, "문단을 다시 선택"):
+            replace_pdf_text(original, 1, 1, "Beta original\nKeep text", "Beta\nKeep", paragraph=True)
 
     def test_rotated_page_and_unrenderable_new_glyph(self):
         second = io.BytesIO()

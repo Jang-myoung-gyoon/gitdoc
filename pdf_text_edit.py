@@ -1,4 +1,4 @@
-"""Edit an existing, independently extractable PDFium text object."""
+"""Edit existing PDFium text objects without reflowing the page."""
 
 import ctypes
 import io
@@ -52,6 +52,44 @@ def simple_text(obj):
     return value
 
 
+def paragraph_rows(previous, current):
+    # A PDF need not encode paragraphs. Use consecutive, consistently styled left-aligned lines.
+    first, second = previous.get_matrix(), current.get_matrix()
+    size = previous.get_font_size() * first.d
+    if (first.a != second.a or first.d != second.d or abs(first.e - second.e) > 0.5 or
+            not size <= first.f - second.f <= 1.65 * size or
+            previous.get_font_size() != current.get_font_size() or
+            previous.get_bounds()[1] < current.get_bounds()[3]):
+        return False
+    first_font = ctypes.cast(raw.FPDFTextObj_GetFont(previous), ctypes.c_void_p).value
+    second_font = ctypes.cast(raw.FPDFTextObj_GetFont(current), ctypes.c_void_p).value
+    if not first_font or first_font != second_font:
+        return False
+
+    def fill(obj):
+        rgba = [ctypes.c_uint() for _ in range(4)]
+        if raw.FPDFPageObj_GetFillColor(obj, *(ctypes.byref(channel) for channel in rgba)):
+            return tuple(channel.value for channel in rgba)
+        return None
+
+    first_fill = fill(previous)
+    return first_fill is not None and first_fill == fill(current)
+
+
+def paragraphs(objects, text):
+    groups = []
+    start = None
+    for index in range(len(objects) + 1):
+        if index > 0 and start is not None and (
+                index not in text or not paragraph_rows(objects[index - 1], objects[index])):
+            if 2 <= index - start <= 12:
+                groups.append(range(start, index))
+            start = None
+        if start is None and index in text:
+            start = index
+    return groups
+
+
 def pdf_text_targets(data, number):
     try:
         checked_reader(data)
@@ -59,9 +97,19 @@ def pdf_text_targets(data, number):
             if type(number) is not int or not 1 <= number <= len(pdf):
                 raise ValueError("PDF 페이지 번호를 확인하세요.")
             with closing(pdf[number - 1]) as page, closing(page.get_textpage()) as textpage:
-                return [{"index": index, "text": text, "box": bounds_on_page(page, obj.get_bounds())}
-                        for index, obj in enumerate(positioned(page, textpage))
-                        if (text := simple_text(obj)) is not None]
+                objects = positioned(page, textpage)
+                values = {i: value for i, obj in enumerate(objects) if (value := simple_text(obj)) is not None}
+                targets = {i: {"index": i, "text": value, "box": bounds_on_page(page, objects[i].get_bounds())}
+                           for i, value in values.items()}
+                for group in paragraphs(objects, values):
+                    original = "\n".join(values[i] for i in group)
+                    if len(original) > 2000:
+                        continue
+                    columns = list(zip(*(targets[i]["box"] for i in group)))
+                    box = [min(columns[0]), min(columns[1]), max(columns[2]), max(columns[3])]
+                    for i in group:
+                        targets[i].update(paragraph_index=group.start, paragraph_text=original, paragraph_box=box)
+                return list(targets.values())
     except (OSError, PyPdfError, PdfiumError, RuntimeError) as error:
         raise ValueError(UNSUPPORTED) from error
 
@@ -72,27 +120,34 @@ def render(page):
         return bitmap.to_pil().convert("RGB").copy()
 
 
-def check_pixels(before, after, rect):
+def check_pixels(before, after, regions):
     if before.size != after.size:
         raise ValueError(UNSUPPORTED)
     delta = ImageChops.difference(before, after)
     width, height = delta.size
-    left, top, right, bottom = rect
-    limits = (int(left * width) - 4, int(top * height) - 4,
-              math.ceil(right * width) + 4, math.ceil(bottom * height) + 4)
-    if not delta.crop(limits).getbbox():
+    draw = ImageDraw.Draw(delta)
+    limits = [(int(left * width) - 4, int(top * height) - 4,
+               math.ceil(right * width) + 4, math.ceil(bottom * height) + 4)
+              for left, top, right, bottom in regions]
+    if any(not delta.crop(box).getbbox() for box in limits):
         raise ValueError("교체한 글자가 PDF에 표시되지 않습니다.")
-    ImageDraw.Draw(delta).rectangle(limits, fill=(0, 0, 0))
+    for box in limits:
+        draw.rectangle(box, fill=(0, 0, 0))
     if delta.getbbox():
         raise ValueError("선택한 본문 밖의 모양이 달라져 수정안을 저장하지 않았습니다.")
 
 
-def replace_pdf_text(data, number, index, original, replacement):
+def replace_pdf_text(data, number, index, original, replacement, *, paragraph=False):
+    originals = original.split("\n") if isinstance(original, str) else []
+    replacements = replacement.split("\n") if isinstance(replacement, str) else []
     if (type(number) is not int or type(index) is not int or index < 0 or
-            not isinstance(original, str) or not isinstance(replacement, str) or
-            replacement == original or not replacement.strip() or len(replacement) > 2000 or
-            any(ord(char) < 32 for char in replacement)):
-        raise ValueError("바꿀 PDF 본문을 한 줄로 입력하세요.")
+            not isinstance(replacement, str) or not isinstance(original, str) or
+            replacement == original or max(len(original), len(replacement)) > 2000 or
+            not (2 <= len(originals) <= 12 if paragraph else len(originals) == 1) or
+            len(replacements) != len(originals) or
+            any(not line.strip() or any(ord(char) < 32 for char in line) for line in replacements)):
+        raise ValueError("PDF 문단은 원래 줄 수에 맞춰 입력하세요." if paragraph else
+                         "바꿀 PDF 본문을 한 줄로 입력하세요.")
     try:
         reader = checked_reader(data)
         output = io.BytesIO()
@@ -103,23 +158,32 @@ def replace_pdf_text(data, number, index, original, replacement):
                 before_image = render(page)
                 with closing(page.get_textpage()) as texts:
                     objects = positioned(page, texts)
-                    if index >= len(objects):
+                    indices = range(index, index + len(originals))
+                    if indices.stop > len(objects) or any(
+                            simple_text(objects[i]) != line for i, line in zip(indices, originals)):
                         raise ValueError("편집할 PDF 본문을 다시 선택하세요.")
-                    obj = objects[index]
-                    if simple_text(obj) != original:
-                        raise ValueError("편집할 PDF 본문을 다시 선택하세요.")
+                    if paragraph:
+                        values = {i: value for i, obj in enumerate(objects)
+                                  if (value := simple_text(obj)) is not None}
+                        if indices not in paragraphs(objects, values):
+                            raise ValueError("편집할 PDF 문단을 다시 선택하세요.")
                     expected = [item.extract() if isinstance(item, PdfTextObj) else None for item in objects]
-                    expected[index] = replacement
-                    old_box = obj.get_bounds()
-                    region = bounds_on_page(page, old_box)
-                    utf16 = replacement.encode("utf-16-le") + b"\x00\x00"
-                    encoded = (ctypes.c_ushort * (len(utf16) // 2)).from_buffer_copy(utf16)
-                    if not raw.FPDFText_SetText(obj, encoded):
-                        raise ValueError("원본 글꼴에서 바꿀 문구를 표현할 수 없습니다.")
-                    left, bottom, right, top = obj.get_bounds()
-                    if (left < old_box[0] - 1 or bottom < old_box[1] - 1.5 or
-                            right > old_box[2] + 1 or top > old_box[3] + 1.5):
-                        raise ValueError("바꿀 문구가 원래 본문 상자를 벗어납니다. 더 짧게 입력하세요.")
+                    regions = []
+                    for i, old, new in zip(indices, originals, replacements):
+                        if old == new:
+                            continue
+                        obj = objects[i]
+                        expected[i] = new
+                        old_box = obj.get_bounds()
+                        regions.append(bounds_on_page(page, old_box))
+                        utf16 = new.encode("utf-16-le") + b"\x00\x00"
+                        encoded = (ctypes.c_ushort * (len(utf16) // 2)).from_buffer_copy(utf16)
+                        if not raw.FPDFText_SetText(obj, encoded):
+                            raise ValueError("원본 글꼴에서 바꿀 문구를 표현할 수 없습니다.")
+                        left, bottom, right, top = obj.get_bounds()
+                        if (left < old_box[0] - 1 or bottom < old_box[1] - 1.5 or
+                                right > old_box[2] + 1 or top > old_box[3] + 1.5):
+                            raise ValueError("바꿀 문구가 원래 본문 상자를 벗어납니다. 더 짧게 입력하세요.")
                 page.gen_content()
                 pdf.save(output, flags=raw.FPDF_NO_INCREMENTAL)
         updated = output.getvalue()
@@ -131,7 +195,7 @@ def replace_pdf_text(data, number, index, original, replacement):
                           for item in positioned(page, texts)]
                 if expected != actual:
                     raise ValueError("원본 글꼴에서 바꿀 문구를 표시하거나 다시 읽을 수 없습니다.")
-                check_pixels(before_image, render(page), region)
+                check_pixels(before_image, render(page), regions)
         independent = PdfReader(io.BytesIO(updated))
         before = reader.pages[number - 1].extract_text()
         after = independent.pages[number - 1].extract_text()

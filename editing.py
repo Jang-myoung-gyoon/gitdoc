@@ -563,12 +563,13 @@ def edit_pdf(data, fields, source=None):
         page_number = int(fields.get("page", ""))
     except (ValueError, TypeError):
         page_number = 0
-    if fields.get("operation") == "replace_text_object":
-        return replace_pdf_text(data, page_number, fields.get("index"),
-                                fields.get("original"), fields.get("replacement")), None
-    if fields.get("operation") == "edit_page_objects":
+    operation = fields.get("operation")
+    if operation in ("replace_text_object", "replace_text_paragraph"):
+        return replace_pdf_text(data, page_number, fields.get("index"), fields.get("original"),
+                                fields.get("replacement"), paragraph=operation == "replace_text_paragraph"), None
+    if operation == "edit_page_objects":
         return edit_objects(data, page_number, fields.get("objects")), None
-    return edit_pdf_bytes(data, page_number, fields.get("operation"),
+    return edit_pdf_bytes(data, page_number, operation,
                           valid_text(fields.get("note", ""), 1000, multiline=True), source)
 
 
