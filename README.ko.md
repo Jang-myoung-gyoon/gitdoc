@@ -300,3 +300,5 @@ CLI 인쇄는 macOS와 Linux에서 CUPS의 `lp`를 사용하고, Windows에서 �
 ## 라이선스
 
 GitDoc 소스는 [MIT 라이선스](LICENSE)로 배포합니다. 편집에 사용하는 [rhwp](https://github.com/edwardkim/rhwp)는 MIT 라이선스, [office_oxide](https://github.com/yfedoseev/office_oxide)는 MIT 또는 Apache-2.0 라이선스이며, [lxml](https://github.com/lxml/lxml/blob/master/LICENSES.txt)과 [pypdf](https://github.com/py-pdf/pypdf/blob/main/LICENSE)는 BSD 계열 라이선스를 적용합니다. 외부 도구와 라이브러리에는 각각의 원본 라이선스와 고지가 적용됩니다.
+
+미리보기에 나눔명조가 쓰였고 로컬에 해당 글꼴이 없으면, 편집기는 [Google Fonts의 나눔명조](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/nanummyeongjo)를 사용합니다. 동봉한 글꼴에는 [SIL Open Font License](assets/fonts/nanummyeongjo/OFL.txt)가 적용됩니다.

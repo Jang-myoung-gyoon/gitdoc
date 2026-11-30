@@ -51,6 +51,24 @@ class PresentationEditorTests(unittest.TestCase):
         self.assertNotIn("image", result)
         self.assertEqual(self.read().slides[0].shapes[0].text_frame.paragraphs[0].alignment.name, "RIGHT")
 
+    def test_enter_preserves_existing_font_runs_and_new_paragraph_inheritance(self):
+        slide = self.read()
+        first, second = slide.slides[0].shapes[0].text_frame.paragraphs[0].runs
+        first.font.name = "Georgia"
+        second.font.name = "Courier New"
+        deck = Deck(save(slide))
+        self.addCleanup(deck.close)
+        with patch.object(deck, "render", return_value={"page": 1, "count": 1}):
+            deck.page(1, text_edit={"target": self.target, "text": "Fi\nrst second\n"})
+            deck.page(1, text_edit={"target": self.target, "text": "Fi\nrst second\nnew"})
+        paragraphs = Presentation(io.BytesIO(deck.data)).slides[0].shapes[0].text_frame.paragraphs
+        self.assertEqual(
+            [[(run.text, run.font.name, run.font.italic) for run in p.runs] for p in paragraphs],
+            [[("Fi", "Georgia", None)],
+             [("rst ", "Georgia", None), ("second", "Courier New", True)],
+             [("new", "Courier New", True)]],
+        )
+
     def test_duplicate_retains_shapes_and_relationships_and_navigation_commits_other_slide(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.png"

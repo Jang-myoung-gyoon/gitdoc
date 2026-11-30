@@ -153,8 +153,11 @@ impl Fonts {
                 .collect();
 
             let (prefix, old_suffix, new_suffix) = change_bounds(reference, input);
+            let line_break_offsets = inserted_line_break_offsets(reference, input);
             let style_at = |i| {
-                let index = if i < prefix {
+                let index = if let Some(index) = line_break_offsets.as_ref().and_then(|map| map.get(i)) {
+                    *index
+                } else if i < prefix {
                     i
                 } else if i >= new_suffix {
                     old_suffix + i - new_suffix
@@ -183,6 +186,27 @@ impl Fonts {
     }
 }
 
+fn inserted_line_break_offsets(before: &str, after: &str) -> Option<Vec<usize>> {
+    if after.len() <= before.len() || !after.contains('\n') {
+        return None;
+    }
+    let mut original = before.chars().enumerate().peekable();
+    let mut last = 0;
+    let mut offsets = Vec::new();
+    for character in after.chars() {
+        if let Some(&(index, old)) = original.peek()
+            && old == character
+        {
+            last = index;
+            original.next();
+        } else if character != '\n' {
+            return None;
+        }
+        offsets.push(last);
+    }
+    original.peek().is_none().then_some(offsets)
+}
+
 pub(crate) fn change_bounds(before: &str, after: &str) -> (usize, usize, usize) {
     let prefix = before
         .chars()
@@ -203,12 +227,21 @@ pub(crate) fn change_bounds(before: &str, after: &str) -> (usize, usize, usize) 
 
 #[cfg(test)]
 mod tests {
-    use super::change_bounds;
+    use super::{change_bounds, inserted_line_break_offsets};
 
     #[test]
     fn insertion_and_replacement_keep_unicode_suffix_indexes() {
         assert_eq!(change_bounds("원본 Arial", "원본 새😀 Arial"), (3, 3, 6));
         assert_eq!(change_bounds("Bold normal", "새 normal"), (0, 4, 1));
         assert_eq!(change_bounds("한글", "한글"), (2, 2, 2));
+    }
+
+    #[test]
+    fn separate_line_breaks_keep_each_original_font_run() {
+        assert_eq!(
+            inserted_line_break_offsets("한A글B", "한\nA글\nB"),
+            Some(vec![0, 0, 1, 2, 2, 3]),
+        );
+        assert_eq!(inserted_line_break_offsets("한A글B", "한\n바뀐B"), None);
     }
 }

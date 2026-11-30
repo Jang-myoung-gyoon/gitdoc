@@ -16,9 +16,17 @@ from zipfile import BadZipFile, ZipFile
 from defusedxml import DefusedXmlException, ElementTree as safe_xml
 from fontTools.ttLib import TTCollection, TTFont, TTLibError
 
-from store import DATABASE
+from store import DATABASE, ROOT
 
 FONT_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc", ".dfont"}
+# Matches the family used by rhwp's direct PDF renderer.
+EDITOR_FONTS = ROOT / "assets" / "fonts" / "nanummyeongjo"
+NANUM_WEIGHTS = {
+    "nanummyeongjo": "Regular",
+    "nanummyeongjoregular": "Regular",
+    "nanummyeongjobold": "Bold",
+    "nanummyeongjoextrabold": "ExtraBold",
+}
 KOREAN = {
     "sans": ("Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", "NanumGothic", "Hancom Gothic"),
     "serif": ("Noto Serif CJK KR", "Noto Serif KR", "Batang", "AppleMyungjo", "NanumMyeongjo", "HCR Batang"),
@@ -181,6 +189,13 @@ def editor_font_files(requests):
         key = family_key(name)
         options = [key, family_key(re.sub(r"[- ](?:Regular|Book|Roman|MT)$", "", name))]
         candidates = [sources[option] for option in options if option in sources]
+        bundled = NANUM_WEIGHTS.get(key)
+        if not candidates and bundled:
+            path = EDITOR_FONTS / f"NanumMyeongjo-{bundled}.ttf"
+            if path.is_file():
+                result[font] = {"path": str(path), "index": 0, "size": path.stat().st_size,
+                                "label": "NanumMyeongjo"}
+                continue
         if not candidates:
             fallback = resolve_missing(name, names, rules, east_asian)
             if fallback is not None and family_key(fallback) in sources:

@@ -60,44 +60,92 @@ def frame_at(shape, target):
     raise ValueError("편집 가능한 텍스트를 선택하세요.")
 
 
+def replace_paragraph_text(paragraph, value):
+    previous = paragraph.text
+    if previous == value:
+        return
+    nodes = list(paragraph._p.iter(qn("a:t")))
+    runs = [node for node in nodes if node.text]
+    if not previous and nodes:
+        nodes[0].text = value
+        if value.strip() != value:
+            nodes[0].set(XML_SPACE, "preserve")
+        return
+    if not runs or previous != "".join(node.text for node in runs):
+        paragraph.text = value
+        return
+    offsets = [0]
+    for node in runs:
+        offsets.append(offsets[-1] + len(node.text))
+    if max(len(previous), len(value)) <= 4000:
+        opcodes = SequenceMatcher(None, previous, value, autojunk=False).get_opcodes()
+    else:
+        left = 0
+        while left < min(len(previous), len(value)) and previous[left] == value[left]:
+            left += 1
+        right = 0
+        while right < min(len(previous), len(value)) - left and previous[-1-right] == value[-1-right]:
+            right += 1
+        opcodes = [("replace", left, len(previous)-right, left, len(value)-right)]
+    for operation, start, end, first, last in reversed(opcodes):
+        if operation != "equal":
+            replace_run_span(runs, offsets, start, end, value[first:last])
+    for node in runs:
+        if node.text and node.text.strip() != node.text:
+            node.set(XML_SPACE, "preserve")
+
+
+def split_edited_paragraph(paragraphs, values):
+    # First edit the original runs, then distribute them over the new paragraphs.
+    extra = len(values) - len(paragraphs)
+    if extra <= 0:
+        return False
+    index = next((i for i, paragraph in enumerate(paragraphs) if paragraph.text != values[i]),
+                 len(paragraphs) - 1)
+    if any(p.text != value for p, value in zip(paragraphs[index + 1:], values[index + extra + 1:])):
+        return False
+    paragraph = paragraphs[index]
+    element = paragraph._p
+    run_tag, text_tag = qn("a:r"), qn("a:t")
+    properties = (qn("a:pPr"), qn("a:endParaRPr"))
+    if element.find(run_tag) is None or any(child.tag not in (*properties, run_tag) or
+           (child.tag == run_tag and child.find(text_tag) is None) for child in element):
+        return False
+    replace_paragraph_text(paragraph, "\n".join(values[index:index + extra + 1]))
+    # A styled empty source may be created by the previous Enter.
+    runs = element.findall(run_tag)
+    for run in runs:
+        element.remove(run)
+    template = deepcopy(element)
+    current = element
+    for run in runs:
+        for number, value in enumerate((run.find(text_tag).text or "").split("\n")):
+            if number:
+                following = deepcopy(template)
+                current.addnext(following)
+                current = following
+            fragment = deepcopy(run)
+            content = fragment.find(text_tag)
+            content.text = value
+            if value.strip() != value:
+                content.set(XML_SPACE, "preserve")
+            end = current.find(properties[1])
+            current.insert(current.index(end) if end is not None else len(current), fragment)
+    return True
+
+
 def resize_paragraphs(frame, values):
-    # Keep the original runs and their properties for unchanged text spans.
+    if split_edited_paragraph(frame.paragraphs, values):
+        return
     for number, value in enumerate(values):
         if number >= len(frame.paragraphs):
             new = frame.add_paragraph()
             old_properties = frame.paragraphs[number - 1]._p.pPr
             if old_properties is not None:
                 new._p.insert(0, deepcopy(old_properties))
-        paragraph = frame.paragraphs[number]
-        previous = paragraph.text
-        if previous == value:
-            continue
-        runs = [node for node in paragraph._p.iter(qn("a:t")) if node.text]
-        if not runs or previous != "".join(node.text for node in runs):
-            paragraph.text = value
-            continue
-        offsets = [0]
-        for node in runs:
-            offsets.append(offsets[-1] + len(node.text))
-        if max(len(previous), len(value)) <= 4000:
-            opcodes = SequenceMatcher(None, previous, value, autojunk=False).get_opcodes()
-        else:
-            left = 0
-            while left < min(len(previous), len(value)) and previous[left] == value[left]:
-                left += 1
-            right = 0
-            while right < min(len(previous), len(value)) - left and previous[-1-right] == value[-1-right]:
-                right += 1
-            opcodes = [("replace", left, len(previous)-right, left, len(value)-right)]
-        for operation, start, end, first, last in reversed(opcodes):
-            if operation != "equal":
-                replace_run_span(runs, offsets, start, end, value[first:last])
-        for node in runs:
-            if node.text and node.text.strip() != node.text:
-                node.set(XML_SPACE, "preserve")
+        replace_paragraph_text(frame.paragraphs[number], value)
     for paragraph in frame.paragraphs[len(values):]:
         frame._txBody.remove(paragraph._p)
-
 
 def split_format_runs(paragraph, start, end):
     """Split only runs intersecting a selected character range."""

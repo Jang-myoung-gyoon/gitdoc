@@ -300,3 +300,5 @@ The [desktop skill](.agents/skills/document-versions-desktop/SKILL.md) describes
 ## License
 
 GitDoc is available under the [MIT License](LICENSE). [rhwp](https://github.com/edwardkim/rhwp) is MIT-licensed, [office_oxide](https://github.com/yfedoseev/office_oxide) is dual-licensed under MIT or Apache-2.0, and [lxml](https://github.com/lxml/lxml/blob/master/LICENSES.txt) and [pypdf](https://github.com/py-pdf/pypdf/blob/main/LICENSE) use BSD-family licenses. External tools and libraries retain their own licenses and notices.
+
+The editor includes [Nanum Myeongjo from Google Fonts](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/nanummyeongjo) under the [SIL Open Font License](assets/fonts/nanummyeongjo/OFL.txt) so it can match the rendered text when that font is unavailable locally.
