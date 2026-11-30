@@ -8,6 +8,7 @@ use eframe::egui::*;
 use serde_json::{Value, json};
 use shape_tools::PageShape;
 use std::{
+    cmp::Ordering,
     collections::{BTreeSet, HashSet},
     path::Path,
 };
@@ -134,7 +135,7 @@ pub struct Editor {
     patched: HashSet<Target>,
     typefaces: Fonts,
     text: Option<Text>,
-    next_text: Option<Target>,
+    next_text: Option<(Target, Option<usize>)>,
     pending_target: Option<Target>,
     pending_event: Option<Event>,
     object_drag: Option<Vec2>,
@@ -322,8 +323,8 @@ impl Editor {
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
         self.text = None;
-        if let Some(target) = self.next_text.take() {
-            self.start_text(target, None);
+        if let Some((target, cursor)) = self.next_text.take() {
+            self.start_text(target, cursor);
             if let Ok([first, last]) =
                 serde_json::from_value::<[usize; 2]>(result["hangul_selection"].clone())
             {
@@ -521,7 +522,7 @@ impl Editor {
             );
         self.pending_target = if same { self.selected } else { None };
         if same && operation != "move_object" {
-            self.next_text = self.text.as_ref().map(|edit| edit.target);
+            self.next_text = self.text.as_ref().map(|edit| (edit.target, None));
         }
         let number = if operation == "page" {
             value.as_u64().unwrap_or(self.page as u64)
@@ -588,12 +589,7 @@ impl Editor {
         if pressed
             && ui.rect_contains_pointer(canvas)
             && let Some(point) = position
-            && let Some(target) = self.hit(canvas, point)
-            && let Some(cursor) = self
-                .objects
-                .iter()
-                .find(|object| object.target == target)
-                .and_then(|object| object.rendered_cursor(canvas, point))
+            && let Some((target, cursor)) = self.hangul_cursor_at(canvas, point)
         {
             let anchor = self
                 .text
@@ -617,7 +613,7 @@ impl Editor {
         };
         if let Some(point) = position
             && let Some(object) = self.objects.iter().find(|object| object.target == target)
-            && let Some(cursor) = object.rendered_cursor(canvas, point)
+            && let Some((_, cursor)) = object.rendered_hit(canvas, point, false)
             && let Some(edit) = self.text.as_mut().filter(|edit| edit.target == target)
         {
             let range = text::CCursorRange::two(anchor, cursor);
@@ -650,7 +646,7 @@ impl Editor {
             && self.text_edit().is_some()
         {
             self.pending_target = item;
-            self.next_text = item.filter(|_| !multi);
+            self.next_text = item.filter(|_| !multi).map(|target| (target, cursor));
             self.waiting = true;
             return Some(Command::Page(
                 json!({"number":self.page,"text_edit":self.text_edit()}),
@@ -662,6 +658,13 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|edit| Some(edit.target) == item)
         {
+            if let Some(cursor) = cursor
+                && let Some(edit) = &mut self.text
+            {
+                edit.cursor = Some(cursor);
+                edit.rendered_range = None;
+                edit.focus = true;
+            }
             self.focus_text(ctx);
             ctx.request_repaint();
             return None;
@@ -1357,6 +1360,7 @@ impl Editor {
             }
         }
         let mut finish = false;
+        let mut draft_cursor = None;
         if let Some(edit) = &mut self.text
             && let Some(object) = self.objects.iter().find(|item| item.target == edit.target)
         {
@@ -1374,12 +1378,13 @@ impl Editor {
             let background = ui.painter().add(Shape::Noop);
             let ctx = ui.ctx().clone();
             let id = text_id(self.session, self.history_page, edit.target);
-            if edit.focus {
-                if let Some(cursor) = edit.cursor.take() {
+            if edit.focus && !mapped_pointer {
+                let range = edit.cursor.take()
+                    .map(|cursor| text::CCursorRange::one(text::CCursor::new(cursor)))
+                    .or(edit.rendered_range);
+                if let Some(range) = range {
                     let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
-                    state
-                        .cursor
-                        .set_char_range(Some(text::CCursorRange::one(text::CCursor::new(cursor))));
+                    state.cursor.set_char_range(Some(range));
                     state.store(&ctx, id);
                 }
                 ctx.memory_mut(|memory| memory.request_focus(id));
@@ -1442,6 +1447,9 @@ impl Editor {
             let exact_geometry = self.format == Format::Hangul
                 && !object.glyph_boxes.is_empty()
                 && edit.value == edit.original;
+            if self.format == Format::Hangul {
+                child.visuals_mut().text_cursor.blink = false;
+            }
             if exact_geometry {
                 child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
                 child.visuals_mut().text_cursor.stroke = Stroke::NONE;
@@ -1458,6 +1466,11 @@ impl Editor {
                 .interactive(!self.waiting && !mapped_pointer)
                 .layouter(&mut layout)
                 .show(&mut child);
+            if mapped_pointer && self.hangul_drag.is_none() {
+                // The hover-only widget can lose focus while the canvas owns the click.
+                edit.focus = true;
+                ctx.request_repaint();
+            }
             if exact_geometry && edit.value == edit.original {
                 if !mapped_pointer
                     && rendered.response.has_focus()
@@ -1477,6 +1490,27 @@ impl Editor {
             if localized || edit.value != edit.original {
                 ui.painter()
                     .set(background, Shape::rect_filled(ink_area, 0.0, color));
+            }
+            if self.format == Format::Hangul && edit.value != edit.original {
+                edit.rendered_range = None;
+                if rendered.response.clicked()
+                    && !rendered.response.double_clicked()
+                    && !rendered.response.triple_clicked()
+                    && !ctx.input(|input| input.modifiers.shift)
+                    && let Some(point) = rendered.response.interact_pointer_pos()
+                    && let Some(cursor) = draft_whitespace_caret(&rendered.galley, point - rendered.galley_pos)
+                {
+                    edit.cursor = Some(cursor);
+                    edit.focus = true;
+                    ctx.request_repaint();
+                }
+                if let Some(point) = pointer
+                    && !rendered.response.rect.contains(point)
+                    && point.y <= editor_visible.bottom()
+                    && let Some(cursor) = draft_whitespace_caret(&rendered.galley, point - rendered.galley_pos)
+                {
+                    draft_cursor = Some((edit.target, cursor));
+                }
             }
             if !self.waiting
                 && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
@@ -1543,6 +1577,17 @@ impl Editor {
             if self.selected_table.is_some() && hit.is_none() {
                 return self.select(ui.ctx(), None, false, None);
             }
+            if self.format == Format::Hangul {
+                let caret = draft_cursor
+                    .filter(|(target, _)| hit.is_none_or(|other| other == *target))
+                    .or_else(|| {
+                        let (target, cursor) = self.hangul_cursor_at(canvas, pointer?)?;
+                        Some((target, cursor.index))
+                    });
+                if let Some((target, cursor)) = caret {
+                    return self.select(ui.ctx(), Some(target), false, Some(cursor));
+                }
+            }
             let multi = ui.input(|input| input.modifiers.shift);
             let cursor = hit.zip(pointer).and_then(|(target, position)| {
                 let object = self.objects.iter().find(|item| item.target == target)?;
@@ -1583,6 +1628,23 @@ impl Editor {
             })
             .map(|item| item.target)
     }
+
+    fn hangul_cursor_at(&self, canvas: Rect, point: Pos2) -> Option<(Target, text::CCursor)> {
+        if !canvas.contains(point)
+            || self.page_tables.iter().any(|table| {
+                table.bounds.is_some_and(|bounds| project(canvas, bounds).contains(point))
+            })
+        {
+            return None;
+        }
+        self.objects.iter()
+            .filter_map(|object| {
+                let (score, cursor) = object.rendered_hit(canvas, point, true)?;
+                Some((score, object.target, cursor))
+            })
+            .min_by(|(a, _, _), (b, _, _)| a.partial_cmp(b).unwrap_or(Ordering::Equal))
+            .map(|(_, target, cursor)| (target, cursor))
+    }
 }
 
 fn button(ui: &mut Ui, enabled: bool, label: &str, tooltip: &str, fire: impl FnOnce()) {
@@ -1597,6 +1659,31 @@ fn button(ui: &mut Ui, enabled: bool, label: &str, tooltip: &str, fire: impl FnO
 
 fn text_id(session: Id, history_page: usize, target: Target) -> Id {
     session.with((history_page, target.id, target.cell))
+}
+
+fn draft_whitespace_caret(galley: &Galley, position: Vec2) -> Option<usize> {
+    let mut offset = 0;
+    for row in &galley.rows {
+        if row.min_y() <= position.y && position.y <= row.max_y() {
+            let x = position.x - row.pos.x;
+            let mut caret = offset;
+            for (index, glyph) in row.glyphs.iter().enumerate() {
+                if glyph.chr.is_whitespace() {
+                    continue;
+                }
+                if x < glyph.pos.x {
+                    break;
+                }
+                if x < glyph.pos.x + glyph.advance_width {
+                    return None;
+                }
+                caret = offset + index + 1;
+            }
+            return Some(caret);
+        }
+        offset += row.char_count_including_newline();
+    }
+    None
 }
 
 fn project(rect: Rect, [left, top, right, bottom]: [f32; 4]) -> Rect {
@@ -1637,27 +1724,40 @@ fn contrast(color: Color32) -> Color32 {
 }
 
 impl Object {
-    fn rendered_cursor(&self, canvas: Rect, pointer: Pos2) -> Option<text::CCursor> {
-        let distance = |rect: Rect| {
-            let vertical = (rect.top() - pointer.y)
-                .max(pointer.y - rect.bottom())
-                .max(0.0);
-            (vertical, (rect.center().x - pointer.x).abs())
-        };
-        let (index, glyph) = self
-            .glyph_boxes
-            .iter()
-            .map(|(index, bounds)| (*index, project(canvas, *bounds)))
-            .min_by(|(_, a), (_, b)| {
-                let a = distance(*a);
-                let b = distance(*b);
-                a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
-            })?;
-        let trailing = pointer.x >= glyph.center().x;
-        Some(text::CCursor {
-            index: index + usize::from(trailing),
-            prefer_next_row: !trailing,
-        })
+    fn rendered_hit(&self, canvas: Rect, pointer: Pos2, near_row: bool)
+        -> Option<([f32; 4], text::CCursor)>
+    {
+        let line = |index| self.baselines.partition_point(|mark| mark.0 <= index);
+        self.glyph_boxes.chunk_by(|(a, before), (b, after)| {
+            if self.baselines.is_empty() {
+                before[1] < after[3] && after[1] < before[3]
+            } else {
+                line(*a) == line(*b)
+            }
+        }).filter_map(|row| {
+            let bounds = row.iter().fold(Rect::NOTHING, |rect, (_, box_)| {
+                rect.union(project(canvas, *box_))
+            });
+            let vertical = (bounds.top() - pointer.y).max(pointer.y - bounds.bottom()).max(0.0);
+            if near_row && vertical > bounds.height() * 0.75 {
+                return None;
+            }
+            row.iter().map(|(index, box_)| {
+                let glyph = project(canvas, *box_);
+                let (side, gap) = if pointer.x > glyph.right() {
+                    (1.0, pointer.x - glyph.right())
+                } else if pointer.x < glyph.left() {
+                    (2.0, glyph.left() - pointer.x)
+                } else {
+                    (0.0, (pointer.x - glyph.center().x).abs())
+                };
+                let trailing = pointer.x >= glyph.center().x;
+                ([vertical, (pointer.y - bounds.center().y).abs(), side, gap], text::CCursor {
+                    index: index + usize::from(trailing),
+                    prefer_next_row: !trailing,
+                })
+            }).min_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(Ordering::Equal))
+        }).min_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(Ordering::Equal))
     }
 
     fn paint_rendered_selection(

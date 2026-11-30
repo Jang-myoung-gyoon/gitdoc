@@ -1220,6 +1220,77 @@ mod tests {
     }
 
     #[test]
+    fn hangul_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.25, 0.8, 0.34], "ink": [0.20, 0.25, 0.28, 0.34],
+            "text": "A  B\nC",
+            "baselines": [[0, 0.20, 0.28], [5, 0.20, 0.34]],
+            "glyph_boxes": [
+                [0, [0.20, 0.26, 0.22, 0.28]],
+                [3, [0.26, 0.26, 0.28, 0.28]],
+                [5, [0.20, 0.32, 0.22, 0.34]]
+            ]
+        })).unwrap();
+        let texture = editor.image.as_ref().unwrap().id();
+        frame(&ctx, &mut editor, size, vec![]);
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).expect("rendered page texture");
+        let point = |x, y| canvas.min + canvas.size() * vec2(x, y);
+        for (x, y, offset) in [
+            (0.255, 0.27, 1), // Even close to B, a gap places the caret after A.
+            (0.93, 0.31, 6),  // Right margin and just above the second line.
+            (0.11, 0.27, 0),  // Left margin before the first glyph.
+            (0.93, 0.27, 4),  // Right margin at the end of the first line.
+        ] {
+            assert!(click(&ctx, &mut editor, size, point(x, y)).is_none());
+            let id = super::super::text_id(editor.session, editor.history_page, editor.objects[0].target);
+            for _ in 0..4 {
+                frame(&ctx, &mut editor, size, vec![]);
+                assert!(ctx.memory(|memory| memory.has_focus(id)));
+                assert_eq!(editor.selection(&ctx), Some([offset, offset]));
+            }
+        }
+        frame(&ctx, &mut editor, size, vec![Event::Text("!".into())]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "A  B!\nC");
+
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let second_line_y = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text == "A  B!\nC" => {
+                Some(text.pos.y + text.galley.rows[1].rect().center().y)
+            }
+            _ => None,
+        }).expect("second line of the active draft");
+        assert!(click(&ctx, &mut editor, size, pos2(point(0.93, 0.0).x, second_line_y)).is_none());
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.selection(&ctx), Some([7, 7]));
+        frame(&ctx, &mut editor, size, vec![Event::Text("?".into())]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "A  B!\nC?");
+
+        // Advance past the multi-click window before checking a separate click.
+        for _ in 0..24 {
+            frame(&ctx, &mut editor, size, vec![]);
+        }
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let gap = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text == "A  B!\nC?" => {
+                let line = &text.galley.rows[0];
+                let x = line.pos.x + line.glyphs[3].pos.x - 0.5;
+                Some(text.pos + vec2(x, line.rect().center().y))
+            }
+            _ => None,
+        }).expect("whitespace just before B in the active draft");
+        assert!(click(&ctx, &mut editor, size, gap).is_none());
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.selection(&ctx), Some([1, 1]));
+    }
+
+    #[test]
     fn hangul_enter_keeps_text_size_and_displays_the_new_line() {
         let ctx = Context::default();
         let size = vec2(940.0, 720.0);
