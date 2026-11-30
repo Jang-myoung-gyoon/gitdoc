@@ -24,6 +24,43 @@ def listing(folder):
     return {str(path.relative_to(folder)) for path in folder.rglob("*")}
 
 
+def pdf_reflow_fixture(path, lines):
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(600, 800)
+    font = DictionaryObject({NameObject(key): NameObject(value) for key, value in (
+        ("/Type", "/Font"), ("/Subtype", "/Type1"), ("/BaseFont", "/Helvetica"),
+    )})
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+    })
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(f"BT /F1 14 Tf 72 {y} Td ({text}) Tj ET" for text, y in lines).encode("ascii"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    writer.write(path)
+
+
+def check_pdf_reflow(call, folder):
+    fixture = Path(folder) / "reflow.pdf"
+    anchor = [("Reference list", 690)]
+    tail = [(f"Unchanged reference {number}", 656 - number * 34) for number in range(3)]
+    pdf_reflow_fixture(fixture, anchor + tail)
+    doc = call("register", file=str(fixture), title="PDF reflow")
+    base = call("detail", doc=doc)["versions"][0]["id"]
+    moved = [(text, y - 34) for text, y in tail]
+    pdf_reflow_fixture(fixture, anchor + [("A genuinely new reference", 656)] + moved)
+    target = call("submit", doc=doc, branch="main", base=base, file=str(fixture), reason="Insert a reference")["id"]
+    shown = call("view", doc=doc, ids=[base, target])
+    check(shown["pdf_comparison"] and shown["pairs"] == [[1, 1]], "PDF pages are not paired")
+    delta = call("pdf_changes", paths=shown["paths"], pages=[1, 1])
+    regions = delta["regions"]
+    check(regions and all(0.14 < box[1] < box[3] < 0.21 for box in regions),
+          f"PDF reflow marked unchanged lines or missed new text: {regions}")
+    print("Installed PDF comparison highlights the insertion and ignores unchanged reflowed text")
+
+
 # The package must ignore the user's own Python settings, as the app starts it.
 ISOLATED = ["-E", "-s", "-B"]
 
@@ -109,6 +146,7 @@ def main():
             check(install in pdfium.resolve().parents and any(
                 "pdfium" in path.name and path.suffix in (".dylib", ".dll") for path in pdfium.iterdir()),
                 "bundled PDFium is missing")
+            check_pdf_reflow(call, folder)
         finally:
             bridge.stdin.close()
             bridge.wait(timeout=30)

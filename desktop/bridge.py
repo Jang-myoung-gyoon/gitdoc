@@ -175,7 +175,10 @@ def pdf_changes(paths, pages, footer=None):
     if len(pages) != 2 or any(type(page) is not int or page < 1 for page in pages):
         raise ValueError("비교 페이지 번호를 확인하세요.")
     hint = tuple(footer) if footer else None
-    regions, footer_only = visual_difference(sources, tuple(pages), hint, use_pdfium(sources), pdf_text=True)
+    # Match the native viewer's PDFium rendering when the optional Poppler tools are absent.
+    native = not poppler_available()
+    regions, footer_only = visual_difference(sources, tuple(pages), hint, native or use_pdfium(sources),
+                                             pdf_text=True, native_raster=native)
     return {"regions": regions, "footer_only": footer_only}
 
 
