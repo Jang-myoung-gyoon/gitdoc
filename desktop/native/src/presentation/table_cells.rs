@@ -160,7 +160,10 @@ impl Editor {
             && tables.next().is_none()
         {
             self.selected_table = Some(index);
-            self.hangul_tab = super::hangul_ribbon::HangulTab::Table;
+            if self.toolbar_tab != super::toolbar::Tab::Table {
+                self.toolbar_tab = super::toolbar::Tab::Table;
+                self.toolbar_more = false;
+            }
             let mut cells = table
                 .cells
                 .iter()

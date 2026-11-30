@@ -5,6 +5,7 @@ mod pixel_qa;
 mod shape_tools;
 mod table_cells;
 mod text_history;
+mod toolbar;
 mod workspace;
 
 use crate::editor_fonts::{Fonts, Span, change_bounds};
@@ -116,12 +117,20 @@ struct Text {
     cursor: Option<usize>,
     rendered_range: Option<text::CCursorRange>,
     caret_since: f64,
+    font_selection: Option<text::CCursorRange>,
     history: text_history::History,
+}
+
+struct TextResume {
+    target: Target,
+    range: Option<text::CCursorRange>,
+    font_changed: bool,
 }
 
 pub enum Command {
     Page(Value),
     Save(Value),
+    ReviewDocx,
     Close,
 }
 
@@ -149,7 +158,7 @@ pub struct Editor {
     patched: HashSet<Target>,
     typefaces: Fonts,
     text: Option<Text>,
-    next_text: Option<(Target, Option<usize>)>,
+    next_text: Option<TextResume>,
     pending_target: Option<Target>,
     pending_event: Option<Event>,
     pending_insertion: Option<(&'static str, Value)>,
@@ -174,7 +183,9 @@ pub struct Editor {
     page_shapes: Vec<PageShape>,
     selected_shape: Option<usize>,
     shape_size: [u32; 2],
-    hangul_tab: hangul_ribbon::HangulTab,
+    toolbar_tab: toolbar::Tab,
+    toolbar_more: bool,
+    toolbar_popup: bool,
     font_families: Vec<String>,
     font_query: String,
     edit_digest: String,
@@ -237,7 +248,9 @@ impl Editor {
             page_shapes: Vec::new(),
             selected_shape: None,
             shape_size: [0, 0],
-            hangul_tab: Default::default(),
+            toolbar_tab: Default::default(),
+            toolbar_more: false,
+            toolbar_popup: false,
             font_families: Vec::new(),
             font_query: String::new(),
             edit_digest: String::new(),
@@ -359,33 +372,40 @@ impl Editor {
         let find_selection = result["text_selection"].is_array();
         let next_text = self.next_text.take().or_else(|| {
             if find_selection || self.format == Format::Hangul && result["hangul_selection"].is_array() {
-                Target::read(&result["selected"]).map(|target| (target, None))
+                Target::read(&result["selected"]).map(|target| TextResume {
+                    target, range: None, font_changed: false,
+                })
             } else {
                 None
             }
         });
-        if let Some((target, cursor)) = next_text {
-            self.start_text(target, cursor);
+        if let Some(TextResume { target, range, font_changed }) = next_text {
+            self.start_text(target, None);
             if find_selection {
                 self.reveal = Some(target);
             }
-            let selection = cursor.map(|index| [index, index]).or_else(|| {
-                serde_json::from_value::<[usize; 2]>(
-                    result[if find_selection { "text_selection" } else { "hangul_selection" }].clone(),
-                ).ok()
+            let range = range.or_else(|| {
+                let key = if find_selection { "text_selection" } else { "hangul_selection" };
+                let [first, last] = serde_json::from_value::<[usize; 2]>(result[key].clone()).ok()?;
+                Some(text::CCursorRange::two(text::CCursor::new(first), text::CCursor::new(last)))
             });
-            if let Some([first, last]) = selection {
+            if let Some(edit) = &mut self.text
+                && let Some(range) = range
+            {
+                let limit = edit.value.chars().count();
+                let range = text::CCursorRange {
+                    primary: text::CCursor { index: range.primary.index.min(limit), ..range.primary },
+                    secondary: text::CCursor { index: range.secondary.index.min(limit), ..range.secondary },
+                    ..range
+                };
                 let id = text_id(self.session, self.history_page, target);
                 let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
-                let range =
-                    text::CCursorRange::two(text::CCursor::new(first), text::CCursor::new(last));
                 state.cursor.set_char_range(Some(range));
                 state.store(ctx, id);
-                if let Some(edit) = &mut self.text {
-                    edit.rendered_range = Some(range);
-                    if find_selection {
-                        edit.focus = false;
-                    }
+                edit.rendered_range = Some(range);
+                edit.font_selection = (font_changed && !range.is_empty()).then_some(range);
+                if find_selection {
+                    edit.focus = false;
                 }
             }
         }
@@ -419,14 +439,16 @@ impl Editor {
         self.dirty || self.text_edit().is_some()
     }
 
+    fn text_range(&self, ctx: &Context) -> Option<text::CCursorRange> {
+        let edit = self.text.as_ref()?;
+        edit.rendered_range.or_else(|| {
+            TextEdit::load_state(ctx, text_id(self.session, self.history_page, edit.target))?
+                .cursor.char_range()
+        })
+    }
+
     fn selection(&self, ctx: &Context) -> Option<[usize; 2]> {
-        let text = self.text.as_ref()?;
-        let range = text.rendered_range.or_else(|| {
-            TextEdit::load_state(ctx, text_id(self.session, self.history_page, text.target))?
-                .cursor
-                .char_range()
-        })?;
-        let [first, last] = range.sorted_cursors();
+        let [first, last] = self.text_range(ctx)?.sorted_cursors();
         Some([first.index, last.index])
     }
 
@@ -512,7 +534,6 @@ impl Editor {
             return;
         }
         let menu = if self.format == Format::Word {
-            ui.strong("표 레이아웃");
             "문서 표"
         } else {
             "기존 표"
@@ -607,9 +628,11 @@ impl Editor {
             );
         self.pending_target = if same { self.selected } else { None };
         if same && operation != "move_object" {
-            let caret = selection.filter(|[start, end]| start == end || operation == "font")
-                .map(|[_, end]| end);
-            self.next_text = self.text.as_ref().map(|edit| (edit.target, caret));
+            self.next_text = self.text.as_ref().map(|edit| TextResume {
+                target: edit.target,
+                range: self.text_range(ctx),
+                font_changed: operation == "font",
+            });
         }
         if operation == "page" {
             self.pending_insertion = None;
@@ -659,6 +682,7 @@ impl Editor {
             cursor,
             rendered_range: None,
             caret_since: 0.0,
+            font_selection: None,
             history: text_history::History::default(),
         });
     }
@@ -712,6 +736,7 @@ impl Editor {
         {
             let range = text::CCursorRange::two(anchor, cursor);
             edit.rendered_range = Some(range);
+            edit.font_selection = None;
             let id = text_id(self.session, self.history_page, target);
             let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             state.cursor.set_char_range(Some(range));
@@ -740,7 +765,11 @@ impl Editor {
             && self.text_edit().is_some()
         {
             self.pending_target = item;
-            self.next_text = item.filter(|_| !multi).map(|target| (target, cursor));
+            self.next_text = item.filter(|_| !multi).map(|target| TextResume {
+                target,
+                range: cursor.map(|index| text::CCursorRange::one(text::CCursor::new(index))),
+                font_changed: false,
+            });
             self.waiting = true;
             return Some(Command::Page(
                 json!({"number":self.page,"text_edit":self.text_edit()}),
@@ -871,281 +900,10 @@ impl Editor {
         button.on_hover_text("선택한 글자나 문단의 글꼴을 바꿉니다.");
     }
 
-    fn tool(&mut self, ui: &mut Ui) -> Option<(&'static str, Value)> {
-        if self.format == Format::Hangul {
-            return self.hangul_tools(ui);
-        }
-        let mut action = None;
-        let text = self.selected.is_some_and(|target| {
-            self.objects
-                .iter()
-                .any(|item| item.target == target && item.text.is_some())
-        });
-        let object = self.selected.is_some();
-        let group = self.selected.is_some_and(|target| {
-            self.objects
-                .iter()
-                .any(|item| item.target == target && item.group)
-        });
-        let root_objects = self.multiple.iter().all(|id| {
-            self.objects
-                .iter()
-                .any(|item| item.target.id == *id && item.parent.is_none())
-        });
-        ui.add_enabled_ui(!self.waiting, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                button(
-                    ui,
-                    self.can_step_history(false),
-                    "↶",
-                    "실행 취소",
-                    || action = Some(("undo_tool", Value::Null)),
-                );
-                button(
-                    ui,
-                    self.can_step_history(true),
-                    "↷",
-                    "다시 실행",
-                    || action = Some(("redo_tool", Value::Null)),
-                );
-                ui.separator();
-                button(
-                    ui,
-                    self.text.is_some(),
-                    "잘라내기",
-                    "Cmd/Ctrl+X",
-                    || action = Some(("cut", Value::Null)),
-                );
-                button(ui, self.text.is_some(), "복사", "Cmd/Ctrl+C", || {
-                    action = Some(("copy", Value::Null))
-                });
-                button(
-                    ui,
-                    self.text.is_some(),
-                    "붙여넣기",
-                    "Cmd/Ctrl+V",
-                    || action = Some(("paste", Value::Null)),
-                );
-                ui.separator();
-                self.font_picker(ui, &mut action);
-                ui.add_enabled_ui(text, |ui| {
-                    let size_button = ui.add_sized(
-                        [36.0, ui.spacing().interact_size.y],
-                        Button::new(self.font_size.to_string()).truncate(),
-                    );
-                    Popup::menu(&size_button).show(|ui| {
-                        for value in [
-                            8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 54, 72, 96, 120,
-                        ] {
-                            if ui.button(value.to_string()).clicked() {
-                                self.font_size = value;
-                                action = Some(("size", json!(value)));
-                                ui.close();
-                            }
-                        }
-                    });
-                    size_button.on_hover_text("글자 크기");
-                    for (label, tip, op) in [
-                        ("B", "굵게 · Cmd/Ctrl+B", "bold"),
-                        ("I", "기울임 · Cmd/Ctrl+I", "italic"),
-                        ("U", "밑줄 · Cmd/Ctrl+U", "underline"),
-                    ] {
-                        if ui
-                            .button(RichText::new(label).strong())
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            action = Some((op, Value::Null));
-                        }
-                    }
-                    for (label, color, operation) in [
-                        ("글자색", &mut self.color, "color"),
-                        ("강조색", &mut self.highlight, "highlight"),
-                    ] {
-                        if operation == "highlight" && self.format == Format::Word {
-                            continue;
-                        }
-                        ui.menu_button(RichText::new(label).color(*color), |ui| {
-                            for (name, value) in [
-                                ("검정", Color32::BLACK),
-                                ("흰색", Color32::WHITE),
-                                ("파랑", Color32::from_rgb(30, 89, 181)),
-                                ("빨강", Color32::from_rgb(206, 43, 56)),
-                                ("노랑", Color32::YELLOW),
-                                ("초록", Color32::from_rgb(29, 128, 83)),
-                            ] {
-                                if ui.button(name).clicked() {
-                                    *color = value;
-                                    action = Some((
-                                        operation,
-                                        json!(format!(
-                                            "{:02X}{:02X}{:02X}",
-                                            value.r(),
-                                            value.g(),
-                                            value.b()
-                                        )),
-                                    ));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                    ui.separator();
-                    for (label, value) in [
-                        ("왼쪽", "left"),
-                        ("가운데", "center"),
-                        ("오른쪽", "right"),
-                        ("양쪽", "justify"),
-                    ] {
-                        button(ui, true, label, "문단 정렬", || {
-                            action = Some(("align", json!(value)))
-                        });
-                    }
-                    if self.format != Format::Slides {
-                        return;
-                    }
-                    button(ui, true, "• 목록", "글머리 기호", || {
-                        action = Some(("bullet", Value::Null))
-                    });
-                    button(ui, true, "1. 목록", "번호 매기기", || {
-                        action = Some(("number", Value::Null))
-                    });
-                    button(ui, true, "내어쓰기", "내어쓰기", || {
-                        action = Some(("indent", json!(-1)))
-                    });
-                    button(ui, true, "들여쓰기", "들여쓰기", || {
-                        action = Some(("indent", json!(1)))
-                    });
-                    ui.menu_button("줄 간격", |ui| {
-                        for value in ["1", "1.5", "2"] {
-                            if ui.button(value).clicked() {
-                                action = Some(("spacing", json!(value)));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-            });
-            if self.format != Format::Slides {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(if self.format == Format::Word {
-                        "삽입"
-                    } else {
-                        "입력"
-                    });
-                    self.insertion_tools(ui, &mut action);
-                });
-                if !self.page_tables.is_empty() {
-                    ui.horizontal_wrapped(|ui| self.table_tools(ui, &mut action));
-                }
-                self.paged_shape_tools(ui, &mut action);
-                return;
-            }
-            ui.horizontal_wrapped(|ui| {
-                button(
-                    ui,
-                    self.count > 0,
-                    "＋ 새 슬라이드",
-                    "현재 슬라이드 뒤에 삽입",
-                    || action = Some(("new_slide", Value::Null)),
-                );
-                button(
-                    ui,
-                    self.count > 0,
-                    "복제",
-                    "현재 슬라이드 복제",
-                    || action = Some(("duplicate_slide", Value::Null)),
-                );
-                button(
-                    ui,
-                    self.count > 1,
-                    "삭제",
-                    "현재 슬라이드 삭제",
-                    || action = Some(("delete_slide", Value::Null)),
-                );
-                ui.separator();
-                button(
-                    ui,
-                    self.count > 0,
-                    "텍스트 상자",
-                    "텍스트 상자 삽입",
-                    || action = Some(("textbox", Value::Null)),
-                );
-                button(
-                    ui,
-                    self.count > 0,
-                    "이미지",
-                    "PNG 또는 JPEG 삽입",
-                    || {
-                        if let Some(image) = rfd::FileDialog::new()
-                            .add_filter("이미지", &["png", "jpg", "jpeg"])
-                            .pick_file()
-                        {
-                            action = Some(("image", json!(image)));
-                        }
-                    },
-                );
-                self.insertion_tools(ui, &mut action);
-                ui.separator();
-                ui.add_enabled_ui(object, |ui| {
-                    ui.menu_button("정렬", |ui| {
-                        for (label, value) in [
-                            ("왼쪽", "left"),
-                            ("가로 가운데", "horizontal"),
-                            ("오른쪽", "right"),
-                            ("위", "top"),
-                            ("세로 가운데", "vertical"),
-                            ("아래", "bottom"),
-                        ] {
-                            if ui.button(label).clicked() {
-                                action = Some(("align_object", json!(value)));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                button(
-                    ui,
-                    object,
-                    "앞으로",
-                    "선택한 개체를 한 단계 앞으로",
-                    || action = Some(("forward", Value::Null)),
-                );
-                button(
-                    ui,
-                    object,
-                    "뒤로",
-                    "선택한 개체를 한 단계 뒤로",
-                    || action = Some(("backward", Value::Null)),
-                );
-                button(
-                    ui,
-                    self.multiple.len() >= 2 && root_objects,
-                    "그룹",
-                    "Shift+클릭으로 개체를 여러 개 선택",
-                    || action = Some(("group", Value::Null)),
-                );
-                ui.add_enabled_ui(object, |ui| {
-                    ui.menu_button("맨 앞·맨 뒤", |ui| {
-                        for (label, operation) in [("맨 앞으로", "front"), ("맨 뒤로", "back")]
-                        {
-                            if ui.button(label).clicked() {
-                                action = Some((operation, Value::Null));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                button(
-                    ui,
-                    group,
-                    "그룹 해제",
-                    "선택한 그룹 해제",
-                    || action = Some(("ungroup", Value::Null)),
-                );
-            });
-        });
-        action
+    pub fn show_behind_review(&mut self, ui: &mut Ui, title: &str, version: &str) {
+        let waiting = std::mem::replace(&mut self.waiting, true);
+        ui.add_enabled_ui(false, |ui| self.workspace(ui, title, version));
+        self.waiting = waiting;
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
@@ -1195,6 +953,7 @@ impl Editor {
                 self.reveal = target;
                 self.select(ui.ctx(), target, false, None)
             }
+            Some(("review_docx", _)) => Some(Command::ReviewDocx),
             Some(("undo_tool", _)) => self.step_history(ui.ctx(), false),
             Some(("redo_tool", _)) => self.step_history(ui.ctx(), true),
             Some((operation @ ("copy" | "cut" | "paste"), _)) => {
@@ -1223,7 +982,7 @@ impl Editor {
         }
     }
 
-    fn focus_text(&self, ctx: &Context) {
+    pub(crate) fn focus_text(&self, ctx: &Context) {
         if let Some(edit) = &self.text {
             ctx.memory_mut(|memory| {
                 memory.request_focus(text_id(self.session, self.history_page, edit.target))
@@ -1619,6 +1378,19 @@ impl Editor {
             }
             let track_history = !self.waiting && !mapped_pointer && !picking
                 && ctx.memory(|memory| memory.has_focus(id));
+            if track_history
+                && ctx.input(|input| input.key_pressed(Key::Enter))
+                && let Some(range) = edit.font_selection.take()
+                && edit.rendered_range == Some(range)
+            {
+                // Keep the styled selection visible. Enter immediately after choosing a font
+                // continues from its end without replacing the selected text.
+                let caret = text::CCursorRange::one(range.sorted_cursors()[1]);
+                let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
+                state.cursor.set_char_range(Some(caret));
+                state.store(&ctx, id);
+                edit.rendered_range = Some(caret);
+            }
             let before = track_history.then(|| text_history::Snapshot {
                 value: edit.value.clone(),
                 cursor: TextEdit::load_state(&ctx, id)
@@ -1736,6 +1508,9 @@ impl Editor {
                     || edit.rendered_range != Some(range)
                 {
                     edit.caret_since = now;
+                }
+                if edit.rendered_range != Some(range) || rendered.response.changed() {
+                    edit.font_selection = None;
                 }
                 edit.rendered_range = Some(range);
             }
