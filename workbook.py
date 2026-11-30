@@ -6,8 +6,10 @@ from zipfile import ZipFile
 import xlrd
 
 from delimited import sheet as delimited_sheet, table_rows
+from desktop.exporting import convert_format
 from extract import ZIP_MARKERS, ordered_parts, read_xml
 from formats import DELIMITED_EXTENSIONS
+from preview import PreviewError
 
 MAX_CELLS = 25000
 
@@ -114,7 +116,8 @@ def xls_sheets(data):
                         value = xlrd.error_text_from_code.get(value, str(value))
                     elif cell.ctype == xlrd.XL_CELL_DATE:
                         value = xlrd.xldate_as_datetime(value, book.datemode).isoformat(sep=" ")
-                    cells[xlrd.cellname(row, col)] = [str(value), None, styles[cell.xf_index]]
+                    cell_type = "number" if cell.ctype == xlrd.XL_CELL_NUMBER else "text"
+                    cells[xlrd.cellname(row, col)] = [str(value), None, styles[cell.xf_index], cell_type]
                     if len(cells) > MAX_CELLS:
                         raise ValueError("시트 미리보기의 셀 한도를 초과했습니다.")
             merges = [f"{xlrd.cellname(r0, c0)}:{xlrd.cellname(r1 - 1, c1 - 1)}"
@@ -127,6 +130,11 @@ def xls_sheets(data):
 def read_workbook(extension, data):
     if extension in DELIMITED_EXTENSIONS:
         return [delimited_sheet(table_rows(extension, data))]
+    if extension == "ods":
+        try:
+            data = convert_format("ods", "xlsx", data)
+        except PreviewError as error:
+            raise ValueError("ODS를 셀 보기로 열 수 없습니다. LibreOffice 설치와 원본 파일을 확인하세요.") from error
     source = xls_sheets(data) if extension == "xls" else xlsx_sheets(data)
     sheets = []
     budget = MAX_CELLS

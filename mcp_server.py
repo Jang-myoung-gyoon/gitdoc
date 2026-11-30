@@ -10,14 +10,14 @@ from pydantic import BaseModel, Field
 
 from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
-from desktop.bridge import content, edit_contents, page_path, save_file, versions
+from desktop.bridge import content, docx_revision_targets, edit_contents, edit_pdf_contents, page_path, save_file, versions
 from desktop.exporting import export_formats
 from blank_documents import BLANK_FORMATS, create_blank
 from desktop_link import checked_document_path, desktop_url, document_path
 from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
-from editing import MODES, cell_position, read_pdf_notes
+from editing import MAX_PASTE_TEXT, MODES, cell_position, read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from preview import PreviewError, page_dimensions
 from store import (
     VERSION_FIELDS, branch_history, branch_list, create_document, database, find_branch, find_document, initialize, new_branch,
@@ -140,11 +140,12 @@ def read_version(document_id: int, version_id: int, offset: Offset = 0,
 @server.tool(annotations=read_only, structured_output=True)
 def get_document_capabilities() -> dict[str, object]:
     """Identify the workspace and list GitDoc's registration, direct-edit and export formats."""
-    edits = {"replace": ["replace_text"], "cell": ["edit_cell"],
-             "page": ["right", "left", "note", "insert", "delete"]}
+    edits = {"replace": ["replace_text"], "cell": ["edit_cell", "paste_cells"],
+             "page": ["right", "left", "note", "insert", "delete", "ocr_page", "replace_text_paragraph"]}
     return {**workspace_info(), "blank_formats": BLANK_FORMATS, "formats": {
         extension: {"direct_edits": edits.get(MODES.get(extension), []) + (
-                        ["edit_blocks"] if extension in ("docx", "pptx") else []),
+                        ["edit_blocks"] if extension in OFFICE_TEXT_EXTENSIONS else []) + (
+                        ["resolve_docx_tracked_change"] if extension == "docx" else []),
                     "export_formats": export_formats(extension)}
         for extension in EXTENSIONS}}
 
@@ -347,11 +348,31 @@ class EditCell(BaseModel):
     value: str = ""
 
 
+class PasteCells(BaseModel):
+    operation: Literal["paste_cells"]
+    sheet: str
+    cell: str
+    clipboard: Annotated[str, Field(min_length=1, max_length=MAX_PASTE_TEXT)]
+
+
 class EditPDFPage(BaseModel):
     operation: Literal["right", "left", "note", "insert", "delete"]
     page: Annotated[int, Field(ge=1)]
     note: str = ""
     file_path: str | None = Field(default=None, description="For insertion, an optional absolute PDF path; omit to insert a blank page.")
+
+
+class OCRPDFPage(BaseModel):
+    operation: Literal["ocr_page"]
+    page: Page
+
+
+class ReplacePDFParagraph(BaseModel):
+    operation: Literal["replace_text_paragraph"]
+    page: Page
+    index: Offset
+    original: Annotated[str, Field(min_length=1, max_length=2000)]
+    replacement: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
 class ParagraphStyle(BaseModel):
@@ -375,16 +396,44 @@ class EditOfficeBlocks(BaseModel):
     changes: Annotated[list[ParagraphChange], Field(min_length=1, max_length=1000)]
 
 
-Edit = Annotated[ReplaceText | EditCell | EditPDFPage | EditOfficeBlocks, Field(discriminator="operation")]
+class ResolveDocxTrackedChange(BaseModel):
+    operation: Literal["resolve_docx_tracked_change"]
+    change_id: Page
+    action: Literal["accept", "reject"]
+
+
+Edit = Annotated[
+    ReplaceText | EditCell | PasteCells | EditPDFPage | OCRPDFPage | ReplacePDFParagraph
+    | EditOfficeBlocks | ResolveDocxTrackedChange,
+    Field(discriminator="operation"),
+]
 
 
 @server.tool(annotations=read_only, structured_output=True)
 def list_editable_blocks(document_id: int, version_id: int, offset: Offset = 0,
                          limit: Limit = 50) -> dict[str, object]:
-    """Read editable DOCX paragraphs or PPTX slide text. Block IDs refer to this exact version."""
+    """Read editable paragraphs or slide text. Block IDs refer to this exact version."""
     blocks = edit_contents(document_id, version_id)
     return {"blocks": blocks[offset:offset + limit], "total": len(blocks),
             "next_offset": offset + limit if offset + limit < len(blocks) else None}
+
+
+@server.tool(annotations=read_only, structured_output=True)
+def list_pdf_text_targets(document_id: int, version_id: int, page: Page,
+                          offset: Offset = 0, limit: Limit = 50) -> dict[str, object]:
+    """Read text lines and eligible paragraph ranges for this exact PDF version and page."""
+    targets = edit_pdf_contents(document_id, version_id, page)
+    return {"targets": targets[offset:offset + limit], "total": len(targets),
+            "next_offset": offset + limit if offset + limit < len(targets) else None}
+
+
+@server.tool(annotations=read_only, structured_output=True)
+def list_docx_tracked_changes(document_id: int, version_id: int, offset: Offset = 0,
+                              limit: Limit = 50) -> dict[str, object]:
+    """List editable tracked text insertions and deletions in a DOCX body. IDs belong to this exact version."""
+    changes = docx_revision_targets(document_id, version_id)
+    return {"changes": changes[offset:offset + limit], "total": len(changes),
+            "next_offset": offset + limit if offset + limit < len(changes) else None}
 
 
 def version_result(document_id, version_id):
@@ -407,7 +456,10 @@ def register_document(file_path: str, title: str) -> dict[str, object]:
 
 
 @server.tool(annotations=write, structured_output=True)
-def create_blank_document(title: str, extension: Literal["docx", "pptx", "xlsx", "pdf", "hwp", "hwpx"]) -> dict[str, object]:
+def create_blank_document(title: str, extension: Literal[
+    "docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", "ppt", "xls", "odt", "ods", "odp",
+    "docm", "xlsm", "pptm", "csv", "tsv",
+]) -> dict[str, object]:
     """Create a blank file in the current GitDoc workspace at v1.0.0."""
     result = create_blank(title, extension)
     return {**version_result(result["document_id"], result["version_id"]), **result}
@@ -443,8 +495,16 @@ def submit_revision(document_id: int, base_version_id: int, file_path: str, reas
 @server.tool(annotations=write, structured_output=True)
 def edit_revision(document_id: int, base_version_id: int, edit: Edit, reason: str,
                   branch: str = "main") -> dict[str, object]:
-    """Edit text, an XLSX cell, or a PDF page. Insert before the selected page or use page count + 1 to append."""
-    mode = "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks)) else "cell" if isinstance(edit, EditCell) else "page"
+    """Edit text, resolve a tracked DOCX change, edit workbook cells or edit a PDF page.
+
+    Paste uses tab-separated text and clears empty fields. Insert before the selected page
+    or use page count + 1 to append. Use ocr_page to make an image-only PDF page searchable.
+    """
+    mode = (
+        "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks, ResolveDocxTrackedChange))
+        else "cell" if isinstance(edit, (EditCell, PasteCells))
+        else "page"
+    )
     fields = edit.model_dump(exclude_none=True)
     file = fields.pop("file_path", None)
     version_id = save_document_edit(document_id, branch, base_version_id, fields, reason,
@@ -493,7 +553,8 @@ if __name__ == "__main__":
         allowed = {"search_documents", "list_branches", "list_versions", "read_version",
                    "get_document_capabilities", "get_preview_info", "render_document_page",
                    "list_visual_changes", "get_pdf_notes", "inspect_workbook", "compare_versions",
-                   "compare_branches", "list_editable_blocks"}
+                   "compare_branches", "list_editable_blocks", "list_docx_tracked_changes",
+                   "list_pdf_text_targets"}
         for tool in asyncio.run(server.list_tools()):
             if tool.name not in allowed:
                 server.remove_tool(tool.name)

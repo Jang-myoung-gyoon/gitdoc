@@ -16,7 +16,7 @@ def compact(text):
     return "".join(char for char in normalize("NFKC", text) if not char.isspace())
 
 
-def font_spans(text, styles):
+def font_spans(text, styles, declared=()):
     if not styles:
         return []
     spans = []
@@ -28,13 +28,15 @@ def font_spans(text, styles):
         if offset >= len(styles):
             break
         style = styles[offset]
+        if not style[0] and index < len(declared):
+            style = (declared[index], *style[1:])
         if not spans or tuple(spans[-1][1:]) != style:
             spans.append([0 if not spans else index, *style])
         offset += len(matching)
     return spans
 
 
-def use_rendered_fonts(objects, pdf, page, directory):
+def use_rendered_fonts(objects, pdf, page, directory, *, declared_fonts=None):
     try:
         lines = embedded_text(pdf, page, styled=True)
     except (OSError, ValueError, PdfiumError):
@@ -45,7 +47,15 @@ def use_rendered_fonts(objects, pdf, page, directory):
     requested = {}
     for item in objects:
         text = item.get("text", "")
+        declared = declared_fonts(item["id"], text) if declared_fonts and "text" in item else ()
+        if declared:
+            item["font_names"] = [[index, name] for index, name in enumerate(declared)
+                                  if index == 0 or name != declared[index - 1]]
         if not text:
+            if declared and declared[0]:
+                item["fonts"] = [[0, declared[0], item["size"], None]]
+            for _, name, _, _ in item.get("fonts", ()):
+                requested[name] = True
             continue
         needle = compact(text)
         if not needle:
@@ -65,19 +75,19 @@ def use_rendered_fonts(objects, pdf, page, directory):
             start = letters.find(needle, start+len(needle))
         if len(matches) == 1:
             matched = matches[0]
-            item["fonts"] = font_spans(text, [glyph[2] for glyph in matched])
+            styles = [glyph[2] for glyph in matched]
+            item["fonts"] = font_spans(text, styles, declared)
             item["baselines"] = baselines(text, matched)
-            if "hangul_format" in item:
-                boxes = []
-                offset = 0
-                for index, char in enumerate(text):
-                    length = len(compact(char))
-                    group = matched[offset:offset + length]
-                    offset += length
-                    if group:
-                        left, top, right, bottom = zip(*(glyph[1] for glyph in group))
-                        boxes.append([index, [min(left), min(top), max(right), max(bottom)]])
-                item["glyph_boxes"] = boxes
+            boxes = []
+            offset = 0
+            for index, char in enumerate(text):
+                length = len(compact(char))
+                group = matched[offset:offset + length]
+                offset += length
+                if group:
+                    left, top, right, bottom = zip(*(glyph[1] for glyph in group))
+                    boxes.append([index, [min(left), min(top), max(right), max(bottom)]])
+            item["glyph_boxes"] = boxes
         else:
             close = Counter(glyph[2] for glyph in glyphs if inside(glyph[1]))
             if close:

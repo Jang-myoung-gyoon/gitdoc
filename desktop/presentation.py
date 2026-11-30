@@ -13,14 +13,17 @@ from pypdf import PdfReader, PdfWriter
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
-from pptx.enum.text import PP_ALIGN
+from pptx.enum.text import MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.oxml.xmlchemy import OxmlElement
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Pt
 
+from desktop.edit_history import TextCheckpoint, append_edit
+from desktop.find_replace import find_next, replace_all
 from desktop.editor_fonts import use_rendered_fonts
 from editing import SLIDE, format_block, open_package, replace_run_span, valid_text, XML_SPACE
+from font_policy import editor_font_families
 from page_text import embedded_text
 from preview import (CACHE, PreviewError, convert, page_dimensions, preview_cache_path, preview_path,
                      preview_png, publish_preview)
@@ -32,7 +35,6 @@ ALIGN = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER,
 SHAPES = {"rectangle": MSO_SHAPE.RECTANGLE, "ellipse": MSO_SHAPE.OVAL,
           "triangle": MSO_SHAPE.ISOSCELES_TRIANGLE, "arrow": MSO_SHAPE.RIGHT_ARROW}
 EMU = 12700
-MAX_HISTORY = 128 * 1024 * 1024
 
 
 def save(presentation):
@@ -60,44 +62,92 @@ def frame_at(shape, target):
     raise ValueError("편집 가능한 텍스트를 선택하세요.")
 
 
+def replace_paragraph_text(paragraph, value):
+    previous = paragraph.text
+    if previous == value:
+        return
+    nodes = list(paragraph._p.iter(qn("a:t")))
+    runs = [node for node in nodes if node.text]
+    if not previous and nodes:
+        nodes[0].text = value
+        if value.strip() != value:
+            nodes[0].set(XML_SPACE, "preserve")
+        return
+    if not runs or previous != "".join(node.text for node in runs):
+        paragraph.text = value
+        return
+    offsets = [0]
+    for node in runs:
+        offsets.append(offsets[-1] + len(node.text))
+    if max(len(previous), len(value)) <= 4000:
+        opcodes = SequenceMatcher(None, previous, value, autojunk=False).get_opcodes()
+    else:
+        left = 0
+        while left < min(len(previous), len(value)) and previous[left] == value[left]:
+            left += 1
+        right = 0
+        while right < min(len(previous), len(value)) - left and previous[-1-right] == value[-1-right]:
+            right += 1
+        opcodes = [("replace", left, len(previous)-right, left, len(value)-right)]
+    for operation, start, end, first, last in reversed(opcodes):
+        if operation != "equal":
+            replace_run_span(runs, offsets, start, end, value[first:last])
+    for node in runs:
+        if node.text and node.text.strip() != node.text:
+            node.set(XML_SPACE, "preserve")
+
+
+def split_edited_paragraph(paragraphs, values):
+    # First edit the original runs, then distribute them over the new paragraphs.
+    extra = len(values) - len(paragraphs)
+    if extra <= 0:
+        return False
+    index = next((i for i, paragraph in enumerate(paragraphs) if paragraph.text != values[i]),
+                 len(paragraphs) - 1)
+    if any(p.text != value for p, value in zip(paragraphs[index + 1:], values[index + extra + 1:])):
+        return False
+    paragraph = paragraphs[index]
+    element = paragraph._p
+    run_tag, text_tag = qn("a:r"), qn("a:t")
+    properties = (qn("a:pPr"), qn("a:endParaRPr"))
+    if element.find(run_tag) is None or any(child.tag not in (*properties, run_tag) or
+           (child.tag == run_tag and child.find(text_tag) is None) for child in element):
+        return False
+    replace_paragraph_text(paragraph, "\n".join(values[index:index + extra + 1]))
+    # A styled empty source may be created by the previous Enter.
+    runs = element.findall(run_tag)
+    for run in runs:
+        element.remove(run)
+    template = deepcopy(element)
+    current = element
+    for run in runs:
+        for number, value in enumerate((run.find(text_tag).text or "").split("\n")):
+            if number:
+                following = deepcopy(template)
+                current.addnext(following)
+                current = following
+            fragment = deepcopy(run)
+            content = fragment.find(text_tag)
+            content.text = value
+            if value.strip() != value:
+                content.set(XML_SPACE, "preserve")
+            end = current.find(properties[1])
+            current.insert(current.index(end) if end is not None else len(current), fragment)
+    return True
+
+
 def resize_paragraphs(frame, values):
-    # Keep the original runs and their properties for unchanged text spans.
+    if split_edited_paragraph(frame.paragraphs, values):
+        return
     for number, value in enumerate(values):
         if number >= len(frame.paragraphs):
             new = frame.add_paragraph()
             old_properties = frame.paragraphs[number - 1]._p.pPr
             if old_properties is not None:
                 new._p.insert(0, deepcopy(old_properties))
-        paragraph = frame.paragraphs[number]
-        previous = paragraph.text
-        if previous == value:
-            continue
-        runs = [node for node in paragraph._p.iter(qn("a:t")) if node.text]
-        if not runs or previous != "".join(node.text for node in runs):
-            paragraph.text = value
-            continue
-        offsets = [0]
-        for node in runs:
-            offsets.append(offsets[-1] + len(node.text))
-        if max(len(previous), len(value)) <= 4000:
-            opcodes = SequenceMatcher(None, previous, value, autojunk=False).get_opcodes()
-        else:
-            left = 0
-            while left < min(len(previous), len(value)) and previous[left] == value[left]:
-                left += 1
-            right = 0
-            while right < min(len(previous), len(value)) - left and previous[-1-right] == value[-1-right]:
-                right += 1
-            opcodes = [("replace", left, len(previous)-right, left, len(value)-right)]
-        for operation, start, end, first, last in reversed(opcodes):
-            if operation != "equal":
-                replace_run_span(runs, offsets, start, end, value[first:last])
-        for node in runs:
-            if node.text and node.text.strip() != node.text:
-                node.set(XML_SPACE, "preserve")
+        replace_paragraph_text(frame.paragraphs[number], value)
     for paragraph in frame.paragraphs[len(values):]:
         frame._txBody.remove(paragraph._p)
-
 
 def split_format_runs(paragraph, start, end):
     """Split only runs intersecting a selected character range."""
@@ -194,6 +244,7 @@ def text_properties(frame, width, height, scale):
     sx, sy = scale
     paragraphs = frame.paragraphs
     return {"text": frame.text, "inset": [frame.margin_left/width*sx, frame.margin_top/height*sy],
+            "grow_text": frame.auto_size == MSO_AUTO_SIZE.SHAPE_TO_FIT_TEXT,
             "size": next((run.font.size.pt for p in paragraphs for run in p.runs if run.font.size is not None), 18),
             "align": [next((name for name, value in ALIGN.items() if p.alignment == value), "left")
                       for p in paragraphs]}
@@ -236,6 +287,11 @@ def objects(shapes, width, height, offset=(0, 0), scale=(1, 1), parent=None):
                 offsets = x-transform.chOff.x*scales[0], y-transform.chOff.y*scales[1]
                 items.extend(objects(shape.shapes, width, height, offsets, scales, shape.shape_id))
     return items
+
+
+def first_text_box(width, height):
+    x, y = min(Pt(48), width // 10), min(Pt(48), height // 10)
+    return x, y, width - 2 * x, min(Pt(40), height // 4)
 
 
 def text_hits(items, pdf, page):
@@ -332,6 +388,7 @@ class Deck:
     def __init__(self, data, digest=None):
         with open_package(data):
             pass
+        self.data = data
         self.states = [data]
         self.position = 0
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-slide-")
@@ -347,10 +404,6 @@ class Deck:
                     self.base_preview = path
             except (OSError, PreviewError):
                 pass
-
-    @property
-    def data(self):
-        return self.states[self.position]
 
     def close(self):
         self.directory.cleanup()
@@ -391,6 +444,10 @@ class Deck:
         slide = slides[index]
         width, height = presentation.slide_width, presentation.slide_height
         items = objects(slide.shapes, width, height)
+        if not slide.shapes:
+            x, y, w, h = first_text_box(width, height)
+            items.append({"id": 0, "name": "빈 슬라이드", "text": "", "blank_caret": True,
+                          "size": 18, "box": [x/width, y/height, (x+w)/width, (y+h)/height]})
         pdf, page = self.source_page(presentation, index, data)
         png = Path(self.directory.name) / "slide.png"
         png.write_bytes(preview_png(pdf, page, prefer_pdfium=True))
@@ -400,7 +457,8 @@ class Deck:
             pass
         fonts = use_rendered_fonts(items, pdf, page, Path(self.directory.name) / "fonts")
         return {"page": index+1, "count": len(slides), "width": width/EMU, "height": height/EMU,
-                "objects": items, "image": str(png), "fonts": fonts}
+                "objects": items, "image": str(png), "fonts": fonts,
+                "font_families": editor_font_families()}
 
     def prime_preview(self, digest):
         if self.base_preview is None:
@@ -425,53 +483,91 @@ class Deck:
                     reuse_fingerprints(self.base_preview, preview_cache_path("pptx", digest), sources)
 
     def page(self, number, operation=None, text_edit=None, text_page=None, patch_text=False, **fields):
-        deck = Presentation(io.BytesIO(self.data))
+        source = self.data
+        deck = Presentation(io.BytesIO(source))
         index = number - 1
         if not 0 <= index < len(deck.slides):
             raise ValueError("슬라이드 번호를 확인하세요.")
+        edit_index = index if text_page is None else text_page - 1
         if text_edit is not None:
             target = text_edit["target"]
-            edit_index = index if text_page is None else text_page - 1
-            shape = find_shape(deck.slides[edit_index].shapes, target["id"])
-            if shape is None:
-                raise ValueError("편집할 개체를 찾을 수 없습니다.")
-            value = text_edit["text"].replace("\t", " ").replace("\r", "")
-            value = valid_text(value.replace("\v", "\n"), 20000, multiline=True)
-            resize_paragraphs(frame_at(shape, target), value.split("\n"))
+            shape_id = self.edit_text(deck, edit_index, target, text_edit["text"])
+            if target["id"] == 0 and fields.get("target") == target and edit_index == index:
+                fields["target"] = {"id": shape_id}
         if operation in ("undo", "redo"):
             position = self.position + (-1 if operation == "undo" else 1)
             if 0 <= position < len(self.states):
-                result = self.render(Presentation(io.BytesIO(self.states[position])), index, self.states[position])
+                state = self.states[position]
+                if isinstance(state, TextCheckpoint):
+                    checkpoint = Presentation(io.BytesIO(state.source))
+                    self.edit_text(checkpoint, state.anchor, state.target, state.value)
+                    state = save(checkpoint)
+                result = self.render(Presentation(io.BytesIO(state)), index, state)
                 self.position = position
+                self.data = state
             else:
                 result = self.render(deck, index)
         else:
             selected = None
-            if operation and operation != "page":
+            found = {}
+            output = None
+            if operation == "find":
+                page, found = find_next(number, len(deck.slides), fields["value"],
+                                        lambda page: objects(deck.slides[page - 1].shapes,
+                                                             deck.slide_width, deck.slide_height))
+                index = page - 1
+                if text_edit is not None:
+                    output = save(deck)
+            elif operation == "replace_all":
+                pending = save(deck) if text_edit is not None else source
+                output = replace_all("pptx", pending, fields["value"])
+                found = {"replace_applied": True}
+            elif operation and operation != "page":
                 index, selected = self.apply(deck, index, operation, **fields)
-            changed = text_edit is not None or (operation and operation != "page")
-            output = save(deck) if changed else None
+                output = save(deck)
+            elif text_edit is not None:
+                output = save(deck)
             if patch_text and operation == "align" and selected is not None:
                 shape = find_shape(deck.slides[index].shapes, selected["id"])
                 result = {"patch": dict(selected, **text_properties(
                     frame_at(shape, selected), deck.slide_width, deck.slide_height, (1, 1)))}
             else:
                 result = self.render(Presentation(io.BytesIO(output)) if output is not None else deck, index, output)
+            result.update(found)
             if selected is not None:
                 result["selected"] = selected
-            if output is not None and output != self.data:
-                del self.states[self.position+1:]
-                self.states.append(output)
-                if len(self.states) > 24 or sum(map(len, self.states)) > MAX_HISTORY:
-                    while len(self.states) > 2 and (len(self.states) > 24 or sum(map(len, self.states)) > MAX_HISTORY):
-                        del self.states[1]
-                self.position = len(self.states)-1
+            if output is not None and output != source:
+                self.position = append_edit(self.states, self.position, source, output, text_edit, anchor=edit_index,
+                                            separate_operation=operation not in (None, "page", "find"))
+                self.data = output
         return dict(result, undo=self.position > 0, redo=self.position+1 < len(self.states),
                     dirty=self.position > 0)
+
+    def edit_text(self, deck, index, target, value):
+        shapes = deck.slides[index].shapes
+        shape = find_shape(shapes, target["id"])
+        if shape is None and target == {"id": 0} and not shapes:
+            shape = shapes.add_textbox(*first_text_box(deck.slide_width, deck.slide_height))
+        if shape is None:
+            raise ValueError("편집할 개체를 찾을 수 없습니다.")
+        value = valid_text(value.replace("\t", " ").replace("\r", "").replace("\v", "\n"), 20000, multiline=True)
+        resize_paragraphs(frame_at(shape, target), value.split("\n"))
+        return shape.shape_id
 
     def apply(self, deck, index, operation, target=None, ids=(), value=None, selection=None):
         slide = deck.slides[index]
         shapes = slide.shapes
+        if operation in ("slide_earlier", "slide_later"):
+            entries = deck.slides._sldIdLst
+            destination = index + (-1 if operation == "slide_earlier" else 1)
+            if not 0 <= destination < len(entries):
+                raise ValueError("슬라이드를 더 이동할 수 없습니다.")
+            current, neighbor = entries[index], entries[destination]
+            if operation == "slide_earlier":
+                neighbor.addprevious(current)
+            else:
+                neighbor.addnext(current)
+            return destination, None
         if operation in ("new_slide", "duplicate_slide", "delete_slide"):
             entries = deck.slides._sldIdLst
             if operation == "delete_slide":

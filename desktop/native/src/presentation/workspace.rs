@@ -97,8 +97,35 @@ impl Editor {
             })
             .inner;
 
+        if ui.add_enabled(!self.waiting, Button::new("찾기·바꾸기"))
+            .on_hover_text("찾기 Ctrl/⌘+F · 바꾸기 Ctrl+H / ⌘⇧H").clicked()
+        {
+            self.open_find(true);
+        }
+        let (find_action, closed) = self.find_replace.show(ui, self.session, self.waiting);
+        if closed {
+            self.error = None;
+            self.focus_text(ui.ctx());
+        }
+        if find_action.is_some() {
+            action = find_action;
+        }
+
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if let Some((operation, _)) = self.pending_insertion {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if operation == "table" {
+                    "본문에서 표를 삽입할 위치를 클릭하세요."
+                } else {
+                    "본문에서 도형을 삽입할 위치를 클릭하세요."
+                });
+                if ui.button("삽입 취소").clicked() {
+                    self.pending_insertion = None;
+                    self.error = None;
+                }
+            });
         }
         ui.add_space(4.0);
         let spacing = ui.spacing().item_spacing.y;
@@ -293,11 +320,26 @@ impl Editor {
                 });
             }
         });
+        if self.format == Format::Slides {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
+                if ui.add_enabled(!self.waiting && self.page > 1, Button::new("↑ 앞으로"))
+                    .on_hover_text("선택한 슬라이드를 한 장 앞으로 이동").clicked()
+                {
+                    action = Some(("slide_earlier", Value::Null));
+                }
+                if ui.add_enabled(!self.waiting && self.page < self.count, Button::new("↓ 뒤로"))
+                    .on_hover_text("선택한 슬라이드를 한 장 뒤로 이동").clicked()
+                {
+                    action = Some(("slide_later", Value::Null));
+                }
+            });
+        }
         ui.separator();
         let inner_width = (width - 15.0).max(20.0);
         ScrollArea::vertical()
             .id_salt(("editor-navigator", &self.extension))
-            .max_height((height - 44.0).max(40.0))
+            .max_height((height - (ui.cursor().top() - rect.top())).max(40.0))
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if self.format == Format::Hangul {
@@ -431,11 +473,22 @@ mod tests {
         size: Vec2,
         events: Vec<Event>,
     ) -> (FullOutput, Option<Command>) {
+        frame_at(ctx, editor, size, events, None)
+    }
+
+    fn frame_at(
+        ctx: &Context,
+        editor: &mut Editor,
+        size: Vec2,
+        events: Vec<Event>,
+        time: Option<f64>,
+    ) -> (FullOutput, Option<Command>) {
         let mut command = None;
         let output = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 events,
+                time,
                 ..Default::default()
             },
             |ctx| {
@@ -480,6 +533,29 @@ mod tests {
             let command = click(&ctx, &mut editor, size, page_two);
             assert!(matches!(command, Some(Command::Page(params)) if params["number"] == 2));
         }
+    }
+
+    #[test]
+    fn slide_navigation_moves_the_selected_slide_and_checks_edges() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 820.0);
+        let mut editor = fixture(Format::Slides, &ctx);
+        let (ui, _) = frame(&ctx, &mut editor, size, vec![]);
+        let earlier = find_text(&ui.shapes, "↑ 앞으로");
+        let later = find_text(&ui.shapes, "↓ 뒤로");
+        assert!(click(&ctx, &mut editor, size, earlier).is_none());
+        assert!(matches!(click(&ctx, &mut editor, size, later),
+                         Some(Command::Page(params)) if params["number"] == 1
+                             && params["operation"] == "slide_later"));
+        editor.waiting = false;
+        editor.page = 3;
+        let (ui, _) = frame(&ctx, &mut editor, size, vec![]);
+        let earlier = find_text(&ui.shapes, "↑ 앞으로");
+        let later = find_text(&ui.shapes, "↓ 뒤로");
+        assert!(click(&ctx, &mut editor, size, later).is_none());
+        assert!(matches!(click(&ctx, &mut editor, size, earlier),
+                         Some(Command::Page(params)) if params["number"] == 3
+                             && params["operation"] == "slide_earlier"));
     }
 
     #[test]
@@ -532,6 +608,9 @@ mod tests {
             );
             assert!(click(&ctx, &mut editor, size, table).is_none());
             let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            if format == Format::Hangul {
+                assert_eq!(editor.selection(&ctx), Some([2, 2]));
+            }
             let insert = find_text(&menu.shapes, "표 삽입");
             assert!(matches!(click(&ctx, &mut editor, size, insert),
                              Some(Command::Page(params)) if params["operation"] == "table"
@@ -554,6 +633,193 @@ mod tests {
                              Some(Command::Page(params)) if params["operation"] == "shape"
                                  && params["value"] == "arrow"
                                  && (format != Format::Hangul || params["selection"] == json!([2, 2]))));
+        }
+    }
+
+    #[test]
+    fn editor_find_shortcuts_and_toolbar_route_to_the_canvas_session() {
+        let ctx = Context::default();
+        let size = vec2(760.0, 840.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        let key = |key, modifiers| Event::Key {
+            key, modifiers, physical_key: None, pressed: true, repeat: false,
+        };
+        let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
+        find_text(&initial.shapes, "찾기·바꾸기");
+        let (find, _) = frame(&ctx, &mut editor, size, vec![key(Key::F, Modifiers::COMMAND)]);
+        find_text(&find.shapes, "찾을 문구");
+        assert!(ctx.memory(|memory| memory.has_focus(editor.session.with("find-text"))));
+        frame(&ctx, &mut editor, size, vec![Event::Text("Body".into())]);
+        assert!(matches!(frame(&ctx, &mut editor, size, vec![key(Key::Enter, Modifiers::NONE)]).1,
+                         Some(Command::Page(params)) if params["operation"] == "find"
+                             && params["value"]["find"] == "Body"));
+        editor.waiting = false;
+        let (replace, _) = frame(&ctx, &mut editor, size,
+                                 vec![key(Key::H, Modifiers::COMMAND | Modifiers::SHIFT)]);
+        find_text(&replace.shapes, "바꿀 문구");
+        let all = find_text(&replace.shapes, "모두 바꾸기");
+        assert!(matches!(click(&ctx, &mut editor, size, all),
+                         Some(Command::Page(params)) if params["operation"] == "replace_all"
+                             && params["value"] == json!({"find":"Body", "replacement":""})));
+        editor.waiting = false;
+        let (closed, _) = frame(&ctx, &mut editor, size, vec![key(Key::Escape, Modifiers::NONE)]);
+        let toolbar = find_text(&closed.shapes, "찾기·바꾸기");
+        assert!(click(&ctx, &mut editor, size, toolbar).is_none());
+        let (panel, _) = frame(&ctx, &mut editor, size, vec![]);
+        find_text(&panel.shapes, "모두 바꾸기");
+    }
+
+    #[test]
+    fn canvas_undo_steps_through_words_paste_and_line_breaks() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.start_text(editor.objects[0].target, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        let key = |key, modifiers| Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        for value in [" ", "첫", "째", " ", "둘", "째"] {
+            frame(&ctx, &mut editor, size, vec![Event::Text(value.into())]);
+        }
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 둘째");
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
+        assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, ctrl)]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 ");
+        assert_eq!(editor.selection(&ctx), Some([8, 8]));
+        assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, Modifiers::COMMAND)]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째");
+        assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 ");
+
+        frame(&ctx, &mut editor, size, vec![key(Key::Enter, Modifiers::NONE)]);
+        frame(&ctx, &mut editor, size, vec![Event::Paste("여러 단어".into())]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 \n여러 단어");
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let undo = find_text(&display.shapes, "↶ 실행 취소");
+        assert!(click(&ctx, &mut editor, size, undo).is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 \n");
+        assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, ctrl)]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 ");
+        assert_eq!(editor.text_edit().unwrap()["undo"], json!(["Body ", "Body 첫째"]));
+    }
+
+    #[test]
+    fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.start_text(editor.objects[0].target, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![Event::Text(" ".into())]);
+        for syllable in ["한", "글"] {
+            for event in [
+                ImeEvent::Enabled,
+                ImeEvent::Preedit("ㅎ".into()),
+                ImeEvent::Preedit(syllable.into()),
+                ImeEvent::Commit(syllable.into()),
+            ] {
+                frame(&ctx, &mut editor, size, vec![Event::Ime(event)]);
+            }
+        }
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 한글");
+        assert!(editor.step_history(&ctx, false).is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body ");
+        assert!(editor.step_history(&ctx, true).is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body 한글");
+    }
+
+    #[test]
+    fn blank_page_accepts_typing_after_a_click_far_from_the_first_line() {
+        for (format, extension, position) in [
+            (Format::Hangul, "HWP", vec2(0.93, 0.82)),
+            (Format::Hangul, "HWPX", vec2(0.05, 0.56)),
+            (Format::Word, "DOCX", vec2(0.80, 0.60)),
+            (Format::Slides, "PPTX", vec2(0.80, 0.65)),
+        ] {
+            let ctx = Context::default();
+            let size = vec2(1150.0, 1050.0);
+            let mut editor = fixture(format, &ctx);
+            editor.extension = extension.into();
+            editor.objects[0] = Object::read(&json!({
+                "id": 1, "text": "", "blank_caret": true, "box": [0.15, 0.12, 0.85, 0.14],
+                "ink": [0.15, 0.12, 0.19, 0.14]
+            })).unwrap();
+            let texture = editor.image.as_ref().unwrap().id();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            assert!(click(&ctx, &mut editor, size, canvas.min + canvas.size() * position).is_none());
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.selection(&ctx), Some([0, 0]));
+            frame(&ctx, &mut editor, size, vec![Event::Text("첫 입력".into())]);
+            assert_eq!(editor.text_edit().unwrap()["text"], "첫 입력");
+        }
+    }
+
+    #[test]
+    fn hangul_insertion_without_a_caret_waits_for_a_canvas_click() {
+        for (operation, control, menu_item, prompt, body, offset) in [
+            ("table", "▦ 표", "표 삽입", "본문에서 표를 삽입할 위치를 클릭하세요.", "A\nB", 2),
+            ("shape", "◇ 도형", "화살표", "본문에서 도형을 삽입할 위치를 클릭하세요.", "", 0),
+        ] {
+            let ctx = Context::default();
+            let size = vec2(1080.0, 870.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.objects[0] = Object::read(&json!({
+                "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": body, "blank_caret": body.is_empty(),
+                "glyph_boxes": if body.is_empty() { json!([]) } else {
+                    json!([[0, [0.20, 0.26, 0.22, 0.28]], [2, [0.20, 0.32, 0.22, 0.34]]])
+                },
+            })).unwrap();
+            let texture = editor.image.as_ref().unwrap().id();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
+            let tool = find_text(&initial.shapes, control);
+            assert!(click(&ctx, &mut editor, size, tool).is_none());
+            let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            let item = find_text(&menu.shapes, menu_item);
+            assert!(click(&ctx, &mut editor, size, item).is_none());
+            let (picking, _) = frame(&ctx, &mut editor, size, vec![]);
+            find_text(&picking.shapes, prompt);
+            assert!(editor.text.is_none());
+            frame(&ctx, &mut editor, size, vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert!(editor.pending_insertion.is_none());
+            let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(click(&ctx, &mut editor, size, find_text(&initial.shapes, control)).is_none());
+            let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(click(&ctx, &mut editor, size, find_text(&menu.shapes, menu_item)).is_none());
+            let (picking, _) = frame(&ctx, &mut editor, size, vec![]);
+            let canvas = picking.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let position = if body.is_empty() {
+                vec2(0.75, 0.60)
+            } else {
+                assert!(click(&ctx, &mut editor, size, canvas.min + canvas.size() * vec2(0.3, 0.1)).is_none());
+                assert!(editor.pending_insertion.is_some());
+                vec2(0.201, 0.33)
+            };
+            let point = canvas.min + canvas.size() * position;
+            assert!(matches!(click(&ctx, &mut editor, size, point),
+                             Some(Command::Page(params)) if params["operation"] == operation
+                                 && params["target"] == json!({"id": 1})
+                                 && params["selection"] == json!([offset, offset])));
+            assert!(editor.pending_insertion.is_none());
         }
     }
 
@@ -703,6 +969,7 @@ mod tests {
         editor.objects[0].hangul_format = true;
         let target = editor.objects[0].target;
         editor.start_text(target, None);
+        editor.text.as_mut().unwrap().value = "Body revised".into();
         let id = crate::presentation::text_id(editor.session, editor.history_page, target);
         let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
         state.cursor.set_char_range(Some(text::CCursorRange::two(
@@ -718,7 +985,8 @@ mod tests {
         let bold = find_text(&ui.shapes, "B 진하게");
         assert!(matches!(click(&ctx, &mut editor, size, bold),
             Some(Command::Page(params)) if params["operation"] == "bold"
-                && params["target"]["id"] == 1 && params["selection"] == json!([1, 3])));
+                && params["target"]["id"] == 1 && params["selection"] == json!([1, 3])
+                && params["text_edit"]["text"] == "Body revised"));
 
         let file =
             std::env::temp_dir().join(format!("gitdoc-format-test-{}.png", std::process::id()));
@@ -727,7 +995,7 @@ mod tests {
             &ctx,
             &json!({
                 "image": file, "width": 612, "height": 792, "page": 1, "count": 3,
-                "objects": [{"id": 1, "box": [0.2, 0.3, 0.8, 0.4], "text": "Body",
+                "objects": [{"id": 1, "box": [0.2, 0.3, 0.8, 0.4], "text": "Body revised",
                              "name": "Body", "hangul_format": true}],
                 "hangul_selection": [1, 3]
             }),
@@ -802,6 +1070,19 @@ mod tests {
         assert!(!editor.changed());
 
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let overlay = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text == "한A 글\nB끝" => Some(&text.galley),
+            _ => None,
+        }).expect("text overlay after releasing the selection");
+        assert!(overlay.rows.iter().all(|row| {
+            row.visuals.mesh.vertices[row.visuals.glyph_vertex_range.clone()]
+                .iter()
+                .all(|vertex| vertex.color.a() == 0)
+        }), "selecting existing text must not draw a second set of glyphs");
+        assert!(display.shapes.iter().any(|entry| {
+            matches!(&entry.shape, Shape::Rect(rect)
+                if rect.fill == Color32::from_rgba_unmultiplied(61, 124, 232, 76))
+        }));
         let tab = find_text(&display.shapes, "서식");
         assert!(click(&ctx, &mut editor, size, tab).is_none());
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
@@ -1179,6 +1460,801 @@ mod tests {
                 "address": [0, 2, 1], "coordinate": [0, 0], "digest": "span-snapshot", "change": "split"
             }))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
+    fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
+        let database =
+            std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
+        assert!(database.is_absolute() && !database.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
+        let call = |op, params| {
+            bridge
+                .send
+                .send(crate::bridge::Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .unwrap();
+            let reply = bridge
+                .read
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap()
+        };
+        let size = vec2(1200.0, 960.0);
+        let face = "Apple SD Gothic Neo";
+        let text = "가나다라마바";
+        for extension in ["hwp", "hwpx"] {
+            let created = call(
+                "create_blank",
+                json!({"title":format!("Font QA {extension}"), "extension":extension}),
+            );
+            let doc = created["document_id"].clone();
+            let open = |base| {
+                call(
+                    "deck_open",
+                    json!({"doc":doc, "branch":"main", "base":base, "number":1}),
+                )
+            };
+            let blank = open(created["version_id"].clone());
+            let target = Target::read(&blank["objects"][0]).unwrap();
+            let initial = call(
+                "deck_page",
+                json!({"number":1, "text_edit":{"target":target.json(), "text":text}}),
+            );
+            let mut editor = Editor::new(
+                1,
+                Id::new(extension),
+                Format::Hangul,
+                extension.to_uppercase(),
+            );
+            editor.update(&ctx, &initial).unwrap();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = display
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .unwrap();
+            let point = |index, fraction| {
+                let (_, [left, top, right, bottom]) = editor.objects[0]
+                    .glyph_boxes
+                    .iter()
+                    .find(|(offset, _)| *offset == index)
+                    .unwrap();
+                canvas.min
+                    + canvas.size() * vec2(left + (right - left) * fraction, (top + bottom) / 2.0)
+            };
+            let start = point(2, 0.2);
+            let end = point(3, 0.8);
+            let pointer = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::PointerMoved(start), pointer(start, true)],
+            );
+            frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]);
+            frame(&ctx, &mut editor, size, vec![pointer(end, false)]);
+            assert_eq!(editor.selection(&ctx), Some([2, 4]));
+            let korean_fonts = initial["hangul_font_families"].as_array().unwrap();
+            let other_gothic = editor
+                .font_families
+                .iter()
+                .find(|family| {
+                    !family.starts_with('.')
+                        && family.to_lowercase().contains("gothic")
+                        && !korean_fonts.iter().any(|font| font == *family)
+                })
+                .expect("a Gothic family without Hangul support on macOS")
+                .clone();
+            let (main, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(click(&ctx, &mut editor, size, find_text(&main.shapes, "글꼴")).is_none());
+            frame(&ctx, &mut editor, size, vec![Event::Text("gothic".into())]);
+            let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(find_text(&menu.shapes, face).y < find_text(&menu.shapes, &other_gothic).y);
+            let Some(Command::Page(params)) =
+                click(&ctx, &mut editor, size, find_text(&menu.shapes, face))
+            else {
+                panic!("Font did not send a page edit for {extension}");
+            };
+            assert_eq!(params["selection"], json!([2, 4]));
+            let changed = call("deck_page", params);
+            let item = &changed["objects"][0];
+            assert_eq!(item["font_names"][1], json!([2, face]));
+            assert_eq!(item["font_names"][2][0], 4);
+            assert!(
+                item["fonts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|span| span[1] == face)
+            );
+            editor.update(&ctx, &changed).unwrap();
+            assert_eq!(editor.selection(&ctx), Some([4, 4]));
+            let region = editor.objects[0].glyph_boxes[..4]
+                .iter()
+                .fold(Rect::NOTHING, |rect, (_, bounds)| {
+                    rect.union(super::super::project(canvas, *bounds))
+                });
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+            let artifacts = database.parent().unwrap();
+            let capture = |raster: &mut super::super::pixel_qa::Offscreen, output, stage| {
+                let image = raster.render(&ctx, output);
+                image
+                    .save(artifacts.join(format!("{extension}-{stage}.png")))
+                    .unwrap();
+                image
+            };
+            let time = ctx.input(|input| input.time) + 1.0;
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time));
+            raster.render(&ctx, initial);
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.45));
+            let before = capture(&mut raster, initial, "before-enter");
+            let enter = Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let (break_frame, _) = frame_at(&ctx, &mut editor, size, vec![enter], Some(time + 0.5));
+            let (break_text, break_clip) = break_frame
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == "가나다라\n마바" => {
+                        Some((text, entry.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let new_row_ink = break_text.galley.rows[1]
+                .visuals
+                .mesh_bounds
+                .translate(break_text.pos.to_vec2() + break_text.galley.rows[1].pos.to_vec2());
+            assert!(
+                break_clip.bottom() >= new_row_ink.bottom(),
+                "{extension}: new row clipped in Enter frame"
+            );
+            let after_enter = capture(&mut raster, break_frame, "enter");
+            let (typed, _) = frame_at(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::Text("마줄".into())],
+                Some(time + 0.55),
+            );
+            let font_at = |text: &epaint::TextShape, char_index| {
+                let byte = text
+                    .galley
+                    .job
+                    .text
+                    .char_indices()
+                    .nth(char_index)
+                    .unwrap()
+                    .0;
+                text.galley
+                    .job
+                    .sections
+                    .iter()
+                    .find(|section| section.byte_range.contains(&byte))
+                    .unwrap()
+                    .format
+                    .font_id
+                    .clone()
+            };
+            let draft_shape = typed
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == "가나다라\n마줄마바" => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                font_at(draft_shape, 5),
+                font_at(draft_shape, 3),
+                "{extension}: typed glyph font"
+            );
+            assert_ne!(
+                font_at(draft_shape, 5),
+                font_at(draft_shape, 7),
+                "{extension}: original suffix font"
+            );
+            let after_typing = capture(&mut raster, typed, "typed");
+            let differences = |after: &image::RgbaImage| {
+                let mut changed = 0;
+                for y in region.top().floor() as u32..region.bottom().ceil() as u32 {
+                    for x in region.left().floor() as u32..region.right().floor() as u32 {
+                        changed += usize::from(before.get_pixel(x, y) != after.get_pixel(x, y));
+                    }
+                }
+                changed
+            };
+            eprintln!(
+                "{extension} pixel changes in {region:?}: Enter={}, typing={}",
+                differences(&after_enter),
+                differences(&after_typing)
+            );
+            assert_eq!(
+                differences(&after_enter),
+                0,
+                "{extension}: existing glyphs after Enter"
+            );
+            assert_eq!(
+                differences(&after_typing),
+                0,
+                "{extension}: existing glyphs after typing"
+            );
+            let draft = editor.text_edit().unwrap();
+            assert_eq!(draft["text"], "가나다라\n마줄마바", "{extension}");
+            let saved = call(
+                "deck_save",
+                json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
+            );
+            let reopened = open(saved["id"].clone());
+            assert_eq!(reopened["objects"][0]["text"], "가나다라\n마줄마바");
+            assert_eq!(reopened["objects"][0]["font_names"][1], json!([2, face]));
+            assert_eq!(reopened["objects"][0]["font_names"][2][0], 7);
+            editor.release_fonts(&ctx);
+            call("deck_close", json!({}));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires macOS fonts, LibreOffice and a new DOCVERS_DB"]
+    fn actual_office_line_breaks_keep_font_pixels() {
+        let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let fixture = db.with_file_name("font-qa.doc");
+        let generator = concat!(
+            "from pathlib import Path\n",
+            "import sys\n",
+            "from office_oxide import create_from_markdown\n",
+            "from desktop.exporting import convert_format\n",
+            "target = Path(sys.argv[1])\n",
+            "source = target.with_suffix('.docx')\n",
+            "create_from_markdown('ABCDEFGH', 'docx', str(source))\n",
+            "target.write_bytes(convert_format('docx', 'doc', source.read_bytes()))\n",
+        );
+        assert!(
+            std::process::Command::new(&python)
+                .current_dir(&root)
+                .args(["-c", generator])
+                .arg(&fixture)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
+        let call = |op, params| {
+            bridge
+                .send
+                .send(crate::bridge::Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .unwrap();
+            let reply = bridge
+                .read
+                .recv_timeout(std::time::Duration::from_secs(45))
+                .unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|err| panic!("{op}: {err}"))
+        };
+        let size = vec2(1200.0, 1000.0);
+        let mut failures = Vec::new();
+        for (extension, format) in [
+            ("doc", Format::Word),
+            ("docx", Format::Word),
+            ("pptx", Format::Slides),
+        ] {
+            let created = if extension == "doc" {
+                let doc = call("register", json!({"file":fixture, "title":"Font QA DOC"}));
+                let detail = call("detail", json!({"doc":doc, "branch":"main"}));
+                json!({"document_id":doc, "version_id":detail["branch"]["head_id"]})
+            } else {
+                call(
+                    "create_blank",
+                    json!({"title":format!("Font QA {extension}"), "extension":extension}),
+                )
+            };
+            let doc = created["document_id"].clone();
+            let open = |base| {
+                call(
+                    "deck_open",
+                    json!({"doc":doc, "branch":"main", "base":base, "number":1}),
+                )
+            };
+            let blank = open(created["version_id"].clone());
+            let target = Target::read(&blank["objects"][0]).unwrap();
+            let initial = if extension == "doc" {
+                blank
+            } else {
+                call(
+                    "deck_page",
+                    json!({"number":1, "text_edit":{"target":target.json(), "text":"ABCDEFGH"}}),
+                )
+            };
+            let target = Target::read(&initial["objects"][0]).unwrap();
+            let changed = call(
+                "deck_page",
+                json!({
+                    "number":1, "target":target.json(), "operation":"font", "value":"Courier New", "selection":[0,4]
+                }),
+            );
+            let mut editor = Editor::new(1, Id::new(extension), format, extension.to_uppercase());
+            editor.update(&ctx, &changed).unwrap();
+            let object = editor
+                .objects
+                .iter()
+                .find(|item| item.text.as_deref() == Some("ABCDEFGH"))
+                .unwrap();
+            assert_eq!(object.glyph_boxes.len(), 8, "{extension}");
+            let glyphs = object.glyph_boxes.clone();
+            let target = object.target;
+            let texture = editor.image.as_ref().unwrap().id();
+            editor.start_text(target, Some(4));
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 1000]);
+            let time = ctx.input(|input| input.time) + 1.0;
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time));
+            raster.render(&ctx, initial);
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.45));
+            let canvas = initial
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .unwrap();
+            let region = glyphs[..3].iter().fold(Rect::NOTHING, |rect, (_, bounds)| {
+                rect.union(super::super::project(canvas, *bounds))
+            });
+            let capture = |raster: &mut super::super::pixel_qa::Offscreen, output, stage| {
+                let image = raster.render(&ctx, output);
+                image
+                    .save(
+                        db.parent()
+                            .unwrap()
+                            .join(format!("{extension}-{stage}.png")),
+                    )
+                    .unwrap();
+                image
+            };
+            let before = capture(&mut raster, initial, "before-enter");
+            let enter = Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![enter], Some(time + 0.5));
+            let visible = |output: &FullOutput, value: &str| {
+                let (text, clip) = output
+                    .shapes
+                    .iter()
+                    .find_map(|entry| match &entry.shape {
+                        Shape::Text(text) if text.galley.job.text == value => {
+                            Some((text, entry.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let row = &text.galley.rows[1];
+                let ink = row
+                    .visuals
+                    .mesh_bounds
+                    .translate(text.pos.to_vec2() + row.pos.to_vec2());
+                if format == Format::Slides {
+                    let outline = output.shapes.iter().find_map(|entry| match &entry.shape {
+                        Shape::Rect(rect) if rect.stroke.color == Color32::from_rgb(63, 158, 249)
+                            && rect.stroke.width > 1.0 => Some(rect.rect),
+                        _ => None,
+                    }).expect("selected text box outline");
+                    assert!(outline.bottom() > ink.bottom(), "{extension}: text box border crosses the new line");
+                }
+                let formats = |index| {
+                    text.galley
+                        .job
+                        .sections
+                        .iter()
+                        .find(|section| section.byte_range.contains(&index))
+                        .unwrap()
+                        .format
+                        .font_id
+                        .clone()
+                };
+                (
+                    clip.bottom() >= ink.bottom(),
+                    (formats(3), formats(5), formats(value.len() - 1)),
+                )
+            };
+            let (enter_visible, _) = visible(&initial, "ABCD\nEFGH");
+            let after_enter = capture(&mut raster, initial, "enter");
+            let (typed, _) = frame_at(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::Text("ET".into())],
+                Some(time + 0.55),
+            );
+            let (typed_visible, (prefix, inserted, suffix)) = visible(&typed, "ABCD\nETEFGH");
+            let after_typing = capture(&mut raster, typed, "typed");
+            let count = |after: &image::RgbaImage| {
+                let mut changed = 0;
+                for y in region.top().floor() as u32..region.bottom().ceil() as u32 {
+                    for x in region.left().floor() as u32..region.right().floor() as u32 {
+                        let old = before.get_pixel(x, y);
+                        let new = after.get_pixel(x, y);
+                        // The screenshots include the moving blue caret. The fixture text is black.
+                        let caret = [0, 83, 125, 255];
+                        changed += usize::from(old != new && old.0 != caret && new.0 != caret);
+                    }
+                }
+                changed
+            };
+            let enter_diff = count(&after_enter);
+            let typing_diff = count(&after_typing);
+            eprintln!(
+                "{extension} region {region:?}: pixel changes {enter_diff}/{typing_diff}, visible {enter_visible}/{typed_visible}, font {:?}/{:?}/{:?}",
+                prefix, inserted, suffix
+            );
+            if enter_diff != 0
+                || typing_diff != 0
+                || !enter_visible
+                || !typed_visible
+                || prefix != inserted
+                || inserted == suffix
+            {
+                failures.push(extension);
+            }
+            let draft = editor.text_edit().unwrap();
+            let saved = call(
+                "deck_save",
+                json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
+            );
+            let reopened = open(saved["id"].clone());
+            let items = reopened["objects"].as_array().unwrap();
+            let (value, offset) = if format == Format::Slides {
+                ("ABCD\nETEFGH", 7)
+            } else {
+                assert!(items.iter().any(|item| item["text"] == "ABCD"));
+                ("ETEFGH", 2)
+            };
+            let line = items.iter().find(|item| item["text"] == value).unwrap();
+            let spans = line["fonts"].as_array().unwrap();
+            let selected = spans[0][1].as_str().unwrap();
+            assert!(
+                selected.contains("Courier"),
+                "{extension}: saved text lost the selected font"
+            );
+            assert_eq!(
+                spans[1][0], offset,
+                "{extension}: saved suffix font boundary"
+            );
+            assert_ne!(spans[1][1], selected, "{extension}: saved suffix font");
+            editor.release_fonts(&ctx);
+            call("deck_close", json!({}));
+            frame(&ctx, &mut editor, size, vec![]);
+        }
+        assert!(failures.is_empty(), "Office pixel regression: {failures:?}");
+    }
+
+    #[test]
+    fn font_picker_searches_families_and_keeps_the_pending_hangul_text() {
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            let size = vec2(940.0, 720.0);
+            let mut editor = fixture(format, &ctx);
+            editor.font_families = vec!["Arial".into(), "Courier New".into()];
+            editor.objects[0].hangul_format = true;
+            let target = editor.objects[0].target;
+            editor.start_text(target, Some(4));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, vec![Event::Text(" changed".into())]);
+            let (main, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(click(&ctx, &mut editor, size, find_text(&main.shapes, "글꼴")).is_none());
+            frame(&ctx, &mut editor, size, vec![Event::Text("cour".into())]);
+            let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+            let visible = find_text(&menu.shapes, "Courier New");
+            assert!(!menu.shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == "Arial")
+            }));
+            assert!(matches!(click(&ctx, &mut editor, size, visible), Some(Command::Page(params))
+                if params["operation"] == "font" && params["value"] == "Courier New"
+                    && params["target"]["id"] == 1 && params["text_edit"]["text"] == "Body changed"));
+        }
+    }
+
+    #[test]
+    fn hangul_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
+        check_whitespace_click(Format::Hangul, "HWPX");
+    }
+
+    #[test]
+    fn word_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
+        for extension in ["DOC", "DOCX"] {
+            check_whitespace_click(Format::Word, extension);
+        }
+    }
+
+    #[test]
+    fn pptx_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
+        check_whitespace_click(Format::Slides, "PPTX");
+    }
+
+    fn check_whitespace_click(format: Format, extension: &str) {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(format, &ctx);
+        editor.extension = extension.into();
+        let (left, right) = if format == Format::Slides { (0.08, 0.78) } else { (0.2, 0.93) };
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [left, 0.25, 0.8, 0.34], "ink": [0.20, 0.25, 0.28, 0.34],
+            "text": "A  B\nC",
+            "baselines": [[0, 0.20, 0.28], [5, 0.20, 0.34]],
+            "glyph_boxes": [
+                [0, [0.20, 0.26, 0.22, 0.28]],
+                [3, [0.26, 0.26, 0.28, 0.28]],
+                [5, [0.20, 0.32, 0.22, 0.34]]
+            ]
+        })).unwrap();
+        let texture = editor.image.as_ref().unwrap().id();
+        frame(&ctx, &mut editor, size, vec![]);
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).expect("rendered page texture");
+        let point = |x, y| canvas.min + canvas.size() * vec2(x, y);
+        if format == Format::Slides {
+            assert!(click(&ctx, &mut editor, size, point(0.93, 0.27)).is_none());
+            assert!(editor.text.is_none());
+        }
+        for (x, y, offset) in [
+            (0.255, 0.27, 1), // Even close to B, a gap places the caret after A.
+            (right, 0.31, 6), // Right margin and just above the second line.
+            (0.11, 0.27, 0),  // Left margin before the first glyph.
+            (right, 0.27, 4), // Right margin at the end of the first line.
+        ] {
+            assert!(click(&ctx, &mut editor, size, point(x, y)).is_none());
+            let id = super::super::text_id(editor.session, editor.history_page, editor.objects[0].target);
+            for _ in 0..4 {
+                frame(&ctx, &mut editor, size, vec![]);
+                assert!(ctx.memory(|memory| memory.has_focus(id)), "{extension} {x}, {y}");
+                assert_eq!(editor.selection(&ctx), Some([offset, offset]), "{extension} {x}, {y}");
+            }
+        }
+        let caret_since = editor.text.as_ref().unwrap().caret_since;
+        let id = super::super::text_id(editor.session, editor.history_page, editor.objects[0].target);
+        let cursor_style = &ctx.style().visuals.text_cursor;
+        let edge = point(0.28, 0.27);
+        for (elapsed, visible) in [
+            (0.15, true),
+            (f64::from(cursor_style.on_duration) + 0.05, false),
+            (f64::from(cursor_style.on_duration + cursor_style.off_duration) + 0.05, true),
+        ] {
+            let (display, _) = frame_at(&ctx, &mut editor, size, vec![], Some(caret_since + elapsed));
+            let drawn = display.shapes.iter().any(|entry| match &entry.shape {
+                Shape::LineSegment { points, .. } => {
+                    (points[0].x - edge.x).abs() < 1.0
+                        && (points[1].x - edge.x).abs() < 1.0
+                        && points[0].y < edge.y && edge.y < points[1].y
+                }
+                _ => false,
+            });
+            assert_eq!(drawn, visible, "{extension} at {elapsed}s");
+            assert!(ctx.memory(|memory| memory.has_focus(id)), "{extension} at {elapsed}s");
+            assert_eq!(editor.selection(&ctx), Some([4, 4]));
+        }
+        if format == Format::Hangul {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(display.shapes.iter().any(|entry| match &entry.shape {
+                Shape::LineSegment { points, .. } => {
+                    (points[0].x - edge.x).abs() < 1.0
+                        && (points[1].x - edge.x).abs() < 1.0
+                        && points[0].y < edge.y && edge.y < points[1].y
+                }
+                _ => false,
+            }));
+            assert_eq!(editor.selection(&ctx), Some([4, 4]));
+            editor.focus_text(&ctx);
+        }
+        frame(&ctx, &mut editor, size, vec![Event::Text("!".into())]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "A  B!\nC");
+
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let second_line_y = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text == "A  B!\nC" => {
+                Some(text.pos.y + text.galley.rows[1].rect().center().y)
+            }
+            _ => None,
+        }).expect("second line of the active draft");
+        assert!(click(&ctx, &mut editor, size, pos2(point(right, 0.0).x, second_line_y)).is_none());
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.selection(&ctx), Some([7, 7]));
+        frame(&ctx, &mut editor, size, vec![Event::Text("?".into())]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "A  B!\nC?");
+
+        // Advance past the multi-click window before checking a separate click.
+        for _ in 0..24 {
+            frame(&ctx, &mut editor, size, vec![]);
+        }
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let gap = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text == "A  B!\nC?" => {
+                let line = &text.galley.rows[0];
+                let x = line.pos.x + line.glyphs[3].pos.x - 0.5;
+                Some(text.pos + vec2(x, line.rect().center().y))
+            }
+            _ => None,
+        }).expect("whitespace just before B in the active draft");
+        assert!(click(&ctx, &mut editor, size, gap).is_none());
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.selection(&ctx), Some([1, 1]));
+    }
+
+    #[test]
+    fn hangul_enter_keeps_text_size_and_displays_the_new_line() {
+        let ctx = Context::default();
+        let size = vec2(940.0, 720.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.3, 0.8, 0.312], "text": "First",
+            "size": 10, "fonts": [[0, "", 10, null]],
+        })).unwrap();
+        let target = editor.objects[0].target;
+        editor.start_text(target, Some(5));
+        frame(&ctx, &mut editor, size, vec![]);
+        let (before, _) = frame(&ctx, &mut editor, size, vec![]);
+        let key = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![key]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("Second".into())]);
+        let (after, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "First\nSecond");
+
+        fn rendered_text<'a>(
+            output: &'a FullOutput,
+            value: &str,
+        ) -> (&'a epaint::TextShape, Rect) {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == value => Some((text, shape.clip_rect)),
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing canvas text: {value:?}"))
+        }
+        let (first, _) = rendered_text(&before, "First");
+        let (edited, clip) = rendered_text(&after, "First\nSecond");
+        assert!(edited.galley.rows[1].visuals.mesh.vertices.iter()
+            .any(|vertex| vertex.color.a() != 0));
+        assert_eq!(edited.galley.job.sections[0].format.font_id,
+                   first.galley.job.sections[0].format.font_id);
+        let second = &edited.galley.rows[1];
+        let ink = second.visuals.mesh_bounds.translate(edited.pos.to_vec2() + second.pos.to_vec2());
+        assert!(clip.bottom() >= ink.bottom());
+    }
+
+    #[test]
+    fn hangul_enter_before_existing_break_moves_following_line() {
+        let ctx = Context::default();
+        let size = vec2(940.0, 720.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.3, 0.8, 0.34], "text": "First\nSecond",
+            "size": 10, "fonts": [[0, "", 10, null]],
+            "baselines": [[0, 0.2, 0.313], [6, 0.2, 0.327]],
+        }))
+        .unwrap();
+        editor.start_text(editor.objects[0].target, Some(5));
+        frame(&ctx, &mut editor, size, vec![]);
+        let baseline = |output: FullOutput, value: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == value => {
+                        let row = text.galley.rows.last().unwrap();
+                        Some(text.pos.y + row.pos.y + row.glyphs[0].pos.y)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let before = baseline(frame(&ctx, &mut editor, size, vec![]).0, "First\nSecond");
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let after = baseline(
+            frame(&ctx, &mut editor, size, vec![enter]).0,
+            "First\n\nSecond",
+        );
+        assert!(
+            after > before + 5.0,
+            "the original second line moves below the inserted blank line"
+        );
+    }
+
+    #[test]
+    fn hangul_enter_and_typing_keep_the_middle_font_span() {
+        let ctx = Context::default();
+        let size = vec2(1050.0, 820.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.3, 0.8, 0.34], "text": "가나 다라 마바",
+            "size": 10, "fonts": [[0, "", 10, null], [3, "", 18, null], [5, "", 10, null]],
+        })).unwrap();
+        editor.start_text(editor.objects[0].target, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        let font = |output: FullOutput, value: &str| {
+            let byte = value.find('다').unwrap();
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == value => text.galley.job.sections
+                    .iter().find(|section| section.byte_range.contains(&byte))
+                    .map(|section| section.format.font_id.clone()),
+                _ => None,
+            }).unwrap()
+        };
+        let before = font(frame(&ctx, &mut editor, size, vec![]).0, "가나 다라 마바");
+        let key = |key| Event::Key {
+            key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![key(Key::Enter)]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("첫".into())]);
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, size, vec![key(Key::ArrowRight)]);
+        }
+        frame(&ctx, &mut editor, size, vec![key(Key::Enter)]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("둘".into())]);
+        let (after, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "가나\n첫 다라\n둘 마바");
+        assert_eq!(font(after, "가나\n첫 다라\n둘 마바"), before);
     }
 
     #[test]

@@ -13,11 +13,13 @@ from pathlib import Path
 import olefile
 
 from desktop.document_objects import (
-    HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
+    HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
 )
+from desktop.edit_history import TextCheckpoint, append_edit
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
+from desktop.find_replace import find_next, replace_all
 from desktop.hangul_cell_appearance import (
     PAINT_MISMATCH, paint_references, paint_request, plan_cell_paint, verify_cell_paint,
 )
@@ -27,17 +29,21 @@ from desktop.hangul_cells import (
     cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, subdivision_axes, subdivision_children,
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
-from desktop.hangul_format import CHARACTER, OPERATIONS as HANGUL_FORMATS, format_paragraph, formatting_catalog
+from desktop.hangul_format import (
+    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, declared_font_reader, format_paragraph,
+    formatting_catalog, text_with_breaks,
+)
+from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, prepare_legacy_shapes, shape_catalog, verify_inline_hwp,
 )
-from editing import WORD, editable_office_blocks, office_blocks, open_package, parse_part, replace_office_blocks, valid_text
+from editing import (WORD, editable_office_blocks, multiline_insertions, office_blocks,
+                     open_package, parse_part, replace_office_blocks, valid_text)
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, rhwp_command, run_converter
 from uploads import MAX_FILE
 
 HANGUL_EXTENSIONS = ("hwp", "hwpx")
-MAX_HISTORY = 128 * 1024 * 1024
 SHAPE_EDITS = ("delete_shape", "shape_up", "shape_down", "shape_size")
 # HWP 5 FileHeader properties: password, distribution, DRM and certificate flags.
 HWP_READ_ONLY = sum(1 << bit for bit in (1, 2, 4, 7, 8, 9, 10))
@@ -52,12 +58,42 @@ def hit_box(boxes):
             max(b[2] for b in boxes), max(b[3] for b in boxes)]
 
 
+def blank_word_block(archive):
+    tag = f"{{{WORD}}}"
+    body = parse_part(archive, "word/document.xml").find(tag + "body")
+    if body is None or [node.tag for node in body if node.tag != tag + "sectPr"] != [tag + "p"]:
+        return None
+    blocks = office_blocks(archive, "docx", include_empty=True)
+    first = next(blocks, None)
+    if first and first[2] == "word/document.xml" and not first[-1] and next(blocks, None) is None:
+        return first
+
+
 def word_locations(data, pdf, count):
     groups = defaultdict(list)
     for block in editable_office_blocks("docx", data):
         if needle := normalized(block["text"]):
             groups[needle].append(block)
     locations = [[] for _ in range(count)]
+    if not groups and count == 1:
+        with open_package(data) as archive:
+            blank = blank_word_block(archive)
+        if blank:
+            identity, _, _, _, tag, paragraph, _ = blank
+            margins = paragraph.getparent().find(f"{tag}sectPr/{tag}pgMar")
+            values = [margins.get(tag + side, "") if margins is not None else "" for side in ("left", "top")]
+            left_twips, top_twips = [int(value) if value.lstrip("-").isdigit() else 1440 for value in values]
+            width, height = page_dimensions(pdf)[0]
+            left = min(.45, max(0, left_twips / (20 * width)))
+            top = min(.8, max(0, top_twips / (20 * height)))
+            bounds = [left, top, .85, min(1, top + 14 / height)]
+            item = {"id": identity, "text": "", "name": "빈 문단", "box": bounds,
+                    "size": 11, "blank_caret": True}
+            face = paragraph.find(f"{tag}r/{tag}rPr/{tag}rFonts")
+            if face is not None and (name := face.get(tag + "eastAsia") or face.get(tag + "ascii")):
+                item.update(fonts=[[0, name, item["size"], None]], font_names=[[0, name]])
+            locations[0].append(item)
+            return locations
     glyphs = []
     for number in range(1, count+1):
         glyphs.extend((char, box, number-1) for line in embedded_text(pdf, number)
@@ -99,7 +135,7 @@ def hwp_paragraphs(data):
                 chunks = []
                 for item in node.iter():
                     if item.tag.endswith("}t") and next(item.iterancestors(tag=node.tag), None) is node:
-                        chunks.append(item.text or "")
+                        chunks.append(text_with_breaks(item))
                 yield (section, paragraph), "".join(chunks)
 
 
@@ -180,6 +216,7 @@ def hwp_locations(source, page, placement, text):
         if min(width, height, w, h) > 0:
             bounds = [x/width, y/height, (x+w)/width, (y+h)/height]
             items.append({"id": hwp_id(section, 0), "name": "빈 문단", "text": "", "box": bounds,
+                          "blank_caret": True,
                           "ink": [bounds[0], bounds[1], (x + min(w, h * 2))/width, bounds[3]],
                           "size": max(8, min(40, h * .75))})
     return items, tables, table_cells
@@ -245,8 +282,16 @@ def change_hwp(source, original, value, section, paragraph):
     after = value[left:len(value)-right]
     if not before and not after:
         return source.read_bytes()
-    flags = ["--section", str(section), "--para", str(paragraph),
-             "--offset", str(offset+left)]
+    coordinates = ["--section", str(section), "--para", str(paragraph)]
+    if insertions := multiline_insertions(before, after):
+        # Insert from the end so characters between line breaks keep their original runs.
+        for index, (position, text) in enumerate(reversed(insertions)):
+            output = folder / f"lines-{index}{source.suffix}"
+            rhwp(["edit", "insert-text", str(source), *coordinates, "--offset", str(offset+left+position),
+                  "--text", text, "-o", str(output)], folder)
+            source = output
+        return source.read_bytes()
+    flags = [*coordinates, "--offset", str(offset+left)]
     if before:
         output = folder/f"deleted{source.suffix}"
         rhwp(["edit", "delete-text", str(source), *flags, "--count", str(len(before)), "-o", str(output)], folder)
@@ -279,7 +324,12 @@ def hangul_insert_order(data, section):
             for node in run:
                 kind = node.tag.rsplit("}", 1)[-1]
                 if kind == "t":
-                    value = "".join(node.itertext())
+                    # Keep every text fragment and count line-break elements as caret positions.
+                    value = (node.text or "") + "".join(
+                        ("\n" if child.tag == HANGUL + "lineBreak" else "")
+                        + "".join(child.itertext(with_tail=False)) + (child.tail or "")
+                        for child in node
+                    )
                     offset += len(value)
                     runs.append(value)
                 elif kind in ("tbl", "rect", "ellipse", "polygon", "line"):
@@ -291,7 +341,9 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
     source = folder/f"document.{extension}"
     source.write_bytes(data)
     original_xml = hangul_xml(source)
-    standalone = operation == "shape" and caret == len(body_text)
+    if dict(hwp_paragraphs(original_xml)).get((section, paragraph)) != body_text:
+        raise ValueError("삽입할 본문의 위치를 다시 선택하세요.")
+    standalone = operation == "shape" and bool(body_text) and caret == len(body_text)
     leading_table = operation == "table" and caret == 0 and bool(body_text)
     native_paragraph = paragraph + int(standalone)
     coordinates = ["--section", str(section), "--para", str(native_paragraph)]
@@ -354,7 +406,8 @@ class PagedEditor:
                     for path in legacy.listdir() for part in path
                 ):
                     raise ValueError("암호가 걸렸거나 매크로가 포함된 DOC입니다.")
-        self.states = [convert_format("doc", "docx", data) if extension == "doc" else data]
+        self.data = convert_format("doc", "docx", data) if extension == "doc" else data
+        self.states = [self.data]
         self.position = 0
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-document-")
         self.current_key = None
@@ -369,16 +422,13 @@ class PagedEditor:
         self.page_shapes = []
         self.shape_xml = None
         self.hangul_formatting = set()
+        self.hangul_paragraph_formatting = set()
         self.hangul_fonts = []
         self.hwp_shapes_allowed = True
         if extension == "hwp":
             with olefile.OleFileIO(io.BytesIO(data)) as document:
                 header = document.openstream("FileHeader").read(40)
                 self.hwp_shapes_allowed = len(header) == 40 and not int.from_bytes(header[36:40], "little") & HWP_READ_ONLY
-
-    @property
-    def data(self):
-        return self.states[self.position]
 
     def final_data(self):
         return convert_format("docx", "doc", self.data) if self.extension == "doc" else self.data
@@ -402,7 +452,8 @@ class PagedEditor:
         width, height = sizes[number-1]
         texts, locations = self.texts, self.locations
         shapes, shape_xml = self.shapes, self.shape_xml
-        formatting, hangul_fonts = self.hangul_formatting, self.hangul_fonts
+        formatting = self.hangul_formatting
+        paragraph_formats, hangul_fonts = self.hangul_paragraph_formatting, self.hangul_fonts
         changed = key != self.current_key
         inline_limits = {}
         native_cells = None if changed else self.cell_catalog
@@ -415,8 +466,10 @@ class PagedEditor:
                     content = hangul_xml(source)
                     texts = dict(hwp_paragraphs(content))
                     shapes = shape_catalog(content, hangul=True) if self.hwp_shapes_allowed else []
-                    formatting, hangul_fonts = formatting_catalog(content) if self.hwp_shapes_allowed else (set(), [])
-                    shape_xml = content if (shapes or formatting) and extension == "hwp" else None
+                    formatting, paragraph_formats, hangul_fonts = (
+                        formatting_catalog(content) if self.hwp_shapes_allowed else (set(), set(), [])
+                    )
+                    shape_xml = content if (shapes or paragraph_formats) and extension == "hwp" else None
                 placement = json.loads(rhwp(["dump-pages", str(source), "-p", str(number-1), "--json"], folder))["pages"][0]
                 objects, tables, page_cells = hwp_locations(source, number, placement, texts)
                 if len(placement["columns"]) == 1:
@@ -477,7 +530,9 @@ class PagedEditor:
                             raise ValueError("표가 현재 쪽의 본문 영역을 벗어나 변경을 적용하지 않았습니다.")
                 for item in objects:
                     identity = item["id"]
-                    item["hangul_format"] = (identity >> 32, (identity & 0xffffffff) - 1) in formatting
+                    address = identity >> 32, (identity & 0xffffffff) - 1
+                    item["hangul_format"] = address in formatting
+                    item["hangul_paragraph_format"] = address in paragraph_formats
             else:
                 if changed:
                     locations = word_locations(data, pdf, count)
@@ -497,7 +552,11 @@ class PagedEditor:
             raise ValueError("도형을 현재 쪽의 같은 문단 안에 배치할 수 없어 변경을 적용하지 않았습니다.")
         png = Path(self.directory.name)/"document.png"
         png.write_bytes(preview_png(pdf, number, prefer_pdfium=True))
-        fonts = use_rendered_fonts(objects, pdf, number, Path(self.directory.name) / "fonts")
+        font_xml = data if extension == "hwpx" else shape_xml if extension == "hwp" else None
+        fonts = use_rendered_fonts(
+            objects, pdf, number, Path(self.directory.name) / "fonts",
+            declared_fonts=declared_font_reader(font_xml) if font_xml else None,
+        )
         self.current_key = key
         self.current_page = number
         self.page_objects = objects
@@ -507,22 +566,56 @@ class PagedEditor:
         self.cell_catalog = native_cells
         self.texts, self.locations = texts, locations
         self.hangul_formatting, self.hangul_fonts = formatting, hangul_fonts
+        self.hangul_paragraph_formatting = paragraph_formats
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
-                "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts, "image": str(png), "fonts": fonts}
+                "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
+                "image": str(png), "fonts": fonts, "font_families": editor_font_families(),
+                "hangul_font_families": editor_hangul_font_families(hangul_fonts)
+                if extension in HANGUL_EXTENSIONS else []}
 
     def page(self, number, operation=None, text_edit=None, target=None, value=None, selection=None, **_):
         index = self.position
         source = self.data
+        insertion_anchor = None
+        found = {}
+        text_anchor = None
+        if text_edit and self.extension in HANGUL_EXTENSIONS:
+            identity = (text_edit.get("target") or target or {}).get("id")
+            if type(identity) is int:
+                text_anchor = self.texts.get((identity >> 32, (identity & 0xffffffff) - 1))
         if operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
         elif operation == "redo":
             index = min(len(self.states)-1, index+1)
             updated = self.states[index]
+        elif operation == "find":
+            updated = self.apply(source, None, text_edit, target, None) if text_edit else source
+            number, found = self.find_text(updated, number, value)
+        elif operation == "replace_all":
+            pending = self.apply(source, None, text_edit, target, None) if text_edit else source
+            extension = "docx" if self.extension == "doc" else self.extension
+            if extension in HANGUL_EXTENSIONS and not self.hwp_shapes_allowed:
+                raise ValueError("보호된 한글 문서는 바꿀 수 없습니다.")
+            updated = replace_all(extension, pending, value)
+            found = {"replace_applied": True}
         elif (text_edit or operation) and not (operation == "page" and not text_edit):
             updated = self.apply(source, operation, text_edit, target, value, selection)
+            if self.extension in HANGUL_EXTENSIONS and operation in ("table", "shape"):
+                identity = target["id"]
+                original = next(item["text"] for item in self.page_objects if item["id"] == identity)
+                body_text = (valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
+                             if text_edit and text_edit["target"]["id"] == identity else original)
+                insertion_anchor = identity, body_text, selection[0]
         else:
             updated = source
+        if isinstance(updated, TextCheckpoint):
+            if self.extension in HANGUL_EXTENSIONS:
+                identity = updated.target["id"]
+                updated = self.replace_hangul_text(updated.source, identity, updated.anchor, updated.value)
+            else:
+                updated = self.apply(updated.source, None, {"target": updated.target, "text": updated.value},
+                                     None, None)
         if len(updated) > MAX_FILE:
             raise ValueError("문서가 최대 파일 크기를 초과했습니다.")
         selected_shape = None
@@ -540,20 +633,83 @@ class PagedEditor:
             layout = {"address": value["address"], "coordinates": coordinates,
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
         result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout)
+        result.update(found)
         if index == self.position and updated != source:
-            del self.states[index+1:]
-            self.states.append(updated)
-            while len(self.states) > 24 or len(self.states) > 2 and sum(map(len, self.states)) > MAX_HISTORY:
-                del self.states[1]
-            index = len(self.states)-1
+            index = append_edit(self.states, index, source, updated, text_edit, anchor=text_anchor,
+                                separate_operation=operation not in (None, "page", "find"))
         self.position = index
-        if self.extension in HANGUL_EXTENSIONS and operation in CHARACTER and selection:
+        self.data = updated
+        if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS and selection:
             result["hangul_selection"] = selection
+        if insertion_anchor is not None:
+            caret = self.inserted_caret(*insertion_anchor, table=operation == "table")
+            if caret is not None:
+                identity, offset = caret
+                result["selected"] = {"id": identity}
+                result["hangul_selection"] = [offset, offset]
         if selected_shape is not None:
             result["shape_selection"] = selected_shape
         if layout is not None:
             result["table_selection"] = {key: value[key] for key in ("address", "coordinate", "end") if key in value}
         return dict(result, undo=index > 0, redo=index+1 < len(self.states), dirty=index > 0)
+
+    def find_text(self, data, number, value):
+        if self.extension not in HANGUL_EXTENSIONS:
+            locations = self.locations
+            if data != self.data:
+                digest = hashlib.sha256(data).hexdigest()
+                pdf = preview_path("docx", digest, lambda: data)
+                locations = word_locations(data, pdf, len(page_dimensions(pdf)))
+            return find_next(min(number, len(locations)), len(locations), value, lambda page: locations[page - 1])
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            folder = Path(work)
+            source = folder / f"document.{self.extension}"
+            source.write_bytes(data)
+            texts = self.texts if data == self.data else dict(hwp_paragraphs(hangul_xml(source)))
+            count = self.page_count
+            if data != self.data:
+                key = hashlib.sha256(data).hexdigest()
+                try:
+                    pdf = preview_path(self.extension, key, lambda: data, hangul_editor=True)
+                except PreviewError:
+                    pdf = preview_path(self.extension, key, lambda: data)
+                count = len(page_dimensions(pdf))
+
+            def page_objects(page):
+                if page == self.current_page and data == self.data:
+                    return self.page_objects
+                placement = json.loads(rhwp(["dump-pages", str(source), "-p", str(page - 1), "--json"],
+                                            folder))["pages"][0]
+                return hwp_locations(source, page, placement, texts)[0]
+
+            return find_next(min(number, count), count, value, page_objects)
+
+    def inserted_caret(self, identity, body_text, offset, *, table):
+        visible = {item["id"]: item["text"] for item in self.page_objects
+                   if item.get("glyph_boxes") or item["text"] == ""}
+        if visible.get(identity) == body_text:
+            return identity, offset
+        if table:
+            # rhwp splits a paragraph around a table, with empty control paragraphs in between.
+            section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+            prefix, suffix = body_text[:offset], body_text[offset:]
+            if self.texts.get((section, paragraph)) == prefix and suffix:
+                following = paragraph + 1
+                while self.texts.get((section, following)) == "":
+                    following += 1
+                after = hwp_id(section, following)
+                if visible.get(after) == suffix:
+                    return after, 0
+                if prefix and visible.get(identity) == prefix:
+                    return identity, offset
+
+    def replace_hangul_text(self, source, identity, original, edited):
+        section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            folder = Path(work)
+            input_file = folder / f"document.{self.extension}"
+            input_file.write_bytes(source)
+            return change_hwp(input_file, original, edited, section, paragraph)
 
     def change_cell_layout(self, source, chosen, coordinate, value):
         change, amount = value.get("change"), value.get("value")
@@ -760,12 +916,27 @@ class PagedEditor:
     def apply(self, source, operation, text_edit, target, value, selection=None):
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS:
             identity = (target or {}).get("id")
-            if text_edit or type(identity) is not int or not any(item["id"] == identity and item.get("hangul_format")
-                                                                 for item in self.page_objects):
-                raise ValueError("본문 입력을 먼저 저장하고, 서식을 적용할 문단을 선택하세요.")
+            selected = next((item for item in self.page_objects if item["id"] == identity), None)
+            draft_format = text_edit and (text_edit.get("target") or {}).get("id") == identity
+            capability = "hangul_paragraph_format" if operation in PARAGRAPH else "hangul_format"
+            blank_font = operation == "font" and selected and selected.get("blank_caret")
+            if (type(identity) is not int or not selected or not self.hwp_shapes_allowed
+                    or (text_edit and not draft_format)
+                    or not (selected.get(capability) or blank_font or (draft_format and not selected["text"]))):
+                raise ValueError("서식을 적용할 수 있는 본문 문단을 선택하세요.")
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
             data = self.shape_xml if self.extension == "hwp" else source
             text = self.texts[(section, paragraph)]
+            if draft_format:
+                source = self.apply(source, None, text_edit, target, None)
+                text = valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
+                if self.extension == "hwp":
+                    with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                        document = Path(work) / "draft.hwp"
+                        document.write_bytes(source)
+                        data = hangul_xml(document)
+                else:
+                    data = source
             if operation in CHARACTER and selection is not None:
                 if (not isinstance(selection, list) or len(selection) != 2
                         or any(type(index) is not int for index in selection)
@@ -874,18 +1045,25 @@ class PagedEditor:
                 selected = next((item for item in self.page_objects if item["id"] == identity), None)
                 if not self.hwp_shapes_allowed:
                     raise ValueError("보호된 한글 문서에는 표나 도형을 삽입할 수 없습니다.")
-                if text_edit:
-                    raise ValueError("입력 중인 본문을 먼저 반영한 뒤 표나 도형을 삽입하세요.")
-                if selected and not selected.get("glyph_boxes"):
+                if selected and selected["text"] and not selected.get("glyph_boxes"):
                     raise ValueError("이 문단은 화면의 글자 위치와 원본을 정확히 연결할 수 없습니다.")
+                body_text = selected["text"] if selected else ""
+                if text_edit:
+                    draft = (text_edit.get("target") or {}).get("id")
+                    if not any(item["id"] == draft for item in self.page_objects):
+                        raise ValueError("입력 중인 본문을 다시 선택하세요.")
+                    if draft == identity:
+                        body_text = valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
                 if (not selected or not isinstance(selection, list) or len(selection) != 2
                         or any(type(offset) is not int for offset in selection)
-                        or selection[0] != selection[1] or not 0 <= selection[0] <= len(selected["text"])):
+                        or selection[0] != selection[1] or not 0 <= selection[0] <= len(body_text)):
                     raise ValueError("한글 본문에 커서를 놓아 표나 도형을 삽입할 위치를 지정하세요.")
+                if text_edit:
+                    source = self.apply(source, None, text_edit, target, None)
                 section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
                 with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
                     return insert_hangul_object(Path(work), self.extension, source, operation, value,
-                                                section, paragraph, selection[0], selected["text"])
+                                                section, paragraph, selection[0], body_text)
             if text_edit:
                 source = self.apply(source, None, text_edit, None, None)
             candidates = [item["id"] for item in self.page_objects]
@@ -905,13 +1083,14 @@ class PagedEditor:
                 not original and not any(item["id"] == identity for item in self.page_objects)
             ):
                 raise ValueError("편집할 한글 문단을 확인하세요.")
-            with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
-                folder = Path(work)
-                input_file = folder/f"document.{self.extension}"
-                input_file.write_bytes(source)
-                return change_hwp(input_file, original, edited, section, paragraph)
+            return self.replace_hangul_text(source, identity, original, edited)
         with open_package(source) as archive:
             block = next((item for item in office_blocks(archive, "docx") if item[0] == identity), None)
+            include_empty = block is None
+            if include_empty:
+                block = blank_word_block(archive)
+                if block is not None and block[0] != identity:
+                    block = None
             if block is None:
                 raise ValueError("편집할 Word 문단을 확인하세요.")
             runs = block[-1]
@@ -928,7 +1107,15 @@ class PagedEditor:
             elif operation in ("font", "size", "color", "align"):
                 style[operation] = value
         content = original if edited is None else edited
+        font_selection = None
+        if operation == "font" and selection is not None:
+            if (not isinstance(selection, list) or len(selection) != 2
+                    or any(type(index) is not int for index in selection)
+                    or not 0 <= selection[0] <= selection[1] <= len(content)):
+                raise ValueError("글꼴을 바꿀 글자 범위를 다시 선택하세요.")
+            if selection[0] != selection[1]:
+                font_selection = selection
         if not style and content == original:
             return source
         return replace_office_blocks("docx", source, [{"id": identity, "text": content, "style": style}],
-                                     allow_line_breaks=True)
+                                     allow_line_breaks=True, include_empty=include_empty, font_selection=font_selection)

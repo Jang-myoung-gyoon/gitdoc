@@ -1,6 +1,7 @@
 """Pair pages in order using fingerprints of their rendered content."""
 
 import gzip
+import io
 import json
 import tempfile
 from difflib import SequenceMatcher
@@ -8,9 +9,13 @@ from functools import lru_cache
 from hashlib import sha256
 from math import ceil
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+from defusedxml import DefusedXmlException
 
 from pypdfium2 import PDFIUM_INFO, PdfDocument, PdfiumError
 
+from extract import ZIP_MARKERS, ordered_parts
 from preview import PDFIUM_LOCK
 from store import ANCESTORS, database, find_version
 
@@ -341,11 +346,44 @@ def with_recorded_gaps(pairs, keep, counts):
     return result, source
 
 
+def reordered_slides(db, document_id, ids, paths, counts):
+    if counts[0] != counts[1] or counts[0] < 2 or paths[0] == paths[1]:
+        return None
+    versions = [find_version(db, document_id, number, "extension") for number in ids]
+    if any(version is None or version["extension"] != "pptx" for version in versions):
+        return None
+    orders = []
+    try:
+        for number in ids:
+            record = find_version(db, document_id, number, "content")
+            with ZipFile(io.BytesIO(record["content"])) as package:
+                orders.append([slide for (slide,), _ in ordered_parts(
+                    package, ZIP_MARKERS["pptx"], "sldId", ("id",))])
+        before, after = orders
+        if (len(before) != counts[0] or len(after) != counts[1] or before == after or
+                len(set(before)) != len(before) or None in before or set(before) != set(after)):
+            return None
+        before_positions = {identity: index for index, identity in enumerate(before, 1)}
+        pairs = [[before_positions[identity], index] for index, identity in enumerate(after, 1)]
+        left, right = (fingerprints(path) for path in paths)
+        # The same slide IDs can be issued by unrelated PPTX packages. Require
+        # exact rendered matches before treating non-monotonic pairs as moves.
+        if len(left) != len(before) or len(right) != len(after) or any(
+                left[a - 1][0] is None or left[a - 1][0] != right[b - 1][0] for a, b in pairs):
+            return None
+    except (BadZipFile, DefusedXmlException, KeyError, OSError, PdfiumError, SyntaxError, ValueError):
+        return None
+    return pairs, ["reordered" if a != b else None for a, b in pairs]
+
+
 def comparison_pages(document_id, ids, paths, counts):
     if len(ids) != 2 or not all(paths):
         pairs = aligned_pages(paths, counts)
         return pairs, [None] * len(pairs)
     with database(readonly=True) as db:
+        slides = reordered_slides(db, document_id, ids, paths, counts)
+        if slides is not None:
+            return slides
         (left, before), (right, after) = [page_lineage(db, document_id, version, count)
                                          for version, count in zip(ids, counts)]
         if left == right:

@@ -18,14 +18,14 @@ from pypdfium2 import PdfDocument, PdfiumError, raw
 from delimited import SEPARATORS, normalized_table
 from font_policy import font_directories, font_environment, generic_fallback, office_replacements, policy_key
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
-from store import DATA, DATABASE, user_data
+from store import DATA, DATABASE, PACKAGED, user_data
 
 CACHE = DATABASE.parent / "previews-v2"
 BUNDLED_BIN = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override"
 OFFICE_FILTERS = {
     **dict.fromkeys(("doc", "docx", "docm", "odt"), "writer_pdf_Export"),
     **dict.fromkeys(("ppt", "pptx", "pptm", "odp"), "impress_pdf_Export"),
-    **dict.fromkeys((*WORKBOOK_EXTENSIONS, "ods"), "calc_pdf_Export"),
+    **dict.fromkeys(WORKBOOK_EXTENSIONS, "calc_pdf_Export"),
 }
 WORKERS = BoundedSemaphore(2)
 PDFIUM_LOCK = Lock()
@@ -70,7 +70,7 @@ def run_converter(args, cwd, env=None):
         raise PreviewError("문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.") from error
 
 
-def office_profile(folder, replacements=None):
+def office_profile(folder, replacements=None, *, recalculate_xlsx=False):
     profile = folder / "profile"
     user = profile / "user"
     user.mkdir(parents=True)
@@ -82,6 +82,9 @@ def office_profile(folder, replacements=None):
 
     security = ET.SubElement(items, "item", {"oor:path": "/org.openoffice.Office.Common/Security/Scripting"})
     prop(security, "MacroSecurityLevel", "3")
+    if recalculate_xlsx:
+        load = ET.SubElement(items, "item", {"oor:path": "/org.openoffice.Office.Calc/Formula/Load"})
+        prop(load, "OOXMLRecalcMode", "0")
     if replacements:
         section = "/org.openoffice.Office.Common/Font/Substitution"
         prop(ET.SubElement(items, "item", {"oor:path": section}), "Replacement", "true")
@@ -120,7 +123,10 @@ def rhwp_command(*, require_current=False):
         except PreviewError:
             pass
         name = "rhwp.exe" if os.name == "nt" else "rhwp"
-        for root in (DATA, user_data()):
+        roots = [DATA, user_data()]
+        if not PACKAGED and (shared := os.environ.get("DOCVERS_SHARED_CHECKOUT")):
+            roots.append(Path(shared) / "data")
+        for root in roots:
             path = root / "tools" / "rhwp" / name
             if path.is_file():
                 candidates.append(str(path))
@@ -163,7 +169,7 @@ def convert(source, destination, extension, *, page_range=None, hidden_slides=Fa
         profile = office_profile(folder, office_replacements(source))
         options = OFFICE_FILTERS[extension]
         properties = {}
-        if extension == "ods" or (extension in WORKBOOK_EXTENSIONS and extension not in DELIMITED_EXTENSIONS):
+        if extension in WORKBOOK_EXTENSIONS and extension not in DELIMITED_EXTENSIONS:
             properties["SinglePageSheets"] = {"type": "boolean", "value": "true"}
         if page_range:
             properties["PageRange"] = {"type": "string", "value": page_range}

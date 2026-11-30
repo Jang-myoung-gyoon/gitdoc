@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import webbrowser
+from unicodedata import normalize
 
 from store import DATABASE, DEFAULT_DATABASE, ROOT
 
@@ -17,7 +18,7 @@ WORKSPACE_PREFIX = f"/workspace/{STORE_ID}"
 
 
 def workspace_info():
-    name = "기본 문서함" if DATABASE == DEFAULT_DATABASE else DATABASE.stem
+    name = "기본 문서함" if DATABASE == DEFAULT_DATABASE else normalize("NFC", DATABASE.stem)
     return {"workspace_id": STORE_ID, "workspace_name": name}
 
 
@@ -35,7 +36,7 @@ def viewer_status(port):
         response = connection.getresponse()
         payload = json.loads(response.read(4096)) if response.status == 200 else None
         if (isinstance(payload, dict) and payload.get("workspace_id") == STORE_ID
-                and payload.get("web_approval") is True):
+                and payload.get("web_approval") is True and payload.get("web_workbook_edit") is True):
             return True
         return False
     except (ConnectionRefusedError, ConnectionResetError, http.client.RemoteDisconnected):

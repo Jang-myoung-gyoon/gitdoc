@@ -71,6 +71,8 @@ print(base64.b64encode(key).decode("ascii"))
     mkdir -p "$app/skills"
     cp -R .agents/skills/document-versions-desktop "$app/skills/"
     cp -R templates static "$app/"
+    mkdir -p "$app/assets"
+    cp -R assets/fonts "$app/assets/"
     echo "$version" > "$app/PACKAGED"
 
     archive="${GITDOC_PYTHON_ARCHIVE:-dist/cache/$python_archive}"

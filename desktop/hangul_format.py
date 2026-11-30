@@ -2,19 +2,38 @@
 
 import re
 from copy import deepcopy
+from functools import lru_cache
 
 from lxml import etree
 
 from desktop.document_objects import HANGUL
 from editing import open_package, parse_part, rewrite_package
+from font_policy import editor_font_families
 
 HEADER = "Contents/header.xml"
 HH = "{http://www.hancom.co.kr/hwpml/2011/head}"
-ALIGNMENTS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT", "justify": "JUSTIFY"}
-CHARACTER = {"bold", "italic", "underline", "size", "color", "font"}
-PARAGRAPH = {"align", "spacing"}
+ALIGNMENTS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT",
+              "justify": "JUSTIFY", "distribute": "DISTRIBUTE"}
+TOGGLES = {"bold": "bold", "italic": "italic", "underline": "underline", "strike": "strikeout"}
+CHARACTER = {*TOGGLES, "size", "color", "font", "width", "tracking"}
+MARGINS = {"indent": "intent", "space_before": "prev", "space_after": "next"}
+PARAGRAPH = {"align", "spacing", *MARGINS}
 OPERATIONS = CHARACTER | PARAGRAPH
 UNSUPPORTED = "선택한 한글 문단에 이 서식을 적용할 수 없습니다."
+
+def text_with_breaks(node):
+    return (node.text or "") + "".join(
+        "\n" + (item.tail or "") for item in node.findall(HANGUL + "lineBreak")
+    )
+
+
+def set_text_with_breaks(node, value):
+    for child in list(node):
+        node.remove(child)
+    first, *rest = value.split("\n")
+    node.text = first
+    for line in rest:
+        etree.SubElement(node, HANGUL + "lineBreak").tail = line
 
 
 def plain_runs(paragraph):
@@ -23,9 +42,10 @@ def plain_runs(paragraph):
     texts = []
     for run in runs:
         nodes = run.findall(HANGUL + "t")
-        if any(len(node) for node in nodes) or (nodes and len(nodes) != len(run)):
+        if any(child.tag != HANGUL + "lineBreak" for node in nodes for child in node) or (
+                nodes and len(nodes) != len(run)):
             return []
-        if any((node.text or "").strip() for node in nodes):
+        if any(text_with_breaks(node).strip() for node in nodes):
             texts.append(run)
     return texts
 
@@ -43,19 +63,91 @@ def font_map(header):
     return {face: ids for face, ids in by_face.items() if ids.keys() == languages}
 
 
+def add_font(header, face):
+    groups = header.findall(f"{HH}refList/{HH}fontfaces/{HH}fontface")
+    if not groups or not isinstance(face, str) or face not in editor_font_families():
+        raise ValueError("문서에 등록되어 있거나 설치된 글꼴을 선택하세요.")
+    for group in groups:
+        fonts = group.findall(HH + "font")
+        if any(font.get("face") == face for font in fonts):
+            continue
+        ids = [font.get("id", "") for font in fonts]
+        if any(not ident.isascii() or not ident.isdigit() for ident in ids):
+            raise ValueError(UNSUPPORTED)
+        ident = max(map(int, ids), default=-1) + 1
+        if ident > 65535:
+            raise ValueError(UNSUPPORTED)
+        node = etree.Element(HH + "font", id=str(ident), face=face, type="TTF", isEmbedded="0")
+        group.insert(group.index(fonts[-1]) + 1 if fonts else 0, node)
+        group.set("fontCnt", str(len(fonts) + 1))
+    return font_map(header)
+
+
+def declared_font_reader(data):
+    with open_package(data) as archive:
+        header = parse_part(archive, HEADER)
+
+    @lru_cache(maxsize=8)
+    def read_paragraphs(section):
+        with open_package(data) as archive:
+            root = parse_part(archive, f"Contents/section{section}.xml")
+            return root.findall(HANGUL + "p")
+
+    faces = {group.get("lang", "").lower(): {
+        font.get("id"): font.get("face", "") for font in group.findall(HH + "font")
+    } for group in header.findall(f"{HH}refList/{HH}fontfaces/{HH}fontface")}
+    properties = {node.get("id"): dict(ref.attrib) for node in
+                  header.findall(f"{HH}refList/{HH}charProperties/{HH}charPr")
+                  if (ref := node.find(HH + "fontRef")) is not None}
+
+    def names_at(identity, expected):
+        section, index = identity >> 32, (identity & 0xffffffff) - 1
+        paragraphs = read_paragraphs(section)
+        if not 0 <= index < len(paragraphs):
+            return []
+        chunks, names = [], []
+        for run in paragraphs[index].findall(HANGUL + "run"):
+            value = "".join(text_with_breaks(node) for node in run.findall(HANGUL + "t"))
+            chunks.append(value)
+            mapping = properties.get(run.get("charPrIDRef"), {})
+            for char in value:
+                language = "latin" if char.isascii() else "hangul"
+                names.append(faces.get(language, {}).get(mapping.get(language), ""))
+        if "".join(chunks) != expected:
+            return []
+        if not expected:
+            run = paragraphs[index].find(HANGUL + "run")
+            if run is not None:
+                mapping = properties.get(run.get("charPrIDRef"), {})
+                return [faces.get("hangul", {}).get(mapping.get("hangul"), "")]
+        return names
+
+    return names_at
+
+
+def declared_font_names(data, identity, expected):
+    return declared_font_reader(data)(identity, expected)
+
+
 def formatting_catalog(data):
     with open_package(data) as archive:
         if any("signature" in name.lower() for name in archive.namelist()
                if name.lower().startswith("meta-inf/")):
-            return set(), []
+            return set(), set(), []
+        header = parse_part(archive, HEADER)
+        styles = {node.get("id") for node in header.findall(f"{HH}refList/{HH}paraProperties/{HH}paraPr")}
         paragraphs = set()
+        paragraph_styles = set()
         for path in archive.namelist():
             if match := re.fullmatch(r"Contents/section(\d+)\.xml", path):
                 section = int(match[1])
                 root = parse_part(archive, path)
-                paragraphs.update((section, index) for index, para in enumerate(root.findall(HANGUL + "p"))
-                                  if plain_runs(para))
-        return paragraphs, sorted(font_map(parse_part(archive, HEADER)))
+                for index, para in enumerate(root.findall(HANGUL + "p")):
+                    if plain_runs(para):
+                        paragraphs.add((section, index))
+                    if para.get("paraPrIDRef") in styles:
+                        paragraph_styles.add((section, index))
+        return paragraphs, paragraph_styles, sorted(font_map(header))
 
 
 def property_nodes(header, family):
@@ -114,7 +206,32 @@ def paragraph_update(node, operation, value):
                 item.set("value", str(value))
                 item.set("unit", "HWPUNIT")
             return
+    if operation == "spacing" and isinstance(value, dict):
+        mode = {"fixed": "FIXED", "minimum": "AT_LEAST"}.get(value.get("mode"))
+        if mode and type(value.get("points")) is int and 6 <= value["points"] <= 72:
+            items = list(node.iter(HH + "lineSpacing"))
+            if items:
+                for item in items:
+                    item.set("type", mode)
+                    item.set("value", str(hwpx_measure(item, value["points"])))
+                    item.set("unit", "HWPUNIT")
+                return
+    if operation in MARGINS and type(value) is int and (
+            -36 if operation == "indent" else 0) <= value <= 72:
+        fields = [child for margin in node.iter(HH + "margin") for child in margin
+                  if etree.QName(child).localname == MARGINS[operation]]
+        if fields:
+            for item in fields:
+                item.set("value", str(hwpx_measure(item, value)))
+                item.set("unit", "HWPUNIT")
+            return
     raise ValueError(UNSUPPORTED)
+
+def hwpx_measure(node, points):
+    # HwpUnitChar switch cases use half the absolute HWPUNIT value.
+    half = any(parent.get(HANGUL + "required-namespace", "").endswith("/HwpUnitChar")
+               for parent in node.iterancestors(HANGUL + "case"))
+    return points * (50 if half else 100)
 
 
 def character_update(node, operation, value, active, fonts):
@@ -130,6 +247,24 @@ def character_update(node, operation, value, active, fonts):
         if underline is None:
             raise ValueError(UNSUPPORTED)
         underline.set("type", "BOTTOM" if active else "NONE")
+    elif operation == "strike":
+        strike = node.find(HH + "strikeout")
+        if strike is None:
+            strike = etree.Element(HH + "strikeout", color="#000000")
+            following = next((child for child in node if child.tag in
+                              {HH + "outline", HH + "shadow", HH + "emboss", HH + "engrave"}), None)
+            if following is None:
+                node.append(strike)
+            else:
+                following.addprevious(strike)
+        strike.set("shape", "SOLID" if active else "NONE")
+    elif operation in ("width", "tracking"):
+        tag, low, high = ("ratio", 50, 200) if operation == "width" else ("spacing", -50, 50)
+        prop = node.find(HH + tag)
+        if prop is None or type(value) is not int or not low <= value <= high:
+            raise ValueError(UNSUPPORTED)
+        for language in ("hangul", "latin", "hanja", "japanese", "other", "symbol", "user"):
+            prop.set(language, str(value))
     elif operation == "size" and type(value) is int and 7 <= value <= 72:
         node.set("height", str(value * 100))
     elif operation == "color" and isinstance(value, str) and re.fullmatch("[0-9A-Fa-f]{6}", value):
@@ -149,9 +284,9 @@ def selected_runs(paragraph, selection, original):
     for run in paragraph.findall(HANGUL + "run"):
         texts = run.findall(HANGUL + "t")
         if texts:
-            if len(run) != 1 or len(texts[0]):
+            if len(run) != 1:
                 raise ValueError(UNSUPPORTED)
-            runs.append((run, texts[0].text or ""))
+            runs.append((run, text_with_breaks(texts[0])))
     if "".join(value for _, value in runs) != original:
         raise ValueError(UNSUPPORTED)
 
@@ -164,19 +299,22 @@ def selected_runs(paragraph, selection, original):
             continue
         if left:
             prefix = deepcopy(run)
-            prefix[0].text = value[:left]
+            set_text_with_breaks(prefix[0], value[:left])
             run.addprevious(prefix)
         if right < len(value):
             suffix = deepcopy(run)
-            suffix[0].text = value[right:]
+            set_text_with_breaks(suffix[0], value[right:])
             run.addnext(suffix)
-        run[0].text = value[left:right]
+        set_text_with_breaks(run[0], value[left:right])
         yield run
 
 
 def format_paragraph(data, section, index, operation, value, *, selection=None, original=None):
     part = f"Contents/section{section}.xml"
     with open_package(data) as archive:
+        if any("signature" in name.lower() for name in archive.namelist()
+               if name.lower().startswith("meta-inf/")):
+            raise ValueError(UNSUPPORTED)
         header = parse_part(archive, HEADER)
         root = parse_part(archive, part)
         paragraphs = root.findall(HANGUL + "p")
@@ -184,26 +322,31 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
             raise ValueError(UNSUPPORTED)
         paragraph = paragraphs[index]
         runs = plain_runs(paragraph)
-        if not runs:
-            raise ValueError(UNSUPPORTED)
         if operation in PARAGRAPH:
             group, nodes = property_nodes(header, "para")
             changed = clone_properties(group, nodes, [paragraph], "paraPrIDRef",
                              lambda node: paragraph_update(node, operation, value))
         elif operation in CHARACTER:
+            if not runs and operation == "font" and original == "" and selection is None:
+                runs = paragraph.findall(HANGUL + "run")
+            if not runs:
+                raise ValueError(UNSUPPORTED)
             if selection is not None:
                 runs = list(selected_runs(paragraph, selection, original))
                 if not runs:
                     raise ValueError(UNSUPPORTED)
             group, nodes = property_nodes(header, "char")
             fonts = font_map(header) if operation == "font" else {}
+            if operation == "font" and isinstance(value, str) and value not in fonts:
+                fonts = add_font(header, value)
             active = True
-            if operation in ("bold", "italic", "underline"):
+            if operation in TOGGLES:
                 properties = [nodes.get(run.get("charPrIDRef")) for run in runs]
                 if any(prop is None for prop in properties):
                     raise ValueError(UNSUPPORTED)
-                tags = [prop.find(HH + operation) for prop in properties]
-                active = not all(tag is not None and (operation != "underline" or tag.get("type") != "NONE")
+                tags = [prop.find(HH + TOGGLES[operation]) for prop in properties]
+                flag = {"underline": "type", "strike": "shape"}.get(operation)
+                active = not all(tag is not None and (flag is None or tag.get(flag, "NONE") != "NONE")
                                  for tag in tags)
             changed = clone_properties(group, nodes, runs, "charPrIDRef",
                              lambda node: character_update(node, operation, value, active, fonts))

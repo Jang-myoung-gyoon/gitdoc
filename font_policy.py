@@ -16,9 +16,17 @@ from zipfile import BadZipFile, ZipFile
 from defusedxml import DefusedXmlException, ElementTree as safe_xml
 from fontTools.ttLib import TTCollection, TTFont, TTLibError
 
-from store import DATABASE
+from store import DATABASE, ROOT
 
 FONT_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc", ".dfont"}
+# Matches the family used by rhwp's direct PDF renderer.
+EDITOR_FONTS = ROOT / "assets" / "fonts" / "nanummyeongjo"
+NANUM_WEIGHTS = {
+    "nanummyeongjo": "Regular",
+    "nanummyeongjoregular": "Regular",
+    "nanummyeongjobold": "Bold",
+    "nanummyeongjoextrabold": "ExtraBold",
+}
 KOREAN = {
     "sans": ("Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", "NanumGothic", "Hancom Gothic"),
     "serif": ("Noto Serif CJK KR", "Noto Serif KR", "Batang", "AppleMyungjo", "NanumMyeongjo", "HCR Batang"),
@@ -134,6 +142,39 @@ def installed_fonts():
     return scan_fonts(font_directories(), int(monotonic() // 3))
 
 
+def editor_font_families():
+    _, families, _ = installed_fonts()
+    bundled = {"NanumMyeongjo"} if (EDITOR_FONTS / "NanumMyeongjo-Regular.ttf").is_file() else set()
+    return sorted(set(families) | bundled, key=str.casefold)
+
+
+@lru_cache(maxsize=3)
+def hangul_families(manifest):
+    sample = tuple(map(ord, "가나다라마바사아자차카타파하한글"))
+    supported = {"NanumMyeongjo"} if (EDITOR_FONTS / "NanumMyeongjo-Regular.ttf").is_file() else set()
+    entries = {(entry["family"], entry["path"], entry["index"]) for entry in face_index(manifest).values()}
+    for family, path, index in sorted(entries):
+        if family.startswith(".") or family in supported:
+            continue
+        try:
+            with TTFont(path, fontNumber=index, lazy=True) as font:
+                cmap = font.getBestCmap() or {}
+                # A fallback font may map every syllable to the same placeholder.
+                glyphs = {cmap.get(codepoint) for codepoint in sample} - {None, ".notdef"}
+                if len(glyphs) == len(sample):
+                    supported.add(family)
+        except (KeyError, OSError, TTLibError, ValueError):
+            continue
+    return supported
+
+
+def editor_hangul_font_families(document_fonts):
+    aliases, _, manifest = installed_fonts()
+    supported = hangul_families(manifest)
+    return sorted(supported | {name for name in document_fonts
+                               if aliases.get(family_key(name)) in supported}, key=str.casefold)
+
+
 def substitutions_path():
     return DATABASE.parent / "font-substitutions.json"
 
@@ -181,6 +222,13 @@ def editor_font_files(requests):
         key = family_key(name)
         options = [key, family_key(re.sub(r"[- ](?:Regular|Book|Roman|MT)$", "", name))]
         candidates = [sources[option] for option in options if option in sources]
+        bundled = NANUM_WEIGHTS.get(key)
+        if not candidates and bundled:
+            path = EDITOR_FONTS / f"NanumMyeongjo-{bundled}.ttf"
+            if path.is_file():
+                result[font] = {"path": str(path), "index": 0, "size": path.stat().st_size,
+                                "label": "NanumMyeongjo"}
+                continue
         if not candidates:
             fallback = resolve_missing(name, names, rules, east_asian)
             if fallback is not None and family_key(fallback) in sources:

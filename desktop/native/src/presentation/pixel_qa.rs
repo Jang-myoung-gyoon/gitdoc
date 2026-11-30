@@ -1,0 +1,130 @@
+//! Offscreen renderer for the macOS integration test. It uses the desktop app's egui painter.
+use eframe::{
+    egui, egui_glow,
+    glow::{self, HasContext},
+};
+use image::RgbaImage;
+use std::{
+    ffi::{CString, c_void},
+    ptr,
+    sync::Arc,
+};
+
+#[link(name = "OpenGL", kind = "framework")]
+unsafe extern "C" {
+    fn CGLChoosePixelFormat(
+        attributes: *const i32,
+        format: *mut *mut c_void,
+        count: *mut i32,
+    ) -> i32;
+    fn CGLCreateContext(format: *mut c_void, shared: *mut c_void, context: *mut *mut c_void)
+    -> i32;
+    fn CGLDestroyPixelFormat(format: *mut c_void) -> i32;
+    fn CGLSetCurrentContext(context: *mut c_void) -> i32;
+    fn CGLDestroyContext(context: *mut c_void) -> i32;
+}
+
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+}
+
+pub(super) struct Offscreen {
+    context: *mut c_void,
+    gl: Arc<glow::Context>,
+    painter: egui_glow::Painter,
+    framebuffer: glow::Framebuffer,
+    buffer: glow::Renderbuffer,
+    size: [u32; 2],
+}
+
+impl Offscreen {
+    pub fn new(size: [u32; 2]) -> Self {
+        unsafe {
+            // CGL virtual display with a core profile. No window or input focus is required.
+            let attributes = [99, 0x3200, 0];
+            let mut pixel_format = ptr::null_mut();
+            let mut count = 0;
+            assert_eq!(
+                CGLChoosePixelFormat(attributes.as_ptr(), &mut pixel_format, &mut count),
+                0
+            );
+            let mut context = ptr::null_mut();
+            assert_eq!(
+                CGLCreateContext(pixel_format, ptr::null_mut(), &mut context),
+                0
+            );
+            CGLDestroyPixelFormat(pixel_format);
+            assert_eq!(CGLSetCurrentContext(context), 0);
+            let gl = Arc::new(glow::Context::from_loader_function(|name| {
+                let name = CString::new(name).unwrap();
+                dlsym(-2_isize as *mut c_void, name.as_ptr())
+            }));
+            let painter = egui_glow::Painter::new(gl.clone(), "", None, false).unwrap();
+            let framebuffer = gl.create_framebuffer().unwrap();
+            let buffer = gl.create_renderbuffer().unwrap();
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(buffer));
+            gl.renderbuffer_storage(
+                glow::RENDERBUFFER,
+                glow::RGBA8,
+                size[0] as i32,
+                size[1] as i32,
+            );
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::RENDERBUFFER,
+                Some(buffer),
+            );
+            assert_eq!(
+                gl.check_framebuffer_status(glow::FRAMEBUFFER),
+                glow::FRAMEBUFFER_COMPLETE
+            );
+            Self {
+                context,
+                gl,
+                painter,
+                framebuffer,
+                buffer,
+                size,
+            }
+        }
+    }
+
+    pub fn render(&mut self, ctx: &egui::Context, output: egui::FullOutput) -> RgbaImage {
+        let [width, height] = self.size;
+        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.painter.clear(self.size, [1.0; 4]);
+        self.painter.paint_and_update_textures(
+            self.size,
+            output.pixels_per_point,
+            &primitives,
+            &output.textures_delta,
+        );
+        let mut data = vec![0; (width * height * 4) as usize];
+        unsafe {
+            self.gl.read_pixels(
+                0,
+                0,
+                width as i32,
+                height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut data)),
+            );
+        }
+        image::imageops::flip_vertical(&RgbaImage::from_raw(width, height, data).unwrap())
+    }
+}
+
+impl Drop for Offscreen {
+    fn drop(&mut self) {
+        unsafe {
+            self.painter.destroy();
+            self.gl.delete_renderbuffer(self.buffer);
+            self.gl.delete_framebuffer(self.framebuffer);
+            CGLSetCurrentContext(ptr::null_mut());
+            CGLDestroyContext(self.context);
+        }
+    }
+}

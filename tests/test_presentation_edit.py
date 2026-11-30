@@ -51,6 +51,56 @@ class PresentationEditorTests(unittest.TestCase):
         self.assertNotIn("image", result)
         self.assertEqual(self.read().slides[0].shapes[0].text_frame.paragraphs[0].alignment.name, "RIGHT")
 
+    def test_committed_typing_groups_survive_an_alignment_change(self):
+        self.deck.page(1, "align", target=self.target, value="right", patch_text=True,
+                       text_edit={"target": self.target, "text": "First second third",
+                                  "undo": ["First second "]})
+        para = self.read().slides[0].shapes[0].text_frame.paragraphs[0]
+        self.assertEqual(para.alignment.name, "RIGHT")
+        for value in ("First second third", "First second ", "First second"):
+            self.deck.page(1, "undo")
+            para = self.read().slides[0].shapes[0].text_frame.paragraphs[0]
+            self.assertEqual(para.text, value)
+            self.assertIsNone(para.alignment)
+        for value in ("First second ", "First second third", "First second third"):
+            self.deck.page(1, "redo")
+            para = self.read().slides[0].shapes[0].text_frame.paragraphs[0]
+            self.assertEqual(para.text, value)
+        self.assertEqual(para.alignment.name, "RIGHT")
+
+    def test_find_next_wraps_across_slides_and_replacement_is_undoable(self):
+        self.deck.page(1, "duplicate_slide")
+        first = self.deck.page(1, "find", value={"find": "second"})
+        self.assertEqual((first["page"], first["text_selection"]), (1, [6, 12]))
+        second = self.deck.page(1, "find", value={"find": "second", "after": first["find_hit"]})
+        self.assertEqual((second["page"], second["selected"]), (2, self.target))
+        wrapped = self.deck.page(2, "find", value={"find": "second", "after": second["find_hit"]})
+        self.assertEqual(wrapped["page"], 1)
+        result = self.deck.page(1, "replace_all", value={"find": "second", "replacement": "셋째"},
+                                text_edit={"target": self.target, "text": "Draft second", "undo": []})
+        self.assertTrue(result["replace_applied"])
+        self.assertEqual([slide.shapes[0].text for slide in self.read().slides], ["Draft 셋째", "First 셋째"])
+        self.deck.page(1, "undo")
+        self.assertEqual([slide.shapes[0].text for slide in self.read().slides], ["Draft second", "First second"])
+
+    def test_enter_preserves_existing_font_runs_and_new_paragraph_inheritance(self):
+        slide = self.read()
+        first, second = slide.slides[0].shapes[0].text_frame.paragraphs[0].runs
+        first.font.name = "Georgia"
+        second.font.name = "Courier New"
+        deck = Deck(save(slide))
+        self.addCleanup(deck.close)
+        with patch.object(deck, "render", return_value={"page": 1, "count": 1}):
+            deck.page(1, text_edit={"target": self.target, "text": "Fi\nrst second\n"})
+            deck.page(1, text_edit={"target": self.target, "text": "Fi\nrst second\nnew"})
+        paragraphs = Presentation(io.BytesIO(deck.data)).slides[0].shapes[0].text_frame.paragraphs
+        self.assertEqual(
+            [[(run.text, run.font.name, run.font.italic) for run in p.runs] for p in paragraphs],
+            [[("Fi", "Georgia", None)],
+             [("rst ", "Georgia", None), ("second", "Courier New", True)],
+             [("new", "Courier New", True)]],
+        )
+
     def test_duplicate_retains_shapes_and_relationships_and_navigation_commits_other_slide(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.png"
@@ -64,6 +114,31 @@ class PresentationEditorTests(unittest.TestCase):
         self.assertEqual(original.shapes[0].text, "First second")
         self.assertEqual(copied.shapes[0].text, "다른 슬라이드")
         self.assertEqual(original.shapes[1].image.blob, copied.shapes[1].image.blob)
+
+    def test_slide_reorder_preserves_slide_ids_notes_and_undo(self):
+        self.deck.page(1, "duplicate_slide")
+        original, duplicate = self.read().slides
+        with self.assertRaisesRegex(ValueError, "더 이동"):
+            self.deck.page(1, "slide_earlier")
+        presentation = self.read()
+        presentation.slides[0].notes_slide.notes_text_frame.text = "발표자 노트"
+        deck = Deck(save(presentation))
+        self.addCleanup(deck.close)
+        with patch.object(deck, "render", side_effect=lambda document, index, data=None: {
+            "page": index + 1, "count": len(document.slides),
+        }):
+            result = deck.page(1, "slide_later")
+            self.assertEqual(result["page"], 2)
+            moved = Presentation(io.BytesIO(deck.data))
+            self.assertEqual([slide.slide_id for slide in moved.slides], [duplicate.slide_id, original.slide_id])
+            self.assertEqual(moved.slides[1].notes_slide.notes_text_frame.text, "발표자 노트")
+            deck.page(2, "undo")
+            restored = Presentation(io.BytesIO(deck.data))
+            self.assertEqual(restored.slides[0].slide_id, original.slide_id)
+            deck.page(2, "redo")
+            self.assertEqual(Presentation(io.BytesIO(deck.data)).slides[1].slide_id, original.slide_id)
+            deck.page(2, "slide_earlier")
+            self.assertEqual(Presentation(io.BytesIO(deck.data)).slides[0].slide_id, original.slide_id)
 
     def test_move_object_to_front_and_back(self):
         middle = self.deck.page(1, "shape", value="triangle")["selected"]["id"]

@@ -28,7 +28,7 @@ class PageTextTests(unittest.TestCase):
                         }),
                     })
                     drawing = DecodedStreamObject()
-                    drawing.set_data(b"BT /F1 16 Tf 50 245 Td (Copy text) Tj ET")
+                    drawing.set_data(b"BT /F1 16 Tf .6 0 0 .75 50 245 Tm (Copy text) Tj ET")
                     page.replace_contents(drawing)
                     page.rotate(rotation)
                 writer.write(path)
@@ -39,6 +39,9 @@ class PageTextTests(unittest.TestCase):
             a, b = bounds(plain), bounds(rotated)
             for actual, expected in zip(b, (1 - a[3], a[0], 1 - a[1], a[2])):
                 self.assertAlmostEqual(actual, expected, places=3)
+            for page_number in (1, 2):
+                styled, = embedded_text(path, page_number, styled=True)
+                self.assertEqual({size for char, _, (_, size, _), _ in styled if char.strip()}, {12.0})
 
     def test_sparse_embedded_text_keeps_original_words_and_adds_missing_ocr_lines(self):
         embedded = [[["원본", [0.1, 0.1, 0.4, 0.2]]]]

@@ -10,11 +10,12 @@ from PIL import Image, ImageChops
 from pypdfium2 import PdfDocument, raw
 
 import store
+from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession
 from desktop.document_objects import DRAWING, HANGUL, WORD_SHAPES, WORD_TAG
 from desktop.exporting import convert_format
 from desktop.hangul_format import HEADER, HH, format_paragraph, property_signature
-from desktop.paged_editor import PagedEditor, rhwp
+from desktop.paged_editor import PagedEditor, hangul_insert_order, rhwp
 from editing import open_package, parse_part
 from extract import matches_format
 from mcp_server import get_preview_info, register_document, render_document_page
@@ -150,6 +151,102 @@ class DocumentObjectTests(unittest.TestCase):
                     if operation == "table":
                         self.assertEqual(len(reopened["tables"]), 1)
                     self.assertIsNone(ImageChops.difference(self.image(reopened), inserted_image).getbbox())
+
+    def test_hangul_insertion_preserves_multiline_draft_and_restores_caret(self):
+        text = "첫째 줄\n둘째 줄"
+        for extension in ("hwp", "hwpx"):
+            original = blank_bytes(extension)
+            cases = (("table", [2, 2], "tbl", 7, text, text[7:], 0),
+                     ("table", [2, 2], "tbl", 0, text, text, 0),
+                     ("shape", "rectangle", "rect", 7, text, text, 7),
+                     ("table", [2, 2], "tbl", 0, "", None, None),
+                     ("shape", "rectangle", "rect", 0, "", None, None))
+            for operation, value, tag, offset, draft, restored, caret in cases:
+                with self.subTest(extension=extension, operation=operation, offset=offset, draft=bool(draft)):
+                    with tempfile.TemporaryDirectory(dir=self.folder) as cache:
+                        path = Path(cache) / f"insertion.{extension}"
+                        path.write_bytes(original)
+                        version = register_document(str(path), "Hangul insertion")["version"]
+                        doc, base = version["document_id"], version["id"]
+                        canvas = CanvasSession()
+                        try:
+                            initial = canvas.open(doc, "main", base, 1)
+                            target = {"id": next(item["id"] for item in initial["objects"] if item["text"] == "")}
+                            edit = {"target": target, "text": draft} if draft else None
+                            changed = canvas.page(number=1, operation=operation, value=value, target=target,
+                                                  selection=[offset, offset], text_edit=edit)
+                            if restored is not None:
+                                self.assertEqual(changed["hangul_selection"], [caret, caret])
+                                identity = changed["selected"]["id"]
+                                self.assertEqual(next(item["text"] for item in changed["objects"]
+                                                      if item["id"] == identity), restored)
+                            self.assertFalse(canvas.page(number=1, operation="undo")["dirty"])
+                            self.assertEqual(canvas.working.data, original)
+                            self.assertTrue(canvas.page(number=1, operation="redo")["dirty"])
+                            proposal = canvas.save("Insert Hangul object", 1)["id"]
+                            with store.database(readonly=True) as db:
+                                saved = store.find_version(db, doc, proposal, "content, extension")
+                            self.assertEqual(saved["extension"], extension)
+                            package = saved["content"]
+                            if extension == "hwp":
+                                package = convert_format("hwp", "hwpx", package)
+                            self.assertEqual(hangul_insert_order(package, 0)[:2], (draft, [(offset, tag)]))
+                            review_revision(doc, proposal, "approve", base)
+                            reopened = canvas.open(doc, "main", proposal, 1)
+                            if operation == "table":
+                                self.assertEqual(len(reopened["tables"]), 1)
+                            self.assertTrue(Path(reopened["image"]).is_file())
+                        finally:
+                            canvas.close()
+
+    def test_paged_canvas_find_and_replace_keep_pending_text_and_undo(self):
+        for extension in ("doc", "docx", "hwp", "hwpx"):
+            with self.subTest(extension=extension):
+                editor = PagedEditor(extension, (self.folder / f"sample.{extension}").read_bytes())
+                self.addCleanup(editor.close)
+                initial = editor.page(1)
+                original = editor.data
+                target = {"id": next(item["id"] for item in initial["objects"] if item["text"] == "GitDoc object demo")}
+                found = editor.page(1, operation="find", value={"find": "object"})
+                self.assertEqual((found["selected"], found["text_selection"]), (target, [7, 13]))
+                self.assertFalse(found["dirty"])
+                edit = {"target": target, "text": "object object", "undo": []}
+                with self.assertRaisesRegex(ValueError, "찾을 문구가 없습니다"):
+                    editor.page(1, operation="find", value={"find": "missing"}, text_edit=edit)
+                self.assertEqual(editor.data, original)
+                found = editor.page(1, operation="find", value={"find": "object"}, text_edit=edit)
+                self.assertEqual(found["text_selection"], [0, 6])
+                next_hit = editor.page(1, operation="find", value={"find": "object", "after": found["find_hit"]})
+                self.assertEqual(next_hit["text_selection"], [7, 13])
+                replaced = editor.page(1, operation="replace_all", value={"find": "object", "replacement": "본문"})
+                self.assertTrue(replaced["replace_applied"])
+                self.assertTrue(any(item["text"] == "본문 본문" for item in replaced["objects"]))
+                undone = editor.page(1, operation="undo")
+                self.assertTrue(any(item["text"] == "object object" for item in undone["objects"]))
+
+    def test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph(self):
+        for extension in ("hwp", "hwpx"):
+            with self.subTest(extension=extension):
+                original = blank_bytes(extension)
+                editor = PagedEditor(extension, original)
+                self.addCleanup(editor.close)
+                page = editor.page(1)
+                target = {"id": next(item["id"] for item in page["objects"] if item["text"] == "")}
+                editor.page(1, text_edit={"target": target, "text": "첫째 둘째\n셋째",
+                                          "undo": ["첫째 ", "첫째 둘째", "첫째 둘째\n"]})
+                for expected in ("첫째 둘째\n", "첫째 둘째", "첫째 ", ""):
+                    page = editor.page(1, operation="undo")
+                    self.assertEqual(next(item["text"] for item in page["objects"] if item["id"] == target["id"]),
+                                     expected)
+                self.assertFalse(page["dirty"])
+                self.assertEqual(editor.data, original)
+                for expected in ("첫째 ", "첫째 둘째", "첫째 둘째\n", "첫째 둘째\n셋째"):
+                    page = editor.page(1, operation="redo")
+                    self.assertEqual(next(item["text"] for item in page["objects"] if item["id"] == target["id"]),
+                                     expected)
+                editor.page(1, operation="undo")
+                edited = editor.page(1, text_edit={"target": target, "text": "새 편집"})
+                self.assertFalse(edited["redo"])
 
     def test_move_and_resize_the_selected_hangul_inline_shape(self):
         text = "앞문장한ABC 뒷문장"

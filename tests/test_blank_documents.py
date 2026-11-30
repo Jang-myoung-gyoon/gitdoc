@@ -14,7 +14,6 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import store
-from blank_documents import BLANK_FORMATS
 from desktop.bridge import CanvasSession, create_blank, edit, library, view
 from editing import WORD, open_package, parse_part
 from mcp_server import create_blank_document, get_preview_info, list_branches, render_document_page
@@ -32,7 +31,7 @@ class BlankDocumentTests(unittest.TestCase):
 
     def test_both_entry_points_create_real_empty_documents(self):
         self.assertEqual(library(), [])
-        for index, extension in enumerate(ext for ext in BLANK_FORMATS if ext not in ("hwp", "hwpx")):
+        for index, extension in enumerate(("docx", "pptx", "xlsx", "pdf")):
             with self.subTest(extension=extension):
                 result = (create_blank if index % 2 else create_blank_document)("빈 문서", extension)
                 doc, version = result["document_id"], result["version_id"]
@@ -101,7 +100,8 @@ class BlankDocumentTests(unittest.TestCase):
 
     def test_missing_or_old_rhwp_does_not_register_a_document(self):
         root = store.DATABASE.parent
-        with patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("preview.DATA", root/"source"), \
+        with patch.dict(os.environ, {"DOCVERS_RHWP": "", "DOCVERS_SHARED_CHECKOUT": ""}), \
+                patch("preview.DATA", root/"source"), \
                 patch("preview.user_data", return_value=root/"installed"), \
                 patch("preview.executable", side_effect=PreviewError("missing")):
             for extension in ("hwp", "hwpx"):
@@ -149,6 +149,26 @@ class BlankDocumentTests(unittest.TestCase):
             fallback.unlink()
             self.assertEqual(rhwp_command(), str(on_path))
         self.assertEqual(library(), [])
+
+    def test_linked_worktree_rhwp_prefers_a_compatible_project_tool(self):
+        root = store.DATABASE.parent
+        shared = root / "primary"
+        rhwp = shared / "data/tools/rhwp" / ("rhwp.exe" if os.name == "nt" else "rhwp")
+        rhwp.parent.mkdir(parents=True)
+        rhwp.touch()
+        old = root / "rhwp-old"
+        old.touch()
+        versions = {str(old): b"rhwp v0.8.7\n", str(rhwp): b"rhwp v0.9.0\n"}
+        self.addCleanup(rhwp_version.cache_clear)
+        with patch("preview.DATA", root / "linked"), patch("preview.user_data", return_value=root / "installed"), \
+                patch("preview.executable", return_value=str(old)), patch("preview.PACKAGED", False), \
+                patch.dict(os.environ, {"DOCVERS_RHWP": "", "DOCVERS_SHARED_CHECKOUT": str(shared)}), \
+                patch("preview.run_converter", side_effect=lambda args, _folder, env: versions[args[0]]):
+            self.assertEqual(rhwp_command(require_current=True), str(rhwp))
+            self.assertEqual(rhwp_command(), str(rhwp))
+            with patch("preview.PACKAGED", True):
+                with self.assertRaises(PreviewError):
+                    rhwp_command(require_current=True)
 
     def test_hangul_desktop_canvas_and_mcp_protocol_round_trip(self):
         try:

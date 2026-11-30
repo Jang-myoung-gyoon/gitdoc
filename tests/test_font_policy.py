@@ -54,6 +54,22 @@ class FontPolicyTests(unittest.TestCase):
         latin = ("Arial", 12, (200, 20, 20))
         self.assertEqual(font_spans("한글 A", [korean, korean, latin]),
                          [[0, *korean], [3, *latin]])
+        unnamed = ("", 15, (32, 32, 32))
+        self.assertEqual(font_spans("한글 A", [unnamed, unnamed, latin],
+                                    ["HCR Batang"] * 4),
+                         [[0, *korean], [3, *latin]])
+
+    def test_editor_loads_matching_nanum_faces_without_system_fonts(self):
+        from fontTools.ttLib import TTFont
+
+        names = ("NanumMyeongjo", "NanumMyeongjoBold", "NanumMyeongjoExtraBold")
+        with patch("font_policy.installed_fonts", return_value=({}, (), ())):
+            fonts = editor_font_files({f"ABCDEF+{name}": True for name in names})
+        for name in names:
+            font = fonts[f"ABCDEF+{name}"]
+            with TTFont(font["path"], fontNumber=font["index"]) as face:
+                self.assertEqual(face["name"].getDebugName(6), name)
+                self.assertTrue(all(ord(char) in face.getBestCmap() for char in "한글A"))
 
     def test_editor_keeps_pdf_baselines_at_source_character_offsets(self):
         glyphs = [

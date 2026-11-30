@@ -12,14 +12,19 @@ MAX_TABLE_FIELDS = 25_000
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
+def decode(data):
+    for bom, encoding in ((codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"),
+                          (codecs.BOM_UTF8, "utf-8")):
+        if data.startswith(bom):
+            return data[len(bom):].decode(encoding), encoding, bom
+    try:
+        return data.decode("utf-8"), "utf-8", b""
+    except UnicodeDecodeError:
+        return data.decode("cp949"), "cp949", b""
+
+
 def records(extension, data):
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        decoded = data.decode("utf-16")
-    else:
-        try:
-            decoded = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            decoded = data.decode("cp949")
+    decoded, _, _ = decode(data)
     if CONTROL.search(decoded):
         raise ValueError("표 파일에 지원하지 않는 제어 문자가 있습니다.")
     source = io.StringIO(decoded, newline="")
@@ -64,6 +69,35 @@ def normalized_table(extension, data):
     writer = csv.writer(output, delimiter=SEPARATORS[extension], quoting=csv.QUOTE_ALL)
     writer.writerows(records(extension, data))
     return output.getvalue().encode("utf-8")
+
+
+def update_fields(extension, data, changes):
+    table = table_rows(extension, data)
+    count = sum(max(1, len(record)) for record in table)
+    edited = False
+    for row, column, value in changes:
+        current = table[row][column] if row < len(table) and column < len(table[row]) else ""
+        if current == value:
+            continue
+        old_width = len(table[row]) if row < len(table) else 0
+        count += max(0, row + 1 - len(table)) + max(0, column + 1 - max(1, old_width))
+        if count > MAX_TABLE_FIELDS:
+            raise ValueError("표 편집의 셀 한도를 초과했습니다.")
+        while len(table) <= row:
+            table.append([])
+        record = table[row]
+        record.extend([""] * max(0, column + 1 - len(record)))
+        record[column] = value
+        edited = True
+    if not edited:
+        raise ValueError("셀 값이 바뀌지 않았습니다.")
+    _, encoding, bom = decode(data)
+    output = io.StringIO(newline="")
+    csv.writer(output, delimiter=SEPARATORS[extension]).writerows(table)
+    try:
+        return bom + output.getvalue().encode(encoding)
+    except UnicodeEncodeError as error:
+        raise ValueError("원본 인코딩으로 저장할 수 없는 글자입니다.") from error
 
 
 def keyed_rows(table, column):

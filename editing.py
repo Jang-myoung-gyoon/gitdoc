@@ -1,12 +1,13 @@
 """Modify a copy of a document for GitDoc's existing draft review flow."""
 
+import csv
 import io
 import json
 import os
 import re
 import tempfile
 from bisect import bisect_left, bisect_right
-from copy import copy
+from copy import copy, deepcopy
 from itertools import islice
 from math import isfinite
 from pathlib import Path
@@ -17,14 +18,18 @@ from office_oxide import EditableDocument, OfficeOxideError
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
+from delimited import TABLE_NAME, address as cell_address, update_fields
+from desktop.exporting import convert_for_edit
 from extract import ZIP_MARKERS, ordered_parts
+from formats import DELIMITED_EXTENSIONS, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from pdf_edit import edit_pdf_bytes
 from pdf_objects import edit_objects
+from pdf_ocr import searchable_pdf
 from pdf_text_edit import replace_pdf_text
 from preview import PreviewError, rhwp_command, run_converter
 
-MODES = {"hwp": "replace", "hwpx": "replace", "docx": "replace", "pptx": "replace",
-         "xlsx": "cell", "pdf": "page"}
+MODES = {**dict.fromkeys(("hwp", "hwpx", *OFFICE_TEXT_EXTENSIONS), "replace"),
+         **dict.fromkeys(WORKBOOK_EXTENSIONS, "cell"), "pdf": "page"}
 WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 SLIDE = "http://schemas.openxmlformats.org/drawingml/2006/main"
 MAX_REPLACEMENTS = 10000
@@ -111,6 +116,14 @@ def edit_runs(runs, find, replacement, limit):
 
 
 def replace_run_span(runs, starts, start, end, replacement):
+    if start == end:
+        # At a run boundary, new text inherits the formatting of the preceding character.
+        index = max(0, bisect_left(starts, start) - 1)
+        node = runs[index]
+        offset = start - starts[index]
+        value = node.text or ""
+        node.text = value[:offset] + replacement + value[offset:]
+        return
     first = min(len(runs) - 1, bisect_right(starts, start) - 1)
     last = max(first, bisect_left(starts, end) - 1)
     left, right = runs[first], runs[last]
@@ -120,6 +133,24 @@ def replace_run_span(runs, starts, start, end, replacement):
         right.text = suffix
         for node in runs[first + 1:last]:
             node.text = ""
+
+
+def multiline_insertions(before, after):
+    """Return insertion-only edits that preserve the text around added line breaks."""
+    if after.count("\n") <= before.count("\n") or len(after) <= len(before):
+        return None
+    edits = []
+    next_character = 0
+    for index, char in enumerate(before):
+        match = after.find(char, next_character)
+        if match < 0:
+            return None
+        if match > next_character:
+            edits.append((index, after[next_character:match]))
+        next_character = match + 1
+    if next_character < len(after):
+        edits.append((len(before), after[next_character:]))
+    return edits
 
 
 def oxide_text_parts(extension, data, find, replacement, expected, count):
@@ -146,7 +177,7 @@ def oxide_text_parts(extension, data, find, replacement, expected, count):
 
 def office_parts(archive, extension):
     names = archive.namelist()
-    if extension == "docx":
+    if extension in ("docx", "docm"):
         if "word/settings.xml" in names:
             settings = parse_part(archive, "word/settings.xml")
             if any(node.get(f"{{{WORD}}}enforcement") in ("1", "true", "on")
@@ -156,9 +187,80 @@ def office_parts(archive, extension):
                  if re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml", name)]
         paths.sort(key=lambda name: (name != "word/document.xml", name))
         return WORD, paths
-    if extension == "pptx":
-        return SLIDE, [path for _, path in ordered_parts(archive, ZIP_MARKERS["pptx"], "sldId", ())]
+    if extension in ("pptx", "pptm"):
+        return SLIDE, [path for _, path in ordered_parts(archive, ZIP_MARKERS[extension], "sldId", ())]
     raise ValueError("본문 편집을 지원하는 DOCX 또는 PPTX 문서를 선택하세요.")
+
+
+def tracked_docx_body(archive):
+    office_parts(archive, "docx")  # Apply the Word editing protection checks.
+    root = parse_part(archive, "word/document.xml")
+    body = root.find(f"{{{WORD}}}body")
+    if root.tag != f"{{{WORD}}}document" or body is None:
+        raise ValueError("변경 추적을 읽을 수 있는 DOCX 본문이 없습니다.")
+    return root, body
+
+
+def tracked_body_changes(body):
+    tag = f"{{{WORD}}}"
+    revisions = {tag + "ins": ("insertion", tag + "t"), tag + "del": ("deletion", tag + "delText")}
+    containers = {body.tag, tag + "tbl", tag + "tr", tag + "tc"}
+    change_id = 0
+    for paragraph_number, paragraph in enumerate(body.iter(tag + "p"), 1):
+        if any(parent.tag not in containers for parent in paragraph.iterancestors() if parent is not body.getparent()):
+            continue
+        for change in paragraph.iterchildren(*revisions):
+            kind, text_tag = revisions[change.tag]
+            runs = list(change)
+            if not runs or not all(
+                run.tag == tag + "r" and
+                run.find(text_tag) is not None and
+                all(child.tag in (tag + "rPr", text_tag) for child in run) and
+                not any(run.iter(tag + "rPrChange"))
+                for run in runs
+            ):
+                continue
+            change_id += 1
+            yield change_id, paragraph_number, kind, text_tag, change
+
+
+def docx_tracked_changes(data):
+    """Read editable tracked insertions and deletions from a DOCX main body."""
+    tag = f"{{{WORD}}}"
+    try:
+        with open_package(data) as archive:
+            _, body = tracked_docx_body(archive)
+            changes = []
+            for change_id, paragraph, kind, text_tag, change in tracked_body_changes(body):
+                text = "".join(node.text or "" for run in change for node in run.iterchildren(text_tag))
+                changes.append({
+                    "id": change_id, "paragraph": paragraph, "kind": kind,
+                    "author": (change.get(tag + "author") or "")[:200],
+                    "date": (change.get(tag + "date") or "")[:64],
+                    "text": text[:2000], "text_truncated": len(text) > 2000,
+                })
+            return changes
+    except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError) as error:
+        raise ValueError("DOCX 변경 추적을 읽을 수 없습니다.") from error
+
+
+def resolve_docx_tracked_change(data, change_id, action):
+    if type(change_id) is not int or change_id < 1 or action not in ("accept", "reject"):
+        raise ValueError("변경 번호와 수락 또는 거절 작업을 확인하세요.")
+    with open_package(data) as archive:
+        root, body = tracked_docx_body(archive)
+        for number, _, kind, text_tag, change in tracked_body_changes(body):
+            if number != change_id:
+                continue
+            if (kind, action) in (("insertion", "accept"), ("deletion", "reject")):
+                for run in list(change):
+                    if kind == "deletion":
+                        for node in run.iterchildren(text_tag):
+                            node.tag = f"{{{WORD}}}t"
+                    change.addprevious(run)
+            change.getparent().remove(change)
+            return rewrite_package(archive, {"word/document.xml": root})
+    raise ValueError("이 버전에서 처리할 수 있는 변경 번호가 없습니다.")
 
 
 def office_replace(extension, data, find, replacement):
@@ -177,11 +279,12 @@ def office_replace(extension, data, find, replacement):
                 count += changed
         if not count:
             raise ValueError("편집 가능한 텍스트에서 찾을 문구가 없습니다.")
-        parts = oxide_text_parts(extension, data, find, replacement, parts, count)
+        if extension in ("docx", "pptx"):
+            parts = oxide_text_parts(extension, data, find, replacement, parts, count)
         return rewrite_package(archive, parts)
 
 
-def office_blocks(archive, extension):
+def office_blocks(archive, extension, *, include_empty=False):
     namespace, paths = office_parts(archive, extension)
     tag = f"{{{namespace}}}"
     number = 0
@@ -194,15 +297,27 @@ def office_blocks(archive, extension):
             group = {"document": "본문", "footnotes": "각주", "endnotes": "미주"}.get(
                 name, name.replace("header", "머리글 ").replace("footer", "바닥글 "))
         for paragraph in root.iter(tag + "p"):
-            for runs in text_groups(paragraph, namespace):
+            groups = list(text_groups(paragraph, namespace))
+            if include_empty and not groups and all(
+                child.tag in {tag + "pPr", tag + "endParaRPr"} or
+                child.tag == tag + "r" and all(
+                    item.tag == tag + "rPr" or item.tag == tag + "t" and not item.text for item in child
+                ) for child in paragraph
+            ):
+                groups = [[]]
+            for runs in groups:
                 number += 1
                 yield number, group, path, root, tag, paragraph, runs
 
 
 def editable_office_blocks(extension, data):
+    target = OFFICE_EDIT_FORMATS.get(extension, extension)
+    if target != extension:
+        data = convert_for_edit(extension, target, data)
     with open_package(data) as archive:
         return [{"id": number, "section": section, "text": "".join(run.text for run in runs)}
-                for number, section, _, _, _, _, runs in office_blocks(archive, extension)]
+                for number, section, _, _, _, _, runs in office_blocks(
+                    archive, target, include_empty=extension not in ("docx", "pptx"))]
 
 
 def format_block(tag, paragraph, runs, style):
@@ -280,7 +395,55 @@ def format_block(tag, paragraph, runs, style):
                 etree.SubElement(fill, tag + "srgbClr", val=color)
 
 
-def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False):
+def split_selected_word_runs(tag, runs, selection):
+    start, end = selection
+    all_runs, selected = [], []
+    offset = 0
+    for content in runs:
+        value = content.text or ""
+        left, right = max(0, start - offset), min(len(value), end - offset)
+        offset += len(value)
+        if left >= right:
+            all_runs.append(content)
+        else:
+            run = content.getparent()
+            if run.tag != tag + "r":
+                raise ValueError("이 글자 범위의 글꼴을 바꿀 수 없습니다.")
+            properties = run.find(tag + "rPr")
+            position = run.index(content)
+            before = [child for child in run[:position] if child is not properties]
+            after = list(run[position + 1:])
+            if not before and not after and left == 0 and right == len(value):
+                all_runs.append(content)
+                selected.append(content)
+                continue
+            for preceding, fragment_text, following, is_selected in (
+                (before, value[:left], [], False), ([], value[left:right], [], True),
+                ([], value[right:], after, False),
+            ):
+                if not preceding and not following and not fragment_text:
+                    continue
+                fragment = run.makeelement(run.tag, attrib=dict(run.attrib))
+                if properties is not None:
+                    fragment.append(deepcopy(properties))
+                fragment.extend(preceding)
+                if fragment_text:
+                    node = deepcopy(content)
+                    node.text = fragment_text
+                    if node.text.strip() != node.text:
+                        node.set(XML_SPACE, "preserve")
+                    all_runs.append(node)
+                    if is_selected:
+                        selected.append(node)
+                    fragment.append(node)
+                fragment.extend(following)
+                run.addprevious(fragment)
+            run.getparent().remove(run)
+    return all_runs, selected
+
+
+def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, include_empty=False,
+                          font_selection=None):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 1000:
         raise ValueError("한 번에 변경할 텍스트 단락은 1~1,000개까지 선택하세요.")
     edits = {}
@@ -302,24 +465,44 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False):
         edits[block_id] = valid_text(change["text"], 20000, multiline=allow_line_breaks), style
     parts = {}
     with open_package(data) as archive:
-        for number, _, path, root, tag, paragraph, runs in office_blocks(archive, extension):
+        for number, _, path, root, tag, paragraph, runs in office_blocks(
+            archive, extension, include_empty=include_empty
+        ):
             if number not in edits:
                 continue
             replacement, style = edits.pop(number)
             original = "".join(run.text for run in runs)
-            if original != replacement:
+            if not runs and (replacement or style):
+                content = paragraph.find(f"{tag}r/{tag}t")
+                if content is None:
+                    run = etree.Element(tag + "r")
+                    end_properties = paragraph.find(tag + "endParaRPr")
+                    paragraph.insert(paragraph.index(end_properties) if end_properties is not None else len(paragraph), run)
+                    content = etree.SubElement(run, tag + "t", {XML_SPACE: "preserve"})
+                content.text = replacement
+                runs = [content]
+            elif original != replacement:
                 prefix = len(os.path.commonprefix((original, replacement)))
                 suffix = len(os.path.commonprefix((original[prefix:][::-1], replacement[prefix:][::-1])))
                 starts = [0]
                 for run in runs:
                     starts.append(starts[-1] + len(run.text))
-                replace_run_span(runs, starts, prefix, len(original) - suffix,
-                                 replacement[prefix:len(replacement) - suffix])
+                old_middle = original[prefix:len(original) - suffix]
+                new_middle = replacement[prefix:len(replacement) - suffix]
+                if insertions := multiline_insertions(old_middle, new_middle):
+                    for position, text in reversed(insertions):
+                        offset = prefix + position
+                        replace_run_span(runs, starts, offset, offset, text)
+                else:
+                    replace_run_span(runs, starts, prefix, len(original) - suffix, new_middle)
                 for run in runs:
                     if run.text and run.text.strip() != run.text:
                         run.set(XML_SPACE, "preserve")
             if style:
-                format_block(tag, paragraph, runs, style)
+                targets = runs
+                if font_selection is not None:
+                    runs, targets = split_selected_word_runs(tag, runs, font_selection)
+                format_block(tag, paragraph, targets, style)
             if allow_line_breaks:
                 for run in runs:
                     lines = (run.text or "").split("\n")
@@ -378,8 +561,29 @@ def cell_position(address):
     return int(row), col
 
 
-def update_cell(data, sheet_name, address, kind, value):
-    row, col = cell_position(address)
+MAX_PASTE_CELLS = 1000
+MAX_PASTE_TEXT = 256 * 1024
+
+
+def paste_cells(anchor, text):
+    if not text or len(text) > MAX_PASTE_TEXT:
+        raise ValueError("붙여넣을 셀을 입력하세요. 한 번에 최대 262,144자까지 붙여넣을 수 있습니다.")
+    row, column = cell_position(anchor.strip().upper())
+    edits = []
+    try:
+        for y, record in enumerate(csv.reader(io.StringIO(text, newline=""), delimiter="\t", strict=True)):
+            # A blank line in clipboard text represents one empty cell.
+            for x, value in enumerate(record or [""]):
+                if len(edits) == MAX_PASTE_CELLS:
+                    raise ValueError("한 번에 최대 1,000개 셀을 붙여넣을 수 있습니다.")
+                edits.append((cell_address(row + y - 1, column + x - 1),
+                              "clear" if not value else "text", value))
+    except csv.Error as error:
+        raise ValueError("붙여넣기 데이터의 따옴표 또는 필드 경계를 확인하세요.") from error
+    return edits
+
+
+def verify_cell_value(kind, value):
     if kind not in ("text", "number", "formula", "clear"):
         raise ValueError("셀 값 종류를 선택하세요.")
     if kind == "number":
@@ -388,6 +592,54 @@ def update_cell(data, sheet_name, address, kind, value):
             raise ValueError("숫자 형식이 올바르지 않습니다.")
     if kind == "formula" and (not value.startswith("=") or not value[1:].strip()):
         raise ValueError("수식은 =으로 시작해야 합니다.")
+
+
+def write_sheet_cell(sheet_data, namespace, address, kind, value, row, col, shared):
+    row_node = next((node for node in sheet_data if node.get("r") == str(row)), None)
+    cell = next((node for node in row_node if node.get("r") == address), None) if row_node is not None else None
+    if kind == "clear" and (cell is None or all(
+            cell.find("{*}" + name) is None for name in ("f", "v", "is"))):
+        return False
+    if row_node is None:
+        row_node = etree.Element(namespace + "row", r=str(row))
+        next_row = next((node for node in sheet_data if int(node.get("r", 0)) > row), None)
+        sheet_data.insert(sheet_data.index(next_row) if next_row is not None else len(sheet_data), row_node)
+    if cell is None:
+        cell = etree.Element(namespace + "c", r=address)
+        next_cell = next((node for node in row_node if node.tag == namespace + "c"
+                          and cell_position(node.get("r", ""))[1] > col), None)
+        row_node.insert(row_node.index(next_cell) if next_cell is not None else len(row_node), cell)
+    formula = cell.find("{*}f")
+    if formula is not None and formula.get("t") in ("array", "shared", "dataTable"):
+        raise ValueError("공유·배열 수식 셀은 기존 편집기에서 수정하세요.")
+    cached = cell.findtext("{*}v")
+    same_number = kind == "number" and cell.get("t", "n") == "n" and cached == value and formula is None
+    same_formula = kind == "formula" and formula is not None and formula.text == value[1:]
+    same_text = kind == "text" and formula is None and (
+        cell.get("t") == "inlineStr" and "".join(
+            node.text or "" for node in cell.findall("./{*}is//{*}t")
+        ) == value
+        or cell.get("t") == "s" and cached in shared and shared[cached] == value
+    )
+    if same_number or same_formula or same_text:
+        return False
+    for child in list(cell):
+        if child.tag in (namespace + "v", namespace + "f", namespace + "is"):
+            cell.remove(child)
+    cell.attrib.pop("t", None)
+    if kind == "text":
+        cell.set("t", "inlineStr")
+        inline = etree.Element(namespace + "is")
+        etree.SubElement(inline, namespace + "t", {XML_SPACE: "preserve"}).text = value
+        cell.insert(0, inline)
+    elif kind != "clear":
+        new = etree.Element(namespace + ("f" if kind == "formula" else "v"))
+        new.text = value[1:] if kind == "formula" else value
+        cell.insert(0, new)
+    return True
+
+
+def update_cells(data, sheet_name, edits):
     with open_package(data) as archive:
         paths = {name: path for (name,), path in
                  ordered_parts(archive, ZIP_MARKERS["xlsx"], "sheet", ("name",))}
@@ -395,63 +647,48 @@ def update_cell(data, sheet_name, address, kind, value):
             raise ValueError("시트를 찾을 수 없습니다.")
         path = paths[sheet_name]
         root = parse_part(archive, path)
-        for merged in root.findall("./{*}mergeCells/{*}mergeCell"):
-            addresses = merged.get("ref", "").split(":")
-            if len(addresses) != 2:
-                continue
-            top, left = cell_position(addresses[0])
-            bottom, right = cell_position(addresses[1])
-            if top <= row <= bottom and left <= col <= right and address != addresses[0]:
-                raise ValueError("병합 셀의 왼쪽 위 주소에서 편집하세요.")
         if root.find("{*}sheetProtection") is not None:
             raise ValueError("보호된 시트입니다.")
         sheet_data = root.find("{*}sheetData")
         if sheet_data is None:
             raise ValueError("편집할 수 없는 시트입니다.")
         namespace = root.tag.rsplit("}", 1)[0] + "}"
-        row_node = next((node for node in sheet_data if node.get("r") == str(row)), None)
-        cell = next((node for node in row_node if node.get("r") == address), None) if row_node is not None else None
-        if kind == "clear" and (cell is None or all(
-                cell.find("{*}" + name) is None for name in ("f", "v", "is"))):
-            raise ValueError("이 셀은 이미 비어 있습니다.")
-        if row_node is None:
-            row_node = etree.Element(namespace + "row", r=str(row))
-            next_row = next((node for node in sheet_data if int(node.get("r", 0)) > row), None)
-            sheet_data.insert(sheet_data.index(next_row) if next_row is not None else len(sheet_data), row_node)
-        if cell is None:
-            cell = etree.Element(namespace + "c", r=address)
-            next_cell = next((node for node in row_node if node.tag == namespace + "c"
-                              and cell_position(node.get("r", ""))[1] > col), None)
-            row_node.insert(row_node.index(next_cell) if next_cell is not None else len(row_node), cell)
-        formula = cell.find("{*}f")
-        if formula is not None and formula.get("t") in ("array", "shared", "dataTable"):
-            raise ValueError("공유·배열 수식 셀은 기존 편집기에서 수정하세요.")
-        cached = cell.findtext("{*}v")
-        same_number = kind == "number" and cell.get("t", "n") == "n" and cached == value and formula is None
-        same_formula = kind == "formula" and formula is not None and formula.text == value[1:]
-        if same_number or same_formula:
-            raise ValueError("셀 값이 바뀌지 않았습니다.")
-        for child in list(cell):
-            if child.tag in (namespace + "v", namespace + "f", namespace + "is"):
-                cell.remove(child)
-        cell.attrib.pop("t", None)
-        if kind == "text":
-            cell.set("t", "inlineStr")
-            inline = etree.Element(namespace + "is")
-            etree.SubElement(inline, namespace + "t", {XML_SPACE: "preserve"}).text = value
-            cell.insert(0, inline)
-        elif kind != "clear":
-            new = etree.Element(namespace + ("f" if kind == "formula" else "v"))
-            new.text = value[1:] if kind == "formula" else value
-            cell.insert(0, new)
+        merged_ranges = []
+        for merged in root.findall("./{*}mergeCells/{*}mergeCell"):
+            endpoints = merged.get("ref", "").split(":")
+            if len(endpoints) == 2:
+                merged_ranges.append((*cell_position(endpoints[0]), *cell_position(endpoints[1])))
+        formula_ranges = []
+        for formula in sheet_data.findall(".//{*}f"):
+            endpoints = formula.get("ref", "").split(":")
+            if formula.get("t") in ("array", "shared", "dataTable") and len(endpoints) == 2:
+                formula_ranges.append((*cell_position(endpoints[0]), *cell_position(endpoints[1])))
+        shared = {}
+        if "xl/sharedStrings.xml" in archive.namelist():
+            strings = parse_part(archive, "xl/sharedStrings.xml")
+            shared = {str(index): "".join(node.text or "" for node in item.findall(".//{*}t"))
+                      for index, item in enumerate(strings.findall("{*}si"))}
         dimensions = root.find("{*}dimension")
-        if dimensions is not None:
-            addresses = dimensions.get("ref", "").split(":")
-            if addresses:
-                first_row, first_col = cell_position(addresses[0])
-                last_row, last_col = cell_position(addresses[-1])
-                if not (first_row <= row <= last_row and first_col <= col <= last_col):
-                    root.remove(dimensions)
+        limits = None
+        if dimensions is not None and dimensions.get("ref"):
+            endpoints = dimensions.get("ref").split(":")
+            limits = (*cell_position(endpoints[0]), *cell_position(endpoints[-1]))
+        changed = False
+        for address, kind, value, row, col in edits:
+            if any(top <= row <= bottom and left <= col <= right and (row, col) != (top, left)
+                   for top, left, bottom, right in merged_ranges):
+                raise ValueError("병합 셀의 왼쪽 위 주소에서 편집하세요.")
+            if any(top <= row <= bottom and left <= col <= right
+                   for top, left, bottom, right in formula_ranges):
+                raise ValueError("공유·배열 수식 셀은 기존 편집기에서 수정하세요.")
+            if not write_sheet_cell(sheet_data, namespace, address, kind, value, row, col, shared):
+                continue
+            changed = True
+            if limits and not (limits[0] <= row <= limits[2] and limits[1] <= col <= limits[3]):
+                root.remove(dimensions)
+                limits = None
+        if not changed:
+            raise ValueError("셀 값이 바뀌지 않았습니다.")
         workbook_path = ZIP_MARKERS["xlsx"]
         workbook = parse_part(archive, workbook_path)
         calculation = workbook.find("{*}calcPr")
@@ -483,34 +720,69 @@ def edit_pdf(data, fields, source=None):
         page_number = int(fields.get("page", ""))
     except (ValueError, TypeError):
         page_number = 0
-    if fields.get("operation") == "replace_text_object":
-        return replace_pdf_text(data, page_number, fields.get("index"),
-                                fields.get("original"), fields.get("replacement")), None
-    if fields.get("operation") == "edit_page_objects":
+    operation = fields.get("operation")
+    if operation in ("replace_text_object", "replace_text_paragraph"):
+        return replace_pdf_text(data, page_number, fields.get("index"), fields.get("original"),
+                                fields.get("replacement"), paragraph=operation == "replace_text_paragraph"), None
+    if operation == "ocr_page":
+        return searchable_pdf(data, page_number), None
+    if operation == "edit_page_objects":
         return edit_objects(data, page_number, fields.get("objects")), None
-    return edit_pdf_bytes(data, page_number, fields.get("operation"),
+    return edit_pdf_bytes(data, page_number, operation,
                           valid_text(fields.get("note", ""), 1000, multiline=True), source)
 
 
 def modify_document(extension, data, fields, max_file):
     kind = MODES.get(extension)
     try:
-        if kind == "replace":
-            if fields.get("operation") == "edit_blocks":
-                return replace_office_blocks(extension, data, fields.get("changes"))
-            find = valid_text(fields.get("find", ""), 300)
-            replacement = valid_text(fields.get("replacement", ""), 2000)
-            if not find or find == replacement:
-                raise ValueError("찾을 문구와 바꿀 문구를 확인하세요.")
-            if extension in ("hwp", "hwpx"):
-                return hancom_replace(extension, data, find, replacement, max_file)
-            return office_replace(extension, data, find, replacement)
-        if kind == "cell":
-            return update_cell(data, fields.get("sheet", ""), fields.get("cell", "").strip().upper(),
-                               fields.get("value_kind"), valid_text(fields.get("value", ""), 10000,
-                                                                  multiline=True))
+        if fields.get("operation") == "resolve_docx_tracked_change":
+            if extension != "docx":
+                raise ValueError("변경 추적을 처리하려면 DOCX 문서를 선택하세요.")
+            return resolve_docx_tracked_change(data, fields.get("change_id"), fields.get("action"))
         if kind == "page":
             return edit_pdf(data, fields)[0]
+        if kind not in ("replace", "cell"):
+            raise ValueError("이 형식의 내장 편집을 지원하지 않습니다.")
+        target = OFFICE_EDIT_FORMATS.get(extension, extension)
+        if target != extension:
+            data = convert_for_edit(extension, target, data)
+        if kind == "replace":
+            if fields.get("operation") == "edit_blocks":
+                updated = replace_office_blocks(target, data, fields.get("changes"),
+                                                include_empty=extension not in ("docx", "pptx"))
+            else:
+                find = valid_text(fields.get("find", ""), 300)
+                replacement = valid_text(fields.get("replacement", ""), 2000)
+                if not find or find == replacement:
+                    raise ValueError("찾을 문구와 바꿀 문구를 확인하세요.")
+                if extension in ("hwp", "hwpx"):
+                    return hancom_replace(extension, data, find, replacement, max_file)
+                updated = office_replace(target, data, find, replacement)
+        else:
+            sheet = fields.get("sheet", "")
+            if fields.get("operation") == "paste_cells":
+                edits = paste_cells(fields.get("cell", ""), fields.get("clipboard", ""))
+            else:
+                edits = [(fields.get("cell", "").strip().upper(), fields.get("value_kind"),
+                          fields.get("value", ""))]
+            validated = []
+            for address, value_kind, value in edits:
+                row, col = cell_position(address)
+                value = valid_text(value, 10000, multiline=True)
+                verify_cell_value(value_kind, value)
+                if extension == "xls" and (row > 65536 or col > 256):
+                    raise ValueError("XLS의 셀 주소는 A1~IV65536 범위로 입력하세요.")
+                validated.append((address, value_kind, value, row, col))
+            if extension in DELIMITED_EXTENSIONS:
+                if sheet != TABLE_NAME or any(kind not in ("text", "clear") for _, kind, _, _, _ in validated):
+                    raise ValueError("CSV·TSV의 데이터 시트에서는 텍스트 입력과 값 지우기를 사용할 수 있습니다.")
+                return update_fields(extension, data, (
+                    (row - 1, col - 1, "" if kind == "clear" else value)
+                    for _, kind, value, row, col in validated
+                ))
+            updated = update_cells(data, sheet, validated)
+        if target != extension:
+            return convert_for_edit(target, extension, updated)
+        return updated
     except (BadZipFile, KeyError, etree.XMLSyntaxError, PyPdfError, OSError, RecursionError) as error:
         raise ValueError("문서 구조를 읽을 수 없습니다. 원본을 확인하세요.") from error
-    raise ValueError("이 형식의 내장 편집을 지원하지 않습니다.")

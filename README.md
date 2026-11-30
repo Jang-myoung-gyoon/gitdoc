@@ -56,6 +56,8 @@ py -3.12 -m venv .venv
 
 `docvers.py open` builds the executable with Cargo on first launch. After updating the source, rebuild with `cargo build --locked --manifest-path desktop/native/Cargo.toml`. On macOS, run `./desktop/build.sh` to build `.build/GitDoc.app` for Finder.
 
+When a development app runs from a linked Git worktree, it can reuse the main checkout's `.venv` and `data/tools/rhwp/rhwp` (`rhwp.exe` on Windows). Install these tools once in the main checkout, or set `DOCVERS_PYTHON` and `DOCVERS_RHWP` to select them explicitly.
+
 The repository defaults to `data/documents.sqlite3`. Set `DOCVERS_DB` to use a different file and give the desktop app, CLI, and MCP the same value.
 
 ### Desktop updates
@@ -101,7 +103,7 @@ The viewer listens on loopback, normally `127.0.0.1:8796`. Open its URL in a bro
 
 ## Version history and comparison
 
-Use the browser's pinned toolbar to switch branches or inspect version history without losing your place. Use the desktop sidebar to submit a proposal.
+Use the browser's pinned toolbar to switch branches or inspect version history without losing your place. Use the desktop sidebar to submit a file proposal. In a current workbook, select a cell or Shift-select a range, then choose **셀 범위 편집**. Arrow keys move the selection and Shift with arrow keys extends it. Copy and paste tab-separated values with standard shortcuts. **선택 범위 비우기** stages a clear, and **수정안 저장** creates one pending revision in the original format. Pasted nonempty values are stored as text and empty fields clear existing cells. Paste up to 1,000 cells at a time. This works with XLS, XLSX, XLSM, ODS, CSV and TSV. MCP also accepts `paste_cells` through `edit_revision`, with `sheet`, starting `cell` and `clipboard` fields.
 
 In the browser, select text on a rendered page or click a spreadsheet cell, then select **수정 위치 복사**. Paste the JSON into an agent conversation. It contains the exact document and version, selected text and rendered page coordinates, or the sheet and source cell address. The included link reopens the location.
 
@@ -114,8 +116,8 @@ In the browser, select text on a rendered page or click a spreadsheet cell, then
 | --- | --- |
 | PDF | Render and compare pages side by side |
 | HWP, HWPX | Convert to PDF with rhwp |
-| DOC, DOCX, DOCM, ODT, PPT, PPTX, PPTM, ODP, ODS | Convert to PDF with LibreOffice |
-| XLS, XLSX, XLSM | Compare cell values, merges, and some formatting by sheet and address. Print-layout preview is also available. |
+| DOC, DOCX, DOCM, ODT, PPT, PPTX, PPTM, ODP | Convert to PDF with LibreOffice |
+| XLS, XLSX, XLSM, ODS | Compare cell values, merges, and some formatting by sheet and address. Print-layout preview is also available. |
 | CSV, TSV | View and compare literal cell values. Compare by row number or by a shared unique header selected in the desktop app or passed as `--row-key`. |
 
 When comparing two PDFs, GitDoc checks matching text against the rendered page. It excludes unchanged text that shifts slightly or moves down or up with nearby text edits. Changes to text, appearance, graphics, and independently moved blocks remain visible.
@@ -124,9 +126,11 @@ The native app renders pages with PDFium. The Python bridge supplies cached PDF 
 
 Drag across text on a rendered page, then press **Cmd+C** on macOS or **Ctrl+C** on Windows. You can select text on either side of a comparison. GitDoc uses embedded text where available and prepares OCR after displaying the page for scans and outlined text. The macOS app build includes an Apple Vision helper. For OCR without that helper, install Tesseract with Korean and English language data and put it on PATH or set `DOCVERS_TESSERACT`. `DOCVERS_OCR_LANGUAGES` sets the Tesseract languages and defaults to `kor+eng`. Recognized text can contain errors.
 
-Inserted and deleted pages appear separately with a placeholder on the side where the page is absent. Pages with identical rendered content remain paired after a shift. Repeated footer-only differences are still highlighted and shown separately from the main change count. Hangul and Office layout depends on the converter and installed fonts. The spreadsheet view shows values and XLSX formulas, with differences in cell values, merged ranges, and some formatting. Use print-layout preview to review charts and printed pages. Original downloads are available for encrypted files or files that fail to render. GitDoc keeps DOCM, XLSM, and PPTM bytes intact and disables macro execution in the conversion profile. ODS uses page comparison. CSV uses commas and TSV uses tabs. Both accept UTF-8, BOM-marked UTF-16, and CP949. To compare reordered rows, choose a common header in the same column position with unique, nonblank values on both sides. The table view supports up to 25,000 fields per version. The original and PDF export remain available for larger tables.
+To save an image-only PDF page as searchable, choose **페이지 도구** → **스캔 페이지 OCR** and save the revision. In MCP, call `edit_revision` with `{"operation":"ocr_page","page":1}` using the current branch head. GitDoc adds an invisible OCR text layer for that page and checks that its rendered pixels stay the same. Export the new version to search or copy its text in another PDF viewer. Pages that already have selectable text, forms, signatures, or encryption are ineligible.
 
-Use **＋ 새 문서** in **문서함** to create a blank DOCX, PPTX, XLSX, PDF, HWP, or HWPX at `main` / `v1.0.0`. Creating HWP or HWPX requires [rhwp v0.9.0 or later](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0). GitDoc uses the same tool selection for creation, preview and editing. When PATH has an older version and the GitDoc data folder has a compatible `tools/rhwp/rhwp` (`rhwp.exe` on Windows), GitDoc uses the compatible tool. A nonempty `DOCVERS_RHWP` takes precedence. Blank creation checks that its version is 0.9.0 or later. Click the first blank paragraph on the new page to begin writing. The local MCP tool `create_blank_document` uses the same service and returns the new document and version IDs and the desktop link. **＋ 문서 등록** imports a file from disk.
+Inserted and deleted pages appear separately with a placeholder on the side where the page is absent. Pages with identical rendered content remain paired after a shift. Repeated footer-only differences are still highlighted and shown separately from the main change count. Hangul and Office layout depends on the converter and installed fonts. The spreadsheet view shows values and XLSX formulas, with differences in cell values, merged ranges, and some formatting. Use print-layout preview to review charts and printed pages. Original downloads are available for encrypted files or files that fail to render. GitDoc preserves the original revision and keeps existing VBA projects in DOCM, XLSM, and PPTM when editing text or cells. The conversion profile disables macro execution. CSV uses commas and TSV uses tabs. Both accept UTF-8, BOM-marked UTF-16, and CP949. To compare reordered rows, choose a common header in the same column position with unique, nonblank values on both sides. The table view supports up to 25,000 fields per version. The original and PDF export remain available for larger tables.
+
+Use **＋ 새 문서** in **문서함** to create a blank DOCX, PPTX, XLSX, PDF, HWP, HWPX, PPT, XLS, ODT, ODS, ODP, DOCM, XLSM, PPTM, CSV, or TSV at `main` / `v1.0.0`. Creating HWP or HWPX requires [rhwp v0.9.0 or later](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0). GitDoc uses the same tool selection for creation, preview and editing. When PATH has an older version and the GitDoc data folder has a compatible `tools/rhwp/rhwp` (`rhwp.exe` on Windows), GitDoc uses the compatible tool. A nonempty `DOCVERS_RHWP` takes precedence. Blank creation checks that its version is 0.9.0 or later. New HWP, HWPX, DOCX, and PPTX files open directly in the editor. Click anywhere on the blank page or slide to start typing. The local MCP tool `create_blank_document` uses the same service and returns the new document and version IDs and the desktop link. **＋ 문서 등록** imports a file from disk.
 
 ## Fonts in document previews
 
@@ -168,6 +172,10 @@ Enable **설정 → 수정안 검토 사용** in the desktop app to save new des
 
 PPTX opens with slide navigation and slide and object tools. DOC and DOCX open with page navigation, a ruler in centimeters, and text formatting tools. HWP and HWPX open with a list of editable paragraphs on the current page. Page and zoom controls stay along the bottom. The current page's thumbnail uses the existing render.
 
+Click whitespace beside a body line in a Word or Hangul document, or inside a PowerPoint text box, to place the caret after the closest character to the left. Clicking to the left of the line puts the caret at its start. The caret blinks while the editor keeps keyboard focus.
+
+Click editable text and open **글꼴** to search available fonts. In HWP and HWPX, the menu is in **편집** and **서식** and includes fonts already registered in the document. The font applies to the selected characters. With a caret, it applies to the current paragraph in Hangul or Word and the active text box in PPTX. In a blank Hangul or Word paragraph, choose a font before typing. Applying a font to selected text moves the caret to the end of that range so Enter continues in the chosen font. The HWP and HWPX font picker lists fonts with Hangul support first, including in search results.
+
 | Format | In-app edits |
 | --- | --- |
 | HWP, HWPX | Type in body paragraphs, insert tables and shapes, or find and replace text in the body and tables |
@@ -175,13 +183,20 @@ PPTX opens with slide navigation and slide and object tools. DOC and DOCX open w
 | PPTX | Type directly on slides and in table cells, format text, and edit slides and objects |
 | XLSX | Double-click a cell on the current version to edit its value or formula, or clear the value. Excel recalculates formulas based on workbook settings. |
 | PDF | Rotate or delete a page, add a note annotation, or insert a blank page or pages from another PDF. |
-| PPT, XLS, ODT, ODS, ODP, DOCM, XLSM, PPTM, CSV, TSV | Submit a revised file from an external editor |
+| ODT, DOCM | Edit paragraph text or find and replace |
+| PPT, ODP, PPTM | Edit slide text or find and replace |
+| XLS, ODS, XLSM | Edit cell text, numbers and formulas, or clear a cell |
+| CSV, TSV | Edit and clear text fields. Use the original row order when comparing revisions. |
 
-Open **슬라이드 편집** from the current approved PPTX version and click text or a table cell on the canvas. Use the keyboard to type, select, copy, paste, undo, and redo. The toolbar includes font, size, bold, italic, underline, color, alignment, lists, indentation, and spacing. It also adds, duplicates, and deletes slides and inserts text boxes, images, shapes, and tables. Shift-click objects to group them. The editor writes changes with [python-pptx](https://github.com/scanny/python-pptx). Text embedded in an image requires editing or replacing the image.
+Creating or editing PPT, XLS, ODT, ODS, or ODP requires LibreOffice. GitDoc converts the edit back to the original format when saving a new revision. Some advanced layouts or features may change during conversion. The MCP `edit_blocks` operation also supports basic paragraph and slide-text formatting. For macro-enabled Office files, GitDoc edits text or cells and preserves existing VBA projects. New DOCM, XLSM, and PPTM files start with no macros.
+
+Open **슬라이드 편집** from the current approved PPTX version and click text or a table cell on the canvas. Use the keyboard to type, select, copy, paste, undo, and redo. The toolbar includes font, size, bold, italic, underline, color, alignment, lists, indentation, and spacing. It also adds, duplicates, and deletes slides and inserts text boxes, images, shapes, and tables. Use **↑ 앞으로** and **↓ 뒤로** in the navigation pane to move the selected slide one position at a time. The comparison pairs slides whose rendered content stays identical after reordering. Shift-click objects to group them. The editor writes changes with [python-pptx](https://github.com/scanny/python-pptx). Text embedded in an image requires editing or replacing the image.
 
 Save with **수정안 저장**, **Cmd+S** on macOS, or **Ctrl+S** on Windows. The change reason is optional. Press **Enter** in the reason field to save. Changing text-box alignment redraws only that box on the editing canvas. When the slide order stays the same at save time, GitDoc renders the changed slides and reuses the verified unchanged pages for the comparison preview.
 
-Open **본문 편집** in DOC, DOCX, HWP, or HWPX. Use **표** to select 1–12 rows and columns, or **도형** to insert a rectangle, ellipse, triangle, or right arrow. In Hangul, place the caret at a verified position in body text before choosing **입력**. GitDoc inserts the object at that text boundary. Shapes inserted at a paragraph end use the standalone shape controls. Use **수정안 저장** to save a new version in the original format, then review the comparison.
+Open **본문 편집** in DOC, DOCX, HWP, or HWPX. Use **표** to select 1–12 rows and columns, or **도형** to insert a rectangle, ellipse, triangle, or right arrow. In Hangul, the body caret stays visible while you use **입력**, and the object is inserted at that position. If there is no insertion caret, choose the table or shape first, then click its position in the body. Press **Esc** to cancel. Shapes inserted at a paragraph end use the standalone shape controls. Use **수정안 저장** to save a new version in the original format, then review the comparison.
+
+In **본문 편집** or **슬라이드 편집**, open **찾기·바꾸기**. Press **Ctrl+F** or **⌘F** to find text, and **Ctrl+H** or **⌘⇧H** to replace it. **다음 찾기** selects the next match in editable canvas text, including on a later page or slide. **모두 바꾸기** updates matching text in the document and can be undone before saving.
 
 In HWP and HWPX, click a table or select it from **기존 표**. GitDoc outlines the selection. In DOC and DOCX, use **문서 표** to select a top-level body table by its order, dimensions, and text. **표 전체 삭제** removes the selected table and its contents. Undo is available before saving.
 
@@ -189,7 +204,9 @@ For existing standalone inline shapes, open **도형 선택** under **도형 서
 
 In HWP and HWPX, **도형 선택** also lists shapes placed between characters on the current page. The menu identifies each by section, paragraph, order and character position. Use **한 글자 앞** or **한 글자 뒤** to move a supported shape within its paragraph, or enter width and height in millimeters and choose **크기 적용**. The shape stays selected after a successful edit. Movement stops at other objects and complex character sequences. GitDoc checks the page layout and saves the edit in the original format.
 
-In Hangul documents, **편집**, **서식**, and **입력** give access to clipboard tools, existing object insertion, and paragraph formatting. Select a supported body paragraph and use **서식** for font, size, bold, italic, underline, color, alignment, and line spacing. Drag across rendered text within a supported body paragraph to select a range. The ribbon keeps the selection, and **글자 색** applies only to the selected characters. With only a caret, the other character tools can format the paragraph. Alignment and line spacing apply to the whole paragraph.
+In Hangul documents, **편집**, **서식**, and **입력** give access to clipboard tools, formatting, and object insertion. In **서식**, use font, size, bold, italic, underline, strikethrough, color, character width, and character spacing on supported body text. Select text to change just that range. With a caret, character tools apply to the paragraph. **글자 색** requires a selection and supports custom colors. Paragraph tools set alignment, percentage or fixed or minimum line spacing, first-line indent, and spacing above and below the paragraph.
+
+In the document and slide canvases, **Ctrl+Z** or **⌘Z** undoes consecutive typing in word and separator groups. Line breaks, pastes, deletions, and formatting changes undo separately. The editor keeps these steps when you move to another paragraph or page.
 
 When an HWP or HWPX page contains a table, GitDoc shows the **표 레이아웃** tab. Click a table cell to open the tab, or use **기존 표** in the tab to choose the table and cell coordinates. Use **셀 내용 편집** and **셀에 적용** to replace or clear a single line of text. Undo remains available until **수정안 저장** creates a new version in the original format. The current cell editor supports unmerged, unprotected cells with one plain text run, including empty cells. In **줄/칸 편집**, insert a row above or below the selected cell, insert a column to its left or right, or confirm removal of the whole selected row or column. The table must be fully visible and have a regular grid of unmerged, unprotected, plain-text cells. The last row or column cannot be removed, and a new column must fit on the page. Choose the first cell and use **범위 끝 선택** or Shift-click another cell to select the rectangle. **셀 합치기** keeps its text and paragraph formatting in row order when the selected cells share the same cell-level formatting. **병합 셀 나누기** restores the existing grid boundaries of a merged cell. It keeps all content in the upper-left cell and leaves the other cells empty. Protected or nested cells and conflicting formatting block the operation.
 
@@ -207,7 +224,11 @@ To insert pages, enter the page number they should go before. Enter the current 
 
 [office_oxide](https://github.com/yfedoseev/office_oxide) handles compatible Word and PowerPoint find-and-replace edits. GitDoc edits the document XML directly for individual text blocks, formatting, and spreadsheet cells. Save several text block changes together as one draft, then review the rendered comparison. The equivalent MCP workflow is `list_editable_blocks` followed by `edit_revision` with `operation: edit_blocks`.
 
-For PDFs, **본문 수정** opens an editor for supported existing text objects on the current page. Select the highlighted text or choose it from the list, enter one replacement line that fits, and save it as a new PDF version. The editor verifies the saved text and the unchanged area around the edit. Scanned pages, interactive forms, signed or encrypted files, and unsupported font encodings have limited or unavailable text editing.
+In the DOCX desktop viewer, open **변경 추적 검토**, select a tracked insertion or deletion, and choose **변경 수락** or **변경 거절** before saving. Supported changes are text runs in body paragraphs and table cells. Other markup, including moves and formatting revisions, stays in the file. In MCP, read the list with `list_docx_tracked_changes` and pass the listed `id` as `change_id` to `edit_revision` with `operation: resolve_docx_tracked_change` and `action: accept` or `reject`. The MCP decision saves a pending DOCX revision. Fetch the list again on the new branch head before reviewing another change.
+
+For PDFs, **본문 수정** opens an editor for supported existing text objects on the current page. Select the highlighted text or choose it from the list. To edit a supported group of consecutive lines together, choose **문단**. Keep the original number of lines and fit each replacement into its existing space. Save the result as a new PDF version. The editor verifies the saved text and the unchanged area around the edit. Scanned pages, interactive forms, signed or encrypted files, and unsupported font encodings have limited or unavailable text editing.
+
+In MCP, call `list_pdf_text_targets` for the source version and page. For a target with paragraph information, pass its `paragraph_index` as `index` and `paragraph_text` as `original` to `edit_revision` with `operation: replace_text_paragraph`. Separate the replacement lines with line breaks.
 
 Open **개체 편집** on the current PDF page to insert a text box, rectangle, ellipse, triangle, or arrow. Click opposite corners of its box. Select an object created in this editor to move or delete it, or use **실행 취소** and **다시 실행** before saving. Text boxes support Korean and English when an installed font allows PDF embedding. Saving creates a PDF version with extractable text and vector paths and preserves the source version.
 
@@ -287,3 +308,5 @@ The [desktop skill](.agents/skills/document-versions-desktop/SKILL.md) describes
 ## License
 
 GitDoc is available under the [MIT License](LICENSE). [rhwp](https://github.com/edwardkim/rhwp) is MIT-licensed, [office_oxide](https://github.com/yfedoseev/office_oxide) is dual-licensed under MIT or Apache-2.0, and [lxml](https://github.com/lxml/lxml/blob/master/LICENSES.txt) and [pypdf](https://github.com/py-pdf/pypdf/blob/main/LICENSE) use BSD-family licenses. External tools and libraries retain their own licenses and notices.
+
+The editor includes [Nanum Myeongjo from Google Fonts](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/nanummyeongjo) under the [SIL Open Font License](assets/fonts/nanummyeongjo/OFL.txt) so it can match the rendered text when that font is unavailable locally.

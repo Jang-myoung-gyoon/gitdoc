@@ -256,7 +256,9 @@ async function mountViewer(root) {
     element.dataset.pageNumber = number;
     const gap = comparable && !pair[0] ? '삽입된 페이지'
       : comparable && !pair[1] ? '삭제된 페이지' : '';
-    const change = gap ? `${gap} · ${sources[index] === 'recorded' ? 'GitDoc 편집 기록' : '자동 판정'}` : '';
+    const reordered = sources[index] === 'reordered';
+    const change = reordered ? '슬라이드 순서 변경'
+      : gap ? `${gap} · ${sources[index] === 'recorded' ? 'GitDoc 편집 기록' : '자동 판정'}` : '';
     if (gap) element.classList.add('paper-row-with-gap');
     const cells = infos.map((info, side) => {
       const physicalPage = pair[side];
@@ -280,7 +282,8 @@ async function mountViewer(root) {
       sheet.className = 'viewer-sheet';
       if (change) {
         const badge = document.createElement('span');
-        badge.className = side === 0 ? 'paper-page-badge removed' : 'paper-page-badge inserted';
+        badge.className = reordered ? 'paper-page-badge' :
+          side === 0 ? 'paper-page-badge removed' : 'paper-page-badge inserted';
         badge.textContent = change;
         heading.append(' · ', badge);
       }
