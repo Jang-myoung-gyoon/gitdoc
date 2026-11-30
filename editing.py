@@ -165,6 +165,77 @@ def office_parts(archive, extension):
     raise ValueError("본문 편집을 지원하는 DOCX 또는 PPTX 문서를 선택하세요.")
 
 
+def tracked_docx_body(archive):
+    office_parts(archive, "docx")  # Apply the Word editing protection checks.
+    root = parse_part(archive, "word/document.xml")
+    body = root.find(f"{{{WORD}}}body")
+    if root.tag != f"{{{WORD}}}document" or body is None:
+        raise ValueError("변경 추적을 읽을 수 있는 DOCX 본문이 없습니다.")
+    return root, body
+
+
+def tracked_body_changes(body):
+    tag = f"{{{WORD}}}"
+    revisions = {tag + "ins": ("insertion", tag + "t"), tag + "del": ("deletion", tag + "delText")}
+    containers = {body.tag, tag + "tbl", tag + "tr", tag + "tc"}
+    change_id = 0
+    for paragraph_number, paragraph in enumerate(body.iter(tag + "p"), 1):
+        if any(parent.tag not in containers for parent in paragraph.iterancestors() if parent is not body.getparent()):
+            continue
+        for change in paragraph.iterchildren(*revisions):
+            kind, text_tag = revisions[change.tag]
+            runs = list(change)
+            if not runs or not all(
+                run.tag == tag + "r" and
+                run.find(text_tag) is not None and
+                all(child.tag in (tag + "rPr", text_tag) for child in run) and
+                not any(run.iter(tag + "rPrChange"))
+                for run in runs
+            ):
+                continue
+            change_id += 1
+            yield change_id, paragraph_number, kind, text_tag, change
+
+
+def docx_tracked_changes(data):
+    """Read editable tracked insertions and deletions from a DOCX main body."""
+    tag = f"{{{WORD}}}"
+    try:
+        with open_package(data) as archive:
+            _, body = tracked_docx_body(archive)
+            changes = []
+            for change_id, paragraph, kind, text_tag, change in tracked_body_changes(body):
+                text = "".join(node.text or "" for run in change for node in run.iterchildren(text_tag))
+                changes.append({
+                    "id": change_id, "paragraph": paragraph, "kind": kind,
+                    "author": (change.get(tag + "author") or "")[:200],
+                    "date": (change.get(tag + "date") or "")[:64],
+                    "text": text[:2000], "text_truncated": len(text) > 2000,
+                })
+            return changes
+    except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError) as error:
+        raise ValueError("DOCX 변경 추적을 읽을 수 없습니다.") from error
+
+
+def resolve_docx_tracked_change(data, change_id, action):
+    if type(change_id) is not int or change_id < 1 or action not in ("accept", "reject"):
+        raise ValueError("변경 번호와 수락 또는 거절 작업을 확인하세요.")
+    with open_package(data) as archive:
+        root, body = tracked_docx_body(archive)
+        for number, _, kind, text_tag, change in tracked_body_changes(body):
+            if number != change_id:
+                continue
+            if (kind, action) in (("insertion", "accept"), ("deletion", "reject")):
+                for run in list(change):
+                    if kind == "deletion":
+                        for node in run.iterchildren(text_tag):
+                            node.tag = f"{{{WORD}}}t"
+                    change.addprevious(run)
+            change.getparent().remove(change)
+            return rewrite_package(archive, {"word/document.xml": root})
+    raise ValueError("이 버전에서 처리할 수 있는 변경 번호가 없습니다.")
+
+
 def office_replace(extension, data, find, replacement):
     parts = {}
     count = 0
@@ -576,6 +647,10 @@ def edit_pdf(data, fields, source=None):
 def modify_document(extension, data, fields, max_file):
     kind = MODES.get(extension)
     try:
+        if fields.get("operation") == "resolve_docx_tracked_change":
+            if extension != "docx":
+                raise ValueError("변경 추적을 처리하려면 DOCX 문서를 선택하세요.")
+            return resolve_docx_tracked_change(data, fields.get("change_id"), fields.get("action"))
         if kind == "page":
             return edit_pdf(data, fields)[0]
         if kind not in ("replace", "cell"):

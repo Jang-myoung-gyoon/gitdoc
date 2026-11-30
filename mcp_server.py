@@ -15,7 +15,7 @@ from desktop.exporting import export_formats
 from blank_documents import BLANK_FORMATS, create_blank
 from desktop_link import checked_document_path, desktop_url, document_path
 from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
-from editing import MAX_PASTE_TEXT, MODES, cell_position, read_pdf_notes
+from editing import MAX_PASTE_TEXT, MODES, cell_position, docx_tracked_changes, read_pdf_notes
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from preview import PreviewError, page_dimensions
@@ -144,7 +144,8 @@ def get_document_capabilities() -> dict[str, object]:
              "page": ["right", "left", "note", "insert", "delete"]}
     return {**workspace_info(), "blank_formats": BLANK_FORMATS, "formats": {
         extension: {"direct_edits": edits.get(MODES.get(extension), []) + (
-                        ["edit_blocks"] if extension in OFFICE_TEXT_EXTENSIONS else []),
+                        ["edit_blocks"] if extension in OFFICE_TEXT_EXTENSIONS else []) + (
+                        ["resolve_docx_tracked_change"] if extension == "docx" else []),
                     "export_formats": export_formats(extension)}
         for extension in EXTENSIONS}}
 
@@ -382,7 +383,16 @@ class EditOfficeBlocks(BaseModel):
     changes: Annotated[list[ParagraphChange], Field(min_length=1, max_length=1000)]
 
 
-Edit = Annotated[ReplaceText | EditCell | PasteCells | EditPDFPage | EditOfficeBlocks, Field(discriminator="operation")]
+class ResolveDocxTrackedChange(BaseModel):
+    operation: Literal["resolve_docx_tracked_change"]
+    change_id: Page
+    action: Literal["accept", "reject"]
+
+
+Edit = Annotated[
+    ReplaceText | EditCell | PasteCells | EditPDFPage | EditOfficeBlocks | ResolveDocxTrackedChange,
+    Field(discriminator="operation"),
+]
 
 
 @server.tool(annotations=read_only, structured_output=True)
@@ -392,6 +402,18 @@ def list_editable_blocks(document_id: int, version_id: int, offset: Offset = 0,
     blocks = edit_contents(document_id, version_id)
     return {"blocks": blocks[offset:offset + limit], "total": len(blocks),
             "next_offset": offset + limit if offset + limit < len(blocks) else None}
+
+
+@server.tool(annotations=read_only, structured_output=True)
+def list_docx_tracked_changes(document_id: int, version_id: int, offset: Offset = 0,
+                              limit: Limit = 50) -> dict[str, object]:
+    """List editable tracked text insertions and deletions in a DOCX body. IDs belong to this exact version."""
+    record, = versions(document_id, [version_id])
+    if record["extension"] != "docx":
+        raise ValueError("변경 추적을 읽으려면 DOCX 문서를 선택하세요.")
+    changes = docx_tracked_changes(content(document_id, version_id))
+    return {"changes": changes[offset:offset + limit], "total": len(changes),
+            "next_offset": offset + limit if offset + limit < len(changes) else None}
 
 
 def version_result(document_id, version_id):
@@ -453,8 +475,12 @@ def submit_revision(document_id: int, base_version_id: int, file_path: str, reas
 @server.tool(annotations=write, structured_output=True)
 def edit_revision(document_id: int, base_version_id: int, edit: Edit, reason: str,
                   branch: str = "main") -> dict[str, object]:
-    """Edit document text, workbook cells or a PDF page. Paste uses tab-separated text and clears empty fields. Insert before the selected page or use page count + 1 to append."""
-    mode = "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks)) else "cell" if isinstance(edit, (EditCell, PasteCells)) else "page"
+    """Edit text, resolve a tracked DOCX change, edit workbook cells or edit a PDF page. Paste uses tab-separated text; empty fields clear cells. Insert before a page or use page count + 1."""
+    mode = (
+        "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks, ResolveDocxTrackedChange))
+        else "cell" if isinstance(edit, (EditCell, PasteCells))
+        else "page"
+    )
     fields = edit.model_dump(exclude_none=True)
     file = fields.pop("file_path", None)
     version_id = save_document_edit(document_id, branch, base_version_id, fields, reason,
@@ -503,7 +529,7 @@ if __name__ == "__main__":
         allowed = {"search_documents", "list_branches", "list_versions", "read_version",
                    "get_document_capabilities", "get_preview_info", "render_document_page",
                    "list_visual_changes", "get_pdf_notes", "inspect_workbook", "compare_versions",
-                   "compare_branches", "list_editable_blocks"}
+                   "compare_branches", "list_editable_blocks", "list_docx_tracked_changes"}
         for tool in asyncio.run(server.list_tools()):
             if tool.name not in allowed:
                 server.remove_tool(tool.name)
