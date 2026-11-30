@@ -503,6 +503,8 @@ impl Editor {
                     | "new_slide"
                     | "duplicate_slide"
                     | "delete_slide"
+                    | "slide_earlier"
+                    | "slide_later"
                     | "delete_object"
                     | "delete_table"
                     | "edit_table_cell"

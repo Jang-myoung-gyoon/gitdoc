@@ -293,11 +293,26 @@ impl Editor {
                 });
             }
         });
+        if self.format == Format::Slides {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
+                if ui.add_enabled(!self.waiting && self.page > 1, Button::new("↑ 앞으로"))
+                    .on_hover_text("선택한 슬라이드를 한 장 앞으로 이동").clicked()
+                {
+                    action = Some(("slide_earlier", Value::Null));
+                }
+                if ui.add_enabled(!self.waiting && self.page < self.count, Button::new("↓ 뒤로"))
+                    .on_hover_text("선택한 슬라이드를 한 장 뒤로 이동").clicked()
+                {
+                    action = Some(("slide_later", Value::Null));
+                }
+            });
+        }
         ui.separator();
         let inner_width = (width - 15.0).max(20.0);
         ScrollArea::vertical()
             .id_salt(("editor-navigator", &self.extension))
-            .max_height((height - 44.0).max(40.0))
+            .max_height((height - (ui.cursor().top() - rect.top())).max(40.0))
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if self.format == Format::Hangul {
@@ -480,6 +495,29 @@ mod tests {
             let command = click(&ctx, &mut editor, size, page_two);
             assert!(matches!(command, Some(Command::Page(params)) if params["number"] == 2));
         }
+    }
+
+    #[test]
+    fn slide_navigation_moves_the_selected_slide_and_checks_edges() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 820.0);
+        let mut editor = fixture(Format::Slides, &ctx);
+        let (ui, _) = frame(&ctx, &mut editor, size, vec![]);
+        let earlier = find_text(&ui.shapes, "↑ 앞으로");
+        let later = find_text(&ui.shapes, "↓ 뒤로");
+        assert!(click(&ctx, &mut editor, size, earlier).is_none());
+        assert!(matches!(click(&ctx, &mut editor, size, later),
+                         Some(Command::Page(params)) if params["number"] == 1
+                             && params["operation"] == "slide_later"));
+        editor.waiting = false;
+        editor.page = 3;
+        let (ui, _) = frame(&ctx, &mut editor, size, vec![]);
+        let earlier = find_text(&ui.shapes, "↑ 앞으로");
+        let later = find_text(&ui.shapes, "↓ 뒤로");
+        assert!(click(&ctx, &mut editor, size, later).is_none());
+        assert!(matches!(click(&ctx, &mut editor, size, earlier),
+                         Some(Command::Page(params)) if params["number"] == 3
+                             && params["operation"] == "slide_earlier"));
     }
 
     #[test]

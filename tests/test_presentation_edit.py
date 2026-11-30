@@ -65,6 +65,31 @@ class PresentationEditorTests(unittest.TestCase):
         self.assertEqual(copied.shapes[0].text, "다른 슬라이드")
         self.assertEqual(original.shapes[1].image.blob, copied.shapes[1].image.blob)
 
+    def test_slide_reorder_preserves_slide_ids_notes_and_undo(self):
+        self.deck.page(1, "duplicate_slide")
+        original, duplicate = self.read().slides
+        with self.assertRaisesRegex(ValueError, "더 이동"):
+            self.deck.page(1, "slide_earlier")
+        presentation = self.read()
+        presentation.slides[0].notes_slide.notes_text_frame.text = "발표자 노트"
+        deck = Deck(save(presentation))
+        self.addCleanup(deck.close)
+        with patch.object(deck, "render", side_effect=lambda document, index, data=None: {
+            "page": index + 1, "count": len(document.slides),
+        }):
+            result = deck.page(1, "slide_later")
+            self.assertEqual(result["page"], 2)
+            moved = Presentation(io.BytesIO(deck.data))
+            self.assertEqual([slide.slide_id for slide in moved.slides], [duplicate.slide_id, original.slide_id])
+            self.assertEqual(moved.slides[1].notes_slide.notes_text_frame.text, "발표자 노트")
+            deck.page(2, "undo")
+            restored = Presentation(io.BytesIO(deck.data))
+            self.assertEqual(restored.slides[0].slide_id, original.slide_id)
+            deck.page(2, "redo")
+            self.assertEqual(Presentation(io.BytesIO(deck.data)).slides[1].slide_id, original.slide_id)
+            deck.page(2, "slide_earlier")
+            self.assertEqual(Presentation(io.BytesIO(deck.data)).slides[0].slide_id, original.slide_id)
+
     def test_move_object_to_front_and_back(self):
         middle = self.deck.page(1, "shape", value="triangle")["selected"]["id"]
         last = self.deck.page(1, "shape", value="rectangle")["selected"]["id"]

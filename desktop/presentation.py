@@ -472,6 +472,17 @@ class Deck:
     def apply(self, deck, index, operation, target=None, ids=(), value=None, selection=None):
         slide = deck.slides[index]
         shapes = slide.shapes
+        if operation in ("slide_earlier", "slide_later"):
+            entries = deck.slides._sldIdLst
+            destination = index + (-1 if operation == "slide_earlier" else 1)
+            if not 0 <= destination < len(entries):
+                raise ValueError("슬라이드를 더 이동할 수 없습니다.")
+            current, neighbor = entries[index], entries[destination]
+            if operation == "slide_earlier":
+                neighbor.addprevious(current)
+            else:
+                neighbor.addnext(current)
+            return destination, None
         if operation in ("new_slide", "duplicate_slide", "delete_slide"):
             entries = deck.slides._sldIdLst
             if operation == "delete_slide":
