@@ -4,9 +4,10 @@ import csv
 import json
 import os
 import tempfile
-from ctypes import c_double, c_int, c_uint, create_string_buffer
+from ctypes import byref, c_double, c_int, c_uint, create_string_buffer
 from functools import lru_cache
 from io import BytesIO, StringIO
+from math import hypot, isfinite
 from pathlib import Path
 from threading import BoundedSemaphore
 
@@ -39,6 +40,7 @@ def embedded_text(path, number, *, styled=False, tight=False):
         flags = c_int()
         color = (c_uint(), c_uint(), c_uint(), c_uint())
         font_buffer = create_string_buffer(512)
+        matrix = raw.FS_MATRIX()
 
         def to_device(left, bottom, right, top):
             coords = []
@@ -71,7 +73,12 @@ def embedded_text(path, number, *, styled=False, tight=False):
             if box is not None:
                 glyph = [value, box]
                 if styled:
-                    size = round(raw.FPDFText_GetFontSize(text, index), 2)
+                    size = raw.FPDFText_GetFontSize(text, index)
+                    if raw.FPDFText_GetMatrix(text, index, byref(matrix)):
+                        # The PDF font size is in text space. Use its vertical scale on the page.
+                        scale = hypot(matrix.c, matrix.d)
+                        if scale > 0 and isfinite(scale):
+                            size *= scale
                     length = raw.FPDFText_GetFontInfo(text, index, font_buffer, len(font_buffer), flags)
                     font = font_buffer.value.decode("utf-8", errors="replace") if 1 < length <= len(font_buffer) else ""
                     rgb = tuple(int(channel.value) for channel in color[:3]) if raw.FPDFText_GetFillColor(text, index, *color) else None
@@ -80,7 +87,7 @@ def embedded_text(path, number, *, styled=False, tight=False):
                             and raw.FPDF_PageToDevice(page, 0, 0, 10000, 10000, 0,
                                                      baseline_x.value, baseline_y.value, x, y)):
                         origin = (x.value / 10000, y.value / 10000)
-                    glyph.extend(((font, size, rgb), origin))
+                    glyph.extend(((font, round(size, 2), rgb), origin))
                 line.append(glyph)
         lines.append(line)
     return printable_lines(lines)

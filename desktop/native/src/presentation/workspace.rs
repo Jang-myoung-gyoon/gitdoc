@@ -1220,6 +1220,49 @@ mod tests {
     }
 
     #[test]
+    fn hangul_enter_keeps_text_size_and_displays_the_new_line() {
+        let ctx = Context::default();
+        let size = vec2(940.0, 720.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.3, 0.8, 0.312], "text": "First",
+            "size": 10, "fonts": [[0, "", 10, null]],
+        })).unwrap();
+        let target = editor.objects[0].target;
+        editor.start_text(target, Some(5));
+        frame(&ctx, &mut editor, size, vec![]);
+        let (before, _) = frame(&ctx, &mut editor, size, vec![]);
+        let key = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![key]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("Second".into())]);
+        let (after, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "First\nSecond");
+
+        fn rendered_text<'a>(
+            output: &'a FullOutput,
+            value: &str,
+        ) -> (&'a epaint::TextShape, Rect) {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == value => Some((text, shape.clip_rect)),
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing canvas text: {value:?}"))
+        }
+        let (first, _) = rendered_text(&before, "First");
+        let (edited, clip) = rendered_text(&after, "First\nSecond");
+        assert_eq!(edited.galley.job.sections[0].format.font_id,
+                   first.galley.job.sections[0].format.font_id);
+        let second = &edited.galley.rows[1];
+        let ink = second.visuals.mesh_bounds.translate(edited.pos.to_vec2() + second.pos.to_vec2());
+        assert!(clip.bottom() >= ink.bottom());
+    }
+
+    #[test]
     fn hangul_paragraph_navigation_reselects_without_losing_unsaved_text() {
         let ctx = Context::default();
         let size = vec2(940.0, 720.0);

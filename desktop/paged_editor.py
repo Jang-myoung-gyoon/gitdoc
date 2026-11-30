@@ -100,6 +100,8 @@ def hwp_paragraphs(data):
                 for item in node.iter():
                     if item.tag.endswith("}t") and next(item.iterancestors(tag=node.tag), None) is node:
                         chunks.append(item.text or "")
+                        for control in item.findall("{*}lineBreak"):
+                            chunks.extend(("\n", control.tail or ""))
                 yield (section, paragraph), "".join(chunks)
 
 

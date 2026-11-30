@@ -1417,7 +1417,22 @@ impl Editor {
                 .min
                 .y
                 .max(edit_box.top().min(ink_area.top()) - 4.0);
-            editor_visible.max.y = editor_visible.max.y.min(edit_box.bottom() + 4.0);
+            if self.format == Format::Hangul
+                && (edit.value.contains('\n') || original.contains('\n'))
+            {
+                // Make room for draft lines up to the next rendered paragraph.
+                for other in &self.objects {
+                    let rect = project(canvas, other.ink.unwrap_or(other.bounds));
+                    if rect.top() > edit_box.bottom()
+                        && rect.left() < edit_box.right()
+                        && rect.right() > edit_box.left()
+                    {
+                        editor_visible.max.y = editor_visible.max.y.min(rect.top());
+                    }
+                }
+            } else {
+                editor_visible.max.y = editor_visible.max.y.min(edit_box.bottom() + 4.0);
+            }
             let mut child = ui.new_child(
                 UiBuilder::new()
                     .max_rect(edit_box)

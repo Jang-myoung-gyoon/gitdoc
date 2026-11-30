@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import store
+from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession
 from desktop.document_objects import HANGUL
 from desktop.exporting import convert_format
@@ -41,6 +42,39 @@ def record_state(content, extension):
 
 
 class HangulFormattingTests(unittest.TestCase):
+    def test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen(self):
+        try:
+            rhwp_command()
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as directory, patch.object(store, "DATABASE", Path(directory)/"line-break.sqlite3"):
+            folder = Path(directory)
+            store.initialize()
+            store.set_desktop_review(True)
+            for extension in ("hwp", "hwpx"):
+                with self.subTest(extension=extension):
+                    path = folder/f"source.{extension}"
+                    path.write_bytes(blank_bytes(extension))
+                    record = register_document(str(path), f"Line break QA {extension}")["version"]
+                    doc, base = record["document_id"], record["id"]
+                    canvas = CanvasSession()
+                    self.addCleanup(canvas.close)
+                    initial, = canvas.open(doc, "main", base, 1)["objects"]
+                    target = {"id": initial["id"]}
+                    value = "첫 줄\n둘째 줄"
+                    rendered, = canvas.page(number=1, text_edit={"target": target, "text": value})["objects"]
+                    self.assertEqual(rendered["text"], value)
+                    self.assertAlmostEqual(rendered["fonts"][0][2], initial["size"], delta=0.1)
+                    proposal = canvas.save("Preserve a line break", 1)
+                    review_revision(doc, proposal["id"], "approve", base)
+                    reopened, = canvas.open(doc, "main", proposal["id"], 1)["objects"]
+                    self.assertEqual(reopened["text"], value)
+                    updated, = canvas.page(number=1, text_edit={
+                        "target": {"id": reopened["id"]}, "text": value + " 뒤",
+                    })["objects"]
+                    self.assertEqual(updated["text"], value + " 뒤")
+                    self.assertEqual(updated["fonts"][0][2], rendered["fonts"][0][2])
+
     def test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen(self):
         try:
             rhwp_command()
