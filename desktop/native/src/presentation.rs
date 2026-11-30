@@ -1859,6 +1859,15 @@ impl Editor {
                     .rev()
                     .find(|item| project(canvas, item.bounds).contains(point))
             })
+            .or_else(|| {
+                let [first] = self.objects.as_slice() else { return None };
+                // A blank Hangul page has one legal insertion point, even outside its first line.
+                (self.format == Format::Hangul && canvas.contains(point)
+                    && first.text.as_deref() == Some("")
+                    && self.page_tables.is_empty() && self.page_shapes.is_empty()
+                    && self.text.as_ref().is_none_or(|edit| edit.value.is_empty()))
+                    .then_some(first)
+            })
             .map(|item| item.target)
     }
 

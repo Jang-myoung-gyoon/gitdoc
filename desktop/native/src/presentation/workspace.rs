@@ -734,6 +734,32 @@ mod tests {
     }
 
     #[test]
+    fn blank_hangul_page_accepts_typing_after_a_click_far_from_the_first_line() {
+        for (extension, position) in [("HWP", vec2(0.93, 0.82)), ("HWPX", vec2(0.05, 0.56))] {
+            let ctx = Context::default();
+            let size = vec2(1150.0, 1050.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.extension = extension.into();
+            editor.objects[0] = Object::read(&json!({
+                "id": 1, "text": "", "box": [0.15, 0.12, 0.85, 0.14],
+                "ink": [0.15, 0.12, 0.19, 0.14]
+            })).unwrap();
+            let texture = editor.image.as_ref().unwrap().id();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            assert!(click(&ctx, &mut editor, size, canvas.min + canvas.size() * position).is_none());
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.selection(&ctx), Some([0, 0]));
+            frame(&ctx, &mut editor, size, vec![Event::Text("첫 입력".into())]);
+            assert_eq!(editor.text_edit().unwrap()["text"], "첫 입력");
+        }
+    }
+
+    #[test]
     fn hangul_insertion_without_a_caret_waits_for_a_canvas_click() {
         for (operation, control, menu_item, prompt, body, offset) in [
             ("table", "▦ 표", "표 삽입", "본문에서 표를 삽입할 위치를 클릭하세요.", "A\nB", 2),
@@ -776,9 +802,14 @@ mod tests {
                 Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
                 _ => None,
             }).unwrap();
-            assert!(click(&ctx, &mut editor, size, canvas.min + canvas.size() * vec2(0.3, 0.1)).is_none());
-            assert!(editor.pending_insertion.is_some());
-            let point = canvas.min + canvas.size() * vec2(0.201, 0.33);
+            let position = if body.is_empty() {
+                vec2(0.75, 0.60)
+            } else {
+                assert!(click(&ctx, &mut editor, size, canvas.min + canvas.size() * vec2(0.3, 0.1)).is_none());
+                assert!(editor.pending_insertion.is_some());
+                vec2(0.201, 0.33)
+            };
+            let point = canvas.min + canvas.size() * position;
             assert!(matches!(click(&ctx, &mut editor, size, point),
                              Some(Command::Page(params)) if params["operation"] == operation
                                  && params["target"] == json!({"id": 1})
