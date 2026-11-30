@@ -29,7 +29,12 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn start(root: PathBuf, executable: OsString, ui: egui::Context) -> Self {
+    pub fn start(
+        root: PathBuf,
+        executable: OsString,
+        shared_checkout: Option<PathBuf>,
+        ui: egui::Context,
+    ) -> Self {
         let (requests, input) = mpsc::channel::<Message>();
         let (output, replies) = mpsc::channel();
         std::thread::spawn(move || {
@@ -37,6 +42,9 @@ impl Bridge {
             // A release package ignores the user's own Python settings and packages, and writes no bytecode.
             if root.join("PACKAGED").is_file() {
                 command.args(["-E", "-s", "-B"]);
+            }
+            if let Some(checkout) = shared_checkout {
+                command.env("DOCVERS_SHARED_CHECKOUT", checkout);
             }
             command
                 .current_dir(&root)

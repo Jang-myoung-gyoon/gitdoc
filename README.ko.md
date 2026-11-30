@@ -56,6 +56,8 @@ py -3.12 -m venv .venv
 
 `docvers.py open`은 실행 파일이 없으면 Cargo로 빌드합니다. 소스를 갱신한 후에는 `cargo build --locked --manifest-path desktop/native/Cargo.toml`로 다시 빌드합니다. macOS에서 Finder로 실행하려면 `./desktop/build.sh`로 `.build/GitDoc.app`을 빌드합니다.
 
+연결된 Git 작업 트리에서 개발용 앱을 실행하면 기본 체크아웃의 `.venv`와 `data/tools/rhwp/rhwp`(Windows는 `rhwp.exe`)도 찾습니다. 기본 체크아웃에 한 번 설치해 두거나 `DOCVERS_PYTHON`과 `DOCVERS_RHWP`로 사용할 경로를 직접 지정할 수 있습니다.
+
 기본 저장소는 `data/documents.sqlite3`입니다. `DOCVERS_DB`로 경로를 바꾸고 데스크톱 앱, CLI, MCP에 같은 값을 지정합니다.
 
 ### 데스크톱 업데이트

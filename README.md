@@ -56,6 +56,8 @@ py -3.12 -m venv .venv
 
 `docvers.py open` builds the executable with Cargo on first launch. After updating the source, rebuild with `cargo build --locked --manifest-path desktop/native/Cargo.toml`. On macOS, run `./desktop/build.sh` to build `.build/GitDoc.app` for Finder.
 
+When a development app runs from a linked Git worktree, it can reuse the main checkout's `.venv` and `data/tools/rhwp/rhwp` (`rhwp.exe` on Windows). Install these tools once in the main checkout, or set `DOCVERS_PYTHON` and `DOCVERS_RHWP` to select them explicitly.
+
 The repository defaults to `data/documents.sqlite3`. Set `DOCVERS_DB` to use a different file and give the desktop app, CLI, and MCP the same value.
 
 ### Desktop updates

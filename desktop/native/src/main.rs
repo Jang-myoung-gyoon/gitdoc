@@ -122,17 +122,63 @@ fn root() -> PathBuf {
     env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-fn python(root: &Path) -> OsString {
+fn shared_checkout(root: &Path) -> Option<PathBuf> {
+    if root.join("PACKAGED").is_file() {
+        return None;
+    }
+    // Git records the common repository directory in a linked worktree's metadata.
+    let pointer = fs::read_to_string(root.join(".git")).ok()?;
+    let git_dir = root.join(pointer.trim().strip_prefix("gitdir: ")?);
+    let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let common = git_dir.join(common.trim()).canonicalize().ok()?;
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    let checkout = common.parent()?;
+    checkout.join("desktop/bridge.py").is_file().then(|| checkout.to_owned())
+}
+
+#[cfg(test)]
+mod checkout_tests {
+    use super::*;
+
+    #[test]
+    fn linked_worktree_resolves_the_main_checkout_but_a_package_does_not() {
+        let parent = env::temp_dir().join(format!("gitdoc-checkout-test-{}", std::process::id()));
+        let main = parent.join("main checkout");
+        let worktree = parent.join("linked worktree");
+        let metadata = main.join(".git/worktrees/linked");
+        fs::create_dir_all(&metadata).unwrap();
+        fs::create_dir_all(main.join("desktop")).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(main.join("desktop/bridge.py"), "").unwrap();
+        fs::write(worktree.join(".git"), "gitdir: ../main checkout/.git/worktrees/linked\n").unwrap();
+        fs::write(metadata.join("commondir"), "../..\n").unwrap();
+        let linked = shared_checkout(&worktree);
+        fs::write(worktree.join("PACKAGED"), "").unwrap();
+        let packaged = shared_checkout(&worktree);
+        let expected = main.canonicalize().unwrap();
+        fs::remove_dir_all(&parent).unwrap();
+
+        assert_eq!(linked.as_deref(), Some(expected.as_path()));
+        assert_eq!(packaged, None);
+    }
+}
+
+fn python(root: &Path, shared: Option<&Path>) -> OsString {
     if let Some(path) = env::var_os("DOCVERS_PYTHON") {
         return path;
     }
-    let local = root.join(if cfg!(windows) {
+    let venv_python = if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {
         ".venv/bin/python"
-    });
-    if local.is_file() {
-        return local.into_os_string();
+    };
+    for checkout in std::iter::once(root).chain(shared) {
+        let local = checkout.join(venv_python);
+        if local.is_file() {
+            return local.into_os_string();
+        }
     }
     // Release packages ship their own runtime next to the engine folder.
     if root.join("PACKAGED").is_file()
@@ -245,12 +291,14 @@ fn configure(ctx: &egui::Context) {
 
 fn main() -> eframe::Result {
     let root = root();
-    let python = python(&root);
+    let shared = shared_checkout(&root);
+    let python = python(&root, shared.as_deref());
     // Lets a package check confirm what an installed app would start, without opening a window.
     if env::args().nth(1).as_deref() == Some("--print-paths") {
         println!(
             "{}",
-            serde_json::json!({"root": root.to_string_lossy(), "python": python.to_string_lossy()})
+            serde_json::json!({"root": root.to_string_lossy(), "python": python.to_string_lossy(),
+                               "shared_checkout": shared})
         );
         return Ok(());
     }
@@ -273,7 +321,7 @@ fn main() -> eframe::Result {
         Box::new(move |creation| {
             configure(&creation.egui_ctx);
             let updates = updates::Updates::new(&root, &python, &creation.egui_ctx);
-            let bridge = bridge::Bridge::start(root, python, creation.egui_ctx.clone());
+            let bridge = bridge::Bridge::start(root, python, shared, creation.egui_ctx.clone());
             let brand_icon = creation.egui_ctx.load_texture(
                 "GitDoc mark",
                 egui::ColorImage::from_rgba_unmultiplied(
