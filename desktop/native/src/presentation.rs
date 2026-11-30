@@ -1,5 +1,7 @@
 pub(crate) mod find_replace;
 mod hangul_ribbon;
+#[cfg(all(test, target_os = "macos"))]
+mod pixel_qa;
 mod shape_tools;
 mod table_cells;
 mod text_history;
@@ -1389,7 +1391,7 @@ impl Editor {
     }
 
     fn canvas(&mut self, ui: &mut Ui) -> Option<Command> {
-        let Some(texture) = &self.image else {
+        let Some(texture) = self.image.as_ref().map(TextureHandle::id) else {
             return None;
         };
         let limit = if self.format == Format::Slides {
@@ -1421,7 +1423,7 @@ impl Editor {
             Color32::from_black_alpha(36),
         );
         ui.painter().image(
-            texture.id(),
+            texture,
             canvas,
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
@@ -1562,6 +1564,7 @@ impl Editor {
                     area.width(),
                     canvas.width() / self.width,
                     true,
+                    0,
                 );
                 let galley = object.place_lines(galley, text, canvas, area.min, true);
                 ui.painter().with_clip_rect(area.expand(2.0)).galley(
@@ -1623,6 +1626,10 @@ impl Editor {
             let scale = canvas.width() / self.width;
             let typefaces = &self.typefaces;
             let original = &edit.original;
+            let hangul = self.format == Format::Hangul;
+            let raster_prefix = |value: &str| {
+                if hangul && !localized { object.raster_prefix(value) } else { 0 }
+            };
             let mut layout = |ui: &Ui, input: &dyn TextBuffer, wrap: f32| {
                 let value = input.as_str();
                 let color = if !localized && value == original {
@@ -1639,6 +1646,7 @@ impl Editor {
                     wrap,
                     scale,
                     localized,
+                    raster_prefix(value),
                 );
                 object.place_lines(galley, value, canvas, edit_box.min, localized)
             };
@@ -1649,9 +1657,7 @@ impl Editor {
                 .min
                 .y
                 .max(edit_box.top().min(ink_area.top()) - 4.0);
-            if self.format == Format::Hangul
-                && (edit.value.contains('\n') || original.contains('\n'))
-            {
+            if hangul {
                 // Make room for draft lines up to the next rendered paragraph.
                 for other in &self.objects {
                     let rect = project(canvas, other.ink.unwrap_or(other.bounds));
@@ -1683,6 +1689,20 @@ impl Editor {
             if exact_geometry {
                 child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
             }
+            // egui sizes its text clip before processing the Enter event. Leave
+            // room in that frame for the line it is about to add.
+            let adding_line = hangul && track_history && ctx.input(|input| {
+                input.events.iter().any(|event| match event {
+                    Event::Key {key: Key::Enter, pressed: true, ..} => true,
+                    Event::Paste(value) | Event::Text(value) => value.contains('\n'),
+                    _ => false,
+                })
+            });
+            let min_height = if adding_line {
+                (editor_visible.bottom() - edit_box.top()).max(0.0)
+            } else {
+                0.0
+            };
             let rendered = TextEdit::multiline(&mut edit.value)
                 .id(id)
                 .font(FontId::proportional(font_size))
@@ -1690,6 +1710,7 @@ impl Editor {
                 .frame(false)
                 .desired_width(edit_box.width())
                 .desired_rows(1)
+                .min_size(vec2(0.0, min_height))
                 .text_color(foreground)
                 .char_limit(20000)
                 .interactive(!self.waiting && !mapped_pointer && !picking)
@@ -1724,6 +1745,18 @@ impl Editor {
                 (self.format == Format::Hangul && viewport_focused
                     && !self.waiting && !self.saving && !self.closing).then_some(0.0)
             };
+            let prefix = raster_prefix(&edit.value);
+            if prefix > 0 {
+                object.paint_raster_prefix(ui, canvas, ink_area, texture, prefix);
+                if let Some([first, last]) = rendered.cursor_range.map(|range| range.sorted_cursors())
+                    && first.index < prefix && first.index < last.index
+                {
+                    let last = text::CCursor::new(last.index.min(prefix));
+                    object.paint_rendered_selection(
+                        ui, canvas, text::CCursorRange::two(first, last), None,
+                    );
+                }
+            }
             if exact_geometry && edit.value == edit.original {
                 if let Some(range) = edit.rendered_range {
                     object.paint_rendered_selection(ui, canvas, range, caret_elapsed);
@@ -1884,6 +1917,7 @@ impl Editor {
                     editor.width(),
                     canvas.width() / self.width,
                     localized,
+                    0,
                 );
                 let galley = object.place_lines(galley, &value, canvas, editor.min, localized);
                 Some(galley.cursor_from_pos(position - editor.min).index)
@@ -2103,6 +2137,60 @@ impl Object {
         }
     }
 
+    fn raster_prefix(&self, value: &str) -> usize {
+        if self.baselines.is_empty() || self.glyph_boxes.is_empty() || self.fonts.is_empty() {
+            return 0;
+        }
+        let (prefix, _, suffix) = change_bounds(&self.font_reference, value);
+        if value
+            .chars()
+            .skip(prefix)
+            .take(suffix - prefix)
+            .any(|c| c == '\n')
+        {
+            prefix
+        } else {
+            0
+        }
+    }
+
+    fn paint_raster_prefix(
+        &self,
+        ui: &Ui,
+        canvas: Rect,
+        ink_area: Rect,
+        texture: TextureId,
+        prefix: usize,
+    ) {
+        // Clip the original page texture rather than resampling a cropped copy.
+        let line = |index| self.baselines.partition_point(|mark| mark.0 <= index);
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        for row in self
+            .glyph_boxes
+            .chunk_by(|(a, _), (b, _)| line(*a) == line(*b))
+        {
+            let end = row.partition_point(|(index, _)| *index < prefix);
+            if end == 0 {
+                break;
+            }
+            let mut ink = row[..end]
+                .iter()
+                .fold(Rect::NOTHING, |rect, (_, bounds)| {
+                    rect.union(project(canvas, *bounds))
+                })
+                .expand(2.0);
+            if let Some((_, next)) = row.get(end) {
+                ink.max.x = ink.max.x.min(project(canvas, *next).left());
+            }
+            ui.painter().with_clip_rect(ink.intersect(ink_area)).image(
+                texture,
+                canvas,
+                uv,
+                Color32::WHITE,
+            );
+        }
+    }
+
     fn text_layout(
         &self,
         fonts: &Fonts,
@@ -2113,6 +2201,7 @@ impl Object {
         width: f32,
         scale: f32,
         aligned: bool,
+        raster_prefix: usize,
     ) -> std::sync::Arc<Galley> {
         let alignment = if aligned { self.align.as_slice() } else { &[] };
         let justify = !alignment.is_empty() && alignment.iter().all(|value| value == "justify");
@@ -2126,6 +2215,7 @@ impl Object {
             color,
             width,
             justify,
+            raster_prefix,
         );
         align_galley(galley, alignment, width)
     }
@@ -2142,8 +2232,12 @@ impl Object {
             return galley;
         }
         let (prefix, old_suffix, new_suffix) = change_bounds(&self.font_reference, value);
+        let reference_breaks: Vec<_> = self.font_reference.chars().enumerate()
+            .filter_map(|(index, c)| (c == '\n').then_some(index))
+            .collect();
         let moved = std::sync::Arc::make_mut(&mut galley);
         let mut offset = 0;
+        let mut hard_breaks = 0;
         let mut last_delta = vec2(0.0, 0.0);
         let mut bounds = Rect::NOTHING;
         for (row_index, row) in moved.rows.iter_mut().enumerate() {
@@ -2164,8 +2258,11 @@ impl Object {
                 let anchor = if row_index == 0 {
                     self.baselines.first()
                 } else {
-                    reference_index
-                        .and_then(|index| self.baselines.iter().find(|mark| mark.0 == index))
+                    reference_index.and_then(|index| {
+                        self.baselines.iter().find(|mark| mark.0 == index).filter(|_| {
+                            reference_breaks.partition_point(|&offset| offset < index) == hard_breaks
+                        })
+                    })
                 };
                 if let Some(&(_, x, y)) = anchor {
                     let page_point = canvas.min + vec2(x * canvas.width(), y * canvas.height());
@@ -2179,6 +2276,7 @@ impl Object {
             }
             row.pos += last_delta;
             bounds = bounds.union(row.visuals.mesh_bounds.translate(row.pos.to_vec2()));
+            hard_breaks += usize::from(row.ends_with_newline);
             offset += row.glyphs.len() + usize::from(row.ends_with_newline);
         }
         moved.mesh_bounds = bounds;

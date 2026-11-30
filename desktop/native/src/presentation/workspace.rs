@@ -1462,6 +1462,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
     fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
@@ -1571,12 +1572,7 @@ mod tests {
                 .clone();
             let (main, _) = frame(&ctx, &mut editor, size, vec![]);
             assert!(click(&ctx, &mut editor, size, find_text(&main.shapes, "글꼴")).is_none());
-            frame(
-                &ctx,
-                &mut editor,
-                size,
-                vec![Event::Text("gothic".into())],
-            );
+            frame(&ctx, &mut editor, size, vec![Event::Text("gothic".into())]);
             let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
             assert!(find_text(&menu.shapes, face).y < find_text(&menu.shapes, &other_gothic).y);
             let Some(Command::Page(params)) =
@@ -1598,27 +1594,131 @@ mod tests {
             );
             editor.update(&ctx, &changed).unwrap();
             assert_eq!(editor.selection(&ctx), Some([4, 4]));
-            frame(
+            let region = editor.objects[0].glyph_boxes[..4]
+                .iter()
+                .fold(Rect::NOTHING, |rect, (_, bounds)| {
+                    rect.union(super::super::project(canvas, *bounds))
+                });
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+            let artifacts = database.parent().unwrap();
+            let capture = |raster: &mut super::super::pixel_qa::Offscreen, output, stage| {
+                let image = raster.render(&ctx, output);
+                image
+                    .save(artifacts.join(format!("{extension}-{stage}.png")))
+                    .unwrap();
+                image
+            };
+            let time = ctx.input(|input| input.time) + 1.0;
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time));
+            raster.render(&ctx, initial);
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.45));
+            let before = capture(&mut raster, initial, "before-enter");
+            let enter = Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let (break_frame, _) = frame_at(&ctx, &mut editor, size, vec![enter], Some(time + 0.5));
+            let (break_text, break_clip) = break_frame
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == "가나다라\n마바" => {
+                        Some((text, entry.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let new_row_ink = break_text.galley.rows[1]
+                .visuals
+                .mesh_bounds
+                .translate(break_text.pos.to_vec2() + break_text.galley.rows[1].pos.to_vec2());
+            assert!(
+                break_clip.bottom() >= new_row_ink.bottom(),
+                "{extension}: new row clipped in Enter frame"
+            );
+            let after_enter = capture(&mut raster, break_frame, "enter");
+            let (typed, _) = frame_at(
                 &ctx,
                 &mut editor,
                 size,
-                vec![Event::Key {
-                    key: Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                }],
+                vec![Event::Text("마줄".into())],
+                Some(time + 0.55),
             );
-            frame(&ctx, &mut editor, size, vec![Event::Text("새줄".into())]);
+            let font_at = |text: &epaint::TextShape, char_index| {
+                let byte = text
+                    .galley
+                    .job
+                    .text
+                    .char_indices()
+                    .nth(char_index)
+                    .unwrap()
+                    .0;
+                text.galley
+                    .job
+                    .sections
+                    .iter()
+                    .find(|section| section.byte_range.contains(&byte))
+                    .unwrap()
+                    .format
+                    .font_id
+                    .clone()
+            };
+            let draft_shape = typed
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == "가나다라\n마줄마바" => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                font_at(draft_shape, 5),
+                font_at(draft_shape, 3),
+                "{extension}: typed glyph font"
+            );
+            assert_ne!(
+                font_at(draft_shape, 5),
+                font_at(draft_shape, 7),
+                "{extension}: original suffix font"
+            );
+            let after_typing = capture(&mut raster, typed, "typed");
+            let differences = |after: &image::RgbaImage| {
+                let mut changed = 0;
+                for y in region.top().floor() as u32..region.bottom().ceil() as u32 {
+                    for x in region.left().floor() as u32..region.right().floor() as u32 {
+                        changed += usize::from(before.get_pixel(x, y) != after.get_pixel(x, y));
+                    }
+                }
+                changed
+            };
+            eprintln!(
+                "{extension} pixel changes in {region:?}: Enter={}, typing={}",
+                differences(&after_enter),
+                differences(&after_typing)
+            );
+            assert_eq!(
+                differences(&after_enter),
+                0,
+                "{extension}: existing glyphs after Enter"
+            );
+            assert_eq!(
+                differences(&after_typing),
+                0,
+                "{extension}: existing glyphs after typing"
+            );
             let draft = editor.text_edit().unwrap();
-            assert_eq!(draft["text"], "가나다라\n새줄마바", "{extension}");
+            assert_eq!(draft["text"], "가나다라\n마줄마바", "{extension}");
             let saved = call(
                 "deck_save",
                 json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
             );
             let reopened = open(saved["id"].clone());
-            assert_eq!(reopened["objects"][0]["text"], "가나다라\n새줄마바");
+            assert_eq!(reopened["objects"][0]["text"], "가나다라\n마줄마바");
             assert_eq!(reopened["objects"][0]["font_names"][1], json!([2, face]));
             assert_eq!(reopened["objects"][0]["font_names"][2][0], 7);
             editor.release_fonts(&ctx);
@@ -1824,6 +1924,50 @@ mod tests {
         let second = &edited.galley.rows[1];
         let ink = second.visuals.mesh_bounds.translate(edited.pos.to_vec2() + second.pos.to_vec2());
         assert!(clip.bottom() >= ink.bottom());
+    }
+
+    #[test]
+    fn hangul_enter_before_existing_break_moves_following_line() {
+        let ctx = Context::default();
+        let size = vec2(940.0, 720.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.3, 0.8, 0.34], "text": "First\nSecond",
+            "size": 10, "fonts": [[0, "", 10, null]],
+            "baselines": [[0, 0.2, 0.313], [6, 0.2, 0.327]],
+        }))
+        .unwrap();
+        editor.start_text(editor.objects[0].target, Some(5));
+        frame(&ctx, &mut editor, size, vec![]);
+        let baseline = |output: FullOutput, value: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == value => {
+                        let row = text.galley.rows.last().unwrap();
+                        Some(text.pos.y + row.pos.y + row.glyphs[0].pos.y)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let before = baseline(frame(&ctx, &mut editor, size, vec![]).0, "First\nSecond");
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let after = baseline(
+            frame(&ctx, &mut editor, size, vec![enter]).0,
+            "First\n\nSecond",
+        );
+        assert!(
+            after > before + 5.0,
+            "the original second line moves below the inserted blank line"
+        );
     }
 
     #[test]
