@@ -284,6 +284,10 @@ The [desktop skill](.agents/skills/document-versions-desktop/SKILL.md) describes
 .venv/bin/python docvers.py open 1 --base 2 --target 5 --sheet '산출 내역' --cell B4
 ```
 
+## Development workflow
+
+The [GitDoc development graph](dev/langgraph/README.md) coordinates implementation, local validation, and review. Open the graph in LangSmith Studio to inspect its execution.
+
 ## License
 
 GitDoc is available under the [MIT License](LICENSE). [rhwp](https://github.com/edwardkim/rhwp) is MIT-licensed, [office_oxide](https://github.com/yfedoseev/office_oxide) is dual-licensed under MIT or Apache-2.0, and [lxml](https://github.com/lxml/lxml/blob/master/LICENSES.txt) and [pypdf](https://github.com/py-pdf/pypdf/blob/main/LICENSE) use BSD-family licenses. External tools and libraries retain their own licenses and notices.

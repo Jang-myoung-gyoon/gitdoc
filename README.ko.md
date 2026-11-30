@@ -284,6 +284,10 @@ CLI 인쇄는 macOS와 Linux에서 CUPS의 `lp`를 사용하고, Windows에서 �
 .venv/bin/python docvers.py open 1 --base 2 --target 5 --sheet '산출 내역' --cell B4
 ```
 
+## 개발 워크플로
+
+[GitDoc 개발 그래프](dev/langgraph/README.md)에서 구현, 로컬 검증, 리뷰 흐름을 실행할 수 있습니다. LangSmith Studio에서 노드와 실행 경로를 확인할 수 있습니다.
+
 ## 라이선스
 
 GitDoc 소스는 [MIT 라이선스](LICENSE)로 배포합니다. 편집에 사용하는 [rhwp](https://github.com/edwardkim/rhwp)는 MIT 라이선스, [office_oxide](https://github.com/yfedoseev/office_oxide)는 MIT 또는 Apache-2.0 라이선스이며, [lxml](https://github.com/lxml/lxml/blob/master/LICENSES.txt)과 [pypdf](https://github.com/py-pdf/pypdf/blob/main/LICENSE)는 BSD 계열 라이선스를 적용합니다. 외부 도구와 라이브러리에는 각각의 원본 라이선스와 고지가 적용됩니다.

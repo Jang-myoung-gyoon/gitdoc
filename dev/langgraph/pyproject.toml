@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gitdoc-dev-graph"
+version = "0.1.0"
+description = "GitDoc developer workflow with LangGraph and LangSmith Studio"
+requires-python = ">=3.12"
+dependencies = ["langgraph>=1.0,<2"]
+
+[project.optional-dependencies]
+studio = ["langgraph-cli[inmem]>=0.4,<1"]
+
+[tool.setuptools.packages.find]
+include = ["gitdoc_dev_graph*"]

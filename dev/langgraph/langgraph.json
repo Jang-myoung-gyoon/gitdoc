@@ -1,0 +1,8 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "gitdoc_development": "./gitdoc_dev_graph/workflow.py:graph"
+  },
+  "env": ".env",
+  "python_version": "3.12"
+}
