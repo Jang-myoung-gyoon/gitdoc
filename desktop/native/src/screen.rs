@@ -417,6 +417,7 @@ impl GitDoc {
                 "pages":self.pane.page_pairs.get(page - 1),
                 "footer":self.pane.data["footers"][page - 1], "reused": self.pane.data["reused"][page - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
+                "pdf_comparison":self.pane.data["pdf_comparison"],
                 "paths":self.pane.data["paths"],"pdfium_directory":self.pane.data["pdfium_directory"],
                 "pdf_notes":self.pane.data["pdf_notes"]}),
         ) {
@@ -1822,6 +1823,7 @@ impl GitDoc {
             json!({"number":number, "pages":self.pane.page_pairs.get(number - 1), "paths":self.pane.data["paths"],
                 "footer":self.pane.data["footers"][number - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
+                "pdf_comparison":self.pane.data["pdf_comparison"],
                 "pdfium_directory":self.pane.data["pdfium_directory"]}),
         );
     }

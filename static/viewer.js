@@ -124,9 +124,12 @@ function compactRegions(regions, width, height) {
   return regions.sort((a, b) => a[1] - b[1] || a[0] - b[0] || a[3] - b[3] || a[2] - b[2]);
 }
 
-function pageChanges(pixels, footer) {
+function pageChanges(pixels, footer, normalized) {
   if (!pixels) return { regions: [null], footerOnly: false };
-  const regions = changeRegions(pixels);
+  const regions = normalized
+    ? normalized.map(([left, top, right, bottom]) =>
+      [left * pixels.width, top * pixels.height, right * pixels.width, bottom * pixels.height])
+    : changeRegions(pixels);
   const footerOnly = Boolean(footer && regions.length && regions.every(([left, top, right, bottom]) =>
     left >= footer[0] * pixels.width && top >= footer[1] * pixels.height &&
     right <= footer[2] * pixels.width && bottom <= footer[3] * pixels.height));
@@ -374,6 +377,20 @@ async function mountViewer(root) {
     updateStatus();
   }
 
+  async function pdfRegions(number, signal, priority = 'low') {
+    const [left, right] = pairs[number - 1];
+    if (!root.dataset.pdfChanges || !left || !right) return null;
+    try {
+      const url = new URL(root.dataset.pdfChanges, location.href);
+      url.searchParams.set('left', left);
+      url.searchParams.set('right', right);
+      const response = await fetch(url, { signal, priority });
+      return response.ok ? (await response.json()).regions : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function imageFor(index, number, signal, priority = 'low') {
     // A cancellable fetch releases queued work when the reader scrolls past it.
     const response = await fetch(`${sides[index].url}/${number}.png${renderer}`, { signal, priority });
@@ -527,9 +544,10 @@ async function mountViewer(root) {
     const state = { done: false, controller: new AbortController(), rendered: [], regions: [] };
     resident.set(number, state);
     const cells = rows[number - 1].cells;
-    state.promise = Promise.allSettled(cells.map((cell, side) =>
-      cell && imageFor(side, cell.physicalPage, state.controller.signal, priority)))
-      .then(results => {
+    const images = Promise.allSettled(cells.map((cell, side) =>
+      cell && imageFor(side, cell.physicalPage, state.controller.signal, priority)));
+    state.promise = Promise.all([images, pdfRegions(number, state.controller.signal, priority)])
+      .then(([results, normalized]) => {
         if (resident.get(number) !== state) return;
         state.done = true;
         state.error = results.some(result => result.status === 'rejected');
@@ -555,8 +573,13 @@ async function mountViewer(root) {
           state.rendered.push({ image, canvas, side });
         });
         if (comparable && !state.error) {
-          state.pixels = state.rendered.length === 2 ? comparePixels(...state.rendered.map(item => item.image)) : null;
-          const result = pageChanges(state.pixels, footers[number - 1]);
+          if (state.rendered.length === 2) {
+            const [left, right] = state.rendered.map(item => item.image);
+            state.pixels = normalized && left.naturalWidth === right.naturalWidth && left.naturalHeight === right.naturalHeight
+              ? { width: left.naturalWidth, height: left.naturalHeight }
+              : comparePixels(left, right);
+          }
+          const result = pageChanges(state.pixels, footers[number - 1], normalized);
           Object.assign(state, result);
           if (!scanned.has(number)) scanned.set(number, Promise.resolve(result));
           drawMarks(number, state);
@@ -678,6 +701,8 @@ async function mountViewer(root) {
           await state.promise;
           if (state.done && !state.error) return { regions: state.regions, footerOnly: state.footerOnly };
         }
+        const normalized = await pdfRegions(number);
+        if (normalized) return pageChanges({ width: 1, height: 1 }, footers[number - 1], normalized);
         const images = await Promise.all(row.cells.map((cell, index) => imageFor(index, cell.physicalPage)));
         return pageChanges(comparePixels(...images), footers[number - 1]);
       })());
