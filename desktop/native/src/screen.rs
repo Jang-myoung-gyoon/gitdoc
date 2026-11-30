@@ -457,6 +457,12 @@ impl GitDoc {
 
     fn open_editor(&mut self) {
         let page = self.target_page();
+        if !self.open_canvas_editor(page) {
+            self.open_editor_form();
+        }
+    }
+
+    fn open_canvas_editor(&mut self, page: usize) -> bool {
         let extension = self.record(self.head()).map(|row| text(&row["extension"])).unwrap_or("");
         let format = match extension {
             "pptx" => Some(presentation::Format::Slides),
@@ -476,9 +482,9 @@ impl GitDoc {
                     label,
                 ));
             }
-            return;
+            return self.deck.is_some();
         }
-        self.open_editor_form();
+        false
     }
 
     fn open_pdf_text(&mut self) {
@@ -634,7 +640,7 @@ impl GitDoc {
         }
     }
 
-    fn receive(&mut self, ctx: &Context, frame: &eframe::Frame, reply: Reply) {
+    fn receive(&mut self, ctx: &Context, frame: Option<&eframe::Frame>, reply: Reply) {
         if reply.op.starts_with("agent_setup_") {
             self.agent_setup.receive(reply.op, reply.result);
             return;
@@ -808,7 +814,12 @@ impl GitDoc {
                     .find(|name| *name != self.branch)
                     .unwrap_or("")
                     .into();
-                self.open_view(ids, place);
+                if place.edit_new && self.open_canvas_editor(1) {
+                    self.ids = ids;
+                    self.selection = Destination { edit_new: false, ..place };
+                } else {
+                    self.open_view(ids, place);
+                }
             }
             "view" => {
                 self.pane.data = result;
@@ -914,7 +925,10 @@ impl GitDoc {
                 self.form = None;
                 self.query.clear();
                 self.refresh();
-                self.open_doc(id(&result["document_id"]), Destination::default());
+                self.open_doc(id(&result["document_id"]), Destination {
+                    edit_new: true,
+                    ..Default::default()
+                });
                 self.notify("빈 문서를 만들었습니다.", false);
             }
             "register" => {
@@ -991,6 +1005,7 @@ impl GitDoc {
                 }
             }
             "print" => {
+                let Some(frame) = frame else { return };
                 match crate::printing::print(
                     text(&result["path"]),
                     text(&result["title"]),
@@ -2679,7 +2694,7 @@ impl GitDoc {
 impl eframe::App for GitDoc {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         while let Ok(reply) = self.bridge.read.try_recv() {
-            self.receive(ctx, frame, reply);
+            self.receive(ctx, Some(frame), reply);
         }
         self.updates.tick(
             ctx,
@@ -2821,6 +2836,92 @@ fn sheet_changes(books: &[Value], names: &[String]) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires local document converters and a new DOCVERS_DB"]
+    fn create_blank_in_the_app_then_click_type_save_and_reopen() {
+        let database = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
+        assert!(database.is_absolute() && !database.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = root.canonicalize().unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let ctx = Context::default();
+        let bridge = Bridge::start(root.clone(), python.clone(), shared, ctx.clone());
+        let updates = Updates::new(&root, &python, &ctx);
+        let icon = ctx.load_texture("QA icon", ColorImage::filled([8, 8], Color32::WHITE), TextureOptions::LINEAR);
+        let mut app = GitDoc::new(bridge, Ok(Destination::default()), updates, icon);
+        let pump = |app: &mut GitDoc| {
+            let mut opened = None;
+            while app.busy > 0 {
+                let reply = app.bridge.read.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+                if reply.op == "deck_open" {
+                    opened = Some(reply.result.as_ref().unwrap().clone());
+                }
+                app.receive(&ctx, None, reply);
+            }
+            opened
+        };
+        let frame = |app: &mut GitDoc, events| {
+            ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1480.0, 1150.0))),
+                events,
+                ..Default::default()
+            }, |ctx| {
+                app.title(ctx);
+                app.sidebar(ctx);
+                app.central(ctx);
+                app.edit_dialog(ctx);
+            })
+        };
+        let click = |app: &mut GitDoc, pos: Pos2| {
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerMoved(pos), Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                }]);
+            }
+        };
+        let button_pos = |app: &mut GitDoc, label: &str| {
+            frame(app, vec![]);
+            frame(app, vec![]).shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == label => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing button {label}"))
+        };
+        pump(&mut app);
+        for extension in ["hwp", "hwpx", "docx", "pptx"] {
+            let create = button_pos(&mut app, "＋ 새 문서");
+            click(&mut app, create);
+            let form = app.form.as_mut().unwrap();
+            form.name = format!("Blank caret {extension}");
+            form.kind = extension.into();
+            let submit = button_pos(&mut app, "만들기");
+            click(&mut app, submit);
+            let opened = pump(&mut app).unwrap();
+            assert_eq!(opened["objects"][0]["blank_caret"], true, "{extension}");
+            assert!(app.deck.is_some(), "{extension} opened in the reader");
+            frame(&mut app, vec![]);
+            let paper = frame(&mut app, vec![]).shapes.iter().filter_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                _ => None,
+            }).max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+            click(&mut app, paper.min + paper.size() * vec2(0.80, 0.60));
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![Event::Text("첫 입력".into())]);
+            let save = button_pos(&mut app, "수정안 저장");
+            click(&mut app, save);
+            let confirm = button_pos(&mut app, "저장");
+            click(&mut app, confirm);
+            pump(&mut app);
+            assert!(app.deck.is_none(), "{extension}: {}", app.notice);
+            app.open_editor();
+            let reopened = pump(&mut app).unwrap();
+            assert!(rows(&reopened["objects"]).iter().any(|item| item["text"] == "첫 입력"), "{extension}");
+            app.deck.take().unwrap().release_fonts(&ctx);
+            app.request("deck_close", 0, json!({}));
+            pump(&mut app);
+        }
+    }
+
     #[test]
     fn library_create_button_responds_at_narrow_width() {
         let ctx = Context::default();

@@ -48,6 +48,7 @@ struct Object {
     group: bool,
     parent: Option<u64>,
     text: Option<String>,
+    blank_caret: bool,
     name: String,
     align: Vec<String>,
     hangul_format: bool,
@@ -69,6 +70,7 @@ impl Object {
             group: value["group"] == true,
             parent: value["parent"].as_u64(),
             text: value["text"].as_str().map(str::to_owned),
+            blank_caret: value["blank_caret"] == true,
             name: value["name"].as_str().unwrap_or("").to_owned(),
             hangul_format: value["hangul_format"] == true,
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
@@ -1861,9 +1863,8 @@ impl Editor {
             })
             .or_else(|| {
                 let [first] = self.objects.as_slice() else { return None };
-                // A blank Hangul page has one legal insertion point, even outside its first line.
-                (self.format == Format::Hangul && canvas.contains(point)
-                    && first.text.as_deref() == Some("")
+                // A blank page has one insertion point, even outside its first line.
+                (canvas.contains(point) && first.blank_caret
                     && self.page_tables.is_empty() && self.page_shapes.is_empty()
                     && self.text.as_ref().is_none_or(|edit| edit.value.is_empty()))
                     .then_some(first)

@@ -734,14 +734,19 @@ mod tests {
     }
 
     #[test]
-    fn blank_hangul_page_accepts_typing_after_a_click_far_from_the_first_line() {
-        for (extension, position) in [("HWP", vec2(0.93, 0.82)), ("HWPX", vec2(0.05, 0.56))] {
+    fn blank_page_accepts_typing_after_a_click_far_from_the_first_line() {
+        for (format, extension, position) in [
+            (Format::Hangul, "HWP", vec2(0.93, 0.82)),
+            (Format::Hangul, "HWPX", vec2(0.05, 0.56)),
+            (Format::Word, "DOCX", vec2(0.80, 0.60)),
+            (Format::Slides, "PPTX", vec2(0.80, 0.65)),
+        ] {
             let ctx = Context::default();
             let size = vec2(1150.0, 1050.0);
-            let mut editor = fixture(Format::Hangul, &ctx);
+            let mut editor = fixture(format, &ctx);
             editor.extension = extension.into();
             editor.objects[0] = Object::read(&json!({
-                "id": 1, "text": "", "box": [0.15, 0.12, 0.85, 0.14],
+                "id": 1, "text": "", "blank_caret": true, "box": [0.15, 0.12, 0.85, 0.14],
                 "ink": [0.15, 0.12, 0.19, 0.14]
             })).unwrap();
             let texture = editor.image.as_ref().unwrap().id();
@@ -769,7 +774,7 @@ mod tests {
             let size = vec2(1080.0, 870.0);
             let mut editor = fixture(Format::Hangul, &ctx);
             editor.objects[0] = Object::read(&json!({
-                "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": body,
+                "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": body, "blank_caret": body.is_empty(),
                 "glyph_boxes": if body.is_empty() { json!([]) } else {
                     json!([[0, [0.20, 0.26, 0.22, 0.28]], [2, [0.20, 0.32, 0.22, 0.34]]])
                 },

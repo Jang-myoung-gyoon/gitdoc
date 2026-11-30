@@ -57,12 +57,38 @@ def hit_box(boxes):
             max(b[2] for b in boxes), max(b[3] for b in boxes)]
 
 
+def blank_word_block(archive):
+    tag = f"{{{WORD}}}"
+    body = parse_part(archive, "word/document.xml").find(tag + "body")
+    if body is None or [node.tag for node in body if node.tag != tag + "sectPr"] != [tag + "p"]:
+        return None
+    blocks = office_blocks(archive, "docx", include_empty=True)
+    first = next(blocks, None)
+    if first and first[2] == "word/document.xml" and not first[-1] and next(blocks, None) is None:
+        return first
+
+
 def word_locations(data, pdf, count):
     groups = defaultdict(list)
     for block in editable_office_blocks("docx", data):
         if needle := normalized(block["text"]):
             groups[needle].append(block)
     locations = [[] for _ in range(count)]
+    if not groups and count == 1:
+        with open_package(data) as archive:
+            blank = blank_word_block(archive)
+        if blank:
+            identity, _, _, _, tag, paragraph, _ = blank
+            margins = paragraph.getparent().find(f"{tag}sectPr/{tag}pgMar")
+            values = [margins.get(tag + side, "") if margins is not None else "" for side in ("left", "top")]
+            left_twips, top_twips = [int(value) if value.lstrip("-").isdigit() else 1440 for value in values]
+            width, height = page_dimensions(pdf)[0]
+            left = min(.45, max(0, left_twips / (20 * width)))
+            top = min(.8, max(0, top_twips / (20 * height)))
+            bounds = [left, top, .85, min(1, top + 14 / height)]
+            locations[0].append({"id": identity, "text": "", "name": "빈 문단", "box": bounds,
+                                 "size": 11, "blank_caret": True})
+            return locations
     glyphs = []
     for number in range(1, count+1):
         glyphs.extend((char, box, number-1) for line in embedded_text(pdf, number)
@@ -185,6 +211,7 @@ def hwp_locations(source, page, placement, text):
         if min(width, height, w, h) > 0:
             bounds = [x/width, y/height, (x+w)/width, (y+h)/height]
             items.append({"id": hwp_id(section, 0), "name": "빈 문단", "text": "", "box": bounds,
+                          "blank_caret": True,
                           "ink": [bounds[0], bounds[1], (x + min(w, h * 2))/width, bounds[3]],
                           "size": max(8, min(40, h * .75))})
     return items, tables, table_cells
@@ -1043,6 +1070,11 @@ class PagedEditor:
             return self.replace_hangul_text(source, identity, original, edited)
         with open_package(source) as archive:
             block = next((item for item in office_blocks(archive, "docx") if item[0] == identity), None)
+            include_empty = block is None
+            if include_empty:
+                block = blank_word_block(archive)
+                if block is not None and block[0] != identity:
+                    block = None
             if block is None:
                 raise ValueError("편집할 Word 문단을 확인하세요.")
             runs = block[-1]
@@ -1062,4 +1094,4 @@ class PagedEditor:
         if not style and content == original:
             return source
         return replace_office_blocks("docx", source, [{"id": identity, "text": content, "style": style}],
-                                     allow_line_breaks=True)
+                                     allow_line_breaks=True, include_empty=include_empty)

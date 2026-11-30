@@ -36,6 +36,7 @@ pub struct Destination {
     pub cell: Option<String>,
     pub row_key: Option<String>,
     pub pages: bool,
+    pub edit_new: bool,
 }
 
 fn destination(link: &str) -> Result<Destination, String> {

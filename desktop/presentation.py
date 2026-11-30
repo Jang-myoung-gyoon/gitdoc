@@ -288,6 +288,11 @@ def objects(shapes, width, height, offset=(0, 0), scale=(1, 1), parent=None):
     return items
 
 
+def first_text_box(width, height):
+    x, y = min(Pt(48), width // 10), min(Pt(48), height // 10)
+    return x, y, width - 2 * x, min(Pt(40), height // 4)
+
+
 def text_hits(items, pdf, page):
     # Match rendered text within its owning object. Ambiguous glyph matches
     # keep the full editable shape bounds instead of binding another object.
@@ -438,6 +443,10 @@ class Deck:
         slide = slides[index]
         width, height = presentation.slide_width, presentation.slide_height
         items = objects(slide.shapes, width, height)
+        if not slide.shapes:
+            x, y, w, h = first_text_box(width, height)
+            items.append({"id": 0, "name": "빈 슬라이드", "text": "", "blank_caret": True,
+                          "size": 18, "box": [x/width, y/height, (x+w)/width, (y+h)/height]})
         pdf, page = self.source_page(presentation, index, data)
         png = Path(self.directory.name) / "slide.png"
         png.write_bytes(preview_png(pdf, page, prefer_pdfium=True))
@@ -480,7 +489,10 @@ class Deck:
             raise ValueError("슬라이드 번호를 확인하세요.")
         edit_index = index if text_page is None else text_page - 1
         if text_edit is not None:
-            self.edit_text(deck, edit_index, text_edit["target"], text_edit["text"])
+            target = text_edit["target"]
+            shape_id = self.edit_text(deck, edit_index, target, text_edit["text"])
+            if target["id"] == 0 and fields.get("target") == target and edit_index == index:
+                fields["target"] = {"id": shape_id}
         if operation in ("undo", "redo"):
             position = self.position + (-1 if operation == "undo" else 1)
             if 0 <= position < len(self.states):
@@ -531,11 +543,15 @@ class Deck:
                     dirty=self.position > 0)
 
     def edit_text(self, deck, index, target, value):
-        shape = find_shape(deck.slides[index].shapes, target["id"])
+        shapes = deck.slides[index].shapes
+        shape = find_shape(shapes, target["id"])
+        if shape is None and target == {"id": 0} and not shapes:
+            shape = shapes.add_textbox(*first_text_box(deck.slide_width, deck.slide_height))
         if shape is None:
             raise ValueError("편집할 개체를 찾을 수 없습니다.")
         value = valid_text(value.replace("\t", " ").replace("\r", "").replace("\v", "\n"), 20000, multiline=True)
         resize_paragraphs(frame_at(shape, target), value.split("\n"))
+        return shape.shape_id
 
     def apply(self, deck, index, operation, target=None, ids=(), value=None, selection=None):
         slide = deck.slides[index]
