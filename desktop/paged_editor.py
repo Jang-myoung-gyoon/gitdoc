@@ -292,6 +292,7 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
     source.write_bytes(data)
     original_xml = hangul_xml(source)
     standalone = operation == "shape" and caret == len(body_text)
+    leading_table = operation == "table" and caret == 0 and bool(body_text)
     native_paragraph = paragraph + int(standalone)
     coordinates = ["--section", str(section), "--para", str(native_paragraph)]
     flags = [*coordinates, "--offset", str(0 if standalone else caret)]
@@ -310,6 +311,13 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
             # At a paragraph end, preserve the existing standalone shape tools.
             paragraph_source = folder / f"object-paragraph.{extension}"
             rhwp(["edit", "insert-paragraph", str(source), *coordinates, "-o", str(paragraph_source)], folder)
+            source = paragraph_source
+        elif leading_table:
+            # rhwp appends a table when offset zero is used on a nonempty paragraph.
+            # Split at zero to retain section controls and put the table before the text.
+            paragraph_source = folder / f"object-paragraph.{extension}"
+            rhwp(["edit", "split-paragraph", str(source), *coordinates, "--offset", "0",
+                  "-o", str(paragraph_source)], folder)
             source = paragraph_source
         rhwp(["edit", f"insert-{operation}", str(source), *flags, "-o", str(destination)], folder)
     except PreviewError as error:
