@@ -2784,7 +2784,14 @@ mod tests {
 
         let (send, requests) = channel();
         let (_, read) = channel();
-        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()));
+        let ctx = Context::default();
+        let updates = Updates::new(std::path::Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon",
+            ColorImage::filled([1, 1], Color32::WHITE),
+            TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
         while requests.try_recv().is_ok() {}
         app.doc = 5;
         app.branch = "draft".into();
@@ -2792,7 +2799,6 @@ mod tests {
             "title": "Original", "branch": {"id": 17, "head_id": 82, "version_label": "v1.2.0"},
             "branches": [{"id": 13, "name": "main", "pending": 0}, {"id": 17, "name": "draft", "pending": 0}]
         });
-        let ctx = Context::default();
         fn frame(ctx: &Context, app: &mut GitDoc, events: Vec<Event>) -> FullOutput {
             ctx.run(
                 RawInput {
