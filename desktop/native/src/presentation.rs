@@ -51,6 +51,7 @@ struct Object {
     parent: Option<u64>,
     text: Option<String>,
     blank_caret: bool,
+    grow_text: bool,
     name: String,
     align: Vec<String>,
     hangul_format: bool,
@@ -74,6 +75,7 @@ impl Object {
             parent: value["parent"].as_u64(),
             text: value["text"].as_str().map(str::to_owned),
             blank_caret: value["blank_caret"] == true,
+            grow_text: value["grow_text"] == true,
             name: value["name"].as_str().unwrap_or("").to_owned(),
             hangul_format: value["hangul_format"] == true,
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
@@ -1577,6 +1579,7 @@ impl Editor {
         let mut finish = false;
         let mut draft_cursor = None;
         let mut draft_insertion = None;
+        let mut grown_text_box = None;
         if let Some(edit) = &mut self.text
             && let Some(object) = self.objects.iter().find(|item| item.target == edit.target)
         {
@@ -1626,9 +1629,8 @@ impl Editor {
             let scale = canvas.width() / self.width;
             let typefaces = &self.typefaces;
             let original = &edit.original;
-            let hangul = self.format == Format::Hangul;
             let raster_prefix = |value: &str| {
-                if hangul && !localized { object.raster_prefix(value) } else { 0 }
+                if !localized { object.raster_prefix(value) } else { 0 }
             };
             let mut layout = |ui: &Ui, input: &dyn TextBuffer, wrap: f32| {
                 let value = input.as_str();
@@ -1657,11 +1659,11 @@ impl Editor {
                 .min
                 .y
                 .max(edit_box.top().min(ink_area.top()) - 4.0);
-            if hangul {
-                // Make room for draft lines up to the next rendered paragraph.
+            if self.format != Format::Slides || object.grow_text && object.target.cell.is_none() {
+                // Give paragraphs and autofitting text boxes room to grow during input.
                 for other in &self.objects {
                     let rect = project(canvas, other.ink.unwrap_or(other.bounds));
-                    if rect.top() > edit_box.bottom()
+                    if other.target != object.target && rect.top() > ink_area.bottom()
                         && rect.left() < edit_box.right()
                         && rect.right() > edit_box.left()
                     {
@@ -1691,7 +1693,7 @@ impl Editor {
             }
             // egui sizes its text clip before processing the Enter event. Leave
             // room in that frame for the line it is about to add.
-            let adding_line = hangul && track_history && ctx.input(|input| {
+            let adding_line = track_history && ctx.input(|input| {
                 input.events.iter().any(|event| match event {
                     Event::Key {key: Key::Enter, pressed: true, ..} => true,
                     Event::Paste(value) | Event::Text(value) => value.contains('\n'),
@@ -1777,6 +1779,10 @@ impl Editor {
                     .set(background, Shape::rect_filled(ink_area, 0.0, color));
             }
             if edit.value != edit.original {
+                if self.format == Format::Slides && object.grow_text && object.target.cell.is_none() {
+                    let ink_bottom = rendered.galley_pos.y + rendered.galley.mesh_bounds.bottom();
+                    grown_text_box = Some((object.target, (ink_bottom + 3.0).min(editor_visible.bottom())));
+                }
                 if let Some(point) = picker_click
                     && editor_visible.contains(point)
                     && rendered.galley.rows.iter().any(|row| {
@@ -1814,7 +1820,12 @@ impl Editor {
         }
         if self.format == Format::Slides {
             for object in &self.objects {
-                let bounds = project(canvas, object.bounds);
+                let mut bounds = project(canvas, object.bounds);
+                if let Some((target, bottom)) = grown_text_box
+                    && target == object.target
+                {
+                    bounds.max.y = bounds.max.y.max(bottom);
+                }
                 let selected = Some(object.target) == self.selected
                     || (object.target.cell.is_none() && self.multiple.contains(&object.target.id));
                 let moving = Some(object.target) == self.selected
@@ -2138,7 +2149,9 @@ impl Object {
     }
 
     fn raster_prefix(&self, value: &str) -> usize {
-        if self.baselines.is_empty() || self.glyph_boxes.is_empty() || self.fonts.is_empty() {
+        if self.baselines.is_empty() || self.glyph_boxes.is_empty() || self.fonts.is_empty()
+            || self.align.iter().any(|alignment| alignment != "left")
+        {
             return 0;
         }
         let (prefix, _, suffix) = change_bounds(&self.font_reference, value);

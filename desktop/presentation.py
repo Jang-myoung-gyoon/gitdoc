@@ -13,7 +13,7 @@ from pypdf import PdfReader, PdfWriter
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
-from pptx.enum.text import PP_ALIGN
+from pptx.enum.text import MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.oxml.xmlchemy import OxmlElement
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -244,6 +244,7 @@ def text_properties(frame, width, height, scale):
     sx, sy = scale
     paragraphs = frame.paragraphs
     return {"text": frame.text, "inset": [frame.margin_left/width*sx, frame.margin_top/height*sy],
+            "grow_text": frame.auto_size == MSO_AUTO_SIZE.SHAPE_TO_FIT_TEXT,
             "size": next((run.font.size.pt for p in paragraphs for run in p.runs if run.font.size is not None), 18),
             "align": [next((name for name, value in ALIGN.items() if p.alignment == value), "left")
                       for p in paragraphs]}

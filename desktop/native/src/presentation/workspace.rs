@@ -1726,6 +1726,257 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires macOS fonts, LibreOffice and a new DOCVERS_DB"]
+    fn actual_office_line_breaks_keep_font_pixels() {
+        let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let fixture = db.with_file_name("font-qa.doc");
+        let generator = concat!(
+            "from pathlib import Path\n",
+            "import sys\n",
+            "from office_oxide import create_from_markdown\n",
+            "from desktop.exporting import convert_format\n",
+            "target = Path(sys.argv[1])\n",
+            "source = target.with_suffix('.docx')\n",
+            "create_from_markdown('ABCDEFGH', 'docx', str(source))\n",
+            "target.write_bytes(convert_format('docx', 'doc', source.read_bytes()))\n",
+        );
+        assert!(
+            std::process::Command::new(&python)
+                .current_dir(&root)
+                .args(["-c", generator])
+                .arg(&fixture)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
+        let call = |op, params| {
+            bridge
+                .send
+                .send(crate::bridge::Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .unwrap();
+            let reply = bridge
+                .read
+                .recv_timeout(std::time::Duration::from_secs(45))
+                .unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|err| panic!("{op}: {err}"))
+        };
+        let size = vec2(1200.0, 1000.0);
+        let mut failures = Vec::new();
+        for (extension, format) in [
+            ("doc", Format::Word),
+            ("docx", Format::Word),
+            ("pptx", Format::Slides),
+        ] {
+            let created = if extension == "doc" {
+                let doc = call("register", json!({"file":fixture, "title":"Font QA DOC"}));
+                let detail = call("detail", json!({"doc":doc, "branch":"main"}));
+                json!({"document_id":doc, "version_id":detail["branch"]["head_id"]})
+            } else {
+                call(
+                    "create_blank",
+                    json!({"title":format!("Font QA {extension}"), "extension":extension}),
+                )
+            };
+            let doc = created["document_id"].clone();
+            let open = |base| {
+                call(
+                    "deck_open",
+                    json!({"doc":doc, "branch":"main", "base":base, "number":1}),
+                )
+            };
+            let blank = open(created["version_id"].clone());
+            let target = Target::read(&blank["objects"][0]).unwrap();
+            let initial = if extension == "doc" {
+                blank
+            } else {
+                call(
+                    "deck_page",
+                    json!({"number":1, "text_edit":{"target":target.json(), "text":"ABCDEFGH"}}),
+                )
+            };
+            let target = Target::read(&initial["objects"][0]).unwrap();
+            let changed = call(
+                "deck_page",
+                json!({
+                    "number":1, "target":target.json(), "operation":"font", "value":"Courier New", "selection":[0,4]
+                }),
+            );
+            let mut editor = Editor::new(1, Id::new(extension), format, extension.to_uppercase());
+            editor.update(&ctx, &changed).unwrap();
+            let object = editor
+                .objects
+                .iter()
+                .find(|item| item.text.as_deref() == Some("ABCDEFGH"))
+                .unwrap();
+            assert_eq!(object.glyph_boxes.len(), 8, "{extension}");
+            let glyphs = object.glyph_boxes.clone();
+            let target = object.target;
+            let texture = editor.image.as_ref().unwrap().id();
+            editor.start_text(target, Some(4));
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 1000]);
+            let time = ctx.input(|input| input.time) + 1.0;
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time));
+            raster.render(&ctx, initial);
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.45));
+            let canvas = initial
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .unwrap();
+            let region = glyphs[..3].iter().fold(Rect::NOTHING, |rect, (_, bounds)| {
+                rect.union(super::super::project(canvas, *bounds))
+            });
+            let capture = |raster: &mut super::super::pixel_qa::Offscreen, output, stage| {
+                let image = raster.render(&ctx, output);
+                image
+                    .save(
+                        db.parent()
+                            .unwrap()
+                            .join(format!("{extension}-{stage}.png")),
+                    )
+                    .unwrap();
+                image
+            };
+            let before = capture(&mut raster, initial, "before-enter");
+            let enter = Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![enter], Some(time + 0.5));
+            let visible = |output: &FullOutput, value: &str| {
+                let (text, clip) = output
+                    .shapes
+                    .iter()
+                    .find_map(|entry| match &entry.shape {
+                        Shape::Text(text) if text.galley.job.text == value => {
+                            Some((text, entry.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let row = &text.galley.rows[1];
+                let ink = row
+                    .visuals
+                    .mesh_bounds
+                    .translate(text.pos.to_vec2() + row.pos.to_vec2());
+                if format == Format::Slides {
+                    let outline = output.shapes.iter().find_map(|entry| match &entry.shape {
+                        Shape::Rect(rect) if rect.stroke.color == Color32::from_rgb(63, 158, 249)
+                            && rect.stroke.width > 1.0 => Some(rect.rect),
+                        _ => None,
+                    }).expect("selected text box outline");
+                    assert!(outline.bottom() > ink.bottom(), "{extension}: text box border crosses the new line");
+                }
+                let formats = |index| {
+                    text.galley
+                        .job
+                        .sections
+                        .iter()
+                        .find(|section| section.byte_range.contains(&index))
+                        .unwrap()
+                        .format
+                        .font_id
+                        .clone()
+                };
+                (
+                    clip.bottom() >= ink.bottom(),
+                    (formats(3), formats(5), formats(value.len() - 1)),
+                )
+            };
+            let (enter_visible, _) = visible(&initial, "ABCD\nEFGH");
+            let after_enter = capture(&mut raster, initial, "enter");
+            let (typed, _) = frame_at(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::Text("ET".into())],
+                Some(time + 0.55),
+            );
+            let (typed_visible, (prefix, inserted, suffix)) = visible(&typed, "ABCD\nETEFGH");
+            let after_typing = capture(&mut raster, typed, "typed");
+            let count = |after: &image::RgbaImage| {
+                let mut changed = 0;
+                for y in region.top().floor() as u32..region.bottom().ceil() as u32 {
+                    for x in region.left().floor() as u32..region.right().floor() as u32 {
+                        let old = before.get_pixel(x, y);
+                        let new = after.get_pixel(x, y);
+                        // The screenshots include the moving blue caret. The fixture text is black.
+                        let caret = [0, 83, 125, 255];
+                        changed += usize::from(old != new && old.0 != caret && new.0 != caret);
+                    }
+                }
+                changed
+            };
+            let enter_diff = count(&after_enter);
+            let typing_diff = count(&after_typing);
+            eprintln!(
+                "{extension} region {region:?}: pixel changes {enter_diff}/{typing_diff}, visible {enter_visible}/{typed_visible}, font {:?}/{:?}/{:?}",
+                prefix, inserted, suffix
+            );
+            if enter_diff != 0
+                || typing_diff != 0
+                || !enter_visible
+                || !typed_visible
+                || prefix != inserted
+                || inserted == suffix
+            {
+                failures.push(extension);
+            }
+            let draft = editor.text_edit().unwrap();
+            let saved = call(
+                "deck_save",
+                json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
+            );
+            let reopened = open(saved["id"].clone());
+            let items = reopened["objects"].as_array().unwrap();
+            let (value, offset) = if format == Format::Slides {
+                ("ABCD\nETEFGH", 7)
+            } else {
+                assert!(items.iter().any(|item| item["text"] == "ABCD"));
+                ("ETEFGH", 2)
+            };
+            let line = items.iter().find(|item| item["text"] == value).unwrap();
+            let spans = line["fonts"].as_array().unwrap();
+            let selected = spans[0][1].as_str().unwrap();
+            assert!(
+                selected.contains("Courier"),
+                "{extension}: saved text lost the selected font"
+            );
+            assert_eq!(
+                spans[1][0], offset,
+                "{extension}: saved suffix font boundary"
+            );
+            assert_ne!(spans[1][1], selected, "{extension}: saved suffix font");
+            editor.release_fonts(&ctx);
+            call("deck_close", json!({}));
+            frame(&ctx, &mut editor, size, vec![]);
+        }
+        assert!(failures.is_empty(), "Office pixel regression: {failures:?}");
+    }
+
     #[test]
     fn font_picker_searches_families_and_keeps_the_pending_hangul_text() {
         for format in [Format::Hangul, Format::Word, Format::Slides] {
