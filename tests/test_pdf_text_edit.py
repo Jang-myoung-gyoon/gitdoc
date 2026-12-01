@@ -6,13 +6,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import ImageChops
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from pypdfium2 import PdfDocument, raw
 
 import store
 from desktop.bridge import edit, edit_pdf_contents
 from mcp_server import get_preview_info, register_document, render_document_page
-from pdf_text_edit import pdf_text_targets, recolor_pdf_text, replace_pdf_text
+from pdf_text_edit import pdf_text_targets, recolor_pdf_text, recolor_pdf_text_range, replace_pdf_text
 
 
 def sample(rows=(("Alpha original", 30, 170), ("Alpha original", 30, 100), ("Keep this text", 30, 55))):
@@ -34,7 +36,151 @@ def sample(rows=(("Alpha original", 30, 170), ("Alpha original", 30, 100), ("Kee
     return source.getvalue()
 
 
+def write_pdf(writer):
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def with_stream(writer, stream_data):
+    stream = DecodedStreamObject()
+    stream.set_data(stream_data)
+    writer.pages[0].replace_contents(stream)
+    return write_pdf(writer)
+
+
+def rendered(data):
+    with PdfDocument(data) as pdf, closing(pdf[0]) as page, closing(page.render(scale=2)) as bitmap:
+        return bitmap.to_pil().convert("RGB").copy()
+
+
 class PdfTextEditTests(unittest.TestCase):
+    def test_recolor_middle_of_second_duplicate_and_reopen_draft(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):
+            store.initialize()
+            store.set_desktop_review(True)
+            original = sample()
+            path = Path(folder)/"source.pdf"
+            path.write_bytes(original)
+            version = register_document(str(path), "PDF range QA")["version"]
+            doc, base = version["document_id"], version["id"]
+            first, target, last = edit_pdf_contents(doc, base, 1)
+            self.assertEqual(first["text"], target["text"])
+            for item in (first, target, last):
+                boxes = item["char_boxes"]
+                self.assertEqual(len(boxes), len(item["text"]))
+                self.assertTrue(all(0 <= l < r <= 1 and 0 <= t < b <= 1 for l, t, r, b in boxes))
+                self.assertTrue(all(a[2] == b[0] for a, b in zip(boxes, boxes[1:])))
+            fields = dict(operation="recolor_text_range", page=1, index=target["index"],
+                          original=target["text"], color="#1976D2", start=2, end=4)
+            saved = edit(doc, "main", base, fields, "Color the middle of the second object")
+            self.assertEqual(saved["status"], "pending")
+            with store.database(readonly=True) as db:
+                self.assertEqual(store.find_version(db, doc, base, "content")["content"], original)
+                changed = store.find_version(db, doc, saved["id"], "content, extension")
+            self.assertEqual(changed["extension"], "pdf")
+            self.assertEqual(path.read_bytes(), original)
+            reopened = PdfReader(io.BytesIO(changed["content"])).pages[0]
+            self.assertEqual(reopened.extract_text(), PdfReader(io.BytesIO(original)).pages[0].extract_text())
+            self.assertEqual([(item["text"], item["fill_color"])
+                              for item in edit_pdf_contents(doc, saved["id"], 1)],
+                             [("Alpha original", "#000000"), ("Al", "#000000"), ("ph", "#1976D2"),
+                              ("a original", "#000000"), ("Keep this text", "#000000")])
+            delta = ImageChops.difference(rendered(original), rendered(changed["content"]))
+            left, top, right, bottom = delta.getbbox()
+            selected = target["char_boxes"][2:4]
+            self.assertGreaterEqual(left, selected[0][0] * delta.width - 1)
+            self.assertLessEqual(right, selected[-1][2] * delta.width + 1)
+            self.assertGreaterEqual(top, min(box[1] for box in selected) * delta.height - 1)
+            self.assertLessEqual(bottom, max(box[3] for box in selected) * delta.height + 1)
+            _, png = render_document_page(doc, saved["id"], base_version_id=base)
+            self.assertEqual(png.to_image_content().mimeType, "image/png")
+
+    def test_recolor_literal_ascii_keeps_stream_neighbors_and_restores_fill(self):
+        writer = PdfWriter(clone_from=io.BytesIO(sample()))
+        writer.pages[0]["/Resources"]["/Font"]["/FXF1"][NameObject("/Name")] = NameObject("/FXF1")
+        stream = (b"0.1250000001 g\nBT /FXF1 18 Tf 1 0 0 1 30.123456789 170 Tm "
+                  b"(Ab\\103D) Tj\nET\nBT /FXF1 18 Tf 30 100 Td (Neighbor) Tj ET\n")
+        original = with_stream(writer, stream)
+        result = recolor_pdf_text_range(original, 1, 0, "AbCD", "#EE362B", 1, 3)
+        saved_page = PdfReader(io.BytesIO(result)).pages[0]
+        saved_stream = saved_page.get_contents().get_data()
+        before, after = stream.split(b"(Ab\\103D) Tj")
+        self.assertTrue(saved_stream.startswith(before))
+        self.assertTrue(saved_stream.endswith(after))
+        self.assertIn(b"<41> Tj", saved_stream)
+        self.assertIn(b"<6243> Tj", saved_stream)
+        self.assertIn(b"<44> Tj", saved_stream)
+        self.assertEqual(saved_page.extract_text(), "AbCD\nNeighbor")
+        self.assertEqual([item["fill_color"] for item in pdf_text_targets(original, 1)],
+                         ["#202020", "#202020"])
+        self.assertEqual([item["fill_color"] for item in pdf_text_targets(result, 1)],
+                         ["#202020", "#EE362B", "#202020", "#202020"])
+
+    def test_range_keeps_another_page_using_the_same_content_stream_intact(self):
+        writer = PdfWriter(clone_from=io.BytesIO(sample()))
+        first = writer.pages[0]
+        second = writer.add_blank_page(width=360, height=240)
+        for key in ("/Contents", "/Resources"):
+            second[NameObject(key)] = first.raw_get(key)
+        original = write_pdf(writer)
+        before = PdfReader(io.BytesIO(original))
+        self.assertNotEqual(before.pages[0].indirect_reference, before.pages[1].indirect_reference)
+        self.assertEqual(before.pages[0].raw_get("/Contents"), before.pages[1].raw_get("/Contents"))
+        result = recolor_pdf_text_range(original, 2, 1, "Alpha original", "#EE362B", 2, 4)
+        after = PdfReader(io.BytesIO(result))
+        self.assertEqual(after.pages[0].get_contents().get_data(), before.pages[0].get_contents().get_data())
+        self.assertEqual(after.pages[1].extract_text(), before.pages[1].extract_text())
+        self.assertIsNone(ImageChops.difference(rendered(original), rendered(result)).getbbox())
+
+        writer = PdfWriter(clone_from=io.BytesIO(sample()))
+        writer.add_page(writer.pages[0])
+        aliased_page = write_pdf(writer)
+        self.assertNotIn("char_boxes", pdf_text_targets(aliased_page, 2)[1])
+        with self.assertRaises(ValueError):
+            recolor_pdf_text_range(aliased_page, 2, 1, "Alpha original", "#EE362B", 2, 4)
+
+    def test_range_rejects_ambiguous_unsupported_or_invisible_text(self):
+        ambiguous = sample((("Alpha original", 30, 170), ("Alpha original", 30, 170)))
+        for target in pdf_text_targets(ambiguous, 1):
+            self.assertNotIn("char_boxes", target)
+        with self.assertRaises(ValueError):
+            recolor_pdf_text_range(ambiguous, 1, 0, "Alpha original", "#1976D2", 2, 4)
+
+        source = sample()
+        writer = PdfWriter(clone_from=io.BytesIO(source))
+        stream = writer.pages[0].get_contents().get_data()
+        kerned = with_stream(writer, stream.replace(b"[<416C706861206F726967696E616C>]",
+                                                   b"[<416C70> 2 <6861206F726967696E616C>]"))
+        writer = PdfWriter(clone_from=io.BytesIO(source))
+        font = writer.pages[0]["/Resources"]["/Font"]["/FXF1"]
+        font[NameObject("/Encoding")] = DictionaryObject({NameObject("/BaseEncoding"): NameObject("/WinAnsiEncoding")})
+        custom_font = write_pdf(writer)
+        faded = sample((("Alpha original", 30, 170, (0, 0, 0, 128)),))
+        for data in (kerned, custom_font, faded):
+            with self.subTest(data=data):
+                self.assertNotIn("char_boxes", pdf_text_targets(data, 1)[0])
+                with self.assertRaises(ValueError):
+                    recolor_pdf_text_range(data, 1, 0, "Alpha original", "#1976D2", 2, 4)
+
+        white = sample((("Alpha original", 30, 170, (255, 255, 255, 255)),))
+        with self.assertRaises(ValueError):
+            recolor_pdf_text_range(white, 1, 0, "Alpha original", "#1976D2", 2, 4)
+        for start, end in ((-1, 1), (3, 3), (5, 6), (2, 15), (True, 3)):
+            with self.assertRaisesRegex(ValueError, "다시 선택"):
+                recolor_pdf_text_range(source, 1, 0, "Alpha original", "#1976D2", start, end)
+
+    def test_range_rejects_signed_and_encrypted_pdf(self):
+        writer = PdfWriter(clone_from=io.BytesIO(sample()))
+        writer.root_object[NameObject("/Perms")] = DictionaryObject()
+        signed = write_pdf(writer)
+        writer = PdfWriter(clone_from=io.BytesIO(sample()))
+        writer.encrypt("test-password")
+        encrypted = write_pdf(writer)
+        for data in (signed, encrypted):
+            with self.assertRaisesRegex(ValueError, "암호"):
+                recolor_pdf_text_range(data, 1, 0, "Alpha original", "#1976D2", 2, 4)
+
     def test_same_text_separate_objects_with_original_format_draft_and_render(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):
             store.initialize()
