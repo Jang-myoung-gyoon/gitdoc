@@ -1,5 +1,7 @@
 # GitDoc development workflow
 
+Submit product changes and editor capability studies to `gitdoc_workflow` using the latest `origin/main`. The project conversation is used to improve or supervise the graph and answer project questions. Record the thread link and base SHA before implementation. Pass existing patches and research receipts into the graph so its assigned worktrees can continue them.
+
 Run the local graph in LangSmith Studio or the terminal. A run pins the local `origin/main` commit and uses a dedicated branch and worktree per feature. The GitDoc checkout used to start the graph stays available for other work.
 
 | Stage | What runs |
