@@ -673,6 +673,49 @@ mod tests {
     }
 
     #[test]
+    fn larger_inline_glyphs_fit_before_pressing_enter() {
+        let area = vec2(1050.0, 920.0);
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            let mut editor = fixture(format, &ctx);
+            editor.objects[0] = Object::read(&json!({
+                "id":1, "box":[0.2,0.25,0.8,0.268], "ink":[0.2,0.25,0.25,0.268],
+                "text":"Body", "size":10, "hangul_format":true,
+                "baselines":[[0,0.2,0.263]],
+            })).unwrap();
+            let target = editor.objects[0].target;
+            editor.start_text(target, Some(1));
+            frame(&ctx, &mut editor, area, vec![]);
+            let shift_right = Event::Key {
+                key: Key::ArrowRight, physical_key: None, modifiers: Modifiers::SHIFT,
+                pressed:true, repeat:false,
+            };
+            frame(&ctx, &mut editor, area, vec![shift_right]);
+            assert_eq!(editor.selection(&ctx), Some([1, 2]));
+            choose_size(&ctx, &mut editor, area, 72);
+            let assert_visible = |display: &FullOutput, value| {
+                let (ink, clip) = display.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == value => {
+                        Some((text.galley.mesh_bounds.translate(text.pos.to_vec2()), entry.clip_rect))
+                    }
+                    _ => None,
+                }).unwrap();
+                assert!(clip.expand(0.5).contains_rect(ink), "ink {ink:?}, clip {clip:?}");
+            };
+            let (selected, _) = frame(&ctx, &mut editor, area, vec![]);
+            assert_visible(&selected, "Body");
+            let right = Event::Key {
+                key:Key::ArrowRight, physical_key:None, modifiers:Modifiers::NONE,
+                pressed:true, repeat:false,
+            };
+            frame(&ctx, &mut editor, area, vec![right]);
+            choose_size(&ctx, &mut editor, area, 72);
+            let (typed, _) = frame(&ctx, &mut editor, area, vec![Event::Text("Wg".into())]);
+            assert_visible(&typed, "BoWgdy");
+        }
+    }
+
+    #[test]
     fn point_size_can_be_set_before_the_first_character_of_a_blank_document() {
         let ctx = Context::default();
         let area = vec2(980.0, 840.0);
@@ -2201,6 +2244,17 @@ mod tests {
                 !matches!(&entry.shape, Shape::Rect(rect) if rect.fill == highlight)
             });
             let before = capture(&mut raster, initial, "before-enter");
+            editor.apply_text_size(&ctx, 72);
+            let (resized, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.46));
+            let (ink, clip) = resized.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == "가나다라마바" => {
+                    Some((text.galley.mesh_bounds.translate(text.pos.to_vec2()), entry.clip_rect))
+                }
+                _ => None,
+            }).unwrap();
+            assert!(clip.contains_rect(ink), "{extension}: resized inline ink {ink:?}, clip {clip:?}");
+            capture(&mut raster, resized, "inline-size-before-enter");
+            assert!(editor.step_history(&ctx, false).is_none());
             let enter = Event::Key {
                 key: Key::Enter,
                 physical_key: None,

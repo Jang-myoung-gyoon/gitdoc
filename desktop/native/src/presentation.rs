@@ -1912,8 +1912,20 @@ impl Editor {
                     preview,
                     &sizes,
                 );
-                object.place_lines(galley, value, canvas, edit_box.min, localized || !sizes.is_empty())
+                if sizes.is_empty() {
+                    object.place_lines(galley, value, canvas, edit_box.min, localized)
+                } else {
+                    // The saved raster's baselines belong to the previous point sizes.
+                    galley
+                }
             };
+            let typing = track_history && ctx.input(|input| {
+                input.events.iter().any(|event| matches!(event,
+                    Event::Text(_) | Event::Paste(_) | Event::Ime(ImeEvent::Preedit(_) | ImeEvent::Commit(_))
+                    | Event::Key { key: Key::Enter, pressed: true, .. }
+                ))
+            });
+            let reflowing = sized_draft || typing_size.is_some() && typing;
             let mut editor_visible = ui.clip_rect().intersect(canvas);
             editor_visible.max.x = editor_visible.max.x.min(edit_box.right() + 1.0);
             editor_visible.min.x = editor_visible.min.x.max(edit_box.left() - 4.0);
@@ -1921,19 +1933,21 @@ impl Editor {
                 .min
                 .y
                 .max(edit_box.top().min(ink_area.top()) - 4.0);
-            if self.format != Format::Slides || object.grow_text && object.target.cell.is_none() {
-                // Give paragraphs and autofitting text boxes room to grow during input.
-                for other in &self.objects {
-                    let rect = project(canvas, other.ink.unwrap_or(other.bounds));
-                    if other.target != object.target && rect.top() > ink_area.bottom()
-                        && rect.left() < edit_box.right()
-                        && rect.right() > edit_box.left()
-                    {
-                        editor_visible.max.y = editor_visible.max.y.min(rect.top());
+            if !reflowing {
+                if self.format != Format::Slides || object.grow_text && object.target.cell.is_none() {
+                    // Give paragraphs and autofitting text boxes room to grow during input.
+                    for other in &self.objects {
+                        let rect = project(canvas, other.ink.unwrap_or(other.bounds));
+                        if other.target != object.target && rect.top() > ink_area.bottom()
+                            && rect.left() < edit_box.right()
+                            && rect.right() > edit_box.left()
+                        {
+                            editor_visible.max.y = editor_visible.max.y.min(rect.top());
+                        }
                     }
+                } else {
+                    editor_visible.max.y = editor_visible.max.y.min(edit_box.bottom() + 4.0);
                 }
-            } else {
-                editor_visible.max.y = editor_visible.max.y.min(edit_box.bottom() + 4.0);
             }
             let mut child = ui.new_child(
                 UiBuilder::new()
@@ -1953,8 +1967,8 @@ impl Editor {
             if exact_geometry {
                 child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
             }
-            // egui sizes its text clip before processing the Enter event. Leave
-            // room in that frame for the line it is about to add.
+            // The text widget allocates its clip before processing input. A large
+            // glyph can increase the line height or wrap even without an explicit break.
             let adding_line = track_history && ctx.input(|input| {
                 input.events.iter().any(|event| match event {
                     Event::Key {key: Key::Enter, pressed: true, ..} => true,
@@ -1962,7 +1976,7 @@ impl Editor {
                     _ => false,
                 })
             });
-            let min_height = if adding_line {
+            let min_height = if adding_line || reflowing && typing {
                 (editor_visible.bottom() - edit_box.top()).max(0.0)
             } else {
                 0.0
