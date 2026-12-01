@@ -51,6 +51,32 @@ fn library_heading(ui: &mut Ui) -> (Response, Response) {
     .inner
 }
 
+fn status_bar(ctx: &Context, notice: &str, error: bool) {
+    TopBottomPanel::bottom("status").show(ctx, |ui| {
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add(
+                Label::new(
+                    RichText::new(concat!("GitDoc v", env!("CARGO_PKG_VERSION")))
+                        .small()
+                        .weak(),
+                )
+                .extend(),
+            );
+            if !notice.is_empty() {
+                let color = if error {
+                    Color32::from_rgb(164, 47, 43)
+                } else {
+                    Color32::DARK_GRAY
+                };
+                ui.add(Label::new(RichText::new(notice).color(color)).truncate());
+            }
+        });
+        ui.add_space(3.0);
+    });
+}
+
 fn cell_editable(extension: &str) -> bool {
     matches!(extension, "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv")
 }
@@ -2746,18 +2772,7 @@ impl eframe::App for GitDoc {
             self.register_form(Some(path));
         }
         self.title(ctx);
-        TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.add_space(3.0);
-            ui.colored_label(
-                if self.error {
-                    Color32::from_rgb(164, 47, 43)
-                } else {
-                    Color32::DARK_GRAY
-                },
-                &self.notice,
-            );
-            ui.add_space(3.0);
-        });
+        status_bar(ctx, &self.notice, self.error);
         self.sidebar(ctx);
         self.central(ctx);
         self.edit_dialog(ctx);
@@ -2950,6 +2965,41 @@ mod tests {
             app.deck.take().unwrap().release_fonts(&ctx);
             app.request("deck_close", 0, json!({}));
             pump(&mut app);
+        }
+    }
+
+    #[test]
+    fn status_bar_keeps_version_visible_beside_a_long_notice() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(220.0, 340.0));
+        let version = format!("GitDoc v{}", env!("CARGO_PKG_VERSION"));
+        let notice = "A long status message ".repeat(20);
+        for message in ["", "Saved", notice.as_str()] {
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| status_bar(ctx, message, false),
+            );
+            let find_label = |label: &str| {
+                output.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == label => Some((entry, text)),
+                    _ => None,
+                })
+            };
+            let (entry, version_text) = find_label(&version).expect("version label");
+            assert!(!version_text.galley.elided);
+            let bounds = Rect::from_min_size(version_text.pos, version_text.galley.size());
+            assert!(entry.clip_rect.intersect(screen).contains_rect(bounds));
+            assert!(bounds.left() < screen.left() + 16.0);
+            assert!(bounds.bottom() > screen.bottom() - 16.0);
+
+            if !message.is_empty() {
+                let (_, notice_text) = find_label(message).expect("notice label");
+                assert!(notice_text.pos.x >= bounds.right() + 6.0);
+                assert_eq!(notice_text.galley.elided, message == notice);
+            }
         }
     }
 
