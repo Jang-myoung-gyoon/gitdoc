@@ -1,58 +1,57 @@
 # GitDoc development workflow
 
-LangGraph coordinates a development task in a local GitDoc worktree. The implementation and review steps pause for a human or the development tool working in that worktree. The validation step runs the selected GitDoc checks and sends failures back to implementation. Approval produces a summary for a review PR.
+Run the local graph in LangSmith Studio or the terminal. A run pins the local `origin/main` commit and uses a dedicated branch and worktree per feature. The GitDoc checkout used to start the graph stays available for other work.
 
-```mermaid
-flowchart LR
-    A[Prepare] --> B[Implement]
-    B --> C[Validate]
-    C -->|Checks fail| B
-    C -->|Checks pass| D[Review]
-    D -->|Request changes| B
-    D -->|Approve| E[Finish]
-```
+| Stage | What runs |
+| --- | --- |
+| Design | Accept the task and independent assignments. Each assignment specifies its role, scope and test profile. Request technical evidence before handing off the design. |
+| Implementation | Available roles are desktop UI (`ui`), feature logic (`logic`), web (`web`), MCP and skills (`mcp_skill`), and LLM integrations (`llm`). Configured Codex CLI workers run in parallel. Manual mode supplies the same worktrees for external implementers. |
+| Verification | Check committed feature heads in separate snapshots. Integrate verified commits on a candidate branch, then check the combined commit with the selected profiles in parallel. Failed checks return the relevant assignments to implementation. Integration conflicts return the affected plan to implementation with the conflicting paths. |
+| Deployment | A dedicated merger fast-forwards a local integration handoff branch to the verified candidate while a separate worker checks release prerequisites and optionally builds and smoke-tests an unsigned macOS DMG. Both use the same candidate SHA. Failures and review revisions go back to implementation. |
 
-## Local setup
+Publication remains a separate handoff. Repository maintainers use the existing authorized GitHub review and release workflows. They refresh `main`, verify the applicable checks and merge result, and run production packaging and signing against the approved revision. Local rehearsal can overlap merge preparation. The resulting public assets must come from the commit actually approved for release.
 
-From this directory, use a Python 3.12 environment dedicated to the workflow.
+## Start locally
 
 ```sh
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -e '.[studio]'
 cp .env.example .env
 .venv/bin/python -m gitdoc_dev_graph demo
-.venv/bin/python -m gitdoc_dev_graph diagram
-```
-
-Set `GITDOC_DEV_ROOT` in `.env` to target another local GitDoc worktree. Keep that worktree on its task branch throughout a run. For Python and browser checks, set `GITDOC_DEV_PYTHON` if GitDoc's interpreter is outside that worktree. The terminal demo reads exported shell variables. Agent Server reads `.env` when it starts.
-
-| Profile | Checks |
-| --- | --- |
-| `docs` | Git diff whitespace for tracked changes against the worktree baseline |
-| `python` | Whitespace and the GitDoc Python regression suite |
-| `desktop` | Whitespace and the locked Rust desktop test suite |
-| `browser` | Whitespace and the existing Playwright browser regression, with Playwright and Chromium installed |
-
-Install the GitDoc development dependencies for Python and desktop checks. The browser check resolves Playwright from the checkout or from `NODE_PATH` when installed in a separate directory.
-
-Validation creates an isolated GitDoc database and records the check names and exit codes. To inspect a failure, run the corresponding command in the worktree.
-
-- Python uses `python -m unittest discover -s tests -v`.
-- Desktop uses `cargo test --locked --manifest-path desktop/native/Cargo.toml`.
-- Browser uses `node tests/test_browser_scroll.cjs`.
-
-GitHub operations remain manual.
-
-## LangSmith
-
-Create a LangSmith agent and select its local environment. Set `LANGSMITH_API_KEY`, `LANGSMITH_AGENT_ID`, `LANGSMITH_AGENT_ENVIRONMENT`, and `LANGSMITH_TRACING=true` in the ignored `.env` file. Set `LANGSMITH_WORKSPACE_ID` or `LANGSMITH_ENDPOINT` when required by the account. The example hides trace inputs, outputs, and metadata to keep task descriptions and review notes in the local graph state. Node names and timing are available in traces. Review task details and check results in the local Studio thread state. [LangGraph tracing](https://docs.langchain.com/langsmith/trace-with-langgraph) · [Trace masking](https://docs.langchain.com/langsmith/mask-inputs-outputs)
-
-```sh
 .venv/bin/langgraph dev --host 127.0.0.1 --port 2024 --no-browser
 ```
 
-Open the Studio URL printed by the server and select `gitdoc_development` in Graph mode. Enter a synthetic task such as `{"task":"Clarify the README setup example","profile":"docs"}`. Resume the implementation step with `{"action":"ready","note":"Updated the example."}` and the review with `{"action":"approve"}`. Use `{"action":"revise","note":"Clarify the example."}` to send a review back to implementation, or `{"action":"cancel"}` to end the run. The local development server holds the thread checkpoints for the active session. [Local server](https://docs.langchain.com/oss/python/langgraph/local-server) · [LangSmith Studio](https://docs.langchain.com/langsmith/studio)
+Select `gitdoc_development` from the Studio URL printed by the server. Use Graph mode. Studio access may require a LangSmith session. The in-memory server stores graph threads for its running session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
 
-```sh
-.venv/bin/python -m unittest discover -s tests -v
+Set `GITDOC_DEV_ROOT` to the GitDoc checkout and refresh its `origin/main` before starting a task. Set `GITDOC_DEV_PYTHON` to the interpreter containing GitDoc’s dependencies. `GITDOC_DEV_WORKERS=codex` enables independently running, workspace-write Codex CLI workers using the operator’s configured CLI login. Only opt in on a trusted local checkout. The default is an implementation interrupt; commit the changes in the paths under `work_paths`, then resume with `{"action":"ready"}`. A role must include actual committed changes. Candidate and review paths are in the thread state.
+
+Use a synthetic input to try Studio:
+
+```json
+{
+  "task": "Exercise independently owned PDF UI and viewer changes",
+  "work_items": [
+    {"role": "ui", "scope": "Document the PDF toolbar control", "profile": "docs"},
+    {"role": "web", "scope": "Document browser keyboard navigation", "profile": "docs"}
+  ],
+  "package_macos": false
+}
 ```
+
+The `docs`, `python`, `desktop` and `browser` profiles check whitespace and, when selected, run GitDoc’s Python regression, Rust desktop test or Playwright browser suite. Each command uses a temporary database. Install the relevant tools and dependencies on the host first. Set `package_macos` on Apple Silicon to exercise the existing macOS package and smoke scripts, then verify the local DMG. This rehearsal uses no production signing identity. Windows installer verification runs through the existing Windows release workflow.
+
+Resume a rework interruption with `{"action":"retry"}` or `{"action":"cancel"}`. Automatic work pauses after five failed attempts for an explicit retry. Review the candidate’s exact SHA in Studio and use `{"action":"approve"}`, `{"action":"revise","note":"Package smoke repro and fix needed"}` or `{"action":"cancel"}`.
+
+## Research in design and implementation
+
+The research node returns separate evidence records to the requesting stage and role. Add `"design_research":[{"kind":"web","query":"Official PDFium documentation for page object fill color"}]` to the initial input. Review the results in `evidence.design`, then resume with `{"action":"proceed"}` or request another item with `{"action":"research","request":{"kind":"rea","artifact":"fixture.asar"}}`.
+
+During manual implementation, use `{"action":"research","role":"ui","request":{"kind":"web","query":"Official accessibility guidance for a text color control"}}`. Automated workers can return the same kind of request via their response schema and continue when the graph supplies the receipt. A failed or unavailable provider produces a failure receipt. It does not manufacture evidence.
+
+- Set `GITDOC_DEV_WEB_SEARCH=1` for public technical queries through Codex CLI search. Supply public search terms only.
+- Set `GITDOC_DEV_REA` to a compatible installed REA CLI and `GITDOC_DEV_REA_ARTIFACTS` to an operator-approved local directory. The implemented route extracts static evidence from ASAR fixtures. It reports the evidence ID, artifact digest, locations and limitations. Native process observation and live browser extraction require a separate authorized workflow.
+- Keep `LANGSMITH_TRACING=false` for local task data. The optional tracing example masks inputs, outputs and metadata. Treat provider output as reference evidence, including its stated limitations.
+
+Run focused regression tests with `.venv/bin/python -m unittest discover -s tests -v`. The terminal demo creates and removes a separate synthetic repository. It models the worktree, verification and approval path without changing your GitDoc branches.
+
+[LangGraph parallel workers](https://docs.langchain.com/oss/python/langgraph/graph-api#send) · [LangSmith Studio](https://docs.langchain.com/langsmith/studio) · [REA JavaScript applications](https://github.com/morluto/rea)

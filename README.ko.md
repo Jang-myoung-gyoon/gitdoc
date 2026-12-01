@@ -286,7 +286,7 @@ CLI 인쇄는 macOS와 Linux에서 CUPS의 `lp`를 사용하고, Windows에서 �
 
 ## 개발 워크플로
 
-[GitDoc 개발 그래프](dev/langgraph/README.md)에서 구현, 로컬 검증, 리뷰 흐름을 실행할 수 있습니다. LangSmith Studio에서 노드와 실행 경로를 확인할 수 있습니다.
+[GitDoc 개발 그래프](dev/langgraph/README.md)는 설계, 기능별 워크트리 병렬 구현, 독립 검증, 배포 리허설을 연결합니다. LangSmith Studio에서 작업 브랜치, 검색·REA 결과, 재작업 경로를 확인할 수 있습니다.
 
 ## 라이선스
 

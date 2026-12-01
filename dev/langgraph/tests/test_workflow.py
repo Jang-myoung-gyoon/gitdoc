@@ -1,5 +1,7 @@
 import os
+import shutil
 import subprocess
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,79 +10,183 @@ from unittest.mock import patch
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from gitdoc_dev_graph.workflow import build_graph
+from gitdoc_dev_graph.research import collect
+from gitdoc_dev_graph.workflow import build_graph, merger
 
 
 class DevelopmentWorkflowTests(unittest.TestCase):
     def setUp(self):
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
-        self.git("init", "-b", "work")
-        (self.root / "docvers.py").write_text("# GitDoc fixture\n", encoding="utf-8")
-        self.git("add", "docvers.py")
-        self.git("-c", "user.name=GitDoc QA", "-c", "user.email=qa@example.invalid", "commit", "-m", "Fixture")
-        environment = patch.dict(os.environ, {"GITDOC_DEV_ROOT": str(self.root), "LANGSMITH_TRACING": "false"})
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name) / "repo"
+        self.root.mkdir()
+        self.git(self.root, "init", "-b", "work")
+        self.git(self.root, "config", "user.name", "GitDoc QA")
+        self.git(self.root, "config", "user.email", "qa@example.invalid")
+        (self.root / "docvers.py").write_text("# Fixture\n")
+        self.release_workflow = self.root / ".github/workflows/release.yml"
+        self.release_workflow.parent.mkdir(parents=True)
+        self.release_workflow.write_text("name: Fixture\n")
+        self.commit(self.root)
+        self.baseline = self.git(self.root, "rev-parse", "HEAD")
+        env = patch.dict(os.environ, {"GITDOC_DEV_ROOT": str(self.root), "GITDOC_DEV_WORKERS": "manual",
+                                      "LANGSMITH_TRACING": "false"})
+        env.start()
+        self.addCleanup(env.stop)
+        temporary_root = patch("gitdoc_dev_graph.workflow.gettempdir", return_value=self.folder.name)
+        temporary_root.start()
+        self.addCleanup(temporary_root.stop)
+        self.config = {"configurable": {"thread_id": "check"}, "recursion_limit": 100}
         self.graph = build_graph(InMemorySaver())
-        self.config = {"configurable": {"thread_id": "check"}}
 
-    def git(self, *args):
-        subprocess.run(["git", *args], cwd=self.root, capture_output=True, check=True)
+    @staticmethod
+    def git(path, *args):
+        return subprocess.run(["git", *args], cwd=path, capture_output=True,
+                              check=True, text=True).stdout.strip()
 
-    def start(self):
-        result = self.graph.invoke({"task": "Improve the documentation", "profile": "docs"}, self.config)
-        pause, = result["__interrupt__"]
-        self.assertNotIn("Improve the documentation", str(pause.value))
-        self.assertEqual(self.graph.get_state(self.config).next, ("implement",))
+    def commit(self, path):
+        self.git(path, "add", "-A")
+        self.git(path, "commit", "-m", "Synthetic change")
+
+    def start(self, *, roles=("ui", "web"), **extra):
+        return self.graph.invoke({"task": "Improve the synthetic fixture", "work_items": [
+            {"role": role, "scope": f"Implement {role}", "profile": "docs"} for role in roles
+        ], **extra}, self.config)
 
     def resume(self, action, **values):
         return self.graph.invoke(Command(resume={"action": action, **values}), self.config)
 
-    def test_success_pauses_for_review_before_finishing(self):
-        self.start()
-        ready = self.resume("ready", note="Updated documentation.")
-        pause, = ready["__interrupt__"]
-        self.assertNotIn("Updated documentation.", str(pause.value))
-        self.assertEqual(ready["status"], "awaiting_review")
-        self.assertTrue(ready["checks"][0]["passed"])
-        self.assertEqual(self.graph.get_state(self.config).next, ("review",))
-        self.assertEqual(self.resume("approve")["status"], "ready_for_pr")
-        self.assertEqual(self.graph.get_state(self.config).next, ())
+    def change(self, state, role, value="fixture\n", name=None):
+        path = Path(state["work_paths"][role])
+        (path / (name or f"{role}.txt")).write_text(value)
+        self.commit(path)
+        return path
 
-    def test_failed_check_returns_to_implementation_then_validates_again(self):
-        self.start()
-        (self.root / "docvers.py").write_text("# Regression \n", encoding="utf-8")
-        failed = self.resume("ready", note="Introduced trailing whitespace.")
-        self.assertEqual(failed["status"], "checks_failed")
-        self.assertFalse(failed["checks"][0]["passed"])
-        self.assertEqual(self.graph.get_state(self.config).next, ("implement",))
-        (self.root / "docvers.py").write_text("# Fixed\n", encoding="utf-8")
-        self.assertEqual(self.resume("ready", note="Removed whitespace.")["status"], "awaiting_review")
+    def test_distinct_worktrees_and_parallel_workers_then_one_verified_candidate(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        together = threading.Barrier(2)
+        visited = {}
 
-    def test_review_changes_require_another_implementation_and_validation_pass(self):
-        self.start()
-        self.resume("ready", note="First implementation.")
-        rework = self.resume("revise", note="Clarify the example.")
-        self.assertEqual(rework["review_note"], "Clarify the example.")
-        self.assertEqual(self.graph.get_state(self.config).next, ("implement",))
-        self.assertEqual(self.resume("ready", note="Updated the example.")["status"], "awaiting_review")
+        def worker(path, item, *_):
+            together.wait(timeout=10)
+            role = item["role"]
+            visited[role] = path
+            (path / f"{role}.txt").write_text("fixture\n")
+            return {"status": "ready"}
 
-    def test_missing_implementation_summary_does_not_run_checks(self):
-        self.start()
-        again = self.resume("ready")
-        self.assertEqual(again["checks"], [])
-        self.assertEqual(self.graph.get_state(self.config).next, ("implement",))
-        self.assertEqual(self.resume("cancel")["status"], "cancelled")
+        self.graph = build_graph(InMemorySaver(), worker=worker)
+        state = self.start()
+        self.assertEqual(state["status"], "verified")
+        self.assertEqual(len(set(visited.values())), 2)
+        self.assertEqual(state["merge"]["sha"], state["candidate"])
+        self.assertEqual(state["deployment"]["sha"], state["candidate"])
+        self.assertEqual(self.git(Path(state["merge"]["worktree"]), "rev-parse", "HEAD"), state["candidate"])
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.baseline)
+        self.assertTrue(all((Path(state["candidate_path"]) / f"{role}.txt").exists() for role in visited))
+        self.assertEqual(self.resume("approve")["status"], "ready_for_release_handoff")
 
-    def test_branch_switch_blocks_validation(self):
-        self.start()
-        self.git("switch", "-c", "different")
-        result = self.resume("ready", note="Implementation finished.")
-        self.assertEqual(result["status"], "checks_failed")
-        self.assertEqual(result["checks"][0]["name"], "Worktree")
+    def test_independent_check_returns_only_failed_role_for_rework(self):
+        state = self.start()
+        self.change(state, "ui", "bad whitespace \n")
+        self.change(state, "web")
+        failed = self.resume("ready")
+        self.assertEqual(failed["active"], ["ui"])
+        self.assertFalse(failed["verified"]["ui"]["passed"])
+        good_head = failed["verified"]["web"]["sha"]
+        retry = self.resume("retry")
+        self.change(retry, "ui", "clean\n")
+        ready = self.resume("ready")
+        self.assertEqual(ready["status"], "verified")
+        self.assertEqual(ready["verified"]["web"]["sha"], good_head)
 
+    def test_deployment_failure_reuses_worktree_after_implementation_fix(self):
+        def package(path):
+            passed = (path / "ui.txt").read_text() == "fixed\n"
+            return {"name": "Fixture package", "passed": passed, "detail": "Synthetic result"}
 
-if __name__ == "__main__":
-    unittest.main()
+        self.graph = build_graph(InMemorySaver(), package_runner=package)
+        state = self.start(roles=("ui",), package_macos=True)
+        self.change(state, "ui")
+        blocked = self.resume("ready")
+        self.assertEqual(blocked["status"], "rework")
+        self.assertIn("Fixture package", blocked["feedback"])
+        self.assertFalse(blocked["candidate"])
+        self.change(self.resume("retry"), "ui", "fixed\n")
+        ready = self.resume("ready")
+        self.assertEqual(ready["status"], "verified")
+        self.assertTrue(ready["deployment"]["passed"])
+
+    def test_package_staging_and_local_merge_run_concurrently_for_verified_sha(self):
+        together = threading.Barrier(2)
+        expected = {}
+
+        def release_merge(state):
+            expected["merge"] = state["candidate"]
+            together.wait(timeout=10)
+            return merger(state)
+
+        def package(path):
+            expected["package"] = self.git(path, "rev-parse", "HEAD")
+            together.wait(timeout=10)
+            return {"name": "Synthetic package", "passed": True, "detail": "OK"}
+
+        with patch("gitdoc_dev_graph.workflow.merger", release_merge):
+            self.graph = build_graph(InMemorySaver(), package_runner=package)
+            state = self.start(roles=("ui",), package_macos=True)
+            self.change(state, "ui")
+            result = self.resume("ready")
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(expected, {"merge": result["candidate"], "package": result["candidate"]})
+
+    def test_conflicting_features_leave_main_and_feature_worktrees_clean(self):
+        state = self.start()
+        for role in ("ui", "web"):
+            self.change(state, role, f"{role}\n", name="docvers.py")
+        failure = self.resume("ready")
+        self.assertEqual(failure["status"], "rework")
+        self.assertIn("docvers.py", failure["feedback"])
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.baseline)
+        for path in failure["work_paths"].values():
+            self.assertEqual(self.git(path, "status", "--porcelain"), "")
+
+    def test_design_and_implementation_research_return_to_requesting_stage(self):
+        def researcher(query, _):
+            return {"passed": query["kind"] == "web", "detail": str(query)}
+
+        self.graph = build_graph(InMemorySaver(), researcher=researcher)
+        state = self.start(design_research=[{"kind": "web", "query": "Official PDF layout docs"}])
+        self.assertEqual(self.graph.get_state(self.config).next, ("design_review",))
+        self.assertTrue(state["evidence"]["design"][0]["passed"])
+        self.resume("proceed")
+        state = self.resume("research", role="ui", request={"kind": "rea", "artifact": "fixture.asar"})
+        self.assertEqual(self.graph.get_state(self.config).next, ("implementation_gate",))
+        self.assertFalse(state["evidence"]["ui"][0]["passed"])
+        self.assertNotIn("web", state["evidence"])
+
+    def test_automatic_worker_can_request_and_receive_evidence(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        received = []
+
+        def worker(path, item, task, feedback, evidence):
+            if not evidence:
+                return {"status": "research", "research": {"kind": "web", "query": "API specification"}}
+            received.extend(evidence)
+            (path / "ui.txt").write_text("fixture\n")
+            return {"status": "ready"}
+
+        self.graph = build_graph(InMemorySaver(), worker=worker,
+                                 researcher=lambda q, root: {"passed": True, "detail": "Official source"})
+        state = self.start(roles=("ui",))
+        self.assertEqual(state["status"], "verified")
+        self.assertEqual(received[0]["detail"], "Official source")
+
+    def test_rea_rejects_paths_outside_operator_directory(self):
+        folder = self.root / "artifacts"
+        folder.mkdir()
+        (self.root / "private.asar").touch()
+        (folder / "link.asar").symlink_to(self.root / "private.asar")
+        with patch.dict(os.environ, {"GITDOC_DEV_REA_ARTIFACTS": str(folder), "GITDOC_DEV_REA": "/usr/bin/false"}):
+            for target in ("../private.asar", "link.asar", str(self.root / "private.asar")):
+                result = collect({"kind": "rea", "artifact": target}, self.root)
+                self.assertFalse(result["passed"])
+                self.assertIn("configured directory", result["detail"])

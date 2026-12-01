@@ -286,7 +286,7 @@ The [desktop skill](.agents/skills/document-versions-desktop/SKILL.md) describes
 
 ## Development workflow
 
-The [GitDoc development graph](dev/langgraph/README.md) coordinates implementation, local validation, and review. Open the graph in LangSmith Studio to inspect its execution.
+The [GitDoc development graph](dev/langgraph/README.md) coordinates design, parallel implementation in feature worktrees, independent verification, and release rehearsal. Open it in LangSmith Studio to inspect the worker branches, research evidence, and rework decisions.
 
 ## License
 
