@@ -12,22 +12,23 @@ from pypdfium2 import PdfDocument, raw
 import store
 from desktop.bridge import edit, edit_pdf_contents
 from mcp_server import get_preview_info, register_document, render_document_page
-from pdf_text_edit import pdf_text_targets, replace_pdf_text
+from pdf_text_edit import pdf_text_targets, recolor_pdf_text, replace_pdf_text
 
 
 def sample(rows=(("Alpha original", 30, 170), ("Alpha original", 30, 100), ("Keep this text", 30, 55))):
-    def add_line(pdf, page, font, text, x, y):
+    def add_line(pdf, page, font, text, x, y, color=(0, 0, 0, 255)):
         data = text.encode("utf-16-le") + b"\x00\x00"
         obj = raw.FPDFPageObj_CreateTextObj(pdf, font, 18)
         assert raw.FPDFText_SetText(obj, (ctypes.c_ushort * (len(data)//2)).from_buffer_copy(data))
+        assert raw.FPDFPageObj_SetFillColor(obj, *color)
         raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, x, y)
         raw.FPDFPage_InsertObject(page, obj)
     source = io.BytesIO()
     with PdfDocument.new() as pdf:
         font = raw.FPDFText_LoadStandardFont(pdf, b"Helvetica")
         with closing(pdf.new_page(360, 240)) as page:
-            for text, x, y in rows:
-                add_line(pdf, page, font, text, x, y)
+            for row in rows:
+                add_line(pdf, page, font, *row)
             page.gen_content()
         pdf.save(source)
     return source.getvalue()
@@ -64,6 +65,74 @@ class PdfTextEditTests(unittest.TestCase):
             self.assertEqual(get_preview_info(doc, saved["id"], base)["page_counts"], [1, 1])
             _, png = render_document_page(doc, saved["id"], base_version_id=base)
             self.assertEqual(png.to_image_content().mimeType, "image/png")
+
+    def test_recolor_through_desktop_bridge_preserves_text_and_the_original_version(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):
+            store.initialize()
+            store.set_desktop_review(True)
+            original = sample()
+            path = Path(folder)/"source.pdf"
+            path.write_bytes(original)
+            version = register_document(str(path), "PDF color QA")["version"]
+            doc, base = version["document_id"], version["id"]
+            targets = edit_pdf_contents(doc, base, 1)
+            self.assertEqual([item["fill_color"] for item in targets], ["#000000"] * 3)
+            fields = dict(operation="recolor_text_object", page=1, index=targets[1]["index"],
+                          original=targets[1]["text"], color="#1976D2")
+            for changes, message in (({"original": "stale"}, "다시 선택"),
+                                     ({"color": "#000000"}, "바뀌지"),
+                                     ({"color": "#12345678"}, "#RRGGBB")):
+                with self.assertRaisesRegex(ValueError, message):
+                    edit(doc, "main", base, fields | changes, "Invalid color edit")
+            saved = edit(doc, "main", base, fields, "Color the second object")
+            self.assertEqual(saved["status"], "pending")
+            self.assertEqual([item["fill_color"] for item in edit_pdf_contents(doc, saved["id"], 1)],
+                             ["#000000", "#1976D2", "#000000"])
+            with store.database(readonly=True) as db:
+                self.assertEqual(store.find_version(db, doc, base, "content")["content"], original)
+                changed = store.find_version(db, doc, saved["id"], "content, extension")
+            self.assertEqual(changed["extension"], "pdf")
+            reopened = PdfReader(io.BytesIO(changed["content"])).pages[0]
+            self.assertEqual(reopened.extract_text(),
+                             PdfReader(io.BytesIO(original)).pages[0].extract_text())
+            # Inspect an actual RGB fill operator in the saved PDF independently of PDFium.
+            fills = [params for params, op in reopened.get_contents().operations if op == b"rg"]
+            self.assertIn((25, 118, 210), [tuple(round(float(v) * 255) for v in rgb) for rgb in fills])
+            _, png = render_document_page(doc, saved["id"], base_version_id=base)
+            self.assertEqual(png.to_image_content().mimeType, "image/png")
+
+    def test_recolor_preserves_partial_opacity_and_rejects_invisible_fill(self):
+        original = sample((("Faded text", 30, 170, (21, 70, 120, 128)),))
+        changed = recolor_pdf_text(original, 1, 0, "Faded text", "#EE362B")
+        self.assertEqual(pdf_text_targets(changed, 1)[0]["fill_color"], "#EE362B")
+        for data in (original, changed):
+            states = PdfReader(io.BytesIO(data)).pages[0]["/Resources"]["/ExtGState"]
+            self.assertTrue(any(round(float(state.get_object().get("/ca", 1)) * 255) == 128
+                                for state in states.values()))
+        invisible = sample((("Invisible text", 30, 170, (21, 70, 120, 0)),))
+        self.assertNotIn("fill_color", pdf_text_targets(invisible, 1)[0])
+        with self.assertRaises(ValueError):
+            recolor_pdf_text(invisible, 1, 0, "Invisible text", "#EE362B")
+
+    def test_recolor_rotated_crop_and_reject_encrypted_input(self):
+        writer = PdfWriter(clone_from=io.BytesIO(sample()))
+        writer.pages[0].rotate(90)
+        writer.pages[0].cropbox.lower_left = (15, 20)
+        writer.pages[0].cropbox.upper_right = (340, 220)
+        output = io.BytesIO()
+        writer.write(output)
+        rotated = output.getvalue()
+        changed = recolor_pdf_text(rotated, 1, 0, "Alpha original", "#0Ac459")
+        target = pdf_text_targets(changed, 1)[0]
+        self.assertEqual(target["fill_color"], "#0AC459")
+        page = PdfReader(io.BytesIO(changed)).pages[0]
+        self.assertEqual(page.rotation, 90)
+        self.assertEqual(page.cropbox.lower_left, (15, 20))
+        writer.encrypt("test-password")
+        encrypted = io.BytesIO()
+        writer.write(encrypted)
+        with self.assertRaisesRegex(ValueError, "암호"):
+            recolor_pdf_text(encrypted.getvalue(), 1, 0, "Alpha original", "#0Ac459")
 
     def test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):

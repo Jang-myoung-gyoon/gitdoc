@@ -25,7 +25,7 @@ from formats import DELIMITED_EXTENSIONS, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTEN
 from pdf_edit import edit_pdf_bytes
 from pdf_objects import edit_objects
 from pdf_ocr import searchable_pdf
-from pdf_text_edit import replace_pdf_text
+from pdf_text_edit import recolor_pdf_text, replace_pdf_text
 from preview import PreviewError, rhwp_command, run_converter
 
 MODES = {**dict.fromkeys(("hwp", "hwpx", *OFFICE_TEXT_EXTENSIONS), "replace"),
@@ -724,6 +724,9 @@ def edit_pdf(data, fields, source=None):
     if operation in ("replace_text_object", "replace_text_paragraph"):
         return replace_pdf_text(data, page_number, fields.get("index"), fields.get("original"),
                                 fields.get("replacement"), paragraph=operation == "replace_text_paragraph"), None
+    if operation == "recolor_text_object":
+        return recolor_pdf_text(data, page_number, fields.get("index"), fields.get("original"),
+                                fields.get("color")), None
     if operation == "ocr_page":
         return searchable_pdf(data, page_number), None
     if operation == "edit_page_objects":
