@@ -1,9 +1,9 @@
-name: GitDoc v0.1.8 installed Windows QA
+name: GitDoc v0.1.8 installed Windows Hangul save follow-up
 
 on:
   push:
     branches: ["codex/qa-v018-installed-windows"]
-    paths: [".github/workflows/installed-v018-qa.yml", "qa/installed-check.py", "qa/installed-ribbon.rs"]
+    paths: [".github/workflows/installed-v018-qa.yml", "qa/installed-check.py", "qa/installed-ribbon.rs", "qa/installed-hangul-save.py"]
 
 permissions:
   contents: read
@@ -70,27 +70,9 @@ jobs:
           }
           echo "DOCVERS_SOFFICE=$soffice" >> $env:GITHUB_ENV
 
-      - name: Drive the released source version in a windowless harness backed by the installed engine
+      - name: Verify HWP and HWPX style ranges in saved files with the installed engine
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          git fetch --depth=1 origin tag v0.1.8
-          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the release tag' }
-          $commit = git rev-list -n 1 v0.1.8
-          if ($commit -ne $env:RELEASE_COMMIT) { throw "Unexpected release commit: $commit" }
-          $probe = (Resolve-Path 'qa/installed-ribbon.rs').Path
-          $source = Join-Path $env:RUNNER_TEMP 'gitdoc-v018-exact-source'
-          git worktree add --detach $source $commit
-          if ($LASTEXITCODE -ne 0) { throw 'Could not check out the release source' }
-          $module = Join-Path $source 'desktop/native/src/presentation'
-          Copy-Item $probe "$module/installed_qa.rs"
-          $file = Join-Path $module 'workspace.rs'
-          $content = (Get-Content -Raw -Encoding utf8 $file).TrimEnd()
-          if (!$content.EndsWith('}')) { throw 'Editor tests module could not be found' }
-          [IO.File]::WriteAllText($file, ($content.Substring(0, $content.Length-1) + '    include!("installed_qa.rs");' + "`n}`n"))
-          $env:DOCVERS_DB = Join-Path $env:RUNNER_TEMP 'gitdoc-v018-editor.sqlite3'
-          $manifest = Join-Path $source 'desktop/native/Cargo.toml'
-          cargo test --locked --manifest-path $manifest bug_report::tests -- --nocapture
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop bug icon or confirmation exercise failed' }
-          cargo test --locked --manifest-path $manifest installed_v018_editor_uses_packaged_engine -- --nocapture
-          if ($LASTEXITCODE -ne 0) { throw 'Installed editor exercise failed' }
+          $env:DOCVERS_DB = Join-Path $env:RUNNER_TEMP 'gitdoc-v018-hangul-save.sqlite3'
+          & $env:GITDOC_QA_PYTHON -E -s -B qa/installed-hangul-save.py $env:GITDOC_QA_ENGINE
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Hangul save verification failed' }
