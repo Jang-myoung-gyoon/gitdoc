@@ -700,7 +700,9 @@ impl GitDoc {
                     }
                     Err(error) => deck.set_error(error),
                 }
-            } else if let Err(error) = result.and_then(|value| deck.update(ctx, &value)) {
+            } else if let Err(error) = result.and_then(|value| deck.update_background(
+                ctx, &value, reply.images.into_iter().next().flatten(),
+            )) {
                 deck.set_error(error);
             }
             return;

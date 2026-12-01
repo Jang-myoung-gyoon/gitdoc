@@ -9,13 +9,13 @@ mod toolbar;
 mod workspace;
 
 use crate::editor_fonts::{Fonts, Span, change_bounds};
+use crate::pages::PageImage;
 use eframe::egui::*;
 use serde_json::{Value, json};
 use shape_tools::PageShape;
 use std::{
     cmp::Ordering,
     collections::{BTreeSet, HashSet},
-    path::Path,
 };
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -121,10 +121,28 @@ struct Text {
     history: text_history::History,
 }
 
+impl Text {
+    fn keeps_word_blocks(&self) -> bool {
+        !self.value.trim().is_empty() && !self.value.contains('\n')
+    }
+
+    fn request(&self) -> Value {
+        json!({
+            "target": self.target.json(), "text": self.value,
+            "undo": self.history.committed_steps(&self.original),
+        })
+    }
+}
+
 struct TextResume {
     target: Target,
     range: Option<text::CCursorRange>,
     font_changed: bool,
+}
+
+struct PendingInput {
+    submitted: String,
+    history: text_history::History,
 }
 
 pub enum Command {
@@ -151,7 +169,7 @@ pub struct Editor {
     width: f32,
     height: f32,
     image: Option<TextureHandle>,
-    pixels: Option<ColorImage>,
+    pixels: Option<PageImage>,
     objects: Vec<Object>,
     selected: Option<Target>,
     multiple: BTreeSet<u64>,
@@ -159,6 +177,9 @@ pub struct Editor {
     typefaces: Fonts,
     text: Option<Text>,
     next_text: Option<TextResume>,
+    pending_input: Option<PendingInput>,
+    pending_paragraph: Option<Text>,
+    failed_paragraph: Option<Text>,
     pending_target: Option<Target>,
     pending_event: Option<Event>,
     pending_insertion: Option<(&'static str, Value)>,
@@ -224,6 +245,9 @@ impl Editor {
             typefaces: Fonts::default(),
             text: None,
             next_text: None,
+            pending_input: None,
+            pending_paragraph: None,
+            failed_paragraph: None,
             pending_target: None,
             pending_event: None,
             pending_insertion: None,
@@ -270,7 +294,28 @@ impl Editor {
         }
     }
 
+    #[cfg(test)]
     pub fn update(&mut self, ctx: &Context, result: &Value) -> Result<(), String> {
+        let preview = result["image"]
+            .as_str()
+            .and_then(|path| image::open(path).ok())
+            .map(|image| {
+                let image = image.into_rgba8();
+                ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                )
+                .into()
+            });
+        self.update_background(ctx, result, preview)
+    }
+
+    pub fn update_background(
+        &mut self,
+        ctx: &Context,
+        result: &Value,
+        preview: Option<PageImage>,
+    ) -> Result<(), String> {
         self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
         self.find_replace.applied = result["replace_applied"] == true;
         self.undo = result["undo"] == true;
@@ -282,13 +327,16 @@ impl Editor {
                 .iter_mut()
                 .find(|item| item.target == target)
                 .ok_or("정렬할 텍스트를 찾을 수 없습니다.")?;
-            item.align =
-                serde_json::from_value(result["patch"]["align"].clone()).unwrap_or_default();
+            item.align = serde_json::from_value(result["patch"]["align"].clone()).unwrap_or_default();
             item.text = result["patch"]["text"].as_str().map(str::to_owned);
             if let Some(edit) = self.text.as_mut().filter(|edit| edit.target == target) {
-                edit.original.clone_from(&edit.value);
-                edit.history = text_history::History::default();
-                edit.focus = true;
+                if let Some(pending) = self.pending_input.take() {
+                    edit.original = item.text.clone().unwrap_or(pending.submitted);
+                } else {
+                    edit.original.clone_from(&edit.value);
+                    edit.history = text_history::History::default();
+                    edit.focus = true;
+                }
             }
             self.next_text = None;
             self.pending_target = None;
@@ -297,35 +345,67 @@ impl Editor {
             self.error = None;
             return Ok(());
         }
-        self.patched.clear();
-        self.typefaces.update(ctx, &result["fonts"]);
-        let path = result["image"]
-            .as_str()
-            .ok_or("슬라이드 이미지를 찾을 수 없습니다.")?;
-        let image = image::open(Path::new(path))
-            .map_err(|e| e.to_string())?
-            .into_rgba8();
-        let size = [image.width() as usize, image.height() as usize];
-        let pixels = ColorImage::from_rgba_unmultiplied(size, &image);
-        self.image =
-            Some(ctx.load_texture("pptx-edit-slide", pixels.clone(), TextureOptions::LINEAR));
-        self.pixels = Some(pixels);
         let page = result["page"].as_u64().unwrap_or(1) as usize;
-        if self.page != page {
-            self.multiple.clear();
-            self.pending_insertion = None;
-        }
-        self.page = page;
-        self.history_page = self.history_page.wrapping_add(1);
-        self.count = result["count"].as_u64().unwrap_or(1) as usize;
-        self.width = result["width"].as_f64().unwrap_or(720.0) as f32;
-        self.height = result["height"].as_f64().unwrap_or(405.0) as f32;
-        self.objects = result["objects"]
+        let objects: Vec<_> = result["objects"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Object::read)
             .collect();
+        let keep_draft = self.pending_input.is_some() || self.pending_paragraph.is_some();
+        if keep_draft
+            && let Some(edit) = &mut self.text
+            && (preview.is_none()
+                || self.page != page
+                || !objects
+                    .iter()
+                    .any(|item| item.target == edit.target && item.text.is_some()))
+        {
+            if let Some(pending) = self.pending_input.take() {
+                edit.original = pending.submitted;
+            }
+            if let Some(saved) = self.pending_paragraph.take()
+                && let Some(item) = self
+                    .objects
+                    .iter_mut()
+                    .find(|item| item.target == saved.target)
+            {
+                item.text = Some(saved.value);
+                self.patched.insert(item.target);
+            }
+            self.next_text = None;
+            self.pending_target = None;
+            self.waiting = false;
+            self.error = Some(
+                "편집은 반영됐습니다. 새 미리보기를 표시할 수 없어 현재 화면과 입력 내용을 유지합니다."
+                    .into(),
+            );
+            return Ok(());
+        }
+        let pixels = preview.ok_or("편집 미리보기 이미지를 읽을 수 없습니다.")?;
+        self.pending_input = None;
+        self.pending_paragraph = None;
+        let live = if keep_draft { self.text.take() } else { None };
+        self.patched.clear();
+        self.typefaces.update(ctx, &result["fonts"]);
+        self.image = Some(ctx.load_texture(
+            "editor-page",
+            ImageData::Color(pixels.clone()),
+            TextureOptions::LINEAR,
+        ));
+        self.pixels = Some(pixels);
+        if self.page != page {
+            self.multiple.clear();
+            self.pending_insertion = None;
+        }
+        self.page = page;
+        if live.is_none() {
+            self.history_page = self.history_page.wrapping_add(1);
+        }
+        self.count = result["count"].as_u64().unwrap_or(1) as usize;
+        self.width = result["width"].as_f64().unwrap_or(720.0) as f32;
+        self.height = result["height"].as_f64().unwrap_or(405.0) as f32;
+        self.objects = objects;
         self.multiple.retain(|id| {
             self.objects
                 .iter()
@@ -338,9 +418,8 @@ impl Editor {
         self.font_families.extend(hangul_fonts);
         let hangul_font_families: HashSet<String> =
             serde_json::from_value(result["hangul_font_families"].clone()).unwrap_or_default();
-        self.font_families.sort_by_cached_key(|name| {
-            (!hangul_font_families.contains(name), name.to_lowercase())
-        });
+        self.font_families
+            .sort_by_cached_key(|name| (!hangul_font_families.contains(name), name.to_lowercase()));
         self.font_families.dedup();
         self.page_tables = serde_json::from_value(result["tables"].clone()).unwrap_or_default();
         self.page_shapes = serde_json::from_value(result["shapes"].clone()).unwrap_or_default();
@@ -371,31 +450,62 @@ impl Editor {
         self.text = None;
         let find_selection = result["text_selection"].is_array();
         let next_text = self.next_text.take().or_else(|| {
-            if find_selection || self.format == Format::Hangul && result["hangul_selection"].is_array() {
+            if find_selection || self.format == Format::Hangul && result["hangul_selection"].is_array()
+            {
                 Target::read(&result["selected"]).map(|target| TextResume {
-                    target, range: None, font_changed: false,
+                    target,
+                    range: None,
+                    font_changed: false,
                 })
             } else {
                 None
             }
         });
-        if let Some(TextResume { target, range, font_changed }) = next_text {
+        if let Some(mut edit) = live {
+            let baseline = self
+                .objects
+                .iter()
+                .find(|item| item.target == edit.target)
+                .and_then(|item| item.text.as_deref())
+                .unwrap();
+            edit.original = baseline.replace('\u{000b}', "\n");
+            self.selected = Some(edit.target);
+            self.text = Some(edit);
+        } else if let Some(TextResume {
+            target,
+            range,
+            font_changed,
+        }) = next_text
+        {
             self.start_text(target, None);
             if find_selection {
                 self.reveal = Some(target);
             }
             let range = range.or_else(|| {
-                let key = if find_selection { "text_selection" } else { "hangul_selection" };
+                let key = if find_selection {
+                    "text_selection"
+                } else {
+                    "hangul_selection"
+                };
                 let [first, last] = serde_json::from_value::<[usize; 2]>(result[key].clone()).ok()?;
-                Some(text::CCursorRange::two(text::CCursor::new(first), text::CCursor::new(last)))
+                Some(text::CCursorRange::two(
+                    text::CCursor::new(first),
+                    text::CCursor::new(last),
+                ))
             });
             if let Some(edit) = &mut self.text
                 && let Some(range) = range
             {
                 let limit = edit.value.chars().count();
                 let range = text::CCursorRange {
-                    primary: text::CCursor { index: range.primary.index.min(limit), ..range.primary },
-                    secondary: text::CCursor { index: range.secondary.index.min(limit), ..range.secondary },
+                    primary: text::CCursor {
+                        index: range.primary.index.min(limit),
+                        ..range.primary
+                    },
+                    secondary: text::CCursor {
+                        index: range.secondary.index.min(limit),
+                        ..range.secondary
+                    },
                     ..range
                 };
                 let id = text_id(self.session, self.history_page, target);
@@ -420,6 +530,14 @@ impl Editor {
 
     pub fn set_error(&mut self, error: String) {
         self.waiting = false;
+        if let Some(pending) = self.pending_input.take()
+            && let Some(edit) = &mut self.text
+        {
+            edit.history.restore_checkpoint(pending.history);
+        }
+        if let Some(previous) = self.pending_paragraph.take() {
+            self.failed_paragraph = Some(previous);
+        }
         self.next_text = None;
         self.pending_target = self.selected;
         self.error = Some(error);
@@ -429,14 +547,11 @@ impl Editor {
         self.text
             .as_ref()
             .filter(|edit| edit.value != edit.original)
-            .map(|edit| json!({
-                "target": edit.target.json(), "text": edit.value,
-                "undo": edit.history.committed_steps(&edit.original),
-            }))
+            .map(Text::request)
     }
 
     fn changed(&self) -> bool {
-        self.dirty || self.text_edit().is_some()
+        self.dirty || self.text_edit().is_some() || self.failed_paragraph.is_some()
     }
 
     fn text_range(&self, ctx: &Context) -> Option<text::CCursorRange> {
@@ -581,6 +696,56 @@ impl Editor {
         }
     }
 
+    fn engine_ready(&self) -> bool {
+        !self.waiting && self.failed_paragraph.is_none()
+    }
+
+    fn can_type(&self) -> bool {
+        !self.waiting || self.pending_input.is_some() || self.pending_paragraph.is_some()
+    }
+
+    fn keep_typing_during_style(&mut self, ctx: &Context, operation: &str) {
+        if !matches!(
+            operation,
+            "font"
+                | "size"
+                | "bold"
+                | "italic"
+                | "underline"
+                | "strike"
+                | "color"
+                | "highlight"
+                | "align"
+                | "spacing"
+                | "indent"
+                | "width"
+                | "tracking"
+                | "space_before"
+                | "space_after"
+                | "bullet"
+                | "number"
+        ) {
+            return;
+        }
+        let range = self.text_range(ctx);
+        if let Some(edit) = self.text.as_mut().filter(|edit| {
+            Some(edit.target) == self.selected
+                && !edit.history.composing()
+                && (self.format != Format::Word
+                    || edit.keeps_word_blocks()
+                    || edit.value == edit.original)
+        }) {
+            if operation == "font" {
+                edit.font_selection = range.filter(|range| !range.is_empty());
+            }
+            // Later keystrokes form a local draft above the submitted backend checkpoint.
+            self.pending_input = Some(PendingInput {
+                submitted: edit.value.clone(),
+                history: std::mem::take(&mut edit.history),
+            });
+        }
+    }
+
     fn request(&mut self, ctx: &Context, operation: &str, value: Value) -> Command {
         self.request_at(ctx, operation, value, None)
     }
@@ -653,6 +818,7 @@ impl Editor {
             params["text_edit"] = edit;
             params["text_page"] = json!(self.page);
         }
+        self.keep_typing_during_style(ctx, operation);
         self.waiting = true;
         self.error = None;
         Command::Page(params)
@@ -688,7 +854,7 @@ impl Editor {
     }
 
     fn track_rendered_selection(&mut self, ui: &Ui, canvas: Rect) -> bool {
-        if self.waiting || self.text_edit().is_some() {
+        if !self.engine_ready() || self.text_edit().is_some() {
             self.text_drag = None;
             return false;
         }
@@ -748,6 +914,33 @@ impl Editor {
         true
     }
 
+    fn submit_paragraph(&mut self, previous: Text) -> Command {
+        let params = json!({"number": self.page, "text_edit": previous.request()});
+        self.pending_paragraph = Some(previous);
+        self.pending_target = self.selected;
+        self.waiting = true;
+        self.error = None;
+        Command::Page(params)
+    }
+
+    fn can_retry_paragraph(&self) -> bool {
+        self.failed_paragraph.as_ref().is_some_and(|edit| {
+            self.format != Format::Word || edit.value == edit.original || edit.keeps_word_blocks()
+        })
+    }
+
+    fn reopen_failed_paragraph(&mut self) {
+        if let Some(mut previous) = self.failed_paragraph.take() {
+            previous.focus = true;
+            self.selected = Some(previous.target);
+            self.reveal = Some(previous.target);
+            self.failed_paragraph = self
+                .text
+                .replace(previous)
+                .filter(|edit| edit.value != edit.original);
+        }
+    }
+
     fn select(
         &mut self,
         ctx: &Context,
@@ -755,7 +948,7 @@ impl Editor {
         multi: bool,
         cursor: Option<usize>,
     ) -> Option<Command> {
-        if self.waiting {
+        if self.waiting || self.failed_paragraph.is_some() {
             return None;
         }
         if self
@@ -764,6 +957,17 @@ impl Editor {
             .is_some_and(|edit| Some(edit.target) != item)
             && self.text_edit().is_some()
         {
+            if !multi
+                && let Some(target) = item
+                && self.objects.iter().any(|object| object.target == target && object.text.is_some())
+                && self.text.as_ref().is_some_and(|edit| {
+                    !edit.history.composing() && (self.format != Format::Word || edit.keeps_word_blocks())
+                })
+            {
+                let previous = self.text.take().unwrap();
+                self.start_text(target, cursor);
+                return Some(self.submit_paragraph(previous));
+            }
             self.pending_target = item;
             self.next_text = item.filter(|_| !multi).map(|target| TextResume {
                 target,
@@ -907,7 +1111,7 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
-        if !self.waiting && !self.saving && !self.closing
+        if self.engine_ready() && !self.saving && !self.closing
             && self.cell_draft.is_none() && self.grid_removal.is_none()
         {
             if self.find_replace.close_on_escape(ui.ctx()) {
@@ -927,7 +1131,31 @@ impl Editor {
         let history_key = self.history_shortcut(ui.ctx());
         let (mut action, command) = self.workspace(ui, title, version);
 
-        if self.waiting {
+        if self.waiting || self.failed_paragraph.is_some() {
+            if self.can_type()
+                && let Some(redo) = history_key.or_else(|| match action.as_ref().map(|(name, _)| *name) {
+                    Some("undo_tool") => Some(false),
+                    Some("redo_tool") => Some(true),
+                    _ => None,
+                })
+            {
+                return self.step_history(ui.ctx(), redo);
+            }
+            if !self.waiting {
+                match action.as_ref().map(|(name, _)| *name) {
+                    Some("retry_paragraph") if self.can_retry_paragraph() => {
+                        if let Some(previous) = self.failed_paragraph.take() {
+                            if previous.value != previous.original {
+                                self.focus_text(ui.ctx());
+                                return Some(self.submit_paragraph(previous));
+                            }
+                            self.error = None;
+                        }
+                    }
+                    Some("reopen_paragraph") => self.reopen_failed_paragraph(),
+                    _ => {}
+                }
+            }
             return command;
         }
         if self.grid_removal.is_some() {
@@ -998,6 +1226,11 @@ impl Editor {
     }
 
     fn can_step_history(&self, redo: bool) -> bool {
+        if self.pending_input.is_some() || self.pending_paragraph.is_some() || self.failed_paragraph.is_some() {
+            return self.text.as_ref().is_some_and(|edit| {
+                !edit.history.composing() && edit.history.can_step(redo)
+            });
+        }
         if let Some(edit) = &self.text {
             if edit.history.composing() {
                 return false;
@@ -1029,7 +1262,7 @@ impl Editor {
     }
 
     fn history_shortcut(&self, ctx: &Context) -> Option<bool> {
-        if self.waiting || self.saving || self.closing || self.cell_draft.is_some()
+        if !self.can_type() || self.saving || self.closing || self.cell_draft.is_some()
             || self.grid_removal.is_some() || self.pending_insertion.is_some()
             || self.find_replace.field_focused(ctx, self.session)
         {
@@ -1300,11 +1533,11 @@ impl Editor {
                 ));
             }
         }
-        for object in self
-            .objects
-            .iter()
-            .filter(|object| self.patched.contains(&object.target))
-        {
+        let previous = self.pending_paragraph.as_ref().or(self.failed_paragraph.as_ref());
+        for object in self.objects.iter().filter(|object| {
+            self.patched.contains(&object.target)
+                || previous.is_some_and(|edit| edit.target == object.target)
+        }) {
             if self
                 .text
                 .as_ref()
@@ -1312,7 +1545,9 @@ impl Editor {
             {
                 continue;
             }
-            if let (Some(text), Some(pixels)) = (&object.text, &self.pixels) {
+            let text = previous.filter(|edit| edit.target == object.target)
+                .map(|edit| edit.value.as_str()).or(object.text.as_deref());
+            if let (Some(text), Some(pixels)) = (text, &self.pixels) {
                 let (area, ink, size) = editing_rect(canvas, object, self.width, true);
                 let background = backdrop(pixels, canvas, ink);
                 ui.painter().rect_filled(ink, 0.0, background);
@@ -1335,6 +1570,7 @@ impl Editor {
                 );
             }
         }
+        let can_type = self.can_type();
         let mut finish = false;
         let mut draft_cursor = None;
         let mut draft_insertion = None;
@@ -1376,7 +1612,7 @@ impl Editor {
             if let Some(event) = self.pending_event.take() {
                 ctx.input_mut(|input| input.events.push(event));
             }
-            let track_history = !self.waiting && !mapped_pointer && !picking
+            let track_history = can_type && !mapped_pointer && !picking
                 && ctx.memory(|memory| memory.has_focus(id));
             if track_history
                 && ctx.input(|input| input.key_pressed(Key::Enter))
@@ -1487,7 +1723,7 @@ impl Editor {
                 .min_size(vec2(0.0, min_height))
                 .text_color(foreground)
                 .char_limit(20000)
-                .interactive(!self.waiting && !mapped_pointer && !picking)
+                .interactive(can_type && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
             if mapped_pointer && self.text_drag.is_none() {
@@ -1587,7 +1823,7 @@ impl Editor {
                     draft_cursor = Some((edit.target, cursor));
                 }
             }
-            if !self.waiting
+            if !self.waiting && self.failed_paragraph.is_none()
                 && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
             {
                 finish = true;
@@ -1666,7 +1902,7 @@ impl Editor {
             }
             return None;
         }
-        if response.clicked() && !self.waiting && !mapped_pointer {
+        if response.clicked() && self.engine_ready() && !mapped_pointer {
             self.selected_shape = None;
             let multi = ui.input(|input| input.modifiers.shift);
             if self.format == Format::Hangul {

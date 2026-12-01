@@ -23,6 +23,17 @@ pub struct Reply {
     pub page: Option<usize>,
 }
 
+fn decode_preview(path: &str) -> Result<PageImage, String> {
+    let rgba = image::open(path)
+        .map_err(|error| error.to_string())?
+        .into_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    )
+    .into())
+}
+
 pub struct Bridge {
     pub send: Sender<Message>,
     pub read: Receiver<Reply>,
@@ -116,18 +127,17 @@ impl Bridge {
                         let path = value["image"]
                             .as_str()
                             .ok_or("PDF 미리보기 경로가 없습니다.")?;
-                        let rgba = image::open(path)
-                            .map_err(|error| error.to_string())?
-                            .into_rgba8();
-                        images.push(Some(
-                            egui::ColorImage::from_rgba_unmultiplied(
-                                [rgba.width() as usize, rgba.height() as usize],
-                                rgba.as_raw(),
-                            )
-                            .into(),
-                        ));
+                        images.push(Some(decode_preview(path)?));
                         Ok(value)
                     }),
+                    "deck_open" | "deck_page" => {
+                        call(request.op, &request.params).inspect(|value| {
+                            // Decode before another request can rewrite the session's preview.
+                            if let Some(path) = value["image"].as_str() {
+                                images.push(decode_preview(path).ok());
+                            }
+                        })
+                    }
                     _ => call(request.op, &request.params),
                 };
                 if output
@@ -189,17 +199,17 @@ fn render(
         && compare
         && physical_pages.len() == 2
         && physical_pages.iter().all(Value::is_u64))
-        .then(|| {
-            let value = call(
-                "pdf_changes",
-                &json!({"paths": paths, "pages": physical_pages, "footer": params["footer"]}),
-            )
-            .ok()?;
-            let regions =
-                serde_json::from_value::<Vec<pages::Region>>(value["regions"].clone()).ok()?;
-            Some((regions, value["footer_only"].as_bool()?))
-        })
-        .flatten();
+    .then(|| {
+        let value = call(
+            "pdf_changes",
+            &json!({"paths": paths, "pages": physical_pages, "footer": params["footer"]}),
+        )
+        .ok()?;
+        let regions =
+            serde_json::from_value::<Vec<pages::Region>>(value["regions"].clone()).ok()?;
+        Some((regions, value["footer_only"].as_bool()?))
+    })
+    .flatten();
     if request.op == "changes"
         && let Some((regions, footer_only)) = &pdf_difference
     {
