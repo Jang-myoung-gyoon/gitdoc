@@ -73,6 +73,16 @@ Keep the graph server on loopback. Forward only `POST /gitdoc-actions-completed`
 
 The GitDoc progress page's Agent Instructions tab describes the four stages and delivery rules.
 
+## Give delivery the first worker slot
+
+Reserve one Agent Server worker for GitHub merges, release batches and Actions completion. Run implementation on a separate Agent Server. New requests go through the submission command so delivery never waits for an implementation slot.
+
+```sh
+.venv/bin/python -m gitdoc_dev_graph submit task.json
+```
+
+By default the command sends merge queues, queue discovery and release batches to the delivery server on port 2029. It sends feature work, including local packaging rehearsals, to the implementation server on port 2030. It prints the assigned server and GitDoc progress link. Set `GITDOC_DEV_DELIVERY_URL` or `GITDOC_DEV_IMPLEMENTATION_URL` in the submission process if the local ports differ. When submitting directly in Studio, select the corresponding server. The Actions completion relay must point to the delivery server, and the server keeps the existing review and check requirements. GitHub schedules hosted Actions jobs independently.
+
 ## Recover failed delivery checks
 
 When GitHub reports that its hosted runner never acquired a required main job, the write-enabled delivery server automatically reruns the affected workflow's failed jobs on the same SHA. It confirms that every unsuccessful job in that workflow has the runner-assignment annotation and that the attempt is still current. It allows three automatic retries and then leaves the failure visible. Code failures and cancellations without that annotation follow the ordinary recovery path. The delivery run yields its worker until the next completion signal.
