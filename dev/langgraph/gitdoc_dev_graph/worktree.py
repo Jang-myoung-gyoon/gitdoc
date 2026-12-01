@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -78,16 +79,35 @@ def isolated_env(folder):
             "CARGO_TARGET_DIR": str(Path(folder) / "target"), "GIT_TERMINAL_PROMPT": "0"}
 
 
-def run_check(path, name, command, *, timeout=1200):
+TRANSIENT_PACKAGE_ERROR = re.compile(
+    r"curl: \((?:5|6|7|18|28|35|52|55|56|92)\)|"
+    r"curl: \(22\)[^\n]*\b(?:429|502|503|504)\b|"
+    r"hdiutil:[^\n]*(?:Resource busy|Resource temporarily unavailable)|"
+    r"(?:Failed to establish a new connection|Temporary failure in name resolution)",
+    re.IGNORECASE,
+)
+
+
+def run_check(path, name, command, *, timeout=1200, extra_env=None, package_network=False):
     with TemporaryDirectory(prefix="gitdoc-graph-check-") as folder:
+        env = isolated_env(folder)
+        env.update(extra_env or {})
         try:
-            result = subprocess.run(command, cwd=path, env=isolated_env(folder), timeout=timeout,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL)
+            with (Path(folder) / "command.log").open("w+b") as output:
+                result = subprocess.run(command, cwd=path, env=env, timeout=timeout,
+                                        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+                if result.returncode and package_network:
+                    output.seek(max(0, output.tell() - 16384))
+                    detail = output.read().decode("utf-8", errors="replace")
+                    if TRANSIENT_PACKAGE_ERROR.search(detail):
+                        return {"name": name, "passed": False, "failure_kind": "transient",
+                                "detail": "Temporary network or disk-image service failure."}
         except subprocess.TimeoutExpired:
-            return {"name": name, "passed": False, "detail": f"Timed out after {timeout} seconds."}
+            return {"name": name, "passed": False, "failure_kind": "environment",
+                    "detail": f"Timed out after {timeout} seconds."}
         except OSError:
-            return {"name": name, "passed": False, "detail": "Required executable is unavailable."}
+            return {"name": name, "passed": False, "failure_kind": "environment",
+                    "detail": "Required executable is unavailable."}
     return {"name": name, "passed": result.returncode == 0, "detail": f"Exit code {result.returncode}."}
 
 

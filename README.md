@@ -286,7 +286,7 @@ The [desktop skill](.agents/skills/document-versions-desktop/SKILL.md) describes
 
 ## Development workflow
 
-The [GitDoc development graph](dev/langgraph/README.md) coordinates design, parallel implementation in feature worktrees, independent verification, and release rehearsal. Open it in LangSmith Studio to inspect the worker branches, research evidence, and rework decisions.
+The [GitDoc development graph](dev/langgraph/README.md) coordinates design, parallel implementation in feature worktrees, independent verification, and GitHub batch releases. Open the four stages in LangSmith Studio or use the live status view to inspect worker branches, research evidence, and rework. Feature runs stop at review readiness. A separately approved batch tracks the verified release through publication.
 
 ## License
 

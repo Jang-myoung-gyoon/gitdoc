@@ -1,0 +1,213 @@
+"""The four-stage Studio view. The flat graph stays registered for existing threads."""
+
+import os
+from functools import partial
+from pathlib import Path
+from urllib.error import URLError
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
+from time import time
+
+from langgraph.graph import END, START, StateGraph
+
+from gitdoc_dev_graph import github_release as github
+from gitdoc_dev_graph import workflow as steps
+
+
+def stage_graph(name, nodes):
+    stage = StateGraph(steps.State)
+    stage.add_node("enter_stage", lambda _: {"stage": name, "stage_started_at": time()})
+    stage.add_edge(START, "enter_stage")
+    for key, action in nodes.items():
+        stage.add_node(key, action)
+    return stage
+
+
+def plan(state):
+    if batch := state.get("release_batch"):
+        github.validated_batch(batch)
+        return steps.design(state | {"task": state.get("task") or f"Release batch {batch['tag']}"}) | {
+            "status": "release_batch", "work_items": []}
+    return steps.design(state)
+
+
+def design_stage(research):
+    stage = stage_graph("design", {"plan": plan, "research": research, "design_review": steps.design_review})
+    stage.add_edge("enter_stage", "plan")
+    stage.add_conditional_edges("plan", lambda s: "research" if s["research_queue"] and not s.get("release_batch") else END, ["research", END])
+    stage.add_edge("research", "design_review")
+    stage.add_conditional_edges("design_review", lambda s: (
+        "research" if s["research_queue"] else END if s["status"] in {"design_approved", "cancelled"}
+        else "design_review"), ["research", "design_review", END])
+    return stage.compile(name="Design")
+
+
+def implementation_stage(worker, research):
+    stage = stage_graph("implementation", {
+        "rework_gate": steps.rework_gate, "assign_worktrees": steps.assign,
+        "implementation_gate": steps.implementation_gate, "research": research,
+        "implementation_result": steps.verification_dispatch,
+        **{f"implement_{role}": partial(steps.implement, worker=worker) for role in steps.ROLES},
+    })
+    stage.add_conditional_edges("enter_stage", lambda s: (
+        "rework_gate" if s["status"] in {"rework", "blocked"} else "assign_worktrees"),
+        ["rework_gate", "assign_worktrees"])
+    stage.add_conditional_edges("rework_gate", lambda s: (
+        END if s["status"] == "cancelled" else "assign_worktrees" if s["status"] == "retrying"
+        else "rework_gate"), ["assign_worktrees", "rework_gate", END])
+    stage.add_edge("assign_worktrees", "implementation_gate")
+    stage.add_conditional_edges("implementation_gate", steps.send_implementation,
+                                [*(f"implement_{r}" for r in steps.ROLES), "implementation_gate", "research", END])
+    for role in steps.ROLES:
+        stage.add_edge(f"implement_{role}", "implementation_result")
+    stage.add_edge("research", "implementation_gate")
+    stage.add_conditional_edges("implementation_result", lambda s: (
+        "research" if s["status"] == "researching" else END), ["research", END])
+    return stage.compile(name="Implementation")
+
+
+def verification_stage():
+    stage = stage_graph("verification", {
+        "verify_feature": steps.verify_feature, "compose_candidate": steps.compose_candidate,
+        "verify_candidate": steps.verify_candidate, "accept_candidate": steps.accept_candidate,
+    })
+    stage.add_conditional_edges("enter_stage", steps.send_verification, ["verify_feature", "compose_candidate"])
+    stage.add_edge("verify_feature", "compose_candidate")
+    stage.add_conditional_edges("compose_candidate", lambda s: (
+        steps.send_candidate_checks(s) if s["status"] == "candidate" else END), ["verify_candidate", END])
+    stage.add_edge("verify_candidate", "accept_candidate")
+    stage.add_edge("accept_candidate", END)
+    return stage.compile(name="Verification")
+
+
+PACKAGE_ATTEMPTS = 3
+
+
+def package_route(state):
+    result = state["deployment"]
+    if result.get("sha") != state["candidate"] or not state["merge"].get("passed"):
+        return "release_gate"
+    failed = [check for check in result["checks"] if not check["passed"]]
+    if not failed or any(check.get("failure_kind") != "transient" for check in failed):
+        return "release_gate"
+    return "advance_package" if state.get("package_attempt", 1) < PACKAGE_ATTEMPTS else "package_wait"
+
+
+def advance_package(state):
+    return {"package_attempt": state.get("package_attempt", 1) + 1, "status": "retrying_package"}
+
+
+def package_wait(state):
+    answer = steps.interrupt({"action": ["retry", "cancel"], "stage": "deployment",
+                              "candidate": state["candidate"], "attempt": state["package_attempt"],
+                              "checks": [c for c in state["deployment"]["checks"] if not c["passed"]]})
+    if isinstance(answer, dict) and answer.get("action") == "retry":
+        return {"package_attempt": 1, "status": "retrying_package"}
+    if isinstance(answer, dict) and answer.get("action") == "cancel":
+        return {"status": "cancelled", "finished_at": time()}
+    return {"status": "waiting_package"}
+
+
+def release_result(state):
+    result = steps.release_gate(state)
+    if result["status"] in {"ready_for_release_handoff", "cancelled"}:
+        result["finished_at"] = time()
+    return result
+
+
+def github_receipt(receipt):
+    if receipt["phase"] == "released":
+        return {"github_release": receipt, "status": "released", "finished_at": time()}
+    return {"github_release": receipt, "status": "github_waiting"}
+
+
+def github_check(state, release_client):
+    try:
+        return github_receipt(github.inspect(release_client(), state["release_batch"]))
+    except github.ReleaseError as error:
+        return github_receipt(github.progress("wait", str(error)))
+    except (URLError, OSError, ValueError, KeyError, TypeError, ParseError):
+        return github_receipt(github.progress("wait", "Could not verify the GitHub batch state."))
+
+
+def github_gate(state, release_advance):
+    receipt = state["github_release"]
+    action_required = receipt["phase"] in {"merge", "tag", "publish"}
+    choices = ["approve", "refresh", "cancel"] if action_required else ["refresh", "cancel"]
+    answer = steps.interrupt({"action": choices, **receipt, "tag": state["release_batch"]["tag"]})
+    if isinstance(answer, dict):
+        action = answer.get("action")
+        if action == "cancel":
+            return {"status": "cancelled", "finished_at": time()}
+        if action == "refresh":
+            return {"status": "github_refresh"}
+        if (action_required and action == "approve" and answer.get("sha") == receipt["sha"]
+                and answer.get("phase") == receipt["phase"]):
+            try:
+                advanced = release_advance(Path(state["root"]), state["release_batch"], receipt,
+                                           enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1")
+                return github_receipt(advanced)
+            except github.ReleaseError as error:
+                return github_receipt(github.progress("wait", str(error)))
+            except (URLError, OSError, ValueError, KeyError, TypeError, ParseError, BadZipFile):
+                return github_receipt(github.progress("wait", "GitHub operation could not be verified. Refresh its state."))
+    return {"status": "github_waiting"}
+
+
+def release_stage(package_runner, release_client, release_advance):
+    stage = stage_graph("deployment", {
+        "merge_local": steps.merger, "package": partial(steps.deployment, package_runner=package_runner),
+        "package_result": lambda _: {}, "advance_package": advance_package,
+        "package_wait": package_wait, "release_gate": release_result,
+        "github_release": partial(github_check, release_client=release_client),
+        "github_gate": partial(github_gate, release_advance=release_advance),
+    })
+    stage.add_conditional_edges("enter_stage", lambda s: (
+        "github_release" if s.get("release_batch") else ["merge_local", "package"]),
+        ["github_release", "merge_local", "package"])
+    stage.add_conditional_edges("github_release", lambda s: (
+        END if s["status"] == "released" else "github_gate"), ["github_gate", END])
+    stage.add_conditional_edges("github_gate", lambda s: (
+        "github_release" if s["status"] == "github_refresh" else
+        END if s["status"] in {"released", "cancelled"} else "github_gate"),
+        ["github_release", "github_gate", END])
+    # Wait for both initial receipts; subsequent package attempts keep the verified merge receipt.
+    stage.add_edge(["merge_local", "package"], "package_result")
+    stage.add_conditional_edges("package", lambda s: (
+        "package_result" if s["status"] == "retrying_package" else END), ["package_result", END])
+    stage.add_conditional_edges("package_result", package_route, ["release_gate", "advance_package", "package_wait"])
+    stage.add_edge("advance_package", "package")
+    stage.add_conditional_edges("package_wait", lambda s: (
+        "package" if s["status"] == "retrying_package" else END if s["status"] == "cancelled" else "package_wait"),
+        ["package", "package_wait", END])
+    stage.add_conditional_edges("release_gate", lambda s: "release_gate" if s["status"] == "verified" else END,
+                                ["release_gate", END])
+    return stage.compile(name="Release Preparation")
+
+
+def build_graph(checkpointer=None, *, worker=steps.codex_worker, package_runner=steps.macos_package,
+                researcher=steps.collect, release_client=github.GitHub, release_advance=github.advance):
+    graph = StateGraph(steps.State, input_schema=steps.Request)
+    research = partial(steps.research, researcher=researcher)
+    graph.add_node("Design", design_stage(research))
+    graph.add_node("Implementation", implementation_stage(worker, research))
+    graph.add_node("Verification", verification_stage())
+    graph.add_node("Release Preparation", release_stage(package_runner, release_client, release_advance))
+    graph.add_edge(START, "Design")
+    graph.add_conditional_edges("Design", lambda s: (
+        END if s["status"] == "cancelled" else "Release Preparation" if s.get("release_batch") else "Implementation"),
+        ["Implementation", "Release Preparation", END])
+    graph.add_conditional_edges("Implementation", lambda s: (
+        END if s["status"] == "cancelled" else "Implementation" if s["status"] in {"rework", "blocked"}
+        else "Verification"), ["Implementation", "Verification", END])
+    graph.add_conditional_edges("Verification", lambda s: (
+        "Release Preparation" if s["status"] == "verified" else "Implementation"),
+        ["Implementation", "Release Preparation"])
+    graph.add_conditional_edges("Release Preparation", lambda s: (
+        "Implementation" if s["status"] in {"rework", "blocked"} else END),
+        ["Implementation", END])
+    return graph.compile(checkpointer=checkpointer, name="gitdoc_workflow").with_config(
+        {"recursion_limit": steps.GRAPH_RECURSION_LIMIT})
+
+
+graph = build_graph()

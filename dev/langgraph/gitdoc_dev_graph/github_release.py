@@ -1,0 +1,361 @@
+"""GitHub batch release commands, limited to the GitDoc repository and approved SHAs."""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tomllib
+import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TypedDict
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from xml.etree import ElementTree
+
+from gitdoc_dev_graph.worktree import git
+
+
+OWNER = "Jang-myoung-gyoon"
+REPO = f"{OWNER}/gitdoc"
+API = "https://api.github.com"
+WEB = f"https://github.com/{REPO}"
+REQUIRED = ("Document editor regression", "Desktop updater regression")
+PACKAGING = "Release packages"
+VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+SHA = re.compile(r"[0-9a-f]{40}")
+MAX_ARCHIVE = 500 * 1024 * 1024
+
+
+class ReleaseBatch(TypedDict):
+    pull_request: int
+    feature_prs: list[int]
+    head_sha: str
+    tag: str
+    notes: str
+
+
+class ReleaseError(Exception):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def validated_batch(batch):
+    pull = batch.get("pull_request")
+    features = batch.get("feature_prs")
+    sha, tag, notes = (batch.get(key) for key in ("head_sha", "tag", "notes"))
+    if (type(pull) is not int or pull < 1 or not isinstance(features, list)
+            or not 2 <= len(features) <= 30 or any(type(x) is not int or x < 1 for x in features)
+            or pull in features or len(set(features)) != len(features)
+            or not isinstance(sha, str) or not SHA.fullmatch(sha)
+            or not isinstance(tag, str) or len(tag) > 48 or not VERSION.fullmatch(tag)
+            or not isinstance(notes, str) or not notes.strip() or len(notes) > 20000):
+        raise ValueError("A release batch needs an integration PR, two or more feature PRs, exact head SHA, stable tag and notes.")
+    return batch
+
+
+def batch_fingerprint(batch):
+    batch = validated_batch(batch)
+    data = json.dumps(batch, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def names(tag):
+    version = tag[1:]
+    return {
+        "gitdoc-macos-arm64": (f"GitDoc-{version}-macos-arm64.dmg", "gitdoc-macos-arm64-appcast.xml"),
+        "gitdoc-windows-x64": (f"GitDoc-{version}-windows-x64-setup.exe",),
+    }
+
+
+class GitHub:
+    def __init__(self, token=None):
+        self.token = token
+        self.http = build_opener(NoRedirect())
+
+    def request(self, url, method="GET", data=None, headers=None):
+        target = urlsplit(url)
+        if target.scheme != "https" or target.netloc not in {"api.github.com", "uploads.github.com"}:
+            raise ReleaseError("Invalid GitHub API endpoint.")
+        args = {"Accept": "application/vnd.github+json", "User-Agent": "GitDoc LangGraph",
+                "X-GitHub-Api-Version": "2022-11-28", **(headers or {})}
+        if self.token:
+            args["Authorization"] = f"Bearer {self.token}"
+        if method != "GET" and not self.token:
+            raise ReleaseError("GitHub write requires the repository owner.")
+        return self.http.open(Request(url, method=method, data=data, headers=args), timeout=120)
+
+    def call(self, path, method="GET", payload=None, *, missing=False, repository=True):
+        url = API + (f"/repos/{REPO}" if repository else "") + path
+        body = json.dumps(payload).encode() if payload is not None else None
+        try:
+            with self.request(url, method, body, {"Content-Type": "application/json"}) as response:
+                return json.load(response)
+        except HTTPError as error:
+            if missing and error.code == 404:
+                return None
+            raise ReleaseError(f"GitHub {method} returned HTTP {error.code}.") from None
+
+    def download(self, path, target=None):
+        """Follow a single official download redirect without forwarding the owner credential."""
+        initial = f"{API}/repos/{REPO}{path}" if path.startswith("/actions/") else f"{WEB}{path}"
+        try:
+            response = self.request(initial) if initial.startswith(API) else self.http.open(initial, timeout=30)
+        except HTTPError as error:
+            if error.code not in (301, 302, 303, 307, 308):
+                raise ReleaseError(f"GitHub download returned HTTP {error.code}.") from None
+            url = error.headers.get("Location", "")
+            parsed = urlsplit(url)
+            host = parsed.hostname or ""
+            if (parsed.scheme != "https" or parsed.username or parsed.password or
+                    not (host in {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+                         or host.endswith((".blob.core.windows.net", ".actions.githubusercontent.com")))):
+                raise ReleaseError("Unexpected GitHub download redirect.") from None
+            response = self.http.open(url, timeout=120)
+        with response:
+            if target is None:
+                data = response.read(256 * 1024 + 1)
+                if len(data) > 256 * 1024:
+                    raise ReleaseError("Appcast exceeds the verification limit.")
+                return data
+            with target.open("wb") as out:
+                total = 0
+                while block := response.read(1024 * 1024):
+                    total += len(block)
+                    if total > MAX_ARCHIVE:
+                        raise ReleaseError("Release artifact exceeds the verification limit.")
+                    out.write(block)
+
+    def upload(self, release_id, asset):
+        query = urlencode({"name": asset.name})
+        with asset.open("rb") as stream:
+            url = f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?{query}"
+            headers = {"Content-Type": "application/octet-stream", "Content-Length": str(asset.stat().st_size)}
+            with self.request(url, "POST", stream, headers) as response:
+                return json.load(response)
+
+
+def owner_client(root):
+    remote = git(root, "remote", "get-url", "--push", "origin").stdout.strip()
+    if remote.lower().removesuffix(".git") != WEB.lower():
+        raise ReleaseError("The checkout is not configured for GitDoc's repository.")
+    try:
+        credential = subprocess.run(
+            ["git", "credential", "fill"], cwd=root, text=True, input=f"url={WEB}.git\n\n",
+            capture_output=True, timeout=15, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise ReleaseError("The repository credential helper timed out.") from None
+    fields = dict(line.split("=", 1) for line in credential.stdout.splitlines() if "=" in line)
+    if (credential.returncode or fields.get("username") != OWNER or fields.get("host") != "github.com" or
+            fields.get("path", "").removesuffix(".git") != REPO or not fields.get("password")):
+        raise ReleaseError("GitDoc repository-specific owner authentication is unavailable.")
+    client = GitHub(fields["password"])
+    if client.call("/user", repository=False).get("login") != OWNER or client.call("").get("full_name") != REPO:
+        raise ReleaseError("GitHub did not confirm the GitDoc repository owner.")
+    return client
+
+
+def required_runs(client, sha, event, required, branch=None):
+    params = {"head_sha": sha, "event": event, "per_page": 100}
+    if branch:
+        params["branch"] = branch
+    rows = client.call("/actions/runs?" + urlencode(params))["workflow_runs"]
+    selected = {}
+    for row in rows:
+        if row["head_sha"] == sha and row["event"] == event and row["name"] in required:
+            selected.setdefault(row["name"], row)
+    failed = [n for n, r in selected.items() if r["status"] == "completed" and r["conclusion"] != "success"]
+    if failed:
+        return "failed", selected
+    if any(n not in selected or selected[n]["status"] != "completed" for n in required):
+        return "waiting", selected
+    return "passed", selected
+
+
+def compare(client, old, new):
+    return client.call(f"/compare/{old}...{new}")["status"] in {"ahead", "identical"}
+
+
+def tag_commit(client, tag):
+    tag_ref = client.call(f"/git/ref/tags/{tag}", missing=True)
+    if not tag_ref:
+        return None
+    obj = tag_ref["object"]
+    if obj["type"] == "tag":
+        obj = client.call(f"/git/tags/{obj['sha']}")["object"]
+    if obj["type"] != "commit":
+        raise ReleaseError("The release tag does not point to a commit.")
+    return obj["sha"]
+
+
+def asset_digest(path):
+    with path.open("rb") as stream:
+        return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def progress(phase, detail, **meta):
+    return {"phase": phase, "detail": detail, **meta}
+
+
+def verify_appcast(data, tag):
+    root = ElementTree.fromstring(data)
+    ns = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+    filename = names(tag)["gitdoc-macos-arm64"][0]
+    for item in root.findall("./channel/item"):
+        enclosure = item.find("enclosure")
+        if enclosure is None:
+            continue
+        version = enclosure.get(ns + "shortVersionString") or item.findtext(ns + "shortVersionString")
+        if (version == tag[1:] and enclosure.get(ns + "edSignature")
+                and enclosure.get("url") == f"{WEB}/releases/download/{tag}/{filename}"):
+            return
+    raise ReleaseError("Published appcast does not describe the signed macOS installer for this tag.")
+
+
+def inspect(client, batch):
+    pr, tag, head = (batch[key] for key in ("pull_request", "tag", "head_sha"))
+    pull = client.call(f"/pulls/{pr}")
+    if (pull["base"]["ref"] != "main" or pull["base"]["repo"]["full_name"] != REPO
+            or pull["head"]["repo"]["full_name"] != REPO or pull["head"]["sha"] != head or pull.get("draft")):
+        raise ReleaseError("The integration PR must match the exact GitDoc head, repository and main base.")
+    manifest = client.call("/contents/desktop/native/Cargo.toml?" + urlencode({"ref": head}))
+    version = tomllib.loads(base64.b64decode(manifest["content"]).decode())["package"]["version"]
+    if "v" + version != tag:
+        raise ReleaseError("The selected release tag differs from the PR's desktop version.")
+    latest = client.call("/releases/latest", missing=True)
+    previous = latest["tag_name"] if latest else None
+    if previous:
+        prior = VERSION.fullmatch(previous)
+        target = VERSION.fullmatch(tag)
+        if not prior or tuple(map(int, prior.groups())) > tuple(map(int, target.groups())):
+            raise ReleaseError("The release tag is older than the latest public stable release.")
+    if previous != tag:
+        for number in batch["feature_prs"]:
+            feature = client.call(f"/pulls/{number}")
+            merged = feature.get("merge_commit_sha")
+            if (not feature.get("merged") or not merged or feature["base"]["repo"]["full_name"] != REPO
+                    or not compare(client, merged, head) or (previous and compare(client, merged, previous))):
+                raise ReleaseError(f"Feature PR #{number} is missing from the batch or already released.")
+    if not pull["merged"]:
+        if pull["state"] != "open" or tag_commit(client, tag):
+            raise ReleaseError("The unmerged batch cannot reuse an existing release tag.")
+        status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING))
+        if status != "passed" or pull.get("mergeable_state") != "clean":
+            return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).",
+                            urls=[r["html_url"] for r in runs.values()])
+        return progress("merge", "Approve merging the tested GitHub batch PR into main.", sha=head)
+    commit = pull["merge_commit_sha"]
+    main = client.call("/branches/main")["commit"]["sha"]
+    existing = tag_commit(client, tag)
+    if existing and existing != commit:
+        raise ReleaseError("The existing release tag points to another commit.")
+    if not compare(client, commit, main):
+        raise ReleaseError("The integration commit is absent from GitHub main.")
+    status, checks = required_runs(client, commit, "push", REQUIRED, branch="main")
+    if status != "passed":
+        return progress("wait", f"GitHub main checks for the merge SHA are {status}.",
+                        urls=[r["html_url"] for r in checks.values()])
+    if not existing:
+        if previous == tag:
+            raise ReleaseError("The public release tag is missing.")
+        return progress("tag", "Approve tagging the exact GitHub main commit for signed builds.", sha=commit)
+    status, build = required_runs(client, commit, "push", (PACKAGING,), branch=tag)
+    if status != "passed":
+        return progress("wait", f"Signed release packaging is {status}.",
+                        urls=[r["html_url"] for r in build.values()])
+    release = client.call(f"/releases/tags/{tag}", missing=True)
+    if release and not release.get("draft"):
+        if previous != tag:
+            return progress("wait", "GitHub has not marked this release as the latest stable release.")
+        expected = {asset for group in names(tag).values() for asset in group}
+        actual = {x["name"] for x in release["assets"] if x["state"] == "uploaded"
+                  and x["browser_download_url"] == f"{WEB}/releases/download/{tag}/{x['name']}"}
+        if release.get("prerelease") or actual != expected:
+            raise ReleaseError("Public release assets do not match the approved batch.")
+        verify_appcast(client.download(f"/releases/download/{tag}/gitdoc-macos-arm64-appcast.xml"), tag)
+        return progress("released", "GitHub main, signed Actions run, public assets and Sparkle feed verified.",
+                        sha=commit, url=release["html_url"], urls=[build[PACKAGING]["html_url"]])
+    return progress("publish", "Approve publishing the verified run's macOS and Windows assets.", sha=commit,
+                    run=build[PACKAGING]["id"], urls=[build[PACKAGING]["html_url"]])
+
+
+def verified_artifacts(client, tag, run_id, folder):
+    groups = names(tag)
+    rows = client.call(f"/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    for group, files in groups.items():
+        candidates = [row for row in rows if row["name"] == group and not row["expired"]]
+        if len(candidates) != 1:
+            raise ReleaseError(f"Expected exactly one current Actions artifact named {group}.")
+        item = candidates[0]
+        archive = folder / (group + ".zip")
+        client.download(f"/actions/artifacts/{item['id']}/zip", archive)
+        if asset_digest(archive) != item.get("digest"):
+            raise ReleaseError(f"Actions artifact digest differs for {group}.")
+        with zipfile.ZipFile(archive) as saved:
+            for name in files:
+                entries = [entry for entry in saved.infolist()
+                           if not entry.is_dir() and Path(entry.filename).name == name]
+                if len(entries) != 1 or not 0 < entries[0].file_size <= MAX_ARCHIVE:
+                    raise ReleaseError(f"Actions artifact does not contain a valid {name}.")
+                with saved.open(entries[0]) as source, (folder / name).open("wb") as target:
+                    shutil.copyfileobj(source, target)
+                yield folder / name
+
+
+def publish(client, batch, step):
+    tag = batch["tag"]
+    with TemporaryDirectory(prefix="gitdoc-verified-release-") as folder:
+        assets = list(verified_artifacts(client, tag, step["run"], Path(folder)))
+        feed = Path(folder) / "gitdoc-macos-arm64-appcast.xml"
+        if feed.stat().st_size > 256 * 1024:
+            raise ReleaseError("Appcast exceeds the verification limit.")
+        verify_appcast(feed.read_bytes(), tag)
+        release = client.call(f"/releases/tags/{tag}", missing=True)
+        if not release:
+            release = client.call("/releases", "POST", {"tag_name": tag, "name": f"GitDoc {tag[1:]}",
+                                                       "body": batch["notes"], "draft": True,
+                                                       "prerelease": False})
+        if not release["draft"] or release.get("prerelease"):
+            raise ReleaseError("Only the selected stable draft release can be edited.")
+        expected = {p.name: asset_digest(p) for p in assets}
+        existing = {a["name"]: a for a in release["assets"]}
+        if len(existing) != len(release["assets"]) or any(name not in expected or a["state"] != "uploaded" or a.get("digest") != expected[name]
+               for name, a in existing.items()):
+            raise ReleaseError("Existing draft assets do not match the verified Actions artifacts.")
+        for asset in assets:
+            if asset.name not in existing:
+                result = client.upload(release["id"], asset)
+                if result["state"] != "uploaded" or result.get("digest") != expected[asset.name]:
+                    raise ReleaseError("GitHub uploaded an asset with an unexpected digest.")
+        client.call(f"/releases/{release['id']}", "PATCH", {"draft": False, "make_latest": "true"})
+
+
+def advance(root, batch, expected, *, enabled):
+    if not enabled or os.environ.get("GITDOC_DEV_APPROVED_BATCH_SHA256") != batch_fingerprint(batch):
+        return progress("wait", "GitHub writes are not enabled for this exact approved batch.")
+    client = owner_client(root)
+    actual = inspect(client, batch)
+    if any(actual.get(k) != expected.get(k) for k in ("phase", "sha", "run")):
+        return actual
+    if actual["phase"] == "merge":
+        result = client.call(f"/pulls/{batch['pull_request']}/merge", "PUT",
+                             {"sha": batch["head_sha"], "merge_method": "merge"})
+        if not result["merged"]:
+            raise ReleaseError("GitHub did not merge the approved batch.")
+    elif actual["phase"] == "tag":
+        sha = actual["sha"]
+        tag = client.call("/git/tags", "POST", {"tag": batch["tag"], "message": f"GitDoc {batch['tag']}",
+                                                "object": sha, "type": "commit"})
+        client.call("/git/refs", "POST", {"ref": "refs/tags/" + batch["tag"], "sha": tag["sha"]})
+    elif actual["phase"] == "publish":
+        publish(client, batch, actual)
+    return inspect(client, batch)

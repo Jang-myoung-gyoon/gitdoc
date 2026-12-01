@@ -6,12 +6,15 @@ from functools import partial
 from operator import or_
 from pathlib import Path
 from tempfile import gettempdir
+from time import time
 from typing import Annotated, TypedDict
 from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
+from gitdoc_dev_graph.github_release import ReleaseBatch
+from gitdoc_dev_graph.package_cache import native_build
 from gitdoc_dev_graph.research import collect, request as research_request
 
 from gitdoc_dev_graph.worktree import (
@@ -31,6 +34,7 @@ class Request(TypedDict, total=False):
     package_macos: bool
     design_research: list[dict]
     max_retries: int
+    release_batch: ReleaseBatch
 
 
 class State(Request, total=False):
@@ -57,6 +61,14 @@ class State(Request, total=False):
     research_queue: list[dict]
     evidence: Annotated[dict[str, list[dict]], or_]
     research_round: int
+    stage: str
+    started_at: float
+    stage_started_at: float
+    finished_at: float
+    failure: dict
+    failure_history: list[dict]
+    package_attempt: int
+    github_release: dict
 
 
 DEFAULT_MAX_RETRIES = 12
@@ -95,6 +107,7 @@ def design(state: Request):
         "attempt": 1, "max_retries": max_retries, "retry_through": 1 + max_retries,
         "active": roles, "feedback": "", "candidate": "",
         "research_origin": "design", "research_queue": pending, "research_round": 0,
+        "started_at": time(), "stage": "design", "stage_started_at": time(),
     }
 
 
@@ -123,7 +136,7 @@ def design_review(state: State):
         if action == "proceed":
             return {"status": "design_approved"}
         if action == "cancel":
-            return {"status": "cancelled"}
+            return {"status": "cancelled", "finished_at": time()}
     return {}
 
 
@@ -147,7 +160,7 @@ def implementation_gate(state: State):
             return {"status": "researching", "research_origin": "manual",
                     "research_queue": [{"role": answer["role"], "request": query}]}
         if action == "cancel":
-            return {"status": "cancelled"}
+            return {"status": "cancelled", "finished_at": time()}
         if action != "ready":
             return {"status": "implementing"}
     return {"status": "dispatch"}
@@ -223,25 +236,40 @@ def verify_feature(job):
                                 "checks": checks}}}
 
 
-def rework(state: State, roles, feedback):
+def rework(state: State, roles, feedback, *, stage="implementation", checks=(), environment=False):
     retry_through = state.get("retry_through", 1 + state.get("max_retries", DEFAULT_MAX_RETRIES))
+    history = state.get("failure_history", [])
+    heads = {role: state.get("implementation", {}).get(role, {}).get("sha", "") for role in roles}
+    previous = history[-1] if history else {}
+    same_error = previous.get("stage") == stage and previous.get("feedback") == feedback
+    unchanged = same_error and previous.get("heads") == heads
+    failure = {"stage": stage, "checks": list(checks), "feedback": feedback, "heads": heads,
+               "changed_roles": [role for role in roles if role in previous.get("heads", {})
+                                 and previous["heads"][role] != heads[role]],
+               "previous_heads": previous.get("heads", {}),
+               "repeats": previous.get("repeats", 0) + 1 if same_error else 1,
+               "unchanged": previous.get("unchanged", 0) + 1 if unchanged else 1}
+    # Only confirmed repeated verification/release failures count as lack of progress.
+    stalled = stage != "implementation" and failure["unchanged"] >= 3
     return {"active": roles, "feedback": feedback, "candidate": "", "merge": {}, "deployment": {},
-            "status": "blocked" if state["attempt"] >= retry_through else "rework"}
+            "failure": failure, "failure_history": [*history[-29:], failure],
+            "status": "blocked" if environment or stalled or state["attempt"] >= retry_through else "rework"}
 
 
 def rework_gate(state: State):
     if state["status"] == "blocked" or state["backend"] == "manual":
         answer = interrupt({"action": ["retry", "cancel"], "roles": state["active"],
-                            "attempt": state["attempt"],
+                            "attempt": state["attempt"], "failure": state.get("failure", {}),
                             "instruction": "Review the latest feedback or approve another retry block."})
         if not isinstance(answer, dict) or answer.get("action") not in {"retry", "cancel"}:
             return {}
         if answer["action"] == "cancel":
-            return {"status": "cancelled"}
+            return {"status": "cancelled", "finished_at": time()}
     next_attempt = state["attempt"] + 1
-    updates = {"attempt": next_attempt, "status": "retrying", "research_round": 0}
+    updates = {"attempt": next_attempt, "status": "retrying", "research_round": 0, "package_attempt": 1}
     if state["status"] == "blocked":
         updates["retry_through"] = next_attempt + state.get("max_retries", DEFAULT_MAX_RETRIES)
+        updates["failure_history"] = []
     return updates
 
 
@@ -251,7 +279,10 @@ def compose_candidate(state: State):
     if failed:
         failures = {role: [c["name"] for c in state["verified"][role]["checks"] if not c["passed"]]
                     for role in failed}
-        return rework(state, failed, f"Independent feature verification failed: {failures}")
+        failed_checks = [c for role in failed for c in state["verified"][role]["checks"] if not c["passed"]]
+        return rework(state, failed, f"Independent feature verification failed: {failures}",
+                      stage="feature_verification", checks=failed_checks,
+                      environment=any(c.get("failure_kind") == "environment" for c in failed_checks))
     path = worktree(state, f"candidate-{state['attempt']}", state["base"])
     for role in roles:
         sha = state["verified"][role]["sha"]
@@ -264,7 +295,8 @@ def compose_candidate(state: State):
             if not git(path, "rev-parse", "--verify", "MERGE_HEAD", check=False).returncode:
                 git(path, "merge", "--abort")
             # Cross-role conflicts require coordinated changes on both sides.
-            return rework(state, roles, f"Candidate merge failed when adding {role}. Conflicts: {conflicts}")
+            return rework(state, roles, f"Candidate merge failed when adding {role}. Conflicts: {conflicts}",
+                          stage="integration")
     if not clean(path):
         return rework(state, roles, "The integration worktree has uncommitted changes.")
     return {"status": "candidate", "candidate": rev(path), "candidate_path": str(path)}
@@ -291,9 +323,12 @@ def accept_candidate(state: State):
                 if key.startswith(prefix) and receipt["sha"] == state["candidate"]
                 and any(not c["passed"] for c in receipt["checks"])]
     if failures:
+        checks = [c for key, r in state["checks"].items() if key.startswith(prefix)
+                  for c in r["checks"] if not c["passed"]]
         return rework(state, [i["role"] for i in state["work_items"] if i["profile"] in failures],
-                      f"Integrated verification failed: {failures}")
-    return {"status": "verified"}
+                      f"Integrated verification failed: {failures}", stage="integration", checks=checks,
+                      environment=any(c.get("failure_kind") == "environment" for c in checks))
+    return {"status": "verified", "package_attempt": 1}
 
 
 def merger(state: State):
@@ -319,20 +354,32 @@ def deployment(state: State, package_runner):
     path = worktree(state, f"release-{state['attempt']}", sha, detached=True)
     checks = [run_check(path, "Release workflow present", ["git", "cat-file", "-e",
                                                           "HEAD:.github/workflows/release.yml"])]
-    if state.get("package_macos"):
+    if state.get("package_macos") and all(check["passed"] for check in checks):
         package = package_runner(path)
         checks.extend(package if isinstance(package, list) else [package])
-    return {"deployment": {"sha": sha, "checks": checks,
+    return {"deployment": {"sha": sha, "attempt": state.get("package_attempt", 1), "checks": checks,
                            "passed": all(check["passed"] for check in checks),
                            "package_requested": state.get("package_macos", False)}}
 
 
 def macos_package(path):
     if sys.platform != "darwin":
-        return {"name": "macOS app bundle", "passed": False, "detail": "Requires macOS."}
-    package = run_check(path, "Build local macOS DMG", ["sh", "packaging/macos.sh"])
+        return {"name": "macOS app bundle", "passed": False, "failure_kind": "environment",
+                "detail": "Requires macOS."}
+    preflight = [run_check(path, f"Syntax {script}", ["sh", "-n", script])
+                 for script in ("packaging/macos.sh", "packaging/sparkle.sh")]
+    if not all(c["passed"] for c in preflight):
+        return preflight
+    if not clean(path):
+        return [{"name": "Clean candidate", "passed": False, "detail": "The release worktree has changes."}]
+    native = native_build(path)
+    if not native["passed"]:
+        return [*preflight, native]
+    inputs = native.pop("native")
+    package = run_check(path, "Build local macOS DMG", ["sh", "packaging/macos.sh"],
+                        extra_env={"GITDOC_NATIVE_DIR": inputs}, package_network=True)
     if not package["passed"]:
-        return [package]
+        return [*preflight, native, package]
     bundle = path / "dist/macos/GitDoc.app"
     resources = bundle / "Contents/Resources"
     smoke = run_check(path, "Packaged macOS smoke test",
@@ -345,7 +392,7 @@ def macos_package(path):
         disk = run_check(path, "Disk image verification", ["hdiutil", "verify", images[0]])
         if disk["passed"]:
             disk["artifact"] = images[0]
-    return [package, smoke, disk]
+    return [*preflight, native, package, smoke, disk]
 
 
 def release_gate(state: State):
@@ -356,7 +403,10 @@ def release_gate(state: State):
         failed = [f"{c['name']}: {c['detail']}" for c in state["deployment"]["checks"] if not c["passed"]]
         if not state["merge"]["passed"]:
             failed.append(state["merge"]["detail"])
-        return rework(state, roles, f"Merge/deployment preparation failed: {failed}")
+        checks = [c for c in state["deployment"]["checks"] if not c["passed"]]
+        return rework(state, roles, f"Merge/deployment preparation failed: {failed}",
+                      stage="deployment", checks=checks,
+                      environment=any(c.get("failure_kind") == "environment" for c in checks))
     answer = interrupt({
         "action": ["approve", "revise", "cancel"], "candidate": sha,
         "instruction": "Approve the local handoff. GitHub publication uses the repository release process."
@@ -365,7 +415,7 @@ def release_gate(state: State):
         if answer.get("action") == "approve":
             return {"status": "ready_for_release_handoff"}
         if answer.get("action") == "cancel":
-            return {"status": "cancelled"}
+            return {"status": "cancelled", "finished_at": time()}
         if answer.get("action") == "revise" and isinstance(answer.get("note"), str) and answer["note"].strip():
             return rework(state, [item["role"] for item in state["work_items"]], answer["note"].strip()[:4000])
     return {"status": "verified"}

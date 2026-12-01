@@ -7,9 +7,9 @@ Run the local graph in LangSmith Studio or the terminal. A run pins the local `o
 | Design | Accept the task and independent assignments. Each assignment specifies its role, scope and test profile. Request technical evidence before handing off the design. |
 | Implementation | Available roles are desktop UI (`ui`), feature logic (`logic`), web (`web`), MCP and skills (`mcp_skill`), and LLM integrations (`llm`). Configured Codex CLI workers run in parallel. Manual mode supplies the same worktrees for external implementers. |
 | Verification | Check committed feature heads in separate snapshots. Integrate verified commits on a candidate branch, then check the combined commit with the selected profiles in parallel. Failed checks return the relevant assignments to implementation. Integration conflicts return the affected plan to implementation with the conflicting paths. |
-| Deployment | A dedicated merger fast-forwards a local integration handoff branch to the verified candidate while a separate worker checks release prerequisites and optionally builds and smoke-tests an unsigned macOS DMG. Both use the same candidate SHA. Failures and review revisions go back to implementation. |
+| Release preparation | Feature runs produce a verified candidate and can rehearse macOS packaging. Batch runs review an integration PR on GitHub, merge it after approval, check the merged SHA, build signed release artifacts, then publish and verify the release. |
 
-Publication remains a separate handoff. Repository maintainers use the existing authorized GitHub review and release workflows. They refresh `main`, verify the applicable checks and merge result, and run production packaging and signing against the approved revision. Local rehearsal can overlap merge preparation. The resulting public assets must come from the commit actually approved for release.
+Small feature runs finish in review-ready state and can accumulate for the next release. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
 
 ## Start locally
 
@@ -21,7 +21,7 @@ cp .env.example .env
 .venv/bin/langgraph dev --host 127.0.0.1 --port 2024 --no-browser
 ```
 
-Select `gitdoc_development` from the Studio URL printed by the server. Use Graph mode. Studio access may require a LangSmith session. The in-memory server stores graph threads for its running session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
+Select `gitdoc_workflow` in Studio Graph mode to see the four collapsed stages. Expand a stage for its agents and checks. View a thread at `http://127.0.0.1:2024/gitdoc-progress?thread=<Studio-thread-ID>` for a status strip, elapsed clock, completed role count and failure details. `gitdoc_development` remains available for older threads. Studio access may require a LangSmith session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
 
 Set `GITDOC_DEV_ROOT` to the GitDoc checkout and refresh its `origin/main` before starting a task. Set `GITDOC_DEV_PYTHON` to the interpreter containing GitDoc’s dependencies. `GITDOC_DEV_WORKERS=codex` enables independently running, workspace-write Codex CLI workers using the operator’s configured CLI login. Only opt in on a trusted local checkout. The default is an implementation interrupt; commit the changes in the paths under `work_paths`, then resume with `{"action":"ready"}`. A role must include actual committed changes. Candidate and review paths are in the thread state.
 
@@ -38,9 +38,29 @@ Use a synthetic input to try Studio:
 }
 ```
 
-The `docs`, `python`, `desktop` and `browser` profiles check whitespace and, when selected, run GitDoc’s Python regression, Rust desktop test or Playwright browser suite. Each command uses a temporary database. Install the relevant tools and dependencies on the host first. Set `package_macos` on Apple Silicon to exercise the existing macOS package and smoke scripts, then verify the local DMG. This rehearsal uses no production signing identity. Windows installer verification runs through the existing Windows release workflow.
+The `docs`, `python`, `desktop` and `browser` profiles check whitespace and, when selected, run GitDoc’s Python regression, Rust desktop test or Playwright browser suite. Each command uses a temporary database. Install the relevant tools and dependencies on the host first. Set `package_macos` on Apple Silicon to exercise the existing macOS package and smoke scripts, then verify the local DMG. A syntax and clean-checkout preflight runs first. The private macOS cache in `~/Library/Caches/GitDoc/LangGraph` groups Rust dependencies by repository, toolchain and lockfile. The app binaries are rebuilt if the candidate SHA changes. The installer and its smoke tests still run on the selected SHA. This rehearsal uses no production signing identity. Windows installer verification runs through the existing Windows release workflow.
 
-Resume a rework interruption with `{"action":"retry"}` or `{"action":"cancel"}`. Automatic runs allow 12 retries after the initial attempt by default. Set `max_retries` from 0 to 30 in the Studio input. When a run reaches the limit, approval starts another block at the same retry setting. Each retry goes through implementation and verification again before the release handoff. Review the candidate’s exact SHA in Studio and use `{"action":"approve"}`, `{"action":"revise","note":"Package smoke repro and fix needed"}` or `{"action":"cancel"}`.
+Resume a rework interruption with `{"action":"retry"}` or `{"action":"cancel"}`. Automatic runs allow 12 retries after the initial attempt by default. Set `max_retries` from 0 to 30 in the Studio input. When a run reaches the limit, approval starts another block at the same retry setting. Each retry goes through implementation and verification again before the release handoff. A recognized transient package transport or disk-image error retries packaging up to three attempts for the same candidate, while preserving its verification and local merge. Repeated verification or packaging-source failures without new changes pause with the failing checks, repeat count and changed roles. Missing tooling or a timeout requests review. Review the candidate’s exact SHA in Studio and use `{"action":"approve"}`, `{"action":"revise","note":"Package smoke repro and fix needed"}` or `{"action":"cancel"}`.
+
+## Release an accumulated batch
+
+Prepare a reviewed integration PR targeting GitDoc `main`. It must contain the merge commits of at least two feature PRs added since the previous stable release. It must also set the desktop manifest to the intended stable tag version. Start a new `gitdoc_workflow` thread with input like:
+
+```json
+{
+  "release_batch": {
+    "pull_request": 100,
+    "feature_prs": [98, 99],
+    "head_sha": "0123456789abcdef0123456789abcdef01234567",
+    "tag": "v0.1.9",
+    "notes": "Release notes approved for this batch."
+  }
+}
+```
+
+The graph reads GitHub on each refresh. It waits for the reviewed PR and its required checks, then verifies the exact merge SHA on `main` and its regression checks. It uses the existing tag-triggered signing, notarization and package workflows. Publication verifies artifact and uploaded asset digests before opening the public release and its Sparkle feed. A failed or pending GitHub check stays visible at its URL and never changes the approved SHA.
+
+For live GitHub writes, set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_BATCH_SHA256` to the output of `.venv/bin/python -m gitdoc_dev_graph batch-fingerprint approved-batch.json`. The local approval binds the PR list, commit, tag, and release notes to that one batch. Keep the server on loopback. Each merge, annotated tag and publication requires an explicit `{"action":"approve","phase":"merge","sha":"<the displayed SHA>"}` with the current phase and SHA. Use `{"action":"refresh"}` after CI progresses. All writes verify the repository and owner account from the repository-scoped Git credential. An existing release or tag for a different revision stops the run.
 
 ## Research in design and implementation
 

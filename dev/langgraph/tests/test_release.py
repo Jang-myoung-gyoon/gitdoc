@@ -1,0 +1,170 @@
+import base64
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from gitdoc_dev_graph import github_release as gh
+from gitdoc_dev_graph import package_cache as cache
+from gitdoc_dev_graph.stages import build_graph
+from gitdoc_dev_graph.worktree import run_check
+
+
+HEAD = "1" * 40
+MERGE = "2" * 40
+TAG = "v0.1.9"
+BATCH = {"pull_request": 8, "feature_prs": [4, 5], "head_sha": HEAD, "tag": TAG, "notes": "Test batch."}
+
+
+class ReleaseFixture:
+    def __init__(self):
+        self.merged = False
+        self.tag = False
+        self.public = False
+        self.latest_public = True
+        self.main_ci = "success"
+        self.review_ci = "success"
+        self.pr_state = "clean"
+        self.feature_included = True
+
+    def call(self, path, **kwargs):
+        repo = {"full_name": gh.REPO}
+        base = {"ref": "main", "repo": repo}
+        if path == "/pulls/8":
+            return {"head":{"sha":HEAD,"repo":repo}, "base":base, "draft":False, "merged":self.merged,
+                    "mergeable_state":self.pr_state,"state":"open","merge_commit_sha":MERGE}
+        if path in {"/pulls/4","/pulls/5"}:
+            return {"merged":True,"merge_commit_sha":"4"*40,"base":base}
+        if path.startswith("/compare/"):
+            basehead = path.removeprefix("/compare/")
+            return {"status": "diverged" if basehead.endswith("...v0.1.8") or not self.feature_included else "ahead"}
+        if path.startswith("/contents/"):
+            return {"content":base64.b64encode(b'[package]\nversion="0.1.9"').decode()}
+        if path == "/releases/latest":
+            return {"tag_name":TAG if self.public and self.latest_public else "v0.1.8"}
+        if path == f"/git/ref/tags/{TAG}":
+            return {"object":{"type":"commit","sha":MERGE}} if self.tag else None
+        if path == "/branches/main":
+            return {"commit":{"sha":MERGE}}
+        if path.startswith("/actions/runs?"):
+            if "event=pull_request" in path:
+                sha, event, status, names = HEAD, "pull_request", self.review_ci, (*gh.REQUIRED, gh.PACKAGING)
+            elif f"branch={TAG}" in path:
+                sha, event, status, names = MERGE, "push", "success", (gh.PACKAGING,)
+            else:
+                sha, event, status, names = MERGE, "push", self.main_ci, gh.REQUIRED
+            return {"workflow_runs":[{"id":100,"head_sha":sha,"event":event,"status":"completed",
+                                     "conclusion":status,"name":name,"html_url":"https://github.com/actions/100"}
+                                    for name in names]}
+        if path == f"/releases/tags/{TAG}":
+            if not self.public:
+                return None
+            return {"draft":False,"prerelease":False,"html_url":f"{gh.WEB}/releases/tag/{TAG}","assets":[
+                {"name":name,"state":"uploaded","browser_download_url":f"{gh.WEB}/releases/download/{TAG}/{name}"}
+                for group in gh.names(TAG).values() for name in group]}
+        raise AssertionError(path)
+
+    def download(self, path):
+        if path != f"/releases/download/{TAG}/gitdoc-macos-arm64-appcast.xml":
+            raise AssertionError(path)
+        dmg = gh.names(TAG)["gitdoc-macos-arm64"][0]
+        return (f'<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>'
+                f'<item><sparkle:shortVersionString>0.1.9</sparkle:shortVersionString>'
+                f'<enclosure url="{gh.WEB}/releases/download/{TAG}/{dmg}" sparkle:edSignature="test"/>'
+                '</item></channel></rss>').encode()
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_packing_one_feature_is_not_a_batch(self):
+        with self.assertRaises(ValueError):
+            gh.validated_batch(BATCH | {"feature_prs":[4]})
+
+    def test_review_main_checks_and_signed_package_gate_each_step(self):
+        client = ReleaseFixture()
+        client.pr_state = "blocked"
+        self.assertEqual(gh.inspect(client,BATCH)["phase"],"wait")
+        client.pr_state = "clean"
+        self.assertEqual(gh.inspect(client,BATCH)["phase"],"merge")
+        client.merged = True
+        client.main_ci = "failure"
+        self.assertEqual(gh.inspect(client,BATCH)["phase"],"wait")
+        client.main_ci = "success"
+        self.assertEqual(gh.inspect(client,BATCH)["phase"],"tag")
+        client.tag = True
+        self.assertEqual(gh.inspect(client,BATCH)["phase"],"publish")
+        client.public = True
+        result = gh.inspect(client,BATCH)
+        self.assertEqual((result["phase"],result["sha"]),("released",MERGE))
+
+    def test_publication_waits_for_latest_stable_feed(self):
+        client = ReleaseFixture()
+        client.merged = client.tag = client.public = True
+        client.latest_public = False
+        self.assertEqual(gh.inspect(client,BATCH)["phase"],"wait")
+
+    def test_feature_commit_must_exist_in_batch(self):
+        client = ReleaseFixture()
+        client.feature_included = False
+        with self.assertRaisesRegex(gh.ReleaseError,"Feature PR #4"):
+            gh.inspect(client,BATCH)
+
+    def test_writes_disabled_never_access_owner_credentials(self):
+        with patch.object(gh,"owner_client") as owner:
+            result = gh.advance(Path("."),BATCH,{"phase":"merge"},enabled=False)
+            self.assertEqual(result["phase"],"wait")
+            owner.assert_not_called()
+
+    def test_stale_approval_does_not_allow_any_write(self):
+        client = ReleaseFixture()
+        with (patch.object(gh,"owner_client",return_value=client),
+              patch.dict(os.environ, {"GITDOC_DEV_APPROVED_BATCH_SHA256": gh.batch_fingerprint(BATCH)})):
+            result = gh.advance(Path("."),BATCH,{"phase":"merge","sha":MERGE},enabled=True)
+        self.assertEqual(result["sha"],HEAD)
+
+    def test_local_approval_fingerprint_binds_release_notes_and_blocks_unapproved_input(self):
+        approved = gh.batch_fingerprint(BATCH)
+        with (patch.object(gh,"owner_client") as owner,
+              patch.dict(os.environ, {"GITDOC_DEV_APPROVED_BATCH_SHA256":approved})):
+            changed = BATCH | {"notes":"Different notes"}
+            result = gh.advance(Path("."),changed,{"phase":"merge","sha":HEAD},enabled=True)
+            self.assertEqual(result["phase"],"wait")
+            owner.assert_not_called()
+
+    def test_changed_feed_tag_is_rejected(self):
+        client = ReleaseFixture()
+        with self.assertRaisesRegex(gh.ReleaseError,"appcast"):
+            gh.verify_appcast(client.download(f"/releases/download/{TAG}/gitdoc-macos-arm64-appcast.xml")
+                              .replace(b"0.1.9</",b"0.1.7</"),TAG)
+
+
+class PackageCacheTests(unittest.TestCase):
+    def test_same_commit_skips_build_new_commit_reuses_directory_but_builds_app(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "worktree"
+            target = Path(folder) / "cache"
+            native = target / cache.TARGET / "release"
+            path.mkdir()
+            calls = []
+            def fake_check(p, name, args, **kwargs):
+                calls.append(args[1])
+                if args[1] == "build":
+                    native.mkdir(parents=True,exist_ok=True)
+                    for name in cache.BINARIES:
+                        (native/name).write_text("new")
+                return {"passed":True}
+            with patch.object(cache,"run_check",side_effect=fake_check):
+                self.assertFalse(cache.build_and_copy(path,target,HEAD,"Cargo")["cache_hit"])
+                self.assertTrue(cache.build_and_copy(path,target,HEAD,"Cargo")["cache_hit"])
+                self.assertFalse(cache.build_and_copy(path,target,MERGE,"Cargo")["cache_hit"])
+            self.assertEqual(calls,["clean","build","clean","build"])
+            self.assertEqual((target/".verified-sha").read_text(),MERGE)
+
+    def test_package_classification_requires_known_transient_output(self):
+        unknown = run_check(Path("."),"Package",["sh","-c","echo bad-signature; exit 1"],package_network=True)
+        network = run_check(Path("."),"Package",["sh","-c","echo 'curl: (28) timeout'; exit 1"],package_network=True)
+        self.assertNotIn("failure_kind",unknown)
+        self.assertEqual(network["failure_kind"],"transient")

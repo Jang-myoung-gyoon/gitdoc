@@ -11,7 +11,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from gitdoc_dev_graph.research import collect
-from gitdoc_dev_graph.workflow import build_graph, merger
+from gitdoc_dev_graph.stages import build_graph
+from gitdoc_dev_graph.workflow import merger
 
 
 class DevelopmentWorkflowTests(unittest.TestCase):
@@ -49,12 +50,20 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.git(path, "commit", "-m", "Synthetic change")
 
     def start(self, *, roles=("ui", "web"), **extra):
-        return self.graph.invoke({"task": "Improve the synthetic fixture", "work_items": [
+        self.graph.invoke({"task": "Improve the synthetic fixture", "work_items": [
             {"role": role, "scope": f"Implement {role}", "profile": "docs"} for role in roles
         ], **extra}, self.config)
+        return self.current()
+
+    def current(self):
+        parent = self.graph.get_state(self.config, subgraphs=True)
+        if parent.tasks and parent.tasks[0].state:
+            return parent.values | parent.tasks[0].state.values
+        return parent.values
 
     def resume(self, action, **values):
-        return self.graph.invoke(Command(resume={"action": action, **values}), self.config)
+        self.graph.invoke(Command(resume={"action": action, **values}), self.config)
+        return self.current()
 
     def change(self, state, role, value="fixture\n", name=None):
         path = Path(state["work_paths"][role])
@@ -155,11 +164,11 @@ class DevelopmentWorkflowTests(unittest.TestCase):
 
         self.graph = build_graph(InMemorySaver(), researcher=researcher)
         state = self.start(design_research=[{"kind": "web", "query": "Official PDF layout docs"}])
-        self.assertEqual(self.graph.get_state(self.config).next, ("design_review",))
+        self.assertEqual(self.graph.get_state(self.config, subgraphs=True).tasks[0].state.next, ("design_review",))
         self.assertTrue(state["evidence"]["design"][0]["passed"])
         self.resume("proceed")
         state = self.resume("research", role="ui", request={"kind": "rea", "artifact": "fixture.asar"})
-        self.assertEqual(self.graph.get_state(self.config).next, ("implementation_gate",))
+        self.assertEqual(self.graph.get_state(self.config, subgraphs=True).tasks[0].state.next, ("implementation_gate",))
         self.assertFalse(state["evidence"]["ui"][0]["passed"])
         self.assertNotIn("web", state["evidence"])
 
@@ -218,6 +227,70 @@ class DevelopmentWorkflowTests(unittest.TestCase):
     def test_reject_out_of_range_retry_budget(self):
         with self.assertRaisesRegex(ValueError, "max_retries"):
             self.start(max_retries=31)
+
+    def test_transient_package_retry_keeps_candidate_and_does_not_run_workers_again(self):
+        attempts = []
+
+        def package(path):
+            attempts.append(self.git(path, "rev-parse", "HEAD"))
+            return {"name": "DMG", "passed": len(attempts) > 1, "detail": "Network",
+                    "failure_kind": "transient"}
+
+        self.graph = build_graph(InMemorySaver(), package_runner=package)
+        start = self.start(roles=("logic",), package_macos=True)
+        self.change(start, "logic")
+        state = self.resume("ready")
+        self.assertEqual(state["status"], "retrying_package")
+        self.assertEqual(state["attempt"], 1)
+        self.assertEqual(attempts, [state["candidate"]] * 2)
+        self.assertEqual(state["deployment"]["attempt"], 2)
+        self.assertEqual(self.resume("approve")["status"], "ready_for_release_handoff")
+
+    def test_three_same_verified_failures_without_changes_pause_with_diagnostics(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        def worker(path, *args):
+            (path / "bad.txt").write_text("unchanged failure \n")
+            return {"status": "ready"}
+
+        self.graph = build_graph(InMemorySaver(), worker=worker)
+        stopped = self.start(roles=("logic",))
+        self.assertEqual((stopped["status"], stopped["attempt"]), ("blocked", 3))
+        self.assertEqual(stopped["failure"]["repeats"], 3)
+        self.assertEqual(stopped["failure"]["changed_roles"], [])
+        self.assertEqual(stopped["failure"]["checks"][0]["name"], "Git diff whitespace")
+
+    def test_studio_root_exposes_only_four_workflow_stages(self):
+        self.assertEqual(set(self.graph.get_graph().nodes) - {"__start__", "__end__"},
+                         {"Design", "Implementation", "Verification", "Release Preparation"})
+
+    def test_batch_approval_is_bound_to_phase_and_sha_and_finishes_only_after_publication(self):
+        calls = []
+        head = "1" * 40
+        commit = "2" * 40
+        receipts = [
+            {"phase": "tag", "sha": commit, "detail": "Tests passed"},
+            {"phase": "publish", "sha": commit, "run": 12, "detail": "Signed artifacts ready"},
+            {"phase": "released", "sha": commit, "url": "https://github.com/example/release", "detail": "Published"},
+        ]
+
+        def advance(root, batch, receipt, *, enabled):
+            calls.append((receipt["phase"], receipt["sha"], enabled))
+            return receipts.pop(0)
+
+        with patch("gitdoc_dev_graph.github_release.inspect",
+                   return_value={"phase": "merge", "sha": head, "detail": "Reviewed"}):
+            self.graph = build_graph(InMemorySaver(), release_client=lambda: None, release_advance=advance)
+            self.graph.invoke({"release_batch": {"pull_request": 9, "feature_prs": [3, 4],
+                               "head_sha": head, "tag": "v2.0.0", "notes": "Batch notes."}}, self.config)
+            self.assertEqual(self.current()["status"], "github_waiting")
+            self.resume("approve", phase="merge", sha=commit)
+            self.assertEqual(calls, [])
+            self.resume("approve", phase="merge", sha=head)
+            self.resume("approve", phase="tag", sha=commit)
+            self.assertEqual(self.current()["github_release"]["phase"], "publish")
+            final = self.resume("approve", phase="publish", sha=commit)
+            self.assertEqual((final["status"], final["github_release"]["sha"]), ("released", commit))
+            self.assertEqual([phase for phase, _, _ in calls], ["merge", "tag", "publish"])
 
     def test_rea_rejects_paths_outside_operator_directory(self):
         folder = self.root / "artifacts"

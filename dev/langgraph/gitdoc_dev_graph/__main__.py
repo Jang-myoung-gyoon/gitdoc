@@ -10,7 +10,8 @@ from uuid import uuid4
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from .workflow import build_graph, graph
+from .github_release import batch_fingerprint
+from .stages import build_graph, graph
 
 
 def demo():
@@ -39,7 +40,8 @@ def demo():
                 {"role": "ui", "scope": "Synthetic desktop change", "profile": "docs"},
                 {"role": "web", "scope": "Synthetic browser change", "profile": "docs"},
             ]}, config)
-            for role, value in result["work_paths"].items():
+            paused = app.get_state(config, subgraphs=True).tasks[0].state
+            for role, value in paused.values["work_paths"].items():
                 worktree = Path(value)
                 (worktree / f"{role}.txt").write_text("Synthetic change\n")
                 git(worktree, "add", ".")
@@ -52,9 +54,15 @@ def demo():
 
 def main():
     parser = argparse.ArgumentParser(description="Inspect or exercise the GitDoc development workflow.")
-    parser.add_argument("mode", choices=("diagram", "demo"))
+    parser.add_argument("mode", choices=("diagram", "demo", "batch-fingerprint"))
+    parser.add_argument("file", nargs="?", type=Path)
     args = parser.parse_args()
-    if args.mode == "diagram":
+    if args.mode == "batch-fingerprint":
+        if args.file is None:
+            parser.error("batch-fingerprint requires an approved JSON file")
+        raw = json.loads(args.file.read_text(encoding="utf-8"))
+        print(batch_fingerprint(raw.get("release_batch", raw)))
+    elif args.mode == "diagram":
         print(graph.get_graph().draw_mermaid())
     else:
         raise SystemExit(0 if demo() else 1)
