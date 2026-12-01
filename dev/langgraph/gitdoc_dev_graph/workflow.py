@@ -69,6 +69,8 @@ class State(Request, total=False):
     finished_at: float
     failure: dict
     failure_history: list[dict]
+    decisions: dict[str, dict]
+    decision_answers: Annotated[dict[str, str], or_]
     package_attempt: int
     github_release: dict
     github_merge: dict
@@ -88,7 +90,7 @@ def refresh_main(root):
     remote = git(root, "remote", "get-url", "origin", check=False)
     if remote.returncode or remote.stdout.strip().lower().removesuffix(".git") not in MAIN_ORIGINS:
         raise ValueError("Configure GitDoc's official repository as origin before starting a run.")
-    fetched = git(root, "fetch", "--no-tags", "origin", f"refs/heads/main:{MAIN}", check=False)
+    fetched = git(root, "fetch", "--no-tags", "--no-write-fetch-head", "origin", f"refs/heads/main:{MAIN}", check=False)
     if fetched.returncode:
         raise ValueError("Could not refresh GitDoc origin/main. Retry after restoring Git access.")
     return rev(root, MAIN)
@@ -202,7 +204,10 @@ def implement(job, worker):
     answer = {"status": "ready"}
     if state["backend"] == "codex":
         evidence = state.get("evidence", {})
-        answer = worker(path, item, state["task"], state["feedback"],
+        feedback = state["feedback"]
+        if decision := state.get("decision_answers", {}).get(role):
+            feedback += "\nOwner's decision for this assignment: " + decision
+        answer = worker(path, item, state["task"], feedback,
                         evidence.get("design", [])[-3:] + evidence.get(role, [])[-3:])
         if answer.get("status") == "ready":
             commit_worker(path, role)
@@ -214,7 +219,29 @@ def implement(job, worker):
             receipt["research"] = research_request(answer.get("research"))
         except ValueError:
             pass
+    if answer.get("status") == "decision" and isinstance(decision := answer.get("decision"), dict):
+        question = decision.get("question")
+        options = decision.get("options")
+        if (isinstance(question, str) and question.strip() and isinstance(options, list)
+                and 2 <= len(options) <= 5 and all(isinstance(option, str) and option.strip() for option in options)):
+            receipt["decision"] = {"question": question.strip()[:600],
+                                   "options": [option.strip()[:200] for option in options]}
     return {"implementation": {role: receipt}}
+
+
+def decision_gate(state: State):
+    answer = interrupt({"kind": "owner_decision", "action": ["answer", "cancel"],
+                        "decisions": state["decisions"]})
+    if not isinstance(answer, dict):
+        return {}
+    if answer.get("action") == "cancel":
+        return {"status": "cancelled", "finished_at": time()}
+    role, value = answer.get("role"), answer.get("value")
+    if (answer.get("action") != "answer" or not isinstance(role, str) or role not in state["decisions"]
+            or not isinstance(value, str) or not 1 <= len(value.strip()) <= 1000):
+        return {}
+    return {"status": "decision_answered", "active": [role], "decision_answers": {role: value.strip()},
+            "attempt": state["attempt"] + 1}
 
 
 def verification_dispatch(state: State):
@@ -224,6 +251,17 @@ def verification_dispatch(state: State):
     if pending and state["research_round"] < 4:
         return {"status": "researching", "active": [job["role"] for job in pending],
                 "research_origin": "worker", "research_queue": pending}
+    decisions = {role: state["implementation"][role]["decision"] for role in roles
+                 if "decision" in state["implementation"][role]}
+    if decisions:
+        already_verified = state.get("verified", {})
+        checked = {}
+        for item in state["work_items"]:
+            role = item["role"]
+            implementation = state["implementation"][role]
+            if implementation["passed"] and implementation["sha"] != already_verified.get(role, {}).get("sha"):
+                checked.update(verify_feature({"state": state, "item": item})["verified"])
+        return {"status": "awaiting_owner_decision", "decisions": decisions, "verified": checked}
     failed = [role for role in roles if not state["implementation"][role]["passed"]]
     if failed:
         return rework(state, failed, "Implementation must leave a clean, committed worktree.")
@@ -236,6 +274,8 @@ def verification_dispatch(state: State):
 def send_verification(state: State):
     if state["status"] == "researching":
         return "research"
+    if state["status"] == "awaiting_owner_decision":
+        return "owner_decision"
     if state["status"] != "verifying":
         return "rework_gate"
     if not state["active"]:
@@ -438,7 +478,7 @@ def build_graph(checkpointer=None, *, worker=codex_worker, package_runner=macos_
         "compose_candidate": compose_candidate, "verify_candidate": verify_candidate,
         "accept_candidate": accept_candidate, "merger": merger,
         "deployment": partial(deployment, package_runner=package_runner),
-        "release_gate": release_gate, "rework_gate": rework_gate,
+        "release_gate": release_gate, "rework_gate": rework_gate, "owner_decision": decision_gate,
         **{f"implement_{role}": partial(implement, worker=worker) for role in ROLES},
     }
     for name, node in nodes.items():
@@ -457,7 +497,11 @@ def build_graph(checkpointer=None, *, worker=codex_worker, package_runner=macos_
                                 [*(f"implement_{role}" for role in ROLES), "implementation_gate", "research", END])
     for role in ROLES:
         graph.add_edge(f"implement_{role}", "verification_dispatch")
-    graph.add_conditional_edges("verification_dispatch", send_verification, ["verify_feature", "compose_candidate", "research", "rework_gate"])
+    graph.add_conditional_edges("verification_dispatch", send_verification, ["verify_feature", "compose_candidate", "research", "rework_gate", "owner_decision"])
+    graph.add_conditional_edges("owner_decision", lambda state: (
+        "implementation_gate" if state["status"] == "decision_answered"
+        else END if state["status"] == "cancelled" else "owner_decision"),
+        ["implementation_gate", "owner_decision", END])
     graph.add_edge("verify_feature", "compose_candidate")
     graph.add_conditional_edges("compose_candidate", send_candidate_checks, ["verify_candidate", "rework_gate"])
     graph.add_edge("verify_candidate", "accept_candidate")
