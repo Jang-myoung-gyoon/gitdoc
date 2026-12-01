@@ -63,6 +63,19 @@ impl History {
         self.join_typing = false;
     }
 
+    pub fn restore_checkpoint(&mut self, mut previous: Self) {
+        if self.undo.is_empty() && self.redo.is_empty() && self.composition.is_none() {
+            *self = previous;
+            self.break_group();
+            return;
+        }
+        previous.undo.append(&mut self.undo);
+        let excess = previous.undo.len().saturating_sub(MAX_STEPS);
+        previous.undo.drain(..excess);
+        self.undo = previous.undo;
+        self.break_group();
+    }
+
     pub fn committed_steps(&self, original: &str) -> Vec<&str> {
         let mut steps = self
             .undo

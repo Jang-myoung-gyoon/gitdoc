@@ -46,14 +46,14 @@ impl Editor {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .add_enabled(!self.waiting, Button::new("편집 종료"))
+                            .add_enabled(self.engine_ready(), Button::new("편집 종료"))
                             .clicked()
                         {
                             self.closing = true;
                         }
                         if ui
                             .add_enabled(
-                                !self.waiting && self.changed(),
+                                self.engine_ready() && self.changed(),
                                 Button::new(RichText::new("수정안 저장").color(Color32::WHITE))
                                     .fill(accent),
                             )
@@ -100,11 +100,11 @@ impl Editor {
                 ui.spacing_mut().button_padding = vec2(5.0, 3.0);
                 let mut quick = None;
                 ui.horizontal_wrapped(|ui| {
-                    button(ui, !self.waiting && self.can_step_history(false),
+                    button(ui, self.can_type() && self.can_step_history(false),
                            "↶ 실행 취소", "Ctrl/⌘+Z", || quick = Some(("undo_tool", Value::Null)));
-                    button(ui, !self.waiting && self.can_step_history(true),
+                    button(ui, self.can_type() && self.can_step_history(true),
                            "↷ 다시 실행", "Ctrl/⌘+Shift+Z", || quick = Some(("redo_tool", Value::Null)));
-                    if ui.add_enabled(!self.waiting, Button::new("찾기·바꾸기"))
+                    if ui.add_enabled(self.engine_ready(), Button::new("찾기·바꾸기"))
                         .on_hover_text("찾기 Ctrl/⌘+F · 바꾸기 Ctrl+H / ⌘⇧H").clicked()
                     {
                         self.open_find(true);
@@ -123,7 +123,7 @@ impl Editor {
             .is_some_and(|ime| toolbar.response.rect.contains(ime.rect.center())));
         let restore_focus = !popup_open && !toolbar_input
             && (toolbar_click || popup_closed || dismiss_menu);
-        let (find_action, closed) = self.find_replace.show(ui, self.session, self.waiting);
+        let (find_action, closed) = self.find_replace.show(ui, self.session, !self.engine_ready());
         if closed {
             self.error = None;
             self.focus_text(ui.ctx());
@@ -134,6 +134,19 @@ impl Editor {
 
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if self.failed_paragraph.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("미반영 문단 다시 편집").clicked() {
+                    action = Some(("reopen_paragraph", Value::Null));
+                }
+                if ui.add_enabled(self.can_retry_paragraph(), Button::new("문단 반영 다시 시도"))
+                    .on_disabled_hover_text("줄바꿈 또는 문단 전체 삭제를 되돌린 뒤 다시 시도하세요.")
+                    .clicked()
+                {
+                    action = Some(("retry_paragraph", Value::Null));
+                }
+            });
         }
         if let Some((operation, _)) = self.pending_insertion {
             ui.horizontal_wrapped(|ui| {
@@ -226,7 +239,7 @@ impl Editor {
         let mut action = None;
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            let ready = !self.waiting && self.count > 0;
+            let ready = self.engine_ready() && self.count > 0;
             button(ui, ready && self.page > 1, "‹ 이전", "Page Up", || {
                 action = Some(("page", json!(self.page - 1)));
             });
@@ -308,14 +321,14 @@ impl Editor {
             );
             if self.format == Format::Slides
                 && ui
-                    .add_enabled(!self.waiting && self.count > 0, Button::new("+"))
+                    .add_enabled(self.engine_ready() && self.count > 0, Button::new("+"))
                     .on_hover_text("새 슬라이드")
                     .clicked()
             {
                 action = Some(("new_slide", Value::Null));
             }
             if self.format != Format::Hangul {
-                ui.add_enabled_ui(!self.waiting && !self.objects.is_empty(), |ui| {
+                ui.add_enabled_ui(self.engine_ready() && !self.objects.is_empty(), |ui| {
                     ui.menu_button("⋯", |ui| {
                         ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                             for item in self
@@ -348,12 +361,12 @@ impl Editor {
         if self.format == Format::Slides {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(8.0);
-                if ui.add_enabled(!self.waiting && self.page > 1, Button::new("↑ 앞으로"))
+                if ui.add_enabled(self.engine_ready() && self.page > 1, Button::new("↑ 앞으로"))
                     .on_hover_text("선택한 슬라이드를 한 장 앞으로 이동").clicked()
                 {
                     action = Some(("slide_earlier", Value::Null));
                 }
-                if ui.add_enabled(!self.waiting && self.page < self.count, Button::new("↓ 뒤로"))
+                if ui.add_enabled(self.engine_ready() && self.page < self.count, Button::new("↓ 뒤로"))
                     .on_hover_text("선택한 슬라이드를 한 장 뒤로 이동").clicked()
                 {
                     action = Some(("slide_later", Value::Null));
@@ -373,7 +386,7 @@ impl Editor {
                         .iter()
                         .filter(|item| item.text.is_some())
                         .peekable();
-                    if blocks.peek().is_none() && !self.waiting {
+                    if blocks.peek().is_none() && self.engine_ready() {
                         ui.label(RichText::new("편집할 수 있는 문단이 없습니다.").weak());
                     }
                     for (i, item) in blocks.enumerate() {
@@ -381,7 +394,7 @@ impl Editor {
                         let row = Button::selectable(self.selected == Some(item.target), &label)
                             .truncate();
                         if ui
-                            .add_enabled_ui(!self.waiting, |ui| {
+                            .add_enabled_ui(self.engine_ready(), |ui| {
                                 ui.add_sized([inner_width, 27.0], row)
                             })
                             .inner
@@ -398,7 +411,7 @@ impl Editor {
                         let current = page == self.page;
                         let row = Button::selectable(current, page.to_string());
                         if ui
-                            .add_enabled_ui(!self.waiting, |ui| {
+                            .add_enabled_ui(self.engine_ready(), |ui| {
                                 ui.add_sized([inner_width, 23.0], row)
                             })
                             .inner
@@ -1641,6 +1654,211 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn type_during_engine_refresh(
+        ctx: &Context,
+        editor: &mut Editor,
+        bridge: &crate::bridge::Bridge,
+    ) -> String {
+        let size = vec2(560.0, 920.0);
+        let button = if editor.format == Format::Hangul {
+            "B 진하게"
+        } else {
+            "B"
+        };
+        let submitted = editor.text.as_ref().unwrap().value.clone();
+        let [offset, end] = editor.selection(ctx).unwrap();
+        assert_eq!(offset, end);
+        let Some(Command::Page(params)) = press_control(ctx, editor, size, button) else {
+            panic!("expected a background formatting request");
+        };
+        bridge
+            .send
+            .send(crate::bridge::Message {
+                op: "deck_page",
+                scope: 0,
+                params,
+            })
+            .unwrap();
+
+        // Hold the bridge reply until input, undo and redo have all run through the native canvas.
+        frame(ctx, editor, size, vec![Event::Text("Z".into())]);
+        let mut expected = submitted.chars().take(offset).collect::<String>();
+        expected.push('Z');
+        expected.extend(submitted.chars().skip(offset));
+        assert_eq!(editor.text.as_ref().unwrap().value, expected);
+        assert!(press_control(ctx, editor, size, "↶ 실행 취소").is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, submitted);
+        assert!(press_control(ctx, editor, size, "↷ 다시 실행").is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, expected);
+        let reply = bridge
+            .read
+            .recv_timeout(std::time::Duration::from_secs(45))
+            .unwrap();
+        assert_eq!(reply.op, "deck_page");
+        editor
+            .update_background(
+                ctx,
+                &reply.result.unwrap(),
+                reply.images.into_iter().next().flatten(),
+            )
+            .unwrap();
+        assert_eq!(editor.selection(ctx), Some([offset + 1, offset + 1]));
+        assert_eq!(editor.text.as_ref().unwrap().original, submitted);
+        assert_eq!(editor.text_edit().unwrap()["text"], expected);
+        eprintln!(
+            "{}: typing, caret and local undo/redo survived an in-flight render",
+            editor.extension
+        );
+        expected
+    }
+
+    #[test]
+    fn ime_composition_survives_a_background_style_reply() {
+        let ctx = Context::default();
+        let size = vec2(980.0, 840.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        let target = editor.objects[0].target;
+        editor.start_text(target, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        let _ = editor.request(&ctx, "bold", Value::Null);
+        frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled)]);
+        frame(
+            &ctx,
+            &mut editor,
+            size,
+            vec![Event::Ime(ImeEvent::Preedit("ㅎ".into()))],
+        );
+        assert!(editor.text.as_ref().unwrap().history.composing());
+        let pixels = ColorImage::filled([2, 2], Color32::WHITE);
+        editor
+            .update_background(
+                &ctx,
+                &json!({
+                    "page":1, "dirty":true,
+                    "objects":[{"id":target.id, "box":[0.2,0.3,0.8,0.4], "text":"Body"}],
+                }),
+                Some(pixels.into()),
+            )
+            .unwrap();
+        frame(
+            &ctx,
+            &mut editor,
+            size,
+            vec![Event::Ime(ImeEvent::Commit("한".into()))],
+        );
+        assert_eq!(editor.text_edit().unwrap()["text"], "Body한");
+        assert!(editor.step_history(&ctx, false).is_none());
+        assert!(editor.text_edit().is_none());
+    }
+
+    #[test]
+    fn failed_paragraph_switch_preserves_both_local_drafts() {
+        let ctx = Context::default();
+        let size = vec2(980.0, 840.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        let first = editor.objects[0].target;
+        let second = Object::read(&json!({"id":2, "text":"Other", "box":[0.2,0.4,0.8,0.45]})).unwrap();
+        let target = second.target;
+        editor.objects.push(second);
+        editor.start_text(first, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("!".into())]);
+        assert!(matches!(editor.select(&ctx, Some(target), false, Some(5)),
+            Some(Command::Page(args)) if args["text_edit"]["target"]["id"] == first.id
+                && args["text_edit"]["text"] == "Body!"));
+        frame(&ctx, &mut editor, size, vec![Event::Text("?".into())]);
+        editor.set_error("Test engine failure".into());
+        assert_eq!(editor.text_edit().unwrap()["text"], "Other?");
+        assert_eq!(editor.failed_paragraph.as_ref().unwrap().value, "Body!");
+        assert!(press_control(&ctx, &mut editor, size, "미반영 문단 다시 편집").is_none());
+        assert_eq!(editor.text_edit().unwrap()["text"], "Body!");
+        assert_eq!(editor.failed_paragraph.as_ref().unwrap().value, "Other?");
+        assert!(
+            matches!(press_control(&ctx, &mut editor, size, "문단 반영 다시 시도"),
+            Some(Command::Page(args)) if args["text_edit"]["target"]["id"] == target.id
+                && args["text_edit"]["text"] == "Other?")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn type_while_switching_word_paragraphs(
+        ctx: &Context,
+        editor: &mut Editor,
+        bridge: &crate::bridge::Bridge,
+        saved_first: &str,
+    ) -> (String, String) {
+        let size = vec2(1100.0, 930.0);
+        let target = editor
+            .objects
+            .iter()
+            .find(|item| item.text.as_deref() == Some(saved_first))
+            .unwrap()
+            .target;
+        let second = editor
+            .objects
+            .iter()
+            .find(|item| item.text.as_deref() == Some("ETEFGH"))
+            .unwrap()
+            .target;
+        editor.start_text(target, Some(saved_first.chars().count()));
+        frame(ctx, editor, size, vec![]);
+        frame(ctx, editor, size, vec![Event::Text("1".into())]);
+        let expected_first = format!("{saved_first}1");
+        let expected_second = "2ETEFGH".to_owned();
+        let (screen, _) = frame(ctx, editor, size, vec![]);
+        let texture = editor.image.as_ref().unwrap().id();
+        let canvas = screen
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .unwrap();
+        let object = editor
+            .objects
+            .iter()
+            .find(|item| item.target == second)
+            .unwrap();
+        let [left, top, right, bottom] = object.glyph_boxes[0].1;
+        let point =
+            canvas.min + canvas.size() * vec2(left + (right - left) * 0.12, (top + bottom) / 2.0);
+        let Some(Command::Page(params)) = click(ctx, editor, size, point) else {
+            panic!("switching to the next paragraph did not send a checkpoint");
+        };
+        assert_eq!(params["text_edit"]["text"], expected_first);
+        assert!(editor.text.as_ref().unwrap().target == second);
+        bridge
+            .send
+            .send(crate::bridge::Message {
+                op: "deck_page",
+                scope: 0,
+                params,
+            })
+            .unwrap();
+        frame(ctx, editor, size, vec![Event::Text("2".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], expected_second);
+        let reply = bridge
+            .read
+            .recv_timeout(std::time::Duration::from_secs(45))
+            .unwrap();
+        assert_eq!(reply.op, "deck_page");
+        editor
+            .update_background(
+                ctx,
+                &reply.result.unwrap(),
+                reply.images.into_iter().next().flatten(),
+            )
+            .unwrap();
+        assert_eq!(editor.text_edit().unwrap()["text"], expected_second);
+        eprintln!(
+            "{}: next paragraph accepts input while the previous paragraph is rendered",
+            editor.extension
+        );
+        (expected_first, expected_second)
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
     fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
@@ -1911,6 +2129,12 @@ mod tests {
             let styled = call("deck_page", params);
             editor.update(&ctx, &styled).unwrap();
             verify_caret_after_toolbar_action(&ctx, &mut editor, kept);
+            let expected = type_during_engine_refresh(&ctx, &mut editor, &bridge);
+            let saved = call("deck_save", json!({
+                "reason":"Asynchronous input QA", "number":1, "text_edit":editor.text_edit()
+            }));
+            let reopened = open(saved["id"].clone());
+            assert!(reopened["objects"].as_array().unwrap().iter().any(|item| item["text"] == expected));
             editor.release_fonts(&ctx);
             call("deck_close", json!({}));
         }
@@ -2167,6 +2391,22 @@ mod tests {
             let (params, kept) = exercise_actual_toolbar(&ctx, &mut editor, target);
             editor.update(&ctx, &call("deck_page", params)).unwrap();
             verify_caret_after_toolbar_action(&ctx, &mut editor, kept);
+            let expected = type_during_engine_refresh(&ctx, &mut editor, &bridge);
+            let saved = call("deck_save", json!({
+                "reason":"Asynchronous input QA", "number":1, "text_edit":editor.text_edit()
+            }));
+            let reopened = open(saved["id"].clone());
+            assert!(reopened["objects"].as_array().unwrap().iter().any(|item| item["text"] == expected));
+            if format == Format::Word {
+                editor.update(&ctx, &reopened).unwrap();
+                let (first, second) = type_while_switching_word_paragraphs(&ctx, &mut editor, &bridge, &expected);
+                let saved = call("deck_save", json!({
+                    "reason":"Asynchronous paragraphs QA", "number":1, "text_edit":editor.text_edit()
+                }));
+                let reopened = open(saved["id"].clone());
+                assert!(reopened["objects"].as_array().unwrap().iter().any(|item| item["text"] == first));
+                assert!(reopened["objects"].as_array().unwrap().iter().any(|item| item["text"] == second));
+            }
             editor.release_fonts(&ctx);
             call("deck_close", json!({}));
             frame(&ctx, &mut editor, size, vec![]);

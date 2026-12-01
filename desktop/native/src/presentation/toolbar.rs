@@ -53,7 +53,7 @@ impl Editor {
             self.toolbar_tab = Tab::Edit;
             self.toolbar_more = false;
         }
-        ui.add_enabled_ui(!self.waiting, |ui| {
+        ui.add_enabled_ui(self.engine_ready(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (tab, label, visible) in tabs {
                     if visible
