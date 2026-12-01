@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GitDoc 개발 진행</title>
+<style>
+:root { color-scheme:light dark; font: 16px/1.5 system-ui,sans-serif; --accent:#147d76; --line: color-mix(in srgb, CanvasText 20%, Canvas); }
+body { margin:0; background:Canvas; color:CanvasText; }
+header, main { width:min(960px, calc(100% - 2rem)); margin:auto; }
+header { margin-top:2rem; display:flex; flex-wrap:wrap; gap:1rem; align-items:baseline; justify-content:space-between; }
+h1 { margin:0; font-size:1.45rem; } a { color:LinkText; }
+#summary { position:sticky; top:0; padding:.9rem 0; background:Canvas; border-bottom:1px solid var(--line); font-weight:650; }
+ol { padding:0; list-style:none; display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:.65rem; margin:1rem 0; }
+li { border:1px solid var(--line); border-radius:10px; padding:.75rem 1rem; min-width:0; }
+li[aria-current=step] { border:2px solid var(--accent); padding:calc(.75rem - 1px) calc(1rem - 1px); }
+summary { cursor:pointer; font-weight:650; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.91rem; }
+small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden] { display:none; }
+</style>
+</head>
+<body>
+<header><h1>GitDoc 개발 진행</h1><a id="studio" hidden>Studio에서 실행 보기</a></header>
+<main>
+<p id="summary" role="status">실행 상태를 불러오는 중…</p>
+<ol id="stages"></ol>
+<section id="failure" hidden><h2>최근 막힌 검사</h2><pre id="issue"></pre></section>
+</main>
+<script>
+"use strict";
+const stages = [
+  ["design","설계"], ["implementation","구현"], ["verification","검증"], ["deployment","배포 준비"]
+];
+const page = new URL(location.href);
+const id = page.searchParams.get("thread");
+const statusBar = document.querySelector("#summary");
+const list = document.querySelector("#stages");
+const cards = Object.fromEntries(stages.map(([key,label]) => {
+  const li = document.createElement("li"), details = document.createElement("details");
+  const title = document.createElement("summary"), state = document.createElement("small");
+  const body = document.createElement("pre");
+  const links = document.createElement("div");
+  title.textContent = label;
+  details.append(title, body, links);
+  li.append(details, state);
+  list.append(li);
+  return [key, {li,state,body,links}];
+}));
+const labels = {
+  design_review:"설계 검토 대기", implementation_gate:"구현 응답 대기", rework_gate:"재작업 확인 대기",
+  release_gate:"로컬 인계 승인 대기", package_wait:"패키징 재시도 확인 대기",
+  verify_feature:"기능별 검사 중", compose_candidate:"통합 후보 생성 중", verify_candidate:"통합 검증 중",
+  package:"패키징 중", merge_local:"로컬 통합 중", github_release:"GitHub 릴리스 상태 확인",
+  github_merge:"GitHub 기능 PR 확인", github_merge_gate:"기능 PR 검증 · GitHub 상태 대기",
+  merge_feature:"GitHub 기능 PR 병합 중", merge_release:"GitHub 배치 PR 병합 중",
+  cleanup_after_feature:"병합된 워크트리와 브랜치 정리 중", cleanup_after_release:"병합된 워크트리와 브랜치 정리 중",
+  github_gate:"GitHub 진행 조건 대기", github_approval:"GitHub 작업 승인 대기"
+};
+function deepest(root) {
+  const values = {...root.values}, nodes = [];
+  let snapshot = root;
+  while (snapshot) {
+    nodes.push(...(snapshot.tasks || []));
+    const sub = (snapshot.tasks || []).find(t => t.state?.values)?.state;
+    if (!sub) break;
+    Object.assign(values, sub.values);
+    snapshot = sub;
+  }
+  return {values,nodes,snapshot};
+}
+function elapsed(seconds) {
+  const safe = Math.max(0,Math.floor(seconds));
+  return `${Math.floor(safe/60)}분 ${safe%60}초`;
+}
+function write(node, text) { if (node.textContent !== text) node.textContent = text; }
+function showGithubLinks(element, urls) {
+  const valid = [...new Set(urls)].filter(url =>
+    /^https:\/\/github\.com\/Jang-myoung-gyoon\/gitdoc\/(?:pull\/\d+|actions\/runs\/\d+|releases\/tag\/v[0-9.]+)$/.test(url));
+  if (valid.join(" ") === element.dataset.urls) return;
+  element.dataset.urls = valid.join(" ");
+  element.replaceChildren(...valid.map(url => {
+    const link = document.createElement("a");
+    link.href = url;
+    link.textContent = url.split("/gitdoc/")[1];
+    link.style.marginRight = "1em";
+    return link;
+  }));
+}
+async function monitor() {
+  try {
+    const response = await fetch(`/threads/${id}/state?subgraphs=true`, {cache:"no-store"});
+    if (!response.ok) throw Error();
+    const root = await response.json(), {values:v,nodes,snapshot} = deepest(root);
+    const taskNames = snapshot.next || [];
+    const taskLabel = taskNames.map(name => labels[name]).find(Boolean);
+    const paused = nodes.some(node => node.interrupts?.length);
+    const stage = v.stage || "design", index = stages.findIndex(([key])=>key===stage);
+    const done = (v.work_items || []).filter(i=>v.implementation?.[i.role]?.passed).length;
+    const inFlight = nodes.filter(task => task.name.startsWith("implement_") && !task.interrupts?.length);
+    const reported = inFlight.filter(task=>task.result?.implementation &&
+                                             Object.values(task.result.implementation).some(r=>r.passed)).length;
+    const failure = v.failure || {};
+    const total = v.work_items?.length || 0;
+    const duration = v.started_at ? elapsed((v.finished_at || Date.now()/1000)-v.started_at) : "";
+    const finished = v.status === "released" ? "GitHub 공개 출시 완료"
+      : v.status === "features_merged" ? "기능 PR GitHub main 병합 완료"
+      : v.status === "ready_for_release_handoff" ? "기능 검토 준비 · 공개 출시 대기"
+      : v.status === "cancelled" ? "실행 취소" : "";
+    const message = finished || (paused ? taskLabel || "승인 또는 입력 대기"
+      : (taskLabel?.includes("대기") ? null : taskLabel) || `${stages[index]?.[1] || "실행"} 진행 중`);
+    write(statusBar,[total ? `구현 ${Math.min(total,done+reported)}/${total} 완료` : "",
+                     message,duration ? `${duration} 경과` : ""].filter(Boolean).join(" · "));
+    for (const [i,[key]] of stages.entries()) {
+      const card = cards[key];
+      if (key === stage) card.li.setAttribute("aria-current","step"); else card.li.removeAttribute("aria-current");
+      write(card.state, i < index ? "완료" : i > index ? "예정" : message);
+    }
+    write(cards.design.body,Object.entries(v.evidence||{}).map(([role,receipts])=>
+      `${role} 조사 ${receipts.length}건 · 성공 ${receipts.filter(r=>r.passed).length}건`).join("\n") || "조사 결과 없음");
+    write(cards.implementation.body,(v.work_items||[]).map(i=>
+      `${i.role} · ${v.implementation?.[i.role]?.passed ? "완료" : "진행/대기"}`).join("\n"));
+    write(cards.verification.body,Object.values(v.checks||{}).filter(c=>c.sha===v.candidate).flatMap(c=>
+      c.checks.map(x=>`${c.profile} · ${x.name} · ${x.passed?"통과":"실패"}`)).join("\n") ||
+      Object.entries(v.verified||{}).map(([role,r])=>`${role} · ${r.passed?"통과":"실패"}`).join("\n"));
+    write(cards.deployment.body,[v.candidate ? `후보 ${v.candidate.slice(0,12)}` : "",
+      ...(v.deployment?.checks||[]).map(c=>`${c.name} · ${c.passed?"통과":"실패"} · ${c.detail}`),
+      v.github_merge?.merged_prs?.length ? `병합 완료: ${v.github_merge.merged_prs.map(n=>`#${n}`).join(", ")}` : "",
+      v.github_merge?.detail || "",
+      ...(v.github_merge?.blockers||[]).map(blocker=>blocker.detail).filter(line=>line!==v.github_merge.detail),
+      v.github_release?.detail || "",
+      v.cleanup?.removed ? `로컬 워크트리 ${v.cleanup.removed.length}개 정리 · ${Object.keys(v.cleanup.retained || {}).length}개 유지` : "",
+      v.cleanup?.remote_branches ? `원격 브랜치 ${v.cleanup.remote_branches.removed.length}개 정리` : "",
+      ...Object.entries(v.cleanup?.remote_branches?.retained || {}).map(([branch, reason])=>`${branch} · ${reason}`),
+      v.cleanup?.detail || ""].filter(Boolean).join("\n"));
+    showGithubLinks(cards.deployment.links, [
+      ...(v.github_merge?.urls || []),
+      ...(v.github_merge?.blockers || []).flatMap(blocker=>blocker.urls || []),
+      ...(v.github_release?.urls || []), v.github_release?.url
+    ].filter(Boolean));
+    document.querySelector("#failure").hidden = !failure.feedback;
+    const revisions = (failure.changed_roles||[]).map(role=>
+      `${role} ${failure.previous_heads?.[role]?.slice(0,8)} → ${failure.heads?.[role]?.slice(0,8)}`);
+    write(document.querySelector("#issue"), [failure.feedback,...(failure.checks||[]).map(c=>`${c.name} · ${c.detail}`),
+      failure.repeats ? `같은 오류 ${failure.repeats}회 · 변경 ${revisions.join(", ") || "없음"}` : ""]
+      .filter(Boolean).join("\n"));
+    const assistant = root.metadata?.assistant_id;
+    if (assistant) {
+      const studio = document.querySelector("#studio");
+      studio.href = `https://smith.langchain.com/studio/thread?${new URLSearchParams({
+        baseUrl:location.origin,mode:"graph",render:"interact",assistantId:assistant,threadId:id})}`;
+      studio.hidden = false;
+    }
+  } catch {
+    write(statusBar,"로컬 서버의 실행 상태를 읽을 수 없습니다. 잠시 후 다시 확인합니다.");
+  }
+  setTimeout(monitor,2500);
+}
+if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || "")) monitor();
+else write(statusBar,"주소의 thread에 Studio의 실행 ID를 지정하세요.");
+</script>
+</body>
+</html>

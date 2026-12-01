@@ -54,6 +54,13 @@ def simple_text(obj):
     return value
 
 
+def fill_color(obj):
+    rgba = [ctypes.c_uint() for _ in range(4)]
+    if raw.FPDFPageObj_GetFillColor(obj, *(ctypes.byref(channel) for channel in rgba)):
+        return tuple(channel.value for channel in rgba)
+    return None
+
+
 def paragraph_rows(previous, current):
     # A PDF need not encode paragraphs. Use consecutive, consistently styled left-aligned lines.
     first, second = previous.get_matrix(), current.get_matrix()
@@ -68,14 +75,8 @@ def paragraph_rows(previous, current):
     if not first_font or first_font != second_font:
         return False
 
-    def fill(obj):
-        rgba = [ctypes.c_uint() for _ in range(4)]
-        if raw.FPDFPageObj_GetFillColor(obj, *(ctypes.byref(channel) for channel in rgba)):
-            return tuple(channel.value for channel in rgba)
-        return None
-
-    first_fill = fill(previous)
-    return first_fill is not None and first_fill == fill(current)
+    first_fill = fill_color(previous)
+    return first_fill is not None and first_fill == fill_color(current)
 
 
 def paragraphs(objects, text):
@@ -103,6 +104,10 @@ def pdf_text_targets(data, number):
                 values = {i: value for i, obj in enumerate(objects) if (value := simple_text(obj)) is not None}
                 targets = {i: {"index": i, "text": value, "box": bounds_on_page(page, objects[i].get_bounds())}
                            for i, value in values.items()}
+                for index, target in targets.items():
+                    color = fill_color(objects[index])
+                    if color and color[3] > 0:
+                        target["fill_color"] = "#{:02X}{:02X}{:02X}".format(*color[:3])
                 for group in paragraphs(objects, values):
                     original = "\n".join(values[i] for i in group)
                     if len(original) > 2000:
@@ -122,7 +127,7 @@ def render(page):
         return bitmap.to_pil().convert("RGB").copy()
 
 
-def check_pixels(before, after, regions):
+def check_pixels(before, after, regions, *, invisible="교체한 글자가 PDF에 표시되지 않습니다."):
     if before.size != after.size:
         raise ValueError(UNSUPPORTED)
     delta = ImageChops.difference(before, after)
@@ -132,7 +137,7 @@ def check_pixels(before, after, regions):
                math.ceil(right * width) + 4, math.ceil(bottom * height) + 4)
               for left, top, right, bottom in regions]
     if any(not delta.crop(box).getbbox() for box in limits):
-        raise ValueError("교체한 글자가 PDF에 표시되지 않습니다.")
+        raise ValueError(invisible)
     for box in limits:
         draw.rectangle(box, fill=(0, 0, 0))
     if delta.getbbox():
@@ -205,6 +210,64 @@ def replace_pdf_text(data, number, index, original, replacement, *, paragraph=Fa
         if not any(before[:start] + replacement + before[start + len(original):] == after
                    for start in candidates):
             raise ValueError("교체한 본문을 다시 읽을 수 없어 수정안을 저장하지 않았습니다.")
+        return updated
+    except (OSError, PyPdfError, PdfiumError, RuntimeError, UnicodeError) as error:
+        raise ValueError(UNSUPPORTED) from error
+
+
+def text_state(obj):
+    if isinstance(obj, PdfTextObj):
+        return (obj.extract(), obj.get_matrix().get(), obj.get_font_size(),
+                raw.FPDFTextObj_GetTextRenderMode(obj), fill_color(obj))
+    return None
+
+
+def recolor_pdf_text(data, number, index, original, color):
+    if (type(number) is not int or type(index) is not int or index < 0 or
+            not isinstance(original, str) or not original or len(original) > 2000):
+        raise ValueError("편집할 PDF 본문을 다시 선택하세요.")
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+        raise ValueError("글자색을 #RRGGBB 형식으로 입력하세요.")
+    rgb = tuple(bytes.fromhex(color[1:]))
+    try:
+        reader = checked_reader(data)
+        output = io.BytesIO()
+        with PDFIUM_LOCK, PdfDocument(data) as pdf:
+            if not 1 <= number <= len(pdf):
+                raise ValueError("PDF 페이지 번호를 확인하세요.")
+            with closing(pdf[number - 1]) as page:
+                before_image = render(page)
+                with closing(page.get_textpage()) as texts:
+                    objects = positioned(page, texts)
+                    if index >= len(objects) or simple_text(objects[index]) != original:
+                        raise ValueError("편집할 PDF 본문을 다시 선택하세요.")
+                    target = objects[index]
+                    previous = fill_color(target)
+                    if not previous or not previous[3]:
+                        raise ValueError(UNSUPPORTED)
+                    updated_color = (*rgb, previous[3])
+                    if previous == updated_color:
+                        raise ValueError("글자색이 바뀌지 않았습니다.")
+                    expected = [text_state(item) for item in objects]
+                    expected[index] = (*expected[index][:-1], updated_color)
+                    region = bounds_on_page(page, target.get_bounds())
+                    if not raw.FPDFPageObj_SetFillColor(target, *updated_color):
+                        raise ValueError(UNSUPPORTED)
+                page.gen_content()
+                pdf.save(output, flags=raw.FPDF_NO_INCREMENTAL)
+
+        updated = output.getvalue()
+        with PDFIUM_LOCK, PdfDocument(updated) as pdf:
+            if len(pdf) != len(reader.pages):
+                raise ValueError(UNSUPPORTED)
+            with closing(pdf[number - 1]) as page, closing(page.get_textpage()) as texts:
+                if expected != [text_state(item) for item in positioned(page, texts)]:
+                    raise ValueError("저장한 PDF 본문의 글자색과 위치를 확인할 수 없습니다.")
+                check_pixels(before_image, render(page), [region],
+                             invisible="바꾼 글자색이 PDF에 표시되지 않습니다.")
+        independent = PdfReader(io.BytesIO(updated))
+        if reader.pages[number - 1].extract_text() != independent.pages[number - 1].extract_text():
+            raise ValueError("PDF 본문이 달라져 글자색을 저장하지 않았습니다.")
         return updated
     except (OSError, PyPdfError, PdfiumError, RuntimeError, UnicodeError) as error:
         raise ValueError(UNSUPPORTED) from error
