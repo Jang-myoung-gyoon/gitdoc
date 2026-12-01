@@ -1,4 +1,4 @@
-"""Check stable GitDoc releases and stage an Authenticode-verified in-place update."""
+"""Look up stable GitDoc releases and stage Authenticode-verified Windows updates."""
 
 import base64
 import hashlib
@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -52,38 +53,79 @@ def version_parts(value):
     return tuple(map(int, parts.groups()))
 
 
-def release_metadata(release, installed):
+def newer_stable_version(release, installed):
     if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
         raise UpdateError("GitDoc 정식 릴리스를 확인할 수 없습니다.")
     tag = release.get("tag_name")
     if not isinstance(tag, str) or not tag.startswith("v"):
         raise UpdateError("업데이트 버전을 검증할 수 없습니다.")
     version = tag[1:]
-    if version_parts(version) <= version_parts(installed):
+    return version if version_parts(version) > version_parts(installed) else None
+
+
+def release_asset(release, version, name):
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        return None
+    candidates = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == name]
+    url = f"{WEB}/releases/download/v{version}/{name}"
+    if len(candidates) == 1 and candidates[0].get("browser_download_url") == url:
+        return candidates[0]
+    return None
+
+
+def release_notes(release):
+    notes = release.get("body")
+    return notes[:10000] if isinstance(notes, str) else ""
+
+
+def release_metadata(release, installed):
+    version = newer_stable_version(release, installed)
+    if version is None:
         return None
 
     name = f"GitDoc-{version}-windows-x64-setup.exe"
-    assets = release.get("assets")
-    candidates = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == name] if isinstance(assets, list) else []
-    url = f"{WEB}/releases/download/{tag}/{name}"
-    if len(candidates) != 1 or candidates[0].get("browser_download_url") != url:
+    asset = release_asset(release, version, name)
+    if asset is None:
         raise UpdateError("Windows x64 설치 파일을 확인할 수 없습니다.")
-    asset = candidates[0]
     digest, size = asset.get("digest"), asset.get("size")
     if (asset.get("state") != "uploaded" or not isinstance(digest, str) or not digest.startswith("sha256:")
             or not SHA256.fullmatch(digest[7:]) or type(size) is not int or not 0 < size <= MAX_INSTALLER):
         raise UpdateError("업데이트 파일의 크기와 SHA-256을 검증할 수 없습니다.")
-    notes = release.get("body")
-    return {"version": version, "digest": digest[7:], "size": size, "url": url,
-            "notes": notes[:10000] if isinstance(notes, str) else ""}
+    return {"version": version, "digest": digest[7:], "size": size,
+            "url": asset["browser_download_url"], "notes": release_notes(release)}
 
 
-def latest(installed):
+def fetch_latest_release():
     with open_release(LATEST) as response:
         payload = response.read(MAX_RESPONSE + 1)
     if len(payload) > MAX_RESPONSE:
         raise UpdateError("업데이트 응답이 너무 큽니다.")
-    return release_metadata(json.loads(payload), installed)
+    return json.loads(payload)
+
+
+def latest(installed):
+    return release_metadata(fetch_latest_release(), installed)
+
+
+def check_release(installed):
+    release = fetch_latest_release()
+    version = newer_stable_version(release, installed)
+    if version is None:
+        return {"status": "current"}
+
+    # On development platforms without a binary distribution, show the source release.
+    if sys.platform in {"darwin", "win32"}:
+        machine = platform.machine().casefold()
+        name = None
+        if sys.platform == "darwin" and machine in {"arm64", "aarch64"}:
+            name = f"GitDoc-{version}-macos-arm64.dmg"
+        elif sys.platform == "win32" and machine in {"amd64", "x86_64"}:
+            name = f"GitDoc-{version}-windows-x64-setup.exe"
+        asset = release_asset(release, version, name) if name else None
+        if asset is None or asset.get("state") != "uploaded":
+            raise UpdateError("새 릴리스에서 이 운영체제와 CPU에 맞는 설치 파일을 확인할 수 없습니다.")
+    return {"status": "available", "version": version, "notes": release_notes(release)}
 
 
 def download(update, target):
@@ -161,6 +203,8 @@ def install(root, installed, pins, version, digest, parent_id):
 
 
 def run(arguments):
+    if len(arguments) == 2 and arguments[0] == "check-release":
+        return check_release(arguments[1])
     if os.name != "nt" or platform.machine().casefold() not in {"amd64", "x86_64"}:
         raise UpdateError("이 운영체제와 CPU에는 지원되는 Windows 업데이트가 없습니다.")
     root = Path(__file__).resolve().parents[1]
@@ -176,12 +220,16 @@ def run(arguments):
     raise UpdateError("지원되는 업데이트 명령을 확인하세요.")
 
 
+def cli_result(arguments):
+    try:
+        return run(arguments)
+    except UpdateError as error:
+        return {"status": "error", "error": str(error)}
+    except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
+        return {"status": "error", "error": "업데이트 요청을 완료하지 못했습니다. 잠시 후 다시 시도하세요."}
+
+
 if __name__ == "__main__":
     # The native app consumes UTF-8 JSON independently of the Windows console code page.
-    try:
-        result = run(sys.argv[1:])
-    except UpdateError as error:
-        result = {"status": "error", "error": str(error)}
-    except (OSError, ValueError, subprocess.SubprocessError):
-        result = {"status": "error", "error": "업데이트 요청을 완료하지 못했습니다. 잠시 후 다시 시도하세요."}
+    result = cli_result(sys.argv[1:])
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
