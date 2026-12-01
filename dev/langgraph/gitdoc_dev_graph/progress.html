@@ -15,18 +15,31 @@ ol { padding:0; list-style:none; display:grid; grid-template-columns:repeat(auto
 li { border:1px solid var(--line); border-radius:10px; padding:.75rem 1rem; min-width:0; }
 li[aria-current=step] { border:2px solid var(--accent); padding:calc(.75rem - 1px) calc(1rem - 1px); }
 summary { cursor:pointer; font-weight:650; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.91rem; }
-nav { display:flex; gap:.5rem; margin:1.2rem 0; } nav button { font:inherit; cursor:pointer; } nav button[aria-pressed=true] { font-weight:700; }
+nav { display:flex; flex-wrap:wrap; gap:.5rem; margin:1.2rem 0; } nav button { font:inherit; cursor:pointer; } nav button[aria-pressed=true] { font-weight:700; }
 small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden] { display:none; }
+#worker-summary { font-weight:650; }
+.worker-list { display:grid; grid-template-columns:1fr; gap:.45rem; }
+.worker-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:baseline; gap:.15rem .8rem; }
+.worker-row a { overflow-wrap:anywhere; }
+.worker-row small { grid-column:1 / -1; }
+.worker-state { font-size:.82rem; font-weight:650; }
+.worker-pool h2 { margin-bottom:.25rem; font-size:1.1rem; }
+@media (max-width:420px) { .worker-row { grid-template-columns:minmax(0,1fr); } }
 </style>
 </head>
 <body>
 <header><h1>GitDoc 개발 진행</h1><a id="studio" hidden>Studio에서 실행 보기</a></header>
 <main>
 <nav aria-label="개발 진행 메뉴">
-  <button type="button" aria-controls="run-view" aria-pressed="true">실행 상태</button>
+  <button type="button" aria-controls="workers-view" aria-pressed="true">전체 워커</button>
+  <button type="button" aria-controls="run-view" aria-pressed="false" hidden>실행 상세</button>
   <button type="button" aria-controls="agent-instructions" aria-pressed="false">에이전트 지침</button>
 </nav>
-<div id="run-view">
+<div id="workers-view">
+<p id="worker-summary" role="status">워커 상태를 불러오는 중…</p>
+<div id="worker-pools"></div>
+</div>
+<div id="run-view" hidden>
 <p id="summary" role="status">실행 상태를 불러오는 중…</p>
 <ol id="stages"></ol>
 <section id="failure" hidden><h2>최근 막힌 검사</h2><pre id="issue"></pre></section>
@@ -55,6 +68,91 @@ const stages = [
 ];
 const page = new URL(location.href);
 const id = page.searchParams.get("thread");
+const worker = page.searchParams.get("worker");
+const hasThread = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || "");
+if (hasThread) {
+  navigation[1].hidden = false;
+  navigation[1].click();
+}
+const workerStatus = {running:"실행 중", queued:"워커 대기", waiting:"재개 조건 대기",
+  candidate:"로컬 후보 준비", complete:"완료", blocked:"실행 오류", unavailable:"확인 불가"};
+const workerRank = ["running","queued","waiting","blocked","unavailable","candidate","complete"];
+const roleLabels = {ui:"UI", logic:"기능 로직", web:"웹", mcp_skill:"MCP·스킬", llm:"LLM 연동"};
+const roleStates = {running:"실행 중", waiting:"대기", complete:"완료"};
+const workersView = document.querySelector("#workers-view");
+const workerSummary = document.querySelector("#worker-summary");
+const workerPools = document.querySelector("#worker-pools");
+let workerSnapshot = "";
+function renderWorkers(pools) {
+  const fingerprint = JSON.stringify(pools);
+  if (fingerprint === workerSnapshot) return;
+  workerSnapshot = fingerprint;
+  const all = pools.flatMap(pool => pool.runs);
+  const overview = Object.entries(workerStatus).map(([key,label]) => {
+    const count = all.filter(run => run.kind === key).length;
+    return count ? `${label} ${count}` : "";
+  }).filter(Boolean);
+  if (pools.some(pool => pool.unavailable || pool.partial)) overview.push("일부 워커 확인 불가");
+  write(workerSummary, [`워커 그룹 ${pools.length}개 · 실행 ${all.length}건`, ...overview].join(" · "));
+  workerPools.replaceChildren(...pools.map(pool => {
+    const section = document.createElement("section");
+    section.className = "worker-pool";
+    const heading = document.createElement("h2");
+    heading.textContent = `${pool.label} 워커 · ${pool.runs.length}건`;
+    section.append(heading);
+    if (pool.unavailable || pool.partial || !pool.runs.length) {
+      const info = document.createElement("p");
+      info.textContent = pool.unavailable ? "워커 서버에 연결할 수 없습니다."
+        : pool.partial ? "일부 실행만 불러왔습니다." : "등록된 실행이 없습니다.";
+      section.append(info);
+    }
+    const list = document.createElement("ol");
+    list.className = "worker-list";
+    const sorted = [...pool.runs].sort((a,b) => workerRank.indexOf(a.kind) - workerRank.indexOf(b.kind)
+      || b.updated.localeCompare(a.updated));
+    for (const run of sorted) {
+      const row = document.createElement("li");
+      row.className = "worker-row";
+      const link = document.createElement("a"), state = document.createElement("span");
+      link.href = run.url;
+      link.textContent = run.title;
+      state.className = "worker-state";
+      state.textContent = workerStatus[run.kind];
+      row.append(link, state);
+      const roles = run.roles.map(({role,state}) => `${roleLabels[role] || role} ${roleStates[state]}`);
+      const description = [run.stage, run.detail, ...roles].filter(Boolean).join(" · ");
+      if (description) {
+        const detail = document.createElement("small");
+        detail.textContent = description;
+        row.append(detail);
+      }
+      list.append(row);
+    }
+    section.append(list);
+    return section;
+  }));
+}
+let loadingWorkers = false;
+async function monitorWorkers() {
+  if (loadingWorkers || workersView.hidden) return;
+  loadingWorkers = true;
+  try {
+    const response = await fetch("/gitdoc-progress/workers", {cache:"no-store"});
+    if (!response.ok) throw Error();
+    const {pools} = await response.json();
+    if (workerSummary.dataset.failed) {
+      delete workerSummary.dataset.failed;
+      workerSnapshot = "";
+    }
+    renderWorkers(pools);
+  } catch {
+    workerSummary.dataset.failed = "true";
+    write(workerSummary,"전체 워커 상태를 읽을 수 없습니다. 잠시 후 다시 확인합니다.");
+  } finally {
+    loadingWorkers = false;
+  }
+}
+navigation[0].addEventListener("click", monitorWorkers);
 const statusBar = document.querySelector("#summary");
 const list = document.querySelector("#stages");
 const cards = Object.fromEntries(stages.map(([key,label]) => {
@@ -110,7 +208,9 @@ function showGithubLinks(element, urls) {
 }
 async function monitor() {
   try {
-    const response = await fetch(`/threads/${id}/state?subgraphs=true`, {cache:"no-store"});
+    const path = worker ? `/gitdoc-progress/run?${new URLSearchParams({worker,thread:id})}`
+      : `/threads/${id}/state?subgraphs=true`;
+    const response = await fetch(path, {cache:"no-store"});
     if (!response.ok) throw Error();
     const root = await response.json(), {values:v,nodes,snapshot} = deepest(root);
     const taskNames = snapshot.next || [];
@@ -173,7 +273,8 @@ async function monitor() {
     if (assistant) {
       const studio = document.querySelector("#studio");
       studio.href = `https://smith.langchain.com/studio/thread?${new URLSearchParams({
-        baseUrl:location.origin,mode:"graph",render:"interact",assistantId:assistant,threadId:id})}`;
+        baseUrl:worker ? `http://127.0.0.1:${worker}` : location.origin,
+        mode:"graph",render:"interact",assistantId:assistant,threadId:id})}`;
       studio.hidden = false;
     }
   } catch {
@@ -181,8 +282,9 @@ async function monitor() {
   }
   setTimeout(monitor,2500);
 }
-if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || "")) monitor();
-else write(statusBar,"주소의 thread에 Studio의 실행 ID를 지정하세요.");
+if (hasThread) monitor();
+monitorWorkers();
+setInterval(monitorWorkers,10000);
 </script>
 </body>
 </html>
