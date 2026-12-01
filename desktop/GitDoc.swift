@@ -178,13 +178,17 @@ extension Launcher: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         guard let completed = check else { return }
         check = nil
-        if let version = foundVersion {
-            reply("available " + version)
-        } else if completed == "check" || ((error as NSError?)?.domain == SUSparkleErrorDomain
-                                            && (error as NSError?)?.code == 1001) {
+        let failure = error as NSError?
+        let sparkleErrorCode = failure?.domain == SUSparkleErrorDomain ? failure?.code : nil
+        let canceled = completed == "check" && sparkleErrorCode == Int(SUError.installationCanceledError.rawValue)
+        if sparkleErrorCode == Int(SUError.noUpdateError.rawValue) {
             reply("idle")
-        } else {
+        } else if failure != nil && !canceled {
             reply("error")
+        } else if let version = foundVersion {
+            reply("available " + version)
+        } else {
+            reply(completed == "check" ? "dismissed" : "error")
         }
         if let destination = queuedLink, !relaunching {
             queuedLink = nil

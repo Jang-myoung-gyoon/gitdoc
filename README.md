@@ -62,7 +62,7 @@ The repository defaults to `data/documents.sqlite3`. Set `DOCVERS_DB` to use a d
 
 ### Desktop updates
 
-Use **Settings → Check for updates** to review a stable release. On macOS, approve installation from the app. On Windows, follow the official GitHub link and run the installer manually while Windows releases are unsigned. Install this release over GitDoc 0.1.3 at the existing location to keep your workspace. See the [desktop update release checklist](docs/desktop-updates.md) for signing and publication requirements.
+The bottom-left status bar shows the running app version. Use **Settings → Check for updates** to check for a newer stable release. The app confirms when no newer release is available. Builds without a native updater can check release information and open the official release page. On macOS, approve installation from the app. On Windows, follow the official GitHub link and run the installer manually while Windows releases are unsigned. Install this release over GitDoc 0.1.3 at the existing location to keep your workspace. See the [desktop update release checklist](docs/desktop-updates.md) for signing and publication requirements.
 
 ### Cutting a release
 
