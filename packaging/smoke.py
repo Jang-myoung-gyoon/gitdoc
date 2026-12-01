@@ -6,11 +6,13 @@ Run as: <bundled python> packaging/smoke.py <engine folder> <install folder> [--
 import io
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 WINDOWS = os.name == "nt"
 
@@ -18,6 +20,51 @@ WINDOWS = os.name == "nt"
 def check(condition, message):
     if not condition:
         raise SystemExit(f"smoke: {message}")
+
+
+def check_macos_metadata(install):
+    import tomllib
+
+    contents = install / "Contents"
+    plist = contents / "Info.plist"
+    try:
+        with plist.open("rb") as stream:
+            metadata = plistlib.load(stream)
+    except FileNotFoundError:
+        raise SystemExit(f"smoke: missing {plist}") from None
+    except OSError as error:
+        raise SystemExit(f"smoke: cannot read {plist}: {error.strerror}") from None
+    except (ValueError, ExpatError, TypeError, AttributeError, OverflowError) as error:
+        raise SystemExit(f"smoke: invalid {plist}: {error}") from None
+    check(isinstance(metadata, dict), f"invalid {plist}: expected a dictionary")
+
+    manifest = Path(__file__).resolve().parents[1] / "desktop/native/Cargo.toml"
+    try:
+        with manifest.open("rb") as stream:
+            version = tomllib.load(stream)["package"]["version"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"smoke: cannot read [package].version from {manifest}: {error}") from None
+    check(isinstance(version, str) and version, f"invalid [package].version in {manifest}: {version!r}")
+
+    for key, expected in (
+        ("CFBundleVersion", version),
+        ("CFBundleShortVersionString", version),
+        ("CFBundleExecutable", "GitDoc"),
+        ("CFBundleIconFile", "GitDoc.icns"),
+    ):
+        actual = metadata.get(key)
+        check(actual == expected, f"Info.plist {key} is {actual!r}, expected {expected!r}")
+
+    for resource in (contents / "MacOS/GitDoc", contents / "Resources/GitDoc.icns"):
+        check(resource.is_file(), f"Info.plist resource is missing: {resource}")
+
+    url_types = metadata.get("CFBundleURLTypes")
+    check(isinstance(url_types, list) and any(
+        isinstance(url_type, dict)
+        and isinstance(schemes := url_type.get("CFBundleURLSchemes"), list)
+        and "gitdoc" in schemes
+        for url_type in url_types
+    ), "Info.plist CFBundleURLTypes is missing the gitdoc URL scheme")
 
 
 def listing(folder):
@@ -71,6 +118,8 @@ def main():
     native = "--skip-native" not in sys.argv
     python = Path(sys.executable).resolve()
     check(install in python.parents, f"{python} is not the bundled Python")
+    if sys.platform == "darwin":
+        check_macos_metadata(install)
     check((app / "PACKAGED").is_file() and (app / "desktop/bridge.py").is_file(), "engine folder is incomplete")
     binaries = install if WINDOWS else install / "Contents/MacOS"
     suffix = ".exe" if WINDOWS else ""
