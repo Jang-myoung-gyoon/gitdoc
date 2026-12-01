@@ -12,14 +12,7 @@ on:
       - "tests/**"
       - "requirements*.txt"
   pull_request:
-    paths:
-      - ".github/workflows/document-objects.yml"
-      - "desktop/**"
-      - "static/**"
-      - "templates/**"
-      - "*.py"
-      - "tests/**"
-      - "requirements*.txt"
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read

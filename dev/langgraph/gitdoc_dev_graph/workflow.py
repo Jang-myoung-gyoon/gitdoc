@@ -13,7 +13,7 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
-from gitdoc_dev_graph.github_release import ReleaseBatch
+from gitdoc_dev_graph.github_release import FeaturePR, ReleaseBatch
 from gitdoc_dev_graph.package_cache import native_build
 from gitdoc_dev_graph.research import collect, request as research_request
 
@@ -34,6 +34,7 @@ class Request(TypedDict, total=False):
     package_macos: bool
     design_research: list[dict]
     max_retries: int
+    merge_queue: list[FeaturePR]
     release_batch: ReleaseBatch
 
 
@@ -69,6 +70,7 @@ class State(Request, total=False):
     failure_history: list[dict]
     package_attempt: int
     github_release: dict
+    github_merge: dict
 
 
 DEFAULT_MAX_RETRIES = 12

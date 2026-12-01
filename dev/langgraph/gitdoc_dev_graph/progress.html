@@ -38,17 +38,19 @@ const cards = Object.fromEntries(stages.map(([key,label]) => {
   const li = document.createElement("li"), details = document.createElement("details");
   const title = document.createElement("summary"), state = document.createElement("small");
   const body = document.createElement("pre");
+  const links = document.createElement("div");
   title.textContent = label;
-  details.append(title, body);
+  details.append(title, body, links);
   li.append(details, state);
   list.append(li);
-  return [key, {li,state,body}];
+  return [key, {li,state,body,links}];
 }));
 const labels = {
   design_review:"설계 검토 대기", implementation_gate:"구현 응답 대기", rework_gate:"재작업 확인 대기",
   release_gate:"로컬 인계 승인 대기", package_wait:"패키징 재시도 확인 대기",
   verify_feature:"기능별 검사 중", compose_candidate:"통합 후보 생성 중", verify_candidate:"통합 검증 중",
   package:"패키징 중", merge_local:"로컬 통합 중", github_release:"GitHub 릴리스 상태 확인",
+  github_merge:"GitHub 기능 PR 확인", github_merge_gate:"기능 PR 검증 또는 병합 승인 대기",
   github_gate:"GitHub 진행 조건 대기", github_approval:"GitHub 작업 승인 대기"
 };
 function deepest(root) {
@@ -68,6 +70,19 @@ function elapsed(seconds) {
   return `${Math.floor(safe/60)}분 ${safe%60}초`;
 }
 function write(node, text) { if (node.textContent !== text) node.textContent = text; }
+function showGithubLinks(element, urls) {
+  const valid = [...new Set(urls)].filter(url =>
+    /^https:\/\/github\.com\/Jang-myoung-gyoon\/gitdoc\/(?:pull\/\d+|actions\/runs\/\d+|releases\/tag\/v[0-9.]+)$/.test(url));
+  if (valid.join(" ") === element.dataset.urls) return;
+  element.dataset.urls = valid.join(" ");
+  element.replaceChildren(...valid.map(url => {
+    const link = document.createElement("a");
+    link.href = url;
+    link.textContent = url.split("/gitdoc/")[1];
+    link.style.marginRight = "1em";
+    return link;
+  }));
+}
 async function monitor() {
   try {
     const response = await fetch(`/threads/${id}/state?subgraphs=true`, {cache:"no-store"});
@@ -85,6 +100,7 @@ async function monitor() {
     const total = v.work_items?.length || 0;
     const duration = v.started_at ? elapsed((v.finished_at || Date.now()/1000)-v.started_at) : "";
     const finished = v.status === "released" ? "GitHub 공개 출시 완료"
+      : v.status === "features_merged" ? "기능 PR GitHub main 병합 완료"
       : v.status === "ready_for_release_handoff" ? "기능 검토 준비 · 공개 출시 대기"
       : v.status === "cancelled" ? "실행 취소" : "";
     const message = finished || (paused ? taskLabel || "승인 또는 입력 대기"
@@ -105,7 +121,15 @@ async function monitor() {
       Object.entries(v.verified||{}).map(([role,r])=>`${role} · ${r.passed?"통과":"실패"}`).join("\n"));
     write(cards.deployment.body,[v.candidate ? `후보 ${v.candidate.slice(0,12)}` : "",
       ...(v.deployment?.checks||[]).map(c=>`${c.name} · ${c.passed?"통과":"실패"} · ${c.detail}`),
+      v.github_merge?.merged_prs?.length ? `병합 완료: ${v.github_merge.merged_prs.map(n=>`#${n}`).join(", ")}` : "",
+      v.github_merge?.detail || "",
+      ...(v.github_merge?.blockers||[]).map(blocker=>blocker.detail).filter(line=>line!==v.github_merge.detail),
       v.github_release?.detail || ""].filter(Boolean).join("\n"));
+    showGithubLinks(cards.deployment.links, [
+      ...(v.github_merge?.urls || []),
+      ...(v.github_merge?.blockers || []).flatMap(blocker=>blocker.urls || []),
+      ...(v.github_release?.urls || []), v.github_release?.url
+    ].filter(Boolean));
     document.querySelector("#failure").hidden = !failure.feedback;
     const revisions = (failure.changed_roles||[]).map(role=>
       `${role} ${failure.previous_heads?.[role]?.slice(0,8)} → ${failure.heads?.[role]?.slice(0,8)}`);

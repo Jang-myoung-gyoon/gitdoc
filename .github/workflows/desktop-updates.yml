@@ -5,7 +5,7 @@ on:
     branches: ["codex/**", "main"]
     paths: [".github/workflows/desktop-updates.yml", "desktop/**", "packaging/**", "tests/test_desktop_updates.py"]
   pull_request:
-    paths: [".github/workflows/desktop-updates.yml", "desktop/**", "packaging/**", "tests/test_desktop_updates.py"]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read

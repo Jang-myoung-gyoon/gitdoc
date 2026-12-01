@@ -78,6 +78,120 @@ class ReleaseFixture:
                 '</item></channel></rss>').encode()
 
 
+class MergeFixture(ReleaseFixture):
+    def __init__(self):
+        super().__init__()
+        self.feature_heads = {4: "4" * 40, 5: "5" * 40}
+        self.feature_bases = {4: "main", 5: "codex/first"}
+        self.checked_bases = dict(self.feature_bases)
+        self.feature_merges = set()
+        self.writes = []
+
+    def call(self, path, method="GET", payload=None, **kwargs):
+        if method != "GET":
+            self.writes.append((path, method, payload))
+            number = int(path.split("/")[2])
+            if method == "PATCH":
+                self.feature_bases[number] = payload["base"]
+                return {}
+            self.feature_merges.add(number)
+            return {"merged": True}
+        if path in {"/pulls/4", "/pulls/5"}:
+            number = int(path.rsplit("/", 1)[-1])
+            repo = {"full_name": gh.REPO}
+            return {"head": {"sha": self.feature_heads[number], "ref": "codex/first" if number == 4 else "codex/second",
+                             "repo": repo},
+                    "base": {"ref": self.feature_bases[number], "sha": MERGE, "repo": repo},
+                    "draft": False, "merged": number in self.feature_merges,
+                    "mergeable_state": "clean", "state": "open", "merge_commit_sha": self.feature_heads[number]}
+        if path.startswith("/actions/runs?"):
+            for number, head in self.feature_heads.items():
+                if f"head_sha={head}" in path:
+                    return {"workflow_runs": [
+                        {"head_sha": head, "event": "pull_request", "name": name,
+                         "status": "completed", "conclusion": self.review_ci, "html_url": f"https://github.com/actions/{number}",
+                         "pull_requests": [{"number": number, "base": {"ref": self.checked_bases[number]}}]}
+                        for name in gh.REQUIRED]}
+        return super().call(path, **kwargs)
+
+
+QUEUE = [{"pull_request": 4, "head_sha": "4" * 40},
+         {"pull_request": 5, "head_sha": "5" * 40, "parent_pr": 4}]
+
+
+class MergeQueueTests(unittest.TestCase):
+    def test_queue_rejects_a_forward_dependency(self):
+        with self.assertRaisesRegex(ValueError, "parent must precede"):
+            gh.validated_queue(list(reversed(QUEUE)))
+
+    def test_queue_waits_for_ci_and_head_changes_invalidate_approval(self):
+        client = MergeFixture()
+        client.review_ci = "failure"
+        self.assertEqual(gh.inspect_queue(client, QUEUE)["phase"], "wait")
+        client.review_ci = "success"
+        approval = gh.inspect_queue(client, QUEUE)
+        client.feature_heads[4] = "6" * 40
+        with (patch.object(gh, "owner_client", return_value=client),
+              patch.dict(os.environ, {"GITDOC_DEV_APPROVED_MERGE_SHA256": gh.merge_fingerprint(QUEUE)})):
+            self.assertEqual(gh.advance_queue(Path("."), QUEUE, approval, enabled=True)["phase"], "wait")
+        self.assertEqual(client.writes, [])
+
+    def test_an_independent_pr_advances_while_another_waits(self):
+        client = MergeFixture()
+        client.feature_bases[5] = client.checked_bases[5] = "main"
+        client.feature_heads[4] = "6" * 40
+        queue = [QUEUE[0], {key: value for key, value in QUEUE[1].items() if key != "parent_pr"}]
+        result = gh.inspect_queue(client, queue)
+        self.assertEqual((result["phase"], result["pull_request"]), ("merge_feature", 5))
+        self.assertEqual([row["pull_request"] for row in result["blockers"]], [4])
+
+    def test_stacked_prs_merge_then_continue_to_verified_public_release(self):
+        client = MergeFixture()
+
+        def release_advance(root, batch, receipt, *, enabled):
+            self.assertTrue(enabled)
+            setattr(client, {"merge": "merged", "tag": "tag", "publish": "public"}[receipt["phase"]], True)
+            return gh.inspect(client, batch)
+
+        env = {"GITDOC_DEV_GITHUB_WRITES": "1", "GITDOC_DEV_APPROVED_MERGE_SHA256": gh.merge_fingerprint(QUEUE)}
+        with patch.object(gh, "owner_client", return_value=client), patch.dict(os.environ, env):
+            app = build_graph(InMemorySaver(), release_client=lambda: client, release_advance=release_advance)
+            config = {"configurable": {"thread_id": "merge-fixture"}}
+            app.invoke({"merge_queue": QUEUE, "release_batch": BATCH}, config)
+
+            def current():
+                snapshot = app.get_state(config, subgraphs=True)
+                return snapshot.tasks[0].state.values if snapshot.tasks else snapshot.values
+
+            result = current()
+
+            def expect_resume(key, phase, **extra):
+                nonlocal result
+                receipt = result[key]
+                self.assertEqual(receipt["phase"], phase)
+                app.invoke(Command(resume={"action": "approve", "phase": phase,
+                                          "sha": receipt["sha"], **extra}), config)
+                result = current()
+
+            expect_resume("github_merge", "merge_feature", pull_request=4)
+            expect_resume("github_merge", "retarget_feature", pull_request=5)
+            self.assertEqual(result["github_merge"]["phase"], "wait")
+            app.invoke(Command(resume={"action": "refresh"}), config)
+            result = current()
+            self.assertEqual(result["github_merge"]["phase"], "wait")
+            client.checked_bases[5] = "main"
+            app.invoke(Command(resume={"action": "refresh"}), config)
+            result = current()
+            expect_resume("github_merge", "merge_feature", pull_request=5)
+            expect_resume("github_release", "merge")
+            expect_resume("github_release", "tag")
+            expect_resume("github_release", "publish")
+        self.assertEqual(result["status"], "released")
+        self.assertEqual(result["github_merge"]["merged_prs"], [4, 5])
+        self.assertEqual([(p, method) for p, method, _ in client.writes],
+                         [("/pulls/4/merge", "PUT"), ("/pulls/5", "PATCH"), ("/pulls/5/merge", "PUT")])
+
+
 class ReleaseTests(unittest.TestCase):
     def test_packing_one_feature_is_not_a_batch(self):
         with self.assertRaises(ValueError):

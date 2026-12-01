@@ -11,7 +11,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -29,6 +29,12 @@ PACKAGING = "Release packages"
 VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_ARCHIVE = 500 * 1024 * 1024
+
+
+class FeaturePR(TypedDict):
+    pull_request: int
+    head_sha: str
+    parent_pr: NotRequired[int]
 
 
 class ReleaseBatch(TypedDict):
@@ -62,10 +68,33 @@ def validated_batch(batch):
     return batch
 
 
-def batch_fingerprint(batch):
-    batch = validated_batch(batch)
-    data = json.dumps(batch, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+def validated_queue(queue):
+    if not isinstance(queue, list) or not 1 <= len(queue) <= 30:
+        raise ValueError("The merge queue needs one to thirty feature PRs.")
+    seen = set()
+    for item in queue:
+        if not isinstance(item, dict):
+            raise ValueError("Each feature PR needs a number and an exact head SHA.")
+        number, sha, parent = (item.get(key) for key in ("pull_request", "head_sha", "parent_pr"))
+        if (type(number) is not int or number < 1 or number in seen
+                or not isinstance(sha, str) or not SHA.fullmatch(sha)
+                or (parent is not None and (type(parent) is not int or parent not in seen))):
+            raise ValueError("Feature PRs must be unique and any stack parent must precede its child.")
+        seen.add(number)
+    return queue
+
+
+def fingerprint(value):
+    data = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     return hashlib.sha256(data).hexdigest()
+
+
+def batch_fingerprint(batch):
+    return fingerprint(validated_batch(batch))
+
+
+def merge_fingerprint(queue):
+    return fingerprint(validated_queue(queue))
 
 
 def names(tag):
@@ -164,13 +193,17 @@ def owner_client(root):
     return client
 
 
-def required_runs(client, sha, event, required, branch=None):
+def required_runs(client, sha, event, required, branch=None, pull_request=None):
     params = {"head_sha": sha, "event": event, "per_page": 100}
     if branch:
         params["branch"] = branch
     rows = client.call("/actions/runs?" + urlencode(params))["workflow_runs"]
     selected = {}
     for row in rows:
+        if pull_request is not None and not any(
+                pr["number"] == pull_request and pr["base"]["ref"] == "main"
+                for pr in row.get("pull_requests", [])):
+            continue
         if row["head_sha"] == sha and row["event"] == event and row["name"] in required:
             selected.setdefault(row["name"], row)
     failed = [n for n, r in selected.items() if r["status"] == "completed" and r["conclusion"] != "success"]
@@ -204,6 +237,79 @@ def asset_digest(path):
 
 def progress(phase, detail, **meta):
     return {"phase": phase, "detail": detail, **meta}
+
+
+def inspect_feature(client, item, merged):
+    number, sha = item["pull_request"], item["head_sha"]
+    pull = client.call(f"/pulls/{number}")
+    details = {"pull_request": number, "sha": sha, "urls": [f"{WEB}/pull/{number}"]}
+    if (pull["base"]["repo"]["full_name"] != REPO or (pull["head"]["repo"] or {}).get("full_name") != REPO
+            or pull["head"]["sha"] != sha):
+        return progress("wait", f"PR #{number} does not match the approved GitDoc repository and head.", **details)
+    base = pull["base"]["ref"]
+    if pull["merged"]:
+        commit = pull.get("merge_commit_sha")
+        if base != "main" or not commit or not compare(client, commit, "main"):
+            return progress("wait", f"PR #{number} merge is not present in GitDoc main.", **details)
+        return progress("merged", f"PR #{number} is in GitDoc main.", branch=pull["head"]["ref"], **details)
+    if pull["state"] != "open" or pull.get("draft"):
+        return progress("wait", f"PR #{number} must be open and ready for review.", **details)
+    parent = item.get("parent_pr")
+    if parent is not None and parent not in merged:
+        return progress("wait", f"PR #{number} is waiting for parent PR #{parent} in main.", **details)
+    if base != "main":
+        if parent is not None and base == merged[parent]:
+            return progress("retarget_feature", f"Approve retargeting PR #{number} from {base} to main.",
+                            base=base, **details)
+        return progress("wait", f"PR #{number} has an unapproved base branch ({base}).", **details)
+    status, runs = required_runs(client, sha, "pull_request", REQUIRED, pull_request=number)
+    details["urls"].extend(run["html_url"] for run in runs.values())
+    if status != "passed" or pull.get("mergeable_state") != "clean":
+        return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {pull.get('mergeable_state')}.",
+                        **details)
+    return progress("merge_feature", f"Approve merging PR #{number} into GitDoc main.",
+                    base=base, base_sha=pull["base"]["sha"], **details)
+
+
+def inspect_queue(client, queue):
+    merged, blockers = {}, []
+    ready = None
+    for item in validated_queue(queue):
+        result = inspect_feature(client, item, merged)
+        if result["phase"] == "merged":
+            merged[item["pull_request"]] = result["branch"]
+        elif result["phase"] == "wait":
+            blockers.append(result)
+        elif ready is None:
+            ready = result
+    summary = {"merged_prs": list(merged), "blockers": blockers}
+    if ready is not None:
+        return ready | summary
+    if blockers:
+        return blockers[0] | summary
+    return progress("features_merged", "All approved feature PRs are present in GitDoc main.", **summary)
+
+
+def advance_queue(root, queue, expected, *, enabled):
+    if not enabled or os.environ.get("GITDOC_DEV_APPROVED_MERGE_SHA256") != merge_fingerprint(queue):
+        return dict(expected, detail="GitHub writes are not enabled for this exact approved merge queue.")
+    client = owner_client(root)
+    actual = inspect_queue(client, queue)
+    keys = ("phase", "pull_request", "sha", "base", "base_sha")
+    if (actual["phase"] not in {"retarget_feature", "merge_feature"}
+            or any(actual.get(key) != expected.get(key) for key in keys)):
+        return actual
+    endpoint = f"/pulls/{actual['pull_request']}"
+    if actual["phase"] == "retarget_feature":
+        client.call(endpoint, "PATCH", {"base": "main"})
+        # A base change requires current checks for the PR targeting main.
+        return progress("wait", f"PR #{actual['pull_request']} now targets main. Wait for its new PR checks.",
+                        merged_prs=actual["merged_prs"], urls=actual["urls"])
+    if actual["phase"] == "merge_feature":
+        result = client.call(f"{endpoint}/merge", "PUT", {"sha": actual["sha"], "merge_method": "merge"})
+        if not result["merged"]:
+            raise ReleaseError("GitHub did not merge the approved feature PR.")
+    return inspect_queue(client, queue)
 
 
 def verify_appcast(data, tag):

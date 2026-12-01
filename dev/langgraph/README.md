@@ -7,9 +7,9 @@ Run the local graph in LangSmith Studio or the terminal. A run pins the local `o
 | Design | Accept the task and independent assignments. Each assignment specifies its role, scope and test profile. Request technical evidence before handing off the design. |
 | Implementation | Available roles are desktop UI (`ui`), feature logic (`logic`), web (`web`), MCP and skills (`mcp_skill`), and LLM integrations (`llm`). Configured Codex CLI workers run in parallel. Manual mode supplies the same worktrees for external implementers. |
 | Verification | Check committed feature heads in separate snapshots. Integrate verified commits on a candidate branch, then check the combined commit with the selected profiles in parallel. Failed checks return the relevant assignments to implementation. Integration conflicts return the affected plan to implementation with the conflicting paths. |
-| Release preparation | Feature runs produce a verified candidate and can rehearse macOS packaging. Batch runs review an integration PR on GitHub, merge it after approval, check the merged SHA, build signed release artifacts, then publish and verify the release. |
+| Release preparation | Feature runs produce a verified candidate and can rehearse macOS packaging. A merge queue verifies and merges approved feature PRs on GitHub. Batch runs then review an integration PR, merge it after approval, check the merged SHA, build signed release artifacts, then publish and verify the release. |
 
-Small feature runs finish in review-ready state and can accumulate for the next release. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
+Feature implementation runs produce review candidates. Queue the reviewed PRs as they are ready, then release accumulated changes in a separate batch or continue into an approved batch from the same queue run. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
 
 ## Start locally
 
@@ -41,6 +41,25 @@ Use a synthetic input to try Studio:
 The `docs`, `python`, `desktop` and `browser` profiles check whitespace and, when selected, run GitDoc’s Python regression, Rust desktop test or Playwright browser suite. Each command uses a temporary database. Install the relevant tools and dependencies on the host first. Set `package_macos` on Apple Silicon to exercise the existing macOS package and smoke scripts, then verify the local DMG. A syntax and clean-checkout preflight runs first. The private macOS cache in `~/Library/Caches/GitDoc/LangGraph` groups Rust dependencies by repository, toolchain and lockfile. The app binaries are rebuilt if the candidate SHA changes. The installer and its smoke tests still run on the selected SHA. This rehearsal uses no production signing identity. Windows installer verification runs through the existing Windows release workflow.
 
 Resume a rework interruption with `{"action":"retry"}` or `{"action":"cancel"}`. Automatic runs allow 12 retries after the initial attempt by default. Set `max_retries` from 0 to 30 in the Studio input. When a run reaches the limit, approval starts another block at the same retry setting. Each retry goes through implementation and verification again before the release handoff. A recognized transient package transport or disk-image error retries packaging up to three attempts for the same candidate, while preserving its verification and local merge. Repeated verification or packaging-source failures without new changes pause with the failing checks, repeat count and changed roles. Missing tooling or a timeout requests review. Review the candidate’s exact SHA in Studio and use `{"action":"approve"}`, `{"action":"revise","note":"Package smoke repro and fix needed"}` or `{"action":"cancel"}`.
+
+## Merge reviewed feature PRs
+
+Start a `gitdoc_workflow` thread with a list of GitDoc PRs in merge order. Pin each reviewed HEAD. For a stacked PR, include its parent earlier in the same list:
+
+```json
+{
+  "merge_queue": [
+    {"pull_request": 98, "head_sha": "0123456789abcdef0123456789abcdef01234567"},
+    {"pull_request": 99, "head_sha": "abcdef0123456789abcdef0123456789abcdef01", "parent_pr": 98}
+  ]
+}
+```
+
+The queue checks that each merged PR is present in `main`. If one PR is blocked, other ready PRs can advance while dependent PRs wait. It requires current GitHub mergeability and both regression workflows on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Review the PR and CI URLs shown in Studio and resume with `{"action":"refresh"}` once a blocker clears. A changed HEAD requires a new queue approval. A merge-only queue finishes at `features_merged`.
+
+Set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_MERGE_SHA256` to the result of `.venv/bin/python -m gitdoc_dev_graph merge-fingerprint approved-queue.json`. Each merge and retarget requires the phase and exact PR identity shown in Studio, for example `{"action":"approve","phase":"merge_feature","pull_request":98,"sha":"<displayed SHA>"}`. GitHub writes use the repository owner's verified credential.
+
+Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its own merge approval is enabled. If building the batch PR requires those merge commits, run the merge-only queue first, then prepare and approve the batch PR.
 
 ## Release an accumulated batch
 
