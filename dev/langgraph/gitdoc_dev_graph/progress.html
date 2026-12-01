@@ -116,8 +116,8 @@ function showGithubLinks(element, urls) {
 }
 let renderedReports = "";
 function updateReports(values) {
-  const reports = Object.entries(values.deployment_reports || {});
   const outstanding = new Set(values.open_reports || []);
+  const reports = Object.entries(values.deployment_reports || {}).filter(([key]) => outstanding.has(key));
   write(reportLink, outstanding.size ? `판단 보고서 (${outstanding.size})` : "판단 보고서");
   const fingerprint = JSON.stringify([reports, [...outstanding]]);
   if (fingerprint === renderedReports) return;
@@ -126,9 +126,8 @@ function updateReports(values) {
   const empty = document.querySelector("#report-empty");
   empty.hidden = reports.length > 0;
   write(empty, "현재 판단이 필요한 항목이 없습니다.");
-  reports.sort(([first, a], [second, b]) =>
-    Number(outstanding.has(second)) - Number(outstanding.has(first)) || b.recorded_at - a.recorded_at);
-  target.replaceChildren(...reports.map(([key, report]) => {
+  reports.sort(([, a], [, b]) => b.recorded_at - a.recorded_at);
+  target.replaceChildren(...reports.map(([, report]) => {
     const article = document.createElement("article");
     const title = document.createElement("h3");
     const state = document.createElement("small");
@@ -139,7 +138,7 @@ function updateReports(values) {
     const when = new Intl.DateTimeFormat("ko-KR", {
       dateStyle:"medium", timeStyle:"short", timeZone:"Asia/Seoul"
     }).format(new Date(report.recorded_at*1000));
-    state.textContent = `${outstanding.has(key) ? "판단 대기" : "이전 기록"} · ${when}`;
+    state.textContent = `판단 대기 · ${when}`;
     facts.replaceChildren(...report.facts.map(text => {
       const item = document.createElement("li");
       item.textContent = text;

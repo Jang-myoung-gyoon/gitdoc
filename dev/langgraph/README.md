@@ -63,7 +63,7 @@ Add a separately approved `release_batch` to the same input to continue into pac
 
 ## Read a deployment decision report
 
-Open the **판단 보고서** tab on a thread's GitDoc progress page. The graph records cases requiring a decision, including a changed PR HEAD, an unexpected target, or GitHub blocking a merge after the required CI has passed. The report includes the observed state, relevant GitHub links, and the outstanding question. Ordinary CI waits stay on the progress tab. The report remains in the thread after the blocker clears.
+Open the **판단 보고서** tab on a thread's GitDoc progress page for decisions only the repository owner can make. This includes changing a selected PR or target and choosing a different release version when an existing tag conflicts. Each report records the observed evidence, the links examined, and the remaining decision. Routine merges and publications, CI waits, and technical failures that the agent can investigate, retry or fix stay on the progress tab. Earlier reports are retained in the thread state for audit.
 
 Live executions read GitHub with the same repository-owner identity used for protected writes. A trusted loopback preview can set `GITDOC_DEV_GITHUB_OWNER_READ=1` to read with that identity while writes remain disabled.
 

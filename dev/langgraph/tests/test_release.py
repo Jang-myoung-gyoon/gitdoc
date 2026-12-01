@@ -165,7 +165,7 @@ class MergeQueueTests(unittest.TestCase):
         self.assertEqual((ready["phase"], ready["pull_request"], ready["merged_prs"]),
                          ("retarget_feature", 5, [4]))
 
-    def test_decision_report_contains_check_evidence_and_persists_after_resolution(self):
+    def test_only_owner_scope_choices_open_a_report(self):
         client = MergeFixture()
         client.pr_state = "unstable"
         job = {"name": "macos-extra", "status": "in_progress", "conclusion": None,
@@ -182,12 +182,18 @@ class MergeQueueTests(unittest.TestCase):
             self.assertEqual(current()["open_reports"], [])
             job.update(status="completed", conclusion="cancelled")
             graph.invoke(Command(resume={"action": "refresh"}), config)
+            self.assertEqual(current()["open_reports"], [])
+            self.assertIn("macos-extra: cancelled", current()["github_merge"]["detail"])
+            self.assertIn(job["details_url"], current()["github_merge"]["urls"])
+            client.feature_heads[4] = "9" * 40
+            graph.invoke(Command(resume={"action": "refresh"}), config)
             active = current()["open_reports"]
             self.assertEqual(len(active), 1)
             report = current()["deployment_reports"][active[0]]
-            self.assertEqual(report["code"], "github_mergeability")
-            self.assertIn("macos-extra: cancelled", report["facts"])
-            self.assertIn(job["details_url"], report["links"])
+            self.assertEqual(report["code"], "head_mismatch")
+            self.assertIn("GitHub HEAD: " + "9" * 40, report["facts"])
+            self.assertIn(f"{gh.WEB}/pull/4", report["links"])
+            client.feature_heads[4] = QUEUE[0]["head_sha"]
             client.pr_state = "clean"
             graph.invoke(Command(resume={"action": "refresh"}), config)
             self.assertEqual(current()["open_reports"], [])
@@ -235,6 +241,7 @@ class MergeQueueTests(unittest.TestCase):
             expect_resume("github_release", "tag")
             expect_resume("github_release", "publish")
         self.assertEqual(result["status"], "released")
+        self.assertEqual(result["open_reports"], [])
         self.assertEqual(result["github_merge"]["merged_prs"], [4, 5])
         self.assertEqual([(p, method) for p, method, _ in client.writes],
                          [("/pulls/4/merge", "PUT"), ("/pulls/5", "PATCH"), ("/pulls/5/merge", "PUT")])

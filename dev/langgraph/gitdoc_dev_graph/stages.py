@@ -143,12 +143,12 @@ def read_github(state, factory):
 
 
 def github_error(error):
-    if error.status in (408, 429, 500, 502, 503, 504):
+    if not error.owner_decision:
         return github.progress("wait", str(error))
     return github.needs_decision(
-        str(error), "github_access" if error.status else "release_constraints", "GitHub 배포 조건 확인",
-        [str(error), "저장소와 정확한 대상 커밋을 확인하는 과정에서 더 진행할 수 없었습니다."],
-        "GitHub 접근 권한이나 대상 PR·태그를 확인한 뒤 다시 진행할지 결정해 주세요.")
+        str(error), "release_scope", "정식 출시 범위 확인",
+        [str(error), "현재 PR과 태그 조합으로는 지정된 묶음을 안전하게 출시할 수 없습니다."],
+        "다른 PR이나 새 버전으로 출시 범위를 바꿀지, 이번 출시를 보류할지 결정해 주세요.")
 
 
 def github_receipt(receipt):

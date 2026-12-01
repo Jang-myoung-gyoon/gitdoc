@@ -46,9 +46,9 @@ class ReleaseBatch(TypedDict):
 
 
 class ReleaseError(Exception):
-    def __init__(self, message, *, status=None):
+    def __init__(self, message, *, owner_decision=False):
         super().__init__(message)
-        self.status = status
+        self.owner_decision = owner_decision
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -125,7 +125,7 @@ class GitHub:
         except HTTPError as error:
             if missing and error.code == 404:
                 return None
-            raise ReleaseError(f"GitHub {method} returned HTTP {error.code}.", status=error.code) from None
+            raise ReleaseError(f"GitHub {method} returned HTTP {error.code}.") from None
 
     def download(self, path, target=None):
         """Follow a single official download redirect without forwarding the owner credential."""
@@ -239,23 +239,22 @@ def needs_decision(detail, code, title, facts, question, **meta):
     })
 
 
-def mergeability_decision(client, head, number, state, **meta):
+def inspect_mergeability(client, head, number, state, **meta):
     meta.setdefault("sha", head)
     checks = client.call(f"/commits/{head}/check-runs?per_page=100")["check_runs"]
-    blocking = [check for check in checks if check["status"] == "completed"
-                and check["conclusion"] not in ("success", "neutral", "skipped")]
     if any(check["status"] != "completed" for check in checks):
         return progress("wait", f"PR #{number} has additional GitHub checks in progress.", **meta)
-    facts = ["이 HEAD의 필수 CI가 통과했습니다.", f"GitHub 병합 상태는 {state}입니다."]
-    for check in blocking[:8]:
-        facts.append(f"{check['name']}: {check['conclusion']}")
+    blocking = []
+    for check in checks:
+        if check["conclusion"] in ("success", "neutral", "skipped"):
+            continue
+        blocking.append(f"{check['name']}: {check['conclusion']}")
         if link := check.get("details_url"):
             meta["urls"].append(link)
-    return needs_decision(
-        f"PR #{number} passed required CI, but GitHub mergeability is {state}.",
-        "github_mergeability", f"PR #{number} 병합 조건 확인", facts,
-        "남은 검사 또는 저장소 보호 규칙을 확인해 해소할지, 이 PR을 이번 대기열에서 보류할지 결정해 주세요.",
-        **meta)
+    detail = f"PR #{number} passed required CI. GitHub mergeability: {state}."
+    if blocking:
+        detail += " Additional checks: " + ", ".join(blocking[:8]) + "."
+    return progress("wait", detail, **meta)
 
 
 def inspect_feature(client, item, merged):
@@ -282,12 +281,12 @@ def inspect_feature(client, item, merged):
                             merge_sha=commit, **details)
         return progress("merged", f"PR #{number} is in GitDoc main and its CI passed.",
                         branch=pull["head"]["ref"], merge_sha=commit, **details)
-    if pull["state"] != "open" or pull.get("draft"):
-        return needs_decision(f"PR #{number} must be open and ready for review.",
-                              "pr_unavailable", f"PR #{number} 상태 확인",
-                              [f"PR 상태: {pull['state']}", f"초안 여부: {bool(pull.get('draft'))}"],
-                              "PR을 검토 가능 상태로 바꾸고 계속할지, 이번 작업에서 제외할지 결정해 주세요.",
-                              **details)
+    if pull["state"] != "open":
+        return needs_decision(f"PR #{number} was closed without merging.", "pr_closed",
+                              f"PR #{number} 병합 범위 확인", ["대기열에 든 PR이 병합 없이 닫혔습니다."],
+                              "이 PR을 다시 열어 병합 범위에 유지할지, 이번 작업에서 제외할지 결정해 주세요.", **details)
+    if pull.get("draft"):
+        return progress("wait", f"PR #{number} is still a draft.", **details)
     parent = item.get("parent_pr")
     if parent is not None and parent not in merged:
         return progress("wait", f"PR #{number} is waiting for parent PR #{parent} in main.", **details)
@@ -304,7 +303,7 @@ def inspect_feature(client, item, merged):
     details["urls"].extend(run["html_url"] for run in runs.values())
     mergeable = pull.get("mergeable_state")
     if status == "passed" and mergeable in ("unstable", "blocked"):
-        return mergeability_decision(client, sha, number, mergeable, **details)
+        return inspect_mergeability(client, sha, number, mergeable, **details)
     if status != "passed" or mergeable != "clean":
         return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {mergeable}.",
                         **details)
@@ -463,13 +462,15 @@ def inspect(client, batch):
                     or not compare(client, merged, head) or (previous and compare(client, merged, previous))):
                 raise ReleaseError(f"Feature PR #{number} is missing from the batch or already released.")
     if not pull["merged"]:
-        if pull["state"] != "open" or tag_commit(client, tag):
-            raise ReleaseError("The unmerged batch cannot reuse an existing release tag.")
+        if pull["state"] != "open":
+            raise ReleaseError("The requested release PR was closed without merging.", owner_decision=True)
+        if tag_commit(client, tag):
+            raise ReleaseError("The requested tag already exists before the batch merge.", owner_decision=True)
         status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING))
         mergeable = pull.get("mergeable_state")
         urls = [f"{WEB}/pull/{pr}", *(r["html_url"] for r in runs.values())]
         if status == "passed" and mergeable in ("unstable", "blocked"):
-            return mergeability_decision(client, head, pr, mergeable, pull_request=pr, urls=urls)
+            return inspect_mergeability(client, head, pr, mergeable, pull_request=pr, urls=urls)
         if status != "passed" or mergeable != "clean":
             return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).", urls=urls)
         return progress("merge", "The tested GitHub batch PR can merge into main.", sha=head)
@@ -477,7 +478,7 @@ def inspect(client, batch):
     main = client.call("/branches/main")["commit"]["sha"]
     existing = tag_commit(client, tag)
     if existing and existing != commit:
-        raise ReleaseError("The existing release tag points to another commit.")
+        raise ReleaseError("The existing release tag points to another commit.", owner_decision=True)
     if not compare(client, commit, main):
         raise ReleaseError("The integration commit is absent from GitHub main.")
     status, checks = required_runs(client, commit, "push", REQUIRED, branch="main")
