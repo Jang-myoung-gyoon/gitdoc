@@ -719,11 +719,13 @@ def read_pdf_notes(data, page_number):
 
 
 def edit_pdf(data, fields, source=None):
+    operation = fields.get("operation")
+    if operation == "move":
+        return edit_pdf_bytes(data, fields.get("page"), operation, "", destination=fields.get("destination"))
     try:
         page_number = int(fields.get("page", ""))
     except (ValueError, TypeError):
         page_number = 0
-    operation = fields.get("operation")
     if operation in ("replace_text_object", "replace_text_paragraph"):
         return replace_pdf_text(data, page_number, fields.get("index"), fields.get("original"),
                                 fields.get("replacement"), paragraph=operation == "replace_text_paragraph"), None
