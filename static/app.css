@@ -30,6 +30,7 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .compare-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .comparison { margin-top: 16px; }
 .section-head, .search, .selection, .actions, .file-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.review-setting { margin-bottom: 12px; }
 .section-head { justify-content: space-between; margin-bottom: 10px; }
 .section-head h2 { margin: 0; }
 .search input { width: min(195px, 100%); }
@@ -207,6 +208,9 @@ body.document-reader { height: 100dvh; overflow: clip; }
   white-space: nowrap; font-size: 12px;
 }
 .reader-home, .reader-more > summary { display: inline-grid; place-items: center; text-decoration: none; font-size: 18px; }
+.reader-review { flex: none; white-space: nowrap; }
+.review-compact { display: none; }
+a.reader-review { font-size: 12px; font-weight: 600; }
 .reader-home { border-radius: 6px; color: var(--accent); background: #edf3fb; }
 .reader-identity {
   flex: 1 1 auto; display: flex; align-items: center; gap: 5px; min-width: 0;
@@ -281,6 +285,7 @@ body.document-reader { height: 100dvh; overflow: clip; }
   .reader-controls .reader-home, .reader-controls .reader-more > summary { padding-inline: 3px; }
   .reader-identity { gap: 3px; }
   .reader-controls .reader-history { padding-inline: 3px; font-size: 10px; }
+  .reader-controls .reader-review { padding-inline: 3px; font-size: 11px; }
   .reader-branch { padding-inline: 3px; font-size: 10px; }
   .reader-controls .viewer-navigation { gap: 2px; }
   .reader-controls .viewer-navigation button { padding-inline: 4px; }
@@ -294,6 +299,12 @@ body.document-reader { height: 100dvh; overflow: clip; }
   .reader-controls [data-zoom] { width: 43px; }
   .reader-identity > .screen-title, .reader-filename { min-width: 12px; }
   .reader-controls [data-cell-form] button { display: none; }
+}
+@media (max-width: 430px) {
+  .reader-review .review-full { display: none; }
+  .reader-review .review-compact { display: inline; }
+  .reader-controls:has(.reader-review) [data-cell-form] button { width: 20px; padding-inline: 0; font-size: 0; }
+  .reader-controls:has(.reader-review) [data-cell-form] button::after { content: "↵"; font-size: 12px; }
 }
 
 .workbook-paste-form { display: grid; gap: .65rem; }

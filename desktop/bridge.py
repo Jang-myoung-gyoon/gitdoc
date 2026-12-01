@@ -199,7 +199,7 @@ def create_branch(doc, name, start):
 
 
 def review(doc, version, action, base, note=""):
-    review_revision(doc, version, action, base, note, desktop=True)
+    review_revision(doc, version, action, base, note)
     return version
 
 
@@ -240,13 +240,13 @@ def merge(doc, target, source, base, head, reason, file=None):
 
 
 def submit(doc, branch, base, file, reason):
-    version = save_proposal(doc, branch, base, load_local_file(file), reason, desktop=True)
+    version = save_proposal(doc, branch, base, load_local_file(file), reason, use_workspace_policy=True)
     return saved_version(doc, version)
 
 
 def edit(doc, branch, base, fields, reason, file=None):
     version = save_document_edit(doc, branch, base, fields, reason,
-                                 source=load_local_file(file) if file else None, desktop=True)
+                                 source=load_local_file(file) if file else None, use_workspace_policy=True)
     return saved_version(doc, version)
 
 
@@ -367,7 +367,7 @@ class CanvasSession:
                 # The normal preview path remains available when reuse is impossible.
                 pass
         label = "슬라이드 편집" if slide else "본문 편집"
-        version = save_proposal(*self.destination, upload, reason.strip() or label, desktop=True)
+        version = save_proposal(*self.destination, upload, reason.strip() or label, use_workspace_policy=True)
         result = saved_version(self.destination[0], version)
         self.close()
         return result

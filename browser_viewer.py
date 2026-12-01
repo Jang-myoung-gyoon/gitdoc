@@ -36,7 +36,7 @@ def viewer_status(port):
         response = connection.getresponse()
         payload = json.loads(response.read(4096)) if response.status == 200 else None
         if (isinstance(payload, dict) and payload.get("workspace_id") == STORE_ID
-                and payload.get("web_approval") is True and payload.get("web_workbook_edit") is True):
+                and payload.get("web_review_policy") is True):
             return True
         return False
     except (ConnectionRefusedError, ConnectionResetError, http.client.RemoteDisconnected):

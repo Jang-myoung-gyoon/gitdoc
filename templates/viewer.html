@@ -28,14 +28,14 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
 <p class="reader-details"><strong>{{ title }}</strong><br>{{ filename }}<br><span class="subtle">{{ workspace.workspace_name }}</span></p>
 {% endmacro %}
 
-{% macro viewer(document_id, before, after=none, branch=none, title='', actions='', confirmed=none) %}
+{% macro viewer(document_id, before, after=none, branch=none, title='', actions='', confirmed=none, review='', review_enabled=false) %}
 {% set comparing = after is not none %}
 {% set row_key = request.args.get('row_key') if comparing else none %}
 {% set destination = url_for('compare', document_id=document_id, base=before.id, target=after.id, branch=branch, row_key=row_key) if comparing else
                      url_for('detail', document_id=document_id, version=before.id, branch=branch) %}
 <script src="{{ url_for('static', filename='edit_location.js') }}" defer></script>
 {% if before.extension in workbook_extensions and request.args.get('view') != 'pages' %}
-  {{ sheet_viewer(document_id, before, after, destination, title, actions, branch, confirmed) }}
+  {{ sheet_viewer(document_id, before, after, destination, title, actions, branch, confirmed, review, review_enabled) }}
 {% else %}
 <section class="visual-viewer reading-viewport" data-visual-viewer data-document-id="{{ document_id }}"
          data-workspace-id="{{ workspace.workspace_id }}" data-location-url="{{ destination }}"
@@ -61,6 +61,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
       <span class="small reader-count" data-change-position aria-live="polite"></span>
     </div>
     {% endif %}
+    {{ review }}
     <details class="reader-more">
       <summary aria-label="더보기" title="더보기">⋯</summary>
       <div class="reader-popover">
@@ -123,7 +124,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
 </details>
 {% endmacro %}
 
-{% macro sheet_viewer(document_id, before, after, destination, title, actions, branch, confirmed) %}
+{% macro sheet_viewer(document_id, before, after, destination, title, actions, branch, confirmed, review, review_enabled) %}
 {% set comparing = after is not none %}
 {% set edit_available = not comparing and confirmed and before.id == confirmed.id %}
 <section class="visual-viewer reading-viewport" data-workbook-viewer data-document-id="{{ document_id }}"
@@ -140,12 +141,13 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
     {% endif %}
     <form class="viewer-navigation" data-cell-form>
       <input name="cell" aria-label="셀 주소" type="text" required maxlength="10" placeholder="A1" autocomplete="off" enterkeyhint="go">
-      <button class="secondary" disabled>이동</button>
+      <button class="secondary" aria-label="이동" title="이동" disabled>이동</button>
     </form>
     {% if edit_available %}
     <button class="secondary" type="button" data-workbook-paste aria-haspopup="dialog" aria-controls="workbook-paste-dialog" disabled>셀 범위 편집</button>
     {% endif %}
     <select data-sheet-tabs aria-label="시트" title="시트"></select>
+    {{ review }}
     <details class="reader-more">
       <summary aria-label="더보기" title="더보기">⋯</summary>
       <div class="reader-popover">
@@ -192,7 +194,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
       <p class="subtle small">표에서 복사한 내용을 붙여넣으세요. 값은 텍스트로 저장되며, 빈 칸은 기존 값을 지웁니다.</p>
       <p class="viewer-message small" data-paste-status role="status"></p>
       <div class="actions"><button class="secondary" type="button" data-clear-paste>선택 범위 비우기</button>
-      <button type="submit">수정안 저장</button></div>
+      <button type="submit">{{ '검토용으로 저장' if review_enabled else '저장' }}</button></div>
     </form>
     {% endcall %}
   {% endif %}

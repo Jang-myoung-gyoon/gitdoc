@@ -255,6 +255,9 @@ async function run(config) {
     stable(beforeMenu, await readPosition(page, true));
 
     await page.setViewportSize({width: 1120, height: 710});
+    await page.getByRole('link', {name: '문서함', exact: true}).click();
+    await page.getByRole('button', {name: '검토 필요 켜기'}).click();
+    await page.getByText('수정안 검토 켜짐').waitFor();
     await page.goto(config.origin + config.routes.xlsx[0]);
     const workbook = page.locator('[data-workbook]');
     await workbook.locator('[data-address="B2"]').click();
@@ -281,13 +284,18 @@ async function run(config) {
       node.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
     });
     assert.equal(await edit.getByLabel('시작 셀').inputValue(), 'B2');
-    await Promise.all([page.waitForURL(/\/compare\?/), edit.getByRole('button', {name: '수정안 저장'}).click()]);
+    await Promise.all([page.waitForURL(/\/compare\?/), edit.getByRole('button', {name: '검토용으로 저장'}).click()]);
     const revised = page.locator('[data-workbook]').nth(1);
     await revised.locator('[data-address="B2"]').waitFor();
     assert.equal(await revised.locator('[data-address="B2"]').innerText(), 'changed');
     assert.equal(await revised.locator('[data-address="C3"]').innerText(), 'updated');
     assert.equal(await revised.locator('.changed-cell').count(), 2);
     assert.equal(await page.getByRole('button', {name: '셀 범위 편집'}).count(), 0);
+    const approve = page.getByRole('button', {name: '검토 및 확정', exact: true});
+    assert.equal(await page.locator('.reader-more').getAttribute('open'), null);
+    await approve.click();
+    await page.getByRole('dialog', {name: '수정안 확정'}).getByRole('button', {name: '수정안 확정'}).click();
+    await page.getByRole('button', {name: '검토 및 확정', exact: true}).waitFor({state: 'detached'});
 
     console.log('Shared sheet positioning, toolbar actions, mobile touch scrolling, short-viewport overflow, and range editing passed.');
   } finally {

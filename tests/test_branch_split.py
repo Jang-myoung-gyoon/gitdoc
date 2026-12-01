@@ -90,7 +90,7 @@ class BranchSplitTests(unittest.TestCase):
         branch_link = browser.get(f"/documents/{self.doc}?branch=proposal")
         self.assertIn(f"새 문서 ID: {new_doc}", branch_link.get_data(as_text=True))
 
-        new_version = save_proposal(new_doc, "main", new_head, pdf(140), "Independent change", desktop=True)
+        new_version = save_proposal(new_doc, "main", new_head, pdf(140), "Independent change", use_workspace_policy=True)
         with self.assertRaisesRegex(ValueError, "이미 분리"):
             self.split()
         with store.database(write=True) as db:

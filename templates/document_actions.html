@@ -10,12 +10,16 @@
 </dialog>
 {% endmacro %}
 
+{% macro review_button() %}
+<button class="reader-review" type="button" data-open-document-dialog aria-haspopup="dialog" aria-controls="approval-dialog" aria-label="검토 및 확정">
+  <span class="review-full">검토 및 확정</span><span class="review-compact" aria-hidden="true">확정</span>
+</button>
+{% endmacro %}
+
 {% macro toolbar(doc, active, current, branches, versions, opened=none, before=none, after=none, approval=none) %}
 <nav class="document-actions" aria-label="문서 탐색">
   <button class="secondary" type="button" data-open-document-dialog aria-haspopup="dialog" aria-controls="branches-dialog">브랜치 <small>{{ active.name }}</small></button>
-  {% if approval %}
-  <button type="button" data-open-document-dialog aria-haspopup="dialog" aria-controls="approval-dialog">검토 및 확정</button>
-  {% elif after and after.status == 'pending' and before.id != after.base_id %}
+  {% if after and after.status == 'pending' and before.id != after.base_id %}
   <a href="{{ url_for('compare', document_id=doc.id, branch=after.branch_name, base=after.base_id, target=after.id) }}">기준본과 비교</a>
   {% endif %}
   {% if opened and opened.id != current.id %}
@@ -79,7 +83,12 @@
       {% if v.merge_parent_id %}<p class="subtle small">병합 버전 · <a href="{{ url_for('compare', document_id=doc.id, branch=active.name, base=v.merge_parent_id, target=v.id) }}">가져온 버전과 대조</a></p>{% endif %}
       <div class="file-links">
         {{ links(doc.id, v, active.name, not opened or v.id != opened.id) }}
-        {% if v.base_id %}<a href="{{ url_for('compare', document_id=doc.id, branch=active.name, target=v.id) }}">기준본과 비교<span class="sr-only"> {{ v.version_label }}</span></a>{% endif %}
+        {% if v.status == 'pending' and v.branch_name == active.name and v.base_id == current.id %}
+        <a href="{{ url_for('compare', document_id=doc.id, branch=active.name, target=v.id) }}">검토 및 확정<span class="sr-only"> {{ v.version_label }}</span></a>
+        {% elif v.base_id %}
+        <a href="{{ url_for('compare', document_id=doc.id, branch=active.name, target=v.id) }}">기준본과 비교<span class="sr-only"> {{ v.version_label }}</span></a>
+        {% if v.status == 'pending' %}<span class="subtle small">기준본이 바뀌어 다시 제출해야 합니다.</span>{% endif %}
+        {% endif %}
       </div>
     </article>
   {% endfor %}

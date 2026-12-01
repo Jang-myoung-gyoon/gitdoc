@@ -2,7 +2,7 @@
 {% from "file.html" import links %}
 {% from "diff.html" import diff %}
 {% from "viewer.html" import viewer %}
-{% from "document_actions.html" import toolbar, dialog %}
+{% from "document_actions.html" import toolbar, dialog, review_button %}
 {% block body_class %}document-reader{% endblock %}
 {% block main_class %}reader-layout{% endblock %}
 {% block title %}버전 비교 · {{ doc.title }}{% endblock %}
@@ -28,5 +28,5 @@
   </section>
   {% endcall %}
   {% endset %}
-  {{ viewer(doc.id, original, updated, branch=active.name, title=doc.title, actions=actions, confirmed=current) }}
+  {{ viewer(doc.id, original, updated, branch=active.name, title=doc.title, actions=actions, confirmed=current, review=review_button() if approval else '') }}
 {% endblock %}

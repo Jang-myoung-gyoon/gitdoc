@@ -19,9 +19,9 @@ from page_text import page_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, requires_poppler
 from workbook import read_workbook
 from store import (
-    VERSION_FIELDS, branch_history, branch_list, database,
+    VERSION_FIELDS, branch_history, branch_list, database, desktop_review_enabled,
     detached_branch_document, find_branch, find_document, find_version, initialize, merge_state,
-    search_documents, text_diff, view_branch,
+    search_documents, set_desktop_review, text_diff, view_branch,
 )
 from workflow import MissingEntity, review_revision, save_document_edit
 
@@ -90,7 +90,7 @@ def local_time(value):
 
 @app.get("/healthz")
 def health():
-    return jsonify(store=STORE_ID, web_approval=True, web_workbook_edit=True, **workspace_info())
+    return jsonify(store=STORE_ID, web_approval=True, web_workbook_edit=True, web_review_policy=True, **workspace_info())
 
 
 def comparison_history(db, active, original, updated):
@@ -105,7 +105,25 @@ def index():
     query = request.args.get("q", "").strip()[:150]
     with database(readonly=True) as db:
         documents = search_documents(db, query)
-    return render_template("index.html", documents=documents, query=query)
+        review_enabled = desktop_review_enabled(db)
+    return render_template("index.html", documents=documents, query=query,
+                           review_enabled=review_enabled, review_token=review_setting_token())
+
+
+def review_setting_token():
+    return hmac.digest(REVIEW_KEY, f"{STORE_ID}:review-setting".encode(), "sha256").hex()
+
+
+@app.post("/settings/review")
+def review_setting():
+    token = request.form.get("token", "")
+    enabled = request.form.get("enabled")
+    if (enabled not in ("on", "off") or not token.isascii()
+            or not hmac.compare_digest(token, review_setting_token())
+            or request.headers.get("Origin") != request.host_url.rstrip("/")):
+        abort(400, description="문서함을 새로고침한 뒤 검토 설정을 변경하세요.")
+    set_desktop_review(enabled == "on")
+    return redirect(url_for("index"), code=303)
 
 
 def viewing_branch(db, document_id, opened):
@@ -128,8 +146,10 @@ def detail(document_id):
         branches = branch_list(db, document_id)
         versions = branch_history(db, active)
         current = version(db, document_id, active["head_id"])
+        review_enabled = desktop_review_enabled(db)
     return render_template("detail.html", doc=doc, versions=versions, current=current,
-                           opened=opened or current, active=active, branches=branches)
+                           opened=opened or current, active=active, branches=branches,
+                           review_enabled=review_enabled)
 
 
 @app.get("/documents/<int:document_id>/branches/compare")
@@ -237,14 +257,18 @@ def paste_workbook(document_id, version_id):
         saved = save_document_edit(
             document_id, name, version_id,
             {**{key: fields[key] for key in ("sheet", "cell", "clipboard")}, "operation": "paste_cells"},
-            "셀 범위 편집", expected_mode="cell",
+            "셀 범위 편집", expected_mode="cell", use_workspace_policy=True,
         )
     except MissingEntity:
         abort(404)
     except ValueError as error:
         return jsonify(error=str(error)), 409
-    return jsonify(url=url_for("compare", document_id=document_id, branch=name, base=version_id,
-                               target=saved, sheet=fields["sheet"], cell=fields["cell"].strip().upper()))
+    with database(readonly=True) as db:
+        pending = version(db, document_id, saved)["status"] == "pending"
+    location = {"document_id": document_id, "branch": name, "sheet": fields["sheet"],
+                "cell": fields["cell"].strip().upper()}
+    return jsonify(url=url_for("compare", base=version_id, target=saved, **location) if pending
+                   else url_for("detail", version=saved, **location))
 
 
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/file")

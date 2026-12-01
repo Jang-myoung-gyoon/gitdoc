@@ -33,19 +33,20 @@ class BrowserWorkspaceTests(unittest.TestCase):
             response.close()
             self.assertEqual(client.get(f"{WORKSPACE_PREFIX}/healthz").json["workspace_id"], STORE_ID)
             self.assertEqual(client.get("/workspace/foreign/documents/1").status_code, 404)
-            with patch("app.search_documents", return_value=[]), patch("app.database"):
+            with patch("app.search_documents", return_value=[]), patch("app.database"), \
+                    patch("app.desktop_review_enabled", return_value=False):
                 library = client.get(f"{WORKSPACE_PREFIX}/").get_data(as_text=True)
                 self.assertIn(f'href="{WORKSPACE_PREFIX}/static/app.css"', library)
                 self.assertIn('<form method="get"', library)
-                self.assertNotIn('method="post"', library)
+                self.assertIn(f'action="{WORKSPACE_PREFIX}/settings/review"', library)
 
     def test_web_viewer_limits_its_write_routes(self):
         self.assertEqual({rule.endpoint for rule in app.url_map.iter_rules() if "POST" in rule.methods},
-                         {"approve", "paste_workbook"})
+                         {"approve", "paste_workbook", "review_setting"})
         with app.test_client() as client:
             self.assertEqual(client.post(f"{WORKSPACE_PREFIX}/documents/1/edit").status_code, 404)
 
-    def test_web_paste_creates_one_same_format_draft_and_requires_the_current_head(self):
+    def test_web_paste_follows_the_shared_policy_and_requires_the_current_head(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "range.sqlite"):
             store.initialize()
             with store.database(write=True) as db:
@@ -57,6 +58,10 @@ class BrowserWorkspaceTests(unittest.TestCase):
             payload = {"branch": "main", "token": workbook_token(doc, base, "main"),
                        "sheet": TABLE_NAME, "cell": "A1", "clipboard": 'x\t"two\nlines"\n\tz'}
             with app.test_client() as client:
+                library = client.get(f"{WORKSPACE_PREFIX}/").get_data(as_text=True)
+                self.assertIn("수정안 검토 꺼짐", library)
+                setting = f"{WORKSPACE_PREFIX}/settings/review"
+                token = re.search(r'name="token" value="([0-9a-f]{64})"', library)[1]
                 html = client.get(detail).get_data(as_text=True)
                 self.assertIn("셀 범위 편집", html)
                 self.assertIn(endpoint, html)
@@ -64,17 +69,36 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.post(endpoint, json=dict(payload, token="0" * 64), headers=headers).status_code, 403)
                 result = client.post(endpoint, json=payload, headers=headers)
                 self.assertEqual(result.status_code, 200)
+                automatic = int(re.search(r"version=(\d+)", result.json["url"])[1])
+                self.assertIn("data-workbook-paste-form", client.get(result.json["url"]).get_data(as_text=True))
+                with store.database(readonly=True) as db:
+                    self.assertEqual(store.find_document(db, doc)["current_id"], automatic)
+                    self.assertEqual(store.find_version(db, doc, automatic)["status"], "approved")
+                self.assertEqual(client.post(endpoint, json=payload, headers=headers).status_code, 409)
+                self.assertEqual(client.post(setting, data={"enabled": "on", "token": token}).status_code, 400)
+                self.assertEqual(client.post(setting, data={"enabled": "on", "token": token}, headers=headers).status_code, 303)
+                self.assertTrue(desktop_workspace()["desktop_review"])
+                endpoint = f"{detail}/versions/{automatic}/workbook/paste"
+                payload.update(token=workbook_token(doc, automatic, "main"), cell="B2", clipboard="review")
+                result = client.post(endpoint, json=payload, headers=headers)
+                self.assertEqual(result.status_code, 200)
                 self.assertNotIn("data-workbook-paste-form", client.get(result.json["url"]).get_data(as_text=True))
                 draft = int(re.search(r"target=(\d+)", result.json["url"])[1])
+                with store.database(readonly=True) as db:
+                    self.assertEqual(store.find_document(db, doc)["current_id"], automatic)
+                    self.assertEqual(store.find_version(db, doc, draft)["status"], "pending")
+                self.assertIn("검토 대기 1", client.get(detail).get_data(as_text=True))
+                self.assertIn('class="reader-review"', client.get(f"{detail}?version={draft}").get_data(as_text=True))
+                self.assertEqual(client.post(setting, data={"enabled": "off", "token": token}, headers=headers).status_code, 303)
                 self.assertEqual(client.post(f"{detail}/versions/{draft}/approve",
-                                             data={"base": base, "token": approval_token(doc, draft, base)},
+                                             data={"base": automatic, "token": approval_token(doc, draft, automatic)},
                                              headers=headers).status_code, 303)
                 self.assertEqual(client.post(endpoint, json=payload, headers=headers).status_code, 409)
             with store.database(readonly=True) as db:
                 item = store.find_version(db, doc, draft, "extension, content, base_id")
-                self.assertEqual((item["extension"], item["base_id"]), ("tsv", base))
-                self.assertEqual(table_rows("tsv", item["content"]), [["x", "two\nlines"], ["", "z"]])
-                self.assertEqual(len(store.branch_history(db, store.find_branch(db, doc, "main"))), 2)
+                self.assertEqual((item["extension"], item["base_id"]), ("tsv", automatic))
+                self.assertEqual(table_rows("tsv", item["content"]), [["x", "two\nlines"], ["", "review"]])
+                self.assertEqual(len(store.branch_history(db, store.find_branch(db, doc, "main"))), 3)
 
     def test_web_approval_uses_the_same_head_when_desktop_review_is_off(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "test.sqlite"):
