@@ -1,0 +1,108 @@
+# GitDoc development workflow
+
+Submit product changes and editor capability studies to `gitdoc_workflow` using the latest `origin/main`. The project conversation is used to improve or supervise the graph and answer project questions. Record the thread link and base SHA before implementation. Pass existing patches and research receipts into the graph so its assigned worktrees can continue them.
+
+Run the local graph in LangSmith Studio or the terminal. Each new run refreshes GitDoc's official `origin/main` and pins the fetched commit and uses a dedicated branch and worktree per feature. A refresh failure blocks the new run. Existing runs keep their original base. The GitDoc checkout used to start the graph stays available for other work.
+
+| Stage | What runs |
+| --- | --- |
+| Design | Accept the task and independent assignments. Each assignment specifies its role, scope and test profile. Request technical evidence before handing off the design. |
+| Implementation | Available roles are desktop UI (`ui`), feature logic (`logic`), web (`web`), MCP and skills (`mcp_skill`), and LLM integrations (`llm`). Configured Codex CLI workers run in parallel. Manual mode supplies the same worktrees for external implementers. |
+| Verification | Check committed feature heads in separate snapshots. Integrate verified commits on a candidate branch, then check the combined commit with the selected profiles in parallel. Failed checks return the relevant assignments to implementation. Integration conflicts return the affected plan to implementation with the conflicting paths. |
+| Release preparation | Feature runs produce a verified candidate and can rehearse macOS packaging. A merge queue verifies and merges the selected feature PRs on GitHub. Batch runs then review an integration PR, merge it after its checks pass, check the merged SHA, build signed release artifacts, then publish and verify the release. |
+
+Feature implementation runs produce review candidates. Queue the reviewed PRs as they are ready, then release accumulated changes in a separate batch or continue into an approved batch from the same queue run. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
+
+## Start locally
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e '.[studio]'
+cp .env.example .env
+.venv/bin/python -m gitdoc_dev_graph demo
+.venv/bin/langgraph dev --host 127.0.0.1 --port 2024 --no-browser
+```
+
+Select `gitdoc_workflow` in Studio Graph mode to see the four collapsed stages. Expand a stage for its agents and checks. View a thread at `http://127.0.0.1:2024/gitdoc-progress?thread=<Studio-thread-ID>` for a status strip, elapsed clock, completed role count and failure details. `gitdoc_development` remains available for older threads. Studio access may require a LangSmith session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
+
+Set `GITDOC_DEV_ROOT` to the GitDoc checkout with the official GitDoc repository configured as `origin`. The graph fetches `main` before planning each new task. Set `GITDOC_DEV_PYTHON` to the interpreter containing GitDoc’s dependencies. `GITDOC_DEV_WORKERS=codex` enables independently running, workspace-write Codex CLI workers using the operator’s configured CLI login. Only opt in on a trusted local checkout. The default is an implementation interrupt; commit the changes in the paths under `work_paths`, then resume with `{"action":"ready"}`. A role must include actual committed changes. Candidate and review paths are in the thread state.
+
+Use a synthetic input to try Studio:
+
+```json
+{
+  "task": "Exercise independently owned PDF UI and viewer changes",
+  "work_items": [
+    {"role": "ui", "scope": "Document the PDF toolbar control", "profile": "docs"},
+    {"role": "web", "scope": "Document browser keyboard navigation", "profile": "docs"}
+  ],
+  "package_macos": false
+}
+```
+
+The `docs`, `python`, `desktop` and `browser` profiles check whitespace and, when selected, run GitDoc’s Python regression, Rust desktop test or Playwright browser suite. Each command uses a temporary database. Install the relevant tools and dependencies on the host first. Set `package_macos` on Apple Silicon to exercise the existing macOS package and smoke scripts, then verify the local DMG. A syntax and clean-checkout preflight runs first. The private macOS cache in `~/Library/Caches/GitDoc/LangGraph` groups Rust dependencies by repository, toolchain and lockfile. The app binaries are rebuilt if the candidate SHA changes. The installer and its smoke tests still run on the selected SHA. This rehearsal uses no production signing identity. Windows installer verification runs through the existing Windows release workflow.
+
+Resume a rework interruption with `{"action":"retry"}` or `{"action":"cancel"}`. Automatic runs allow 12 retries after the initial attempt by default. Set `max_retries` from 0 to 30 in the Studio input. When a run reaches the limit, approval starts another block at the same retry setting. Each retry goes through implementation and verification again before the release handoff. A recognized transient package transport or disk-image error retries packaging up to three attempts for the same candidate, while preserving its verification and local merge. Repeated verification or packaging-source failures without new changes pause with the failing checks, repeat count and changed roles. Missing tooling or a timeout requests review. Review the candidate’s exact SHA in Studio and use `{"action":"approve"}`, `{"action":"revise","note":"Package smoke repro and fix needed"}` or `{"action":"cancel"}`.
+
+## Merge reviewed feature PRs
+
+Start a `gitdoc_workflow` thread with a list of GitDoc PRs in merge order. Pin each tested HEAD. For a stacked PR, include its parent earlier in the same list:
+
+```json
+{
+  "merge_queue": [
+    {"pull_request": 98, "head_sha": "0123456789abcdef0123456789abcdef01234567"},
+    {"pull_request": 99, "head_sha": "abcdef0123456789abcdef0123456789abcdef01", "parent_pr": 98}
+  ]
+}
+```
+
+The queue confirms that each merged PR is present in `main` and waits for the regressions on its exact merge commit before any next merge. Before a PR is merged, an independent PR can advance while a different PR is blocked by its own checks. It requires current GitHub mergeability and both regression workflows on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Studio shows PR and CI links while external GitHub checks run. Resume with `{"action":"refresh"}` to pick up their results. A changed HEAD requires a new queue input. A merge-only queue finishes at `features_merged`.
+
+Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live execution. Given the explicit queue and an exact passing HEAD, the graph retargets and merges automatically using the verified repository owner credential. On a read-only server, the same queue displays readiness and blockers.
+
+Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its automatic merge. If preparing the batch PR requires those merge commits, run the merge-only queue first, then prepare the batch PR.
+
+## Recover failed delivery checks
+
+Process every ready PR in the delivery queue. After a merge, verify the exact main commit before continuing. Record the PR, SHA, failed jobs, and log URLs on a failure. For a code or configuration problem, send an implementation request through the workflow and verify the fix. Refresh the queue with the tested replacement PR head. Recover a failed main check before resuming the rest of the queue. If a repair PR fixes a failed main commit, start the refreshed queue with that item’s `main_recovery_sha` set to the tested repair commit. The graph requires it to be the current GitHub main tip, descend from the original merge, and have passing main checks. Retry the failed jobs on the same SHA only for an identified transient failure. Keep working through recoverable failures until the required checks pass. A release source fix uses a new validated batch and keeps existing tags immutable. The progress page shows failure receipts and the recovery action. Send Studio decision reports only when the owner must resolve permissions, signing, or release scope.
+
+## Clean up after verified merges
+
+A live merge run cleans completed Codex worktrees and branches once GitHub confirms the merge and its exact `main` regressions pass. Local cleanup uses Git's regular worktree removal and keeps the local branch ref. It skips worktrees with tracked changes, untracked or ignored files, locks, an active process, or ambiguous history. A read-only preview has no cleanup side effects.
+
+GitHub cleanup considers `codex/` branches whose merged PR targets this repository's `main` and whose remote HEAD still matches the merged PR. Protected branches, branches used by open PRs or retained local worktrees, and release branches are kept. Mark a PR with the `keep-branch` label or list exact branch names in the server's comma-separated `GITDOC_DEV_KEEP_BRANCHES` setting. The progress page records removal counts and the reasons remote branches were retained.
+
+## Release an accumulated batch
+
+Prepare a reviewed integration PR targeting GitDoc `main`. It must contain the merge commits of at least two feature PRs added since the previous stable release. It must also set the desktop manifest to the intended stable tag version. Start a new `gitdoc_workflow` thread with input like:
+
+```json
+{
+  "release_batch": {
+    "pull_request": 100,
+    "feature_prs": [98, 99],
+    "head_sha": "0123456789abcdef0123456789abcdef01234567",
+    "tag": "v0.1.9",
+    "notes": "Release notes approved for this batch."
+  }
+}
+```
+
+The graph reads GitHub on each refresh. It waits for the reviewed PR and its required checks, then verifies the exact merge SHA on `main` and its regression checks. It uses the existing tag-triggered signing, notarization and package workflows. Publication verifies artifact and uploaded asset digests before opening the public release and its Sparkle feed. A failed or pending GitHub check stays visible at its URL and never changes the approved SHA.
+
+For live GitHub writes, set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_BATCH_SHA256` to the output of `.venv/bin/python -m gitdoc_dev_graph batch-fingerprint approved-batch.json`. The local approval binds the PR list, commit, tag, and release notes to that one batch. Keep the server on loopback. The tested integration PR merges automatically within the selected batch. The annotated tag and publication each require `{"action":"approve","phase":"tag","sha":"<the displayed SHA>"}` with the corresponding phase and SHA. Use `{"action":"refresh"}` after CI progresses. All writes verify the repository and owner account from the repository-scoped Git credential. An existing release or tag for a different revision stops the run.
+
+## Research in design and implementation
+
+The research node returns separate evidence records to the requesting stage and role. Add `"design_research":[{"kind":"web","query":"Official PDFium documentation for page object fill color"}]` to the initial input. Review the results in `evidence.design`, then resume with `{"action":"proceed"}` or request another item with `{"action":"research","request":{"kind":"rea","artifact":"fixture.asar"}}`.
+
+During manual implementation, use `{"action":"research","role":"ui","request":{"kind":"web","query":"Official accessibility guidance for a text color control"}}`. Automated workers can return the same kind of request via their response schema and continue when the graph supplies the receipt. A failed or unavailable provider produces a failure receipt. It does not manufacture evidence.
+
+- Set `GITDOC_DEV_WEB_SEARCH=1` for public technical queries through Codex CLI search. Supply public search terms only.
+- Set `GITDOC_DEV_REA` to a compatible installed REA CLI and `GITDOC_DEV_REA_ARTIFACTS` to an operator-approved local directory. Use a relative path inside that directory. ASAR inputs retain the Electron analysis. Apple `.app` bundles return Info.plist evidence, Android APK and iOS IPA inputs return package inventory and an application graph when the installed REA supports projection, and other install files or directories go through REA's generic artifact or desktop inspection. A missing projection is reported with the inventory. Evidence includes the observed SHA when supplied by REA, the type of inspection, and its limits. Static receipts do not establish runtime behavior. Native process observation and live browser extraction use separate workflows.
+- Keep `LANGSMITH_TRACING=false` for local task data. The optional tracing example masks inputs, outputs and metadata. Treat provider output as reference evidence, including its stated limitations.
+
+Run focused regression tests with `.venv/bin/python -m unittest discover -s tests -v`. The terminal demo creates and removes a separate synthetic repository. It models the worktree, verification and approval path without changing your GitDoc branches.
+
+[LangGraph parallel workers](https://docs.langchain.com/oss/python/langgraph/graph-api#send) · [LangSmith Studio](https://docs.langchain.com/langsmith/studio) · [REA JavaScript applications](https://github.com/morluto/rea)

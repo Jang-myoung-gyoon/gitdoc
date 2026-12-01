@@ -80,17 +80,19 @@ The [product icon source](static/gitdoc.svg) is shared by the web header and fav
 
 ## Reporting a bug
 
-Select **버그 신고** in the desktop header. Enter a title, reproduction steps, expected result, and actual result. Preview the public text and confirm before submitting. GitDoc version and operating system are optional. The form sends the displayed title and body.
+Select the bug icon in the desktop header. Enter a title, reproduction steps, expected result, and actual result. Preview the public text and confirm before submitting. GitDoc version and operating system are optional. The form sends the displayed title and body.
 
 Direct submission uses your GitHub account. To enable it, set `DOCVERS_GITHUB_APP_CLIENT_ID` in the app process environment to the public client ID of a GitHub App with device flow enabled. Install the GitHub App on the GitDoc repository only, with repository **Issues: Read and write**, and enable expiring user access tokens. Keep the signing key and client secret outside the app. Access tokens are held in memory for the current app session. GitHub enforces both the user's and the app's permissions. Verify that a non-collaborator can authorize the app and submit in a test repository before enabling this for a public build. [GitHub device flow and token permissions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app), [issue creation permissions](https://docs.github.com/en/rest/issues/issues#create-an-issue).
 
 **GitHub 작성 화면 열기 (직접 등록)** opens a filled issue draft in your browser. Review and submit it there. After a lost response, GitDoc preserves the draft in the current app session and blocks repeat transmission of the same body and title. Check the issue list to see whether GitHub received it.
 
+The installed GitDoc skill can organize the details of a bug that comes up in conversation. After you approve the public draft, the agent can submit it through an authorized GitHub connection. The skill provides a prefilled GitHub link for manual submission when that connection is unavailable.
+
 ## Browser viewer
 
-The document viewer fills the browser window. Page and sheet controls, version history, and comparison navigation stay above the scrolling document area. Use **더보기** for file actions, branch tools, the change list, and location copying.
+The document viewer fills the browser window. Page and sheet controls, version history, and comparison navigation stay above the scrolling document area. Use **더보기** for file actions, branch tools, the change list, and location copying. Choose **전체 화면** to expand the viewer to the whole screen in browsers that support it. On narrow screens the control is under **더보기**. Choose **전체 화면 종료** or press Escape to return.
 
-The desktop app and web viewer share the same document workspace. Check the workspace label and ID in both headers. Select **브라우저에서 보기** to open the current version or comparison in your default browser. To open it in Codex's built-in browser, paste the address from **웹 링크 복사**. Use **웹 문서함 링크 복사** to open the workspace library instead. Document links carry over the branch, versions, page or changed region, and spreadsheet position. Reload the browser to see changes saved from the desktop app or command-line tools. Compare a pending draft with the current branch head and choose **검토 및 확정** to approve it in the same workspace.
+The desktop app and web viewer share the same document workspace. Check the workspace label and ID in both headers. Select **브라우저에서 보기** to open the current version or comparison in your default browser. To open it in Codex's built-in browser, paste the address from **웹 링크 복사**. Use **웹 문서함 링크 복사** to open the workspace library instead. Document links carry over the branch, versions, page or changed region, and spreadsheet position. Reload the browser to see changes saved from the desktop app or command-line tools. Open **검토 대기** in the document toolbar, select a draft, then choose **검토 및 확정** in the comparison toolbar.
 
 Use `python docvers.py open --browser` to open the local library. For Codex's built-in browser, use the MCP tool `open_browser_view` or add `--url` to start the local viewer and print its URL without opening the default browser.
 
@@ -103,12 +105,12 @@ The viewer listens on loopback, normally `127.0.0.1:8796`. Open its URL in a bro
 
 ## Version history and comparison
 
-Use the browser's pinned toolbar to switch branches or inspect version history without losing your place. Use the desktop sidebar to submit a file proposal. In a current workbook, select a cell or Shift-select a range, then choose **셀 범위 편집**. Arrow keys move the selection and Shift with arrow keys extends it. Copy and paste tab-separated values with standard shortcuts. **선택 범위 비우기** stages a clear, and **수정안 저장** creates one pending revision in the original format. Pasted nonempty values are stored as text and empty fields clear existing cells. Paste up to 1,000 cells at a time. This works with XLS, XLSX, XLSM, ODS, CSV and TSV. MCP also accepts `paste_cells` through `edit_revision`, with `sheet`, starting `cell` and `clipboard` fields.
+Use the browser's pinned toolbar to switch branches or inspect version history without losing your place. Use the desktop sidebar to submit a file proposal. In a current workbook, select a cell or Shift-select a range, then choose **셀 범위 편집**. Arrow keys move the selection and Shift with arrow keys extends it. Copy and paste tab-separated values with standard shortcuts. **선택 범위 비우기** stages a clear, and **저장** writes one revision in the original format. When review is required, **검토용으로 저장** opens the pending draft for comparison. Pasted nonempty values are stored as text and empty fields clear existing cells. Paste up to 1,000 cells at a time. This works with XLS, XLSX, XLSM, ODS, CSV and TSV. MCP also accepts `paste_cells` through `edit_revision`, with `sheet`, starting `cell` and `clipboard` fields.
 
 In the browser, select text on a rendered page or click a spreadsheet cell, then select **수정 위치 복사**. Paste the JSON into an agent conversation. It contains the exact document and version, selected text and rendered page coordinates, or the sheet and source cell address. The included link reopens the location.
 
 1. Use **＋ 문서 등록** next to the **문서함** heading and select the original file to create `v1.0.0` on `main`. Open a document or pick a specific version to read it in the app. **Save original** exports the stored file. GitDoc stores the original bytes of supported files up to 30 MiB each by default. Set `DOCVERS_MAX_FILE_MIB` to an integer from 1 to 100 before starting the desktop app, CLI, or MCP server to change the upload limit.
-2. Create branches or submit draft revisions. Review each proposed change, then approve or reject it. In **Compare two versions**, choose a different revision from the history to change the target while keeping the chosen base. Select **View one version** to leave comparison.
+2. Create branches or submit file revisions. When review is required, review the changes and approve or reject them. In **Compare two versions**, choose a different revision from the history to change the target while keeping the chosen base. Select **View one version** to leave comparison.
 3. Compare branch heads and their common ancestor. To resolve a conflict, submit a merged file of the same format. Restoring an older version records a new version.
 4. In the desktop app or browser, scroll through successive pages or use the page buttons to jump. The page number follows scrolling. The viewer prioritizes visible pages and pre-renders one page above and below them. Comparisons align pages by content and show each version’s original page number. Below the page controls, use **Previous change** and **Next change** to jump between visual changes. Nearby highlights are merged into at most seven boxes per page. If they cover at least 80% of the page, the viewer highlights the entire page as one change. The total appears after scanning finishes. GitDoc matches spreadsheets by sheet name, so a reordered sheet keeps its identity. You can open a specific sheet and cell address.
 
@@ -166,13 +168,13 @@ Select a non-main branch under **브랜치** and choose **새 문서로 분리�
 
 Open **텍스트 수정** from an approved version to change its text beside the preview. Saving opens the comparison with the previous version. If the head changes while editing, start again from the latest version.
 
-Enable **설정 → 수정안 검토 사용** in the desktop app to save new desktop edits and submissions as pending drafts. A yellow background in the version history identifies pending drafts, which can be approved or rejected. Review is off by default, so new desktop versions are approved immediately. Existing pending drafts keep their status. MCP and CLI draft tools continue to create pending revisions.
+Web and desktop edits advance the selected branch by default. Choose **검토 필요 켜기** in the web library or **설정 → 수정안 검토 사용** in the desktop app to send future edits and desktop file submissions to review. The setting is shared across the workspace. Existing drafts stay pending until reviewed, even after switching review off. Initial document registration creates the starting version. MCP and CLI draft tools continue to create pending revisions.
 
 [PPTX design](assets/editor-designs/pptx.png) · [DOC design](assets/editor-designs/doc.png) · [HWP design](assets/editor-designs/hwp.png)
 
 PPTX opens with slide navigation and slide and object tools. DOC and DOCX open with page navigation, a ruler in centimeters, and text formatting tools. HWP and HWPX open with a list of editable paragraphs on the current page. Page and zoom controls stay along the bottom. The current page's thumbnail uses the existing render.
 
-Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Switching tabs and dismissing toolbar menus returns input to the current caret or selection.
+Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Under **보기**, change zoom, toggle the navigator, page outline or paragraph marks, and enter full screen. **도구 접기** hides the current tab’s tools while keeping the quick actions available. Switching tabs and dismissing toolbar menus returns input to the current caret or selection. Change the point size with text selected to resize that range. With only a caret, the size applies to subsequent typing, including after Enter.
 
 You can keep typing while formatting refreshes the current paragraph or text box. When moving between editable blocks on the same page, GitDoc also continues input while applying the previous block when the change keeps the document structure intact. Saving and page changes wait for the preceding edit to finish.
 
@@ -308,6 +310,10 @@ The [desktop skill](.agents/skills/document-versions-desktop/SKILL.md) describes
 .venv/bin/python docvers.py open 1 --base 2 --target 5 --page 2 --change 1
 .venv/bin/python docvers.py open 1 --base 2 --target 5 --sheet '산출 내역' --cell B4
 ```
+
+## Development workflow
+
+The [GitDoc development graph](dev/langgraph/README.md) coordinates design, parallel implementation in feature worktrees, independent verification, and GitHub batch releases. Open the four stages in LangSmith Studio or use the live status view to inspect worker branches, research evidence, and rework. The GitHub merge queue automatically merges selected feature PRs into main once their GitHub checks pass. A separately approved batch tracks the verified release through publication.
 
 ## License
 

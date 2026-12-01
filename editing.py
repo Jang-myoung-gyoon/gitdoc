@@ -443,7 +443,7 @@ def split_selected_word_runs(tag, runs, selection):
 
 
 def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, include_empty=False,
-                          font_selection=None):
+                          font_selection=None, character_sizes=()):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 1000:
         raise ValueError("한 번에 변경할 텍스트 단락은 1~1,000개까지 선택하세요.")
     edits = {}
@@ -503,6 +503,9 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
                 if font_selection is not None:
                     runs, targets = split_selected_word_runs(tag, runs, font_selection)
                 format_block(tag, paragraph, targets, style)
+            for first, last, size in character_sizes:
+                runs, targets = split_selected_word_runs(tag, runs, (first, last))
+                format_block(tag, paragraph, targets, {"size": size})
             if allow_line_breaks:
                 for run in runs:
                     lines = (run.text or "").split("\n")
@@ -516,7 +519,7 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
                         current = etree.Element(tag + "t", {XML_SPACE: "preserve"})
                         current.text = text
                         line_break.addnext(current)
-            if original != replacement or style:
+            if original != replacement or style or character_sizes:
                 parts[path] = root
         if edits or not parts:
             raise ValueError("편집할 단락 또는 변경 내용을 확인하세요.")

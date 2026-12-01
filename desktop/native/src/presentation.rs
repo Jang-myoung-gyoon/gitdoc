@@ -5,10 +5,11 @@ mod pixel_qa;
 mod shape_tools;
 mod table_cells;
 mod text_history;
+mod text_sizes;
 mod toolbar;
 mod workspace;
 
-use crate::editor_fonts::{Fonts, Span, change_bounds};
+use crate::editor_fonts::{Fonts, PreviewFont, Span, change_bounds, preview_spans};
 use crate::pages::PageImage;
 use eframe::egui::*;
 use serde_json::{Value, json};
@@ -118,6 +119,8 @@ struct Text {
     rendered_range: Option<text::CCursorRange>,
     caret_since: f64,
     font_selection: Option<text::CCursorRange>,
+    sizes: Vec<Option<u16>>,
+    typing_size: Option<u16>,
     history: text_history::History,
 }
 
@@ -126,8 +129,27 @@ impl Text {
         !self.value.trim().is_empty() && !self.value.contains('\n')
     }
 
+    fn source_range(&self, selection: [usize; 2]) -> [usize; 2] {
+        let (prefix, old_suffix, new_suffix) =
+            crate::editor_fonts::change_bounds(&self.original, &self.value);
+        selection.map(|index| {
+            if index <= prefix {
+                index
+            } else if index >= new_suffix {
+                old_suffix + index - new_suffix
+            } else {
+                prefix
+            }
+        })
+    }
+
+    fn changed(&self) -> bool {
+        self.value != self.original || !self.sizes.is_empty()
+    }
+
     fn request(&self) -> Value {
         json!({
+            "sizes": text_sizes::runs(&self.sizes),
             "target": self.target.json(), "text": self.value,
             "undo": self.history.committed_steps(&self.original),
         })
@@ -140,9 +162,18 @@ struct TextResume {
     font_changed: bool,
 }
 
+struct FontPreview {
+    reference: String,
+    family: String,
+    range: std::ops::Range<usize>,
+    spans: Option<Vec<Span>>,
+}
+
 struct PendingInput {
     submitted: String,
-    history: text_history::History,
+    sizes: Vec<Option<u16>>,
+    font: Option<FontPreview>,
+    history: Option<text_history::History>,
 }
 
 pub enum Command {
@@ -194,6 +225,8 @@ pub struct Editor {
     dirty: bool,
     zoom: f32,
     show_navigator: bool,
+    show_page_outline: bool,
+    show_paragraph_marks: bool,
     reveal: Option<Target>,
     font: String,
     font_size: i32,
@@ -206,6 +239,7 @@ pub struct Editor {
     shape_size: [u32; 2],
     toolbar_tab: toolbar::Tab,
     toolbar_more: bool,
+    toolbar_collapsed: bool,
     toolbar_popup: bool,
     font_families: Vec<String>,
     font_query: String,
@@ -262,6 +296,8 @@ impl Editor {
             dirty: false,
             zoom: 100.0,
             show_navigator: true,
+            show_page_outline: true,
+            show_paragraph_marks: false,
             reveal: None,
             font: "Aptos".into(),
             font_size: 24,
@@ -274,6 +310,7 @@ impl Editor {
             shape_size: [0, 0],
             toolbar_tab: Default::default(),
             toolbar_more: false,
+            toolbar_collapsed: false,
             toolbar_popup: false,
             font_families: Vec::new(),
             font_query: String::new(),
@@ -383,7 +420,7 @@ impl Editor {
             return Ok(());
         }
         let pixels = preview.ok_or("편집 미리보기 이미지를 읽을 수 없습니다.")?;
-        self.pending_input = None;
+        let pending_input = self.pending_input.take();
         self.pending_paragraph = None;
         let live = if keep_draft { self.text.take() } else { None };
         self.patched.clear();
@@ -462,6 +499,11 @@ impl Editor {
             }
         });
         if let Some(mut edit) = live {
+            if let Some(pending) = pending_input
+                && pending.submitted == edit.value && pending.sizes == edit.sizes
+            {
+                edit.sizes.clear();
+            }
             let baseline = self
                 .objects
                 .iter()
@@ -524,6 +566,23 @@ impl Editor {
         Ok(())
     }
 
+    pub fn show_font_preview(&mut self, ctx: &Context, face: PreviewFont) {
+        let Some(input) = &mut self.pending_input else { return };
+        let Some(preview) = input.font.as_mut().filter(|preview| preview.family == face.name) else {
+            return;
+        };
+        let Some(edit) = self.text.as_ref() else { return };
+        let Some(object) = self.objects.iter().find(|object| object.target == edit.target) else {
+            return;
+        };
+        if self.typefaces.show_preview(ctx, face) {
+            preview.spans = Some(preview_spans(
+                &object.font_reference, &preview.reference, &object.fonts, preview.range.clone(), object.size,
+            ));
+            ctx.request_repaint();
+        }
+    }
+
     pub fn release_fonts(&mut self, ctx: &Context) {
         self.typefaces.reset(ctx);
     }
@@ -531,9 +590,10 @@ impl Editor {
     pub fn set_error(&mut self, error: String) {
         self.waiting = false;
         if let Some(pending) = self.pending_input.take()
+            && let Some(history) = pending.history
             && let Some(edit) = &mut self.text
         {
-            edit.history.restore_checkpoint(pending.history);
+            edit.history.restore_checkpoint(history);
         }
         if let Some(previous) = self.pending_paragraph.take() {
             self.failed_paragraph = Some(previous);
@@ -546,7 +606,7 @@ impl Editor {
     fn text_edit(&self) -> Option<Value> {
         self.text
             .as_ref()
-            .filter(|edit| edit.value != edit.original)
+            .filter(|edit| edit.changed())
             .map(Text::request)
     }
 
@@ -704,7 +764,19 @@ impl Editor {
         !self.waiting || self.pending_input.is_some() || self.pending_paragraph.is_some()
     }
 
-    fn keep_typing_during_style(&mut self, ctx: &Context, operation: &str) {
+    fn font_draft_to_keep(&self, operation: &str) -> Option<&Text> {
+        self.text.as_ref().filter(|edit| {
+            operation == "font"
+                && (edit.history.composing()
+                    || self.format == Format::Word
+                        && edit.value != edit.original
+                        && !edit.keeps_word_blocks())
+        })
+    }
+
+    fn keep_typing_during_style(
+        &mut self, ctx: &Context, operation: &str, family: Option<&str>, defer_draft: bool,
+    ) {
         if !matches!(
             operation,
             "font"
@@ -730,18 +802,32 @@ impl Editor {
         let range = self.text_range(ctx);
         if let Some(edit) = self.text.as_mut().filter(|edit| {
             Some(edit.target) == self.selected
-                && !edit.history.composing()
-                && (self.format != Format::Word
+                && (!edit.history.composing() || defer_draft)
+                && (defer_draft || self.format != Format::Word
                     || edit.keeps_word_blocks()
                     || edit.value == edit.original)
         }) {
-            if operation == "font" {
-                edit.font_selection = range.filter(|range| !range.is_empty());
-            }
+            let font = if operation == "font" {
+                let selected = range.filter(|range| !range.is_empty());
+                edit.font_selection = selected;
+                family.map(|family| FontPreview {
+                    reference: edit.value.clone(),
+                    family: family.to_owned(),
+                    range: selected.map_or(0..edit.value.chars().count().max(1), |range| {
+                        let [first, last] = range.sorted_cursors();
+                        first.index..last.index
+                    }),
+                    spans: None,
+                })
+            } else {
+                None
+            };
             // Later keystrokes form a local draft above the submitted backend checkpoint.
             self.pending_input = Some(PendingInput {
-                submitted: edit.value.clone(),
-                history: std::mem::take(&mut edit.history),
+                submitted: if defer_draft { edit.original.clone() } else { edit.value.clone() },
+                sizes: if defer_draft { Vec::new() } else { edit.sizes.clone() },
+                font,
+                history: (!defer_draft).then(|| std::mem::take(&mut edit.history)),
             });
         }
     }
@@ -757,10 +843,26 @@ impl Editor {
         value: Value,
         insertion_point: Option<(Target, usize)>,
     ) -> Command {
+        if operation == "font"
+            && self.text.is_none()
+            && let Some(target) = self.selected
+        {
+            self.start_text(target, None);
+            if let Some(edit) = &mut self.text {
+                let end = edit.value.chars().count();
+                edit.cursor = Some(end);
+                edit.rendered_range = Some(text::CCursorRange::one(text::CCursor::new(end)));
+            }
+        }
         let (target, selection) = match insertion_point {
             Some((target, offset)) => (Some(target), Some([offset, offset])),
             None => (self.selected, self.selection(ctx)),
         };
+        // Keep uncommitted IME text and Word edits that can renumber text blocks local
+        // until the next text submission. The font request still targets the source block.
+        let draft = self.font_draft_to_keep(operation);
+        let selection = selection.map(|range| draft.map_or(range, |edit| edit.source_range(range)));
+        let defer_draft = draft.is_some();
         let target = target.map(Target::json);
         let paged_insertion =
             self.format != Format::Slides && matches!(operation, "table" | "shape");
@@ -813,12 +915,12 @@ impl Editor {
         // Text belongs to the current slide, including when navigating away.
         if let Some(edit) = self
             .text_edit()
-            .filter(|_| !matches!(operation, "undo" | "redo"))
+            .filter(|_| !defer_draft && !matches!(operation, "undo" | "redo"))
         {
             params["text_edit"] = edit;
             params["text_page"] = json!(self.page);
         }
-        self.keep_typing_during_style(ctx, operation);
+        self.keep_typing_during_style(ctx, operation, params["value"].as_str(), defer_draft);
         self.waiting = true;
         self.error = None;
         Command::Page(params)
@@ -849,6 +951,8 @@ impl Editor {
             rendered_range: None,
             caret_since: 0.0,
             font_selection: None,
+            sizes: Vec::new(),
+            typing_size: None,
             history: text_history::History::default(),
         });
     }
@@ -901,6 +1005,9 @@ impl Editor {
             && let Some(edit) = self.text.as_mut().filter(|edit| edit.target == target)
         {
             let range = text::CCursorRange::two(anchor, cursor);
+            if edit.rendered_range != Some(range) {
+                edit.typing_size = None;
+            }
             edit.rendered_range = Some(range);
             edit.font_selection = None;
             let id = text_id(self.session, self.history_page, target);
@@ -937,7 +1044,7 @@ impl Editor {
             self.failed_paragraph = self
                 .text
                 .replace(previous)
-                .filter(|edit| edit.value != edit.original);
+                .filter(|edit| edit.changed());
         }
     }
 
@@ -990,6 +1097,7 @@ impl Editor {
             {
                 edit.cursor = Some(cursor);
                 edit.rendered_range = None;
+                edit.typing_size = None;
                 edit.focus = true;
             }
             self.focus_text(ctx);
@@ -1111,6 +1219,9 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        if self.pending_input.is_none() {
+            self.typefaces.clear_preview(ui.ctx());
+        }
         if self.engine_ready() && !self.saving && !self.closing
             && self.cell_draft.is_none() && self.grid_removal.is_none()
         {
@@ -1145,7 +1256,7 @@ impl Editor {
                 match action.as_ref().map(|(name, _)| *name) {
                     Some("retry_paragraph") if self.can_retry_paragraph() => {
                         if let Some(previous) = self.failed_paragraph.take() {
-                            if previous.value != previous.original {
+                            if previous.changed() {
                                 self.focus_text(ui.ctx());
                                 return Some(self.submit_paragraph(previous));
                             }
@@ -1182,6 +1293,24 @@ impl Editor {
                 self.select(ui.ctx(), target, false, None)
             }
             Some(("review_docx", _)) => Some(Command::ReviewDocx),
+            Some(("select_all", _)) => {
+                if let Some(edit) = &mut self.text {
+                    let range = text::CCursorRange::two(
+                        text::CCursor::new(0),
+                        text::CCursor::new(edit.value.chars().count()),
+                    );
+                    let id = text_id(self.session, self.history_page, edit.target);
+                    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(range));
+                    state.store(ui.ctx(), id);
+                    edit.rendered_range = Some(range);
+                    edit.font_selection = None;
+                    edit.typing_size = None;
+                }
+                self.focus_text(ui.ctx());
+                ui.ctx().request_repaint();
+                None
+            }
             Some(("undo_tool", _)) => self.step_history(ui.ctx(), false),
             Some(("redo_tool", _)) => self.step_history(ui.ctx(), true),
             Some((operation @ ("copy" | "cut" | "paste"), _)) => {
@@ -1202,12 +1331,82 @@ impl Editor {
                 ui.ctx().request_repaint();
                 None
             }
+            Some(("size", value)) if value.as_u64().is_some() => {
+                self.apply_text_size(ui.ctx(), value.as_u64().unwrap() as u16);
+                None
+            }
+            Some(("font", _))
+                if self.font_draft_to_keep("font").is_some_and(|edit| {
+                    self.selection(ui.ctx()).is_some_and(|range| {
+                        let [first, last] = edit.source_range(range);
+                        range[0] != range[1] && first == last
+                    })
+                }) =>
+            {
+                self.error = Some("선택한 새 글자는 입력 내용을 반영한 뒤 글꼴을 바꿀 수 있습니다.".into());
+                self.focus_text(ui.ctx());
+                None
+            }
             Some((name, value)) => {
                 self.pending_insertion = None;
                 Some(self.request(ui.ctx(), name, value))
             }
             None => command,
         }
+    }
+
+    fn current_text_size(&self, ctx: &Context) -> i32 {
+        let Some(edit) = &self.text else { return self.font_size };
+        let selection = self.selection(ctx).unwrap_or([0, 0]);
+        let at_caret = selection[0] == selection[1];
+        if at_caret && let Some(size) = edit.typing_size {
+            return i32::from(size);
+        }
+        let index = if at_caret { selection[0].saturating_sub(1) } else { selection[0] };
+        if let Some(Some(size)) = edit.sizes.get(index) {
+            return i32::from(*size);
+        }
+        self.objects
+            .iter()
+            .find(|item| item.target == edit.target)
+            .and_then(|item| {
+                let index = if edit.original == edit.value {
+                    index
+                } else {
+                    let (prefix, old_end, new_end) =
+                        crate::editor_fonts::change_bounds(&edit.original, &edit.value);
+                    if index >= new_end { old_end + index - new_end } else { index.min(prefix) }
+                };
+                item.fonts.iter().rev().find(|span| span.0 <= index)
+            })
+            .map_or(self.font_size, |span| span.2.round() as i32)
+    }
+
+    fn apply_text_size(&mut self, ctx: &Context, size: u16) {
+        let range = self.text_range(ctx);
+        if self.text.is_none() && let Some(target) = self.selected {
+            self.start_text(target, Some(0));
+        }
+        if let Some(edit) = &mut self.text {
+            let range = range.unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(0)));
+            let [first, last] = range.sorted_cursors();
+            let last = last.index.min(edit.value.chars().count());
+            edit.history.break_group();
+            if first.index >= last {
+                edit.typing_size = Some(size);
+            } else {
+                let before = text_history::Snapshot {
+                    value: edit.value.clone(), cursor: range, sizes: edit.sizes.clone(),
+                };
+                edit.sizes.resize(edit.sizes.len().max(last), None);
+                edit.sizes[first.index..last].fill(Some(size));
+                edit.history.record(before, text_history::Snapshot {
+                    value: edit.value.clone(), cursor: range, sizes: edit.sizes.clone(),
+                }, &[]);
+            }
+        }
+        self.focus_text(ctx);
+        ctx.request_repaint();
     }
 
     pub(crate) fn focus_text(&self, ctx: &Context) {
@@ -1235,7 +1434,7 @@ impl Editor {
             if edit.history.composing() {
                 return false;
             }
-            if edit.history.can_step(redo) || edit.value != edit.original {
+            if edit.history.can_step(redo) || edit.changed() {
                 return edit.history.can_step(redo);
             }
         }
@@ -1251,6 +1450,7 @@ impl Editor {
         {
             let id = text_id(self.session, self.history_page, edit.target);
             edit.value = snapshot.value;
+            edit.sizes = snapshot.sizes;
             edit.rendered_range = Some(snapshot.cursor);
             edit.cursor = None;
             edit.focus = true;
@@ -1411,17 +1611,35 @@ impl Editor {
                 ui.scroll_to_rect(position, Some(Align::Center));
             }
         }
-        ui.painter().rect_filled(
-            canvas.translate(vec2(1.0, 3.0)).expand(1.0),
-            3.0,
-            Color32::from_black_alpha(36),
-        );
+        if self.show_page_outline {
+            ui.painter().rect_filled(
+                canvas.translate(vec2(1.0, 3.0)).expand(1.0),
+                3.0,
+                Color32::from_black_alpha(36),
+            );
+        }
         ui.painter().image(
             texture,
             canvas,
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        if self.show_paragraph_marks {
+            let painter = ui.painter().with_clip_rect(canvas.intersect(ui.clip_rect()));
+            for object in &self.objects {
+                if self.text.as_ref().is_some_and(|edit| edit.target == object.target) {
+                    continue;
+                }
+                if object.text.is_none() {
+                    continue;
+                }
+                if let Some((_, bounds)) = object.glyph_boxes.last() {
+                    paint_paragraph_mark(&painter, project(canvas, *bounds).right_center(), "¶");
+                } else if object.blank_caret {
+                    paint_paragraph_mark(&painter, project(canvas, object.bounds).left_center(), "¶");
+                }
+            }
+        }
         let response = ui.interact(
             canvas,
             ui.id().with("slide-canvas"),
@@ -1561,6 +1779,8 @@ impl Editor {
                     canvas.width() / self.width,
                     true,
                     0,
+                    None,
+                    &[],
                 );
                 let galley = object.place_lines(galley, text, canvas, area.min, true);
                 ui.painter().with_clip_rect(area.expand(2.0)).galley(
@@ -1614,6 +1834,17 @@ impl Editor {
             }
             let track_history = can_type && !mapped_pointer && !picking
                 && ctx.memory(|memory| memory.has_focus(id));
+            if track_history {
+                ctx.input_mut(|input| {
+                    for event in &mut input.events {
+                        if let Event::Paste(value) | Event::Text(value) = event
+                            && value.contains('\r')
+                        {
+                            *value = value.replace("\r\n", "\n").replace('\r', "\n");
+                        }
+                    }
+                });
+            }
             if track_history
                 && ctx.input(|input| input.key_pressed(Key::Enter))
                 && let Some(range) = edit.font_selection.take()
@@ -1627,8 +1858,10 @@ impl Editor {
                 state.store(&ctx, id);
                 edit.rendered_range = Some(caret);
             }
-            let before = track_history.then(|| text_history::Snapshot {
+            let before = (track_history || !edit.sizes.is_empty() || edit.typing_size.is_some())
+                .then(|| text_history::Snapshot {
                 value: edit.value.clone(),
+                sizes: edit.sizes.clone(),
                 cursor: TextEdit::load_state(&ctx, id)
                     .and_then(|state| state.cursor.char_range())
                     .or(edit.rendered_range)
@@ -1637,12 +1870,31 @@ impl Editor {
             let scale = canvas.width() / self.width;
             let typefaces = &self.typefaces;
             let original = &edit.original;
+            let preview = self.pending_input.as_ref().and_then(|input| {
+                let font = input.font.as_ref()?;
+                Some((font.reference.as_str(), font.spans.as_deref()?))
+            });
+            let typing_size = edit.typing_size;
+            let sized_draft = !edit.sizes.is_empty();
+            let last_sizes = &edit.sizes;
+            let draft_selection = before.as_ref().map(|snapshot| {
+                let [first, last] = snapshot.cursor.sorted_cursors();
+                [first.index, last.index]
+            });
+            let draft = before.as_ref().map(|snapshot| snapshot.value.as_str());
             let raster_prefix = |value: &str| {
-                if !localized { object.raster_prefix(value) } else { 0 }
+                if !localized && preview.is_none() && !sized_draft
+                    && (typing_size.is_none() || draft == Some(value))
+                {
+                    object.raster_prefix(value)
+                } else { 0 }
             };
             let mut layout = |ui: &Ui, input: &dyn TextBuffer, wrap: f32| {
                 let value = input.as_str();
-                let color = if !localized && value == original {
+                let sizes = draft.map_or_else(Vec::new, |previous| {
+                    text_sizes::remap(previous, value, last_sizes, draft_selection, typing_size)
+                });
+                let color = if !localized && preview.is_none() && sizes.is_empty() && value == original {
                     Color32::TRANSPARENT
                 } else {
                     foreground
@@ -1657,9 +1909,23 @@ impl Editor {
                     scale,
                     localized,
                     raster_prefix(value),
+                    preview,
+                    &sizes,
                 );
-                object.place_lines(galley, value, canvas, edit_box.min, localized)
+                if sizes.is_empty() {
+                    object.place_lines(galley, value, canvas, edit_box.min, localized)
+                } else {
+                    // The saved raster's baselines belong to the previous point sizes.
+                    galley
+                }
             };
+            let typing = track_history && ctx.input(|input| {
+                input.events.iter().any(|event| matches!(event,
+                    Event::Text(_) | Event::Paste(_) | Event::Ime(ImeEvent::Preedit(_) | ImeEvent::Commit(_))
+                    | Event::Key { key: Key::Enter, pressed: true, .. }
+                ))
+            });
+            let reflowing = sized_draft || typing_size.is_some() && typing;
             let mut editor_visible = ui.clip_rect().intersect(canvas);
             editor_visible.max.x = editor_visible.max.x.min(edit_box.right() + 1.0);
             editor_visible.min.x = editor_visible.min.x.max(edit_box.left() - 4.0);
@@ -1667,19 +1933,21 @@ impl Editor {
                 .min
                 .y
                 .max(edit_box.top().min(ink_area.top()) - 4.0);
-            if self.format != Format::Slides || object.grow_text && object.target.cell.is_none() {
-                // Give paragraphs and autofitting text boxes room to grow during input.
-                for other in &self.objects {
-                    let rect = project(canvas, other.ink.unwrap_or(other.bounds));
-                    if other.target != object.target && rect.top() > ink_area.bottom()
-                        && rect.left() < edit_box.right()
-                        && rect.right() > edit_box.left()
-                    {
-                        editor_visible.max.y = editor_visible.max.y.min(rect.top());
+            if !reflowing {
+                if self.format != Format::Slides || object.grow_text && object.target.cell.is_none() {
+                    // Give paragraphs and autofitting text boxes room to grow during input.
+                    for other in &self.objects {
+                        let rect = project(canvas, other.ink.unwrap_or(other.bounds));
+                        if other.target != object.target && rect.top() > ink_area.bottom()
+                            && rect.left() < edit_box.right()
+                            && rect.right() > edit_box.left()
+                        {
+                            editor_visible.max.y = editor_visible.max.y.min(rect.top());
+                        }
                     }
+                } else {
+                    editor_visible.max.y = editor_visible.max.y.min(edit_box.bottom() + 4.0);
                 }
-            } else {
-                editor_visible.max.y = editor_visible.max.y.min(edit_box.bottom() + 4.0);
             }
             let mut child = ui.new_child(
                 UiBuilder::new()
@@ -1687,7 +1955,7 @@ impl Editor {
                     .layout(Layout::top_down(Align::Min)),
             );
             child.set_clip_rect(editor_visible);
-            let raster_text_visible = !localized && edit.value == edit.original;
+            let raster_text_visible = !localized && preview.is_none() && !sized_draft && edit.value == edit.original;
             let exact_geometry = raster_text_visible && !object.glyph_boxes.is_empty();
             // The canvas draws both kinds of caret so a mapped click restarts the blink.
             child.visuals_mut().text_cursor.stroke = Stroke::NONE;
@@ -1699,8 +1967,8 @@ impl Editor {
             if exact_geometry {
                 child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
             }
-            // egui sizes its text clip before processing the Enter event. Leave
-            // room in that frame for the line it is about to add.
+            // The text widget allocates its clip before processing input. A large
+            // glyph can increase the line height or wrap even without an explicit break.
             let adding_line = track_history && ctx.input(|input| {
                 input.events.iter().any(|event| match event {
                     Event::Key {key: Key::Enter, pressed: true, ..} => true,
@@ -1708,7 +1976,7 @@ impl Editor {
                     _ => false,
                 })
             });
-            let min_height = if adding_line {
+            let min_height = if adding_line || reflowing && typing {
                 (editor_visible.bottom() - edit_box.top()).max(0.0)
             } else {
                 0.0
@@ -1733,11 +2001,20 @@ impl Editor {
             }
             let viewport_focused = ctx.input(|input| input.focused);
             let focused = rendered.response.has_focus() && viewport_focused;
-            if let Some(before) = before && let Some(cursor) = rendered.cursor_range {
-                ctx.input(|input| edit.history.record(before, text_history::Snapshot {
-                    value: edit.value.clone(),
-                    cursor,
-                }, &input.events));
+            if let Some(before) = before {
+                edit.sizes = text_sizes::remap(
+                    &before.value, &edit.value, &before.sizes, draft_selection, typing_size,
+                );
+                if track_history && let Some(cursor) = rendered.cursor_range {
+                    if before.value == edit.value && before.cursor != cursor {
+                        edit.typing_size = None;
+                    }
+                    ctx.input(|input| edit.history.record(before, text_history::Snapshot {
+                        value: edit.value.clone(),
+                        cursor,
+                        sizes: edit.sizes.clone(),
+                    }, &input.events));
+                }
             }
             if !mapped_pointer && focused && let Some(range) = rendered.cursor_range {
                 if rendered.response.gained_focus() || rendered.response.changed()
@@ -1758,7 +2035,11 @@ impl Editor {
                 (self.format == Format::Hangul && viewport_focused
                     && !self.waiting && !self.saving && !self.closing).then_some(0.0)
             };
-            let prefix = raster_prefix(&edit.value);
+            let prefix = if !localized && preview.is_none() && edit.sizes.is_empty() {
+                object.raster_prefix(&edit.value)
+            } else {
+                0
+            };
             if prefix > 0 {
                 object.paint_raster_prefix(ui, canvas, ink_area, texture, prefix);
                 if let Some([first, last]) = rendered.cursor_range.map(|range| range.sorted_cursors())
@@ -1770,7 +2051,7 @@ impl Editor {
                     );
                 }
             }
-            if exact_geometry && edit.value == edit.original {
+            if exact_geometry && !edit.changed() {
                 if let Some(range) = edit.rendered_range {
                     object.paint_rendered_selection(ui, canvas, range, caret_elapsed);
                 }
@@ -1785,11 +2066,23 @@ impl Editor {
                 );
                 text_selection::visuals::paint_text_cursor(ui, &painter, rect, elapsed);
             }
-            if localized || edit.value != edit.original {
+            if self.show_paragraph_marks {
+                let painter = ui.painter().with_clip_rect(editor_visible);
+                let breaks = edit.value.chars().enumerate().filter_map(|(index, ch)| {
+                    (ch == '\n').then_some((index, "↵"))
+                });
+                for (index, symbol) in breaks.chain([(edit.value.chars().count(), "¶")]) {
+                    let rect = text_selection::text_cursor_state::cursor_rect(
+                        &rendered.galley, &text::CCursor::new(index), font_size,
+                    ).translate(rendered.galley_pos.to_vec2());
+                    paint_paragraph_mark(&painter, rect.right_center(), symbol);
+                }
+            }
+            if localized || preview.is_some() || edit.changed() {
                 ui.painter()
                     .set(background, Shape::rect_filled(ink_area, 0.0, color));
             }
-            if edit.value != edit.original {
+            if edit.changed() {
                 if self.format == Format::Slides && object.grow_text && object.target.cell.is_none() {
                     let ink_bottom = rendered.galley_pos.y + rendered.galley.mesh_bounds.bottom();
                     grown_text_box = Some((object.target, (ink_bottom + 3.0).min(editor_visible.bottom())));
@@ -1940,6 +2233,8 @@ impl Editor {
                     canvas.width() / self.width,
                     localized,
                     0,
+                    None,
+                    &[],
                 );
                 let galley = object.place_lines(galley, &value, canvas, editor.min, localized);
                 Some(galley.cursor_from_pos(position - editor.min).index)
@@ -2040,6 +2335,11 @@ fn project(rect: Rect, [left, top, right, bottom]: [f32; 4]) -> Rect {
         rect.min + vec2(left * rect.width(), top * rect.height()),
         rect.min + vec2(right * rect.width(), bottom * rect.height()),
     )
+}
+
+fn paint_paragraph_mark(painter: &Painter, position: Pos2, symbol: &str) {
+    painter.text(position + vec2(2.0, 0.0), Align2::LEFT_CENTER, symbol,
+                 FontId::proportional(11.0), Color32::from_rgb(15, 104, 118));
 }
 
 fn editing_rect(canvas: Rect, object: &Object, width: f32, localized: bool) -> (Rect, Rect, f32) {
@@ -2226,20 +2526,24 @@ impl Object {
         scale: f32,
         aligned: bool,
         raster_prefix: usize,
+        preview: Option<(&str, &[Span])>,
+        sizes: &[Option<u16>],
     ) -> std::sync::Arc<Galley> {
         let alignment = if aligned { self.align.as_slice() } else { &[] };
         let justify = !alignment.is_empty() && alignment.iter().all(|value| value == "justify");
+        let (reference, spans) = preview.unwrap_or((&self.font_reference, &self.fonts));
         let galley = fonts.layout(
             ui,
             value,
-            &self.font_reference,
-            &self.fonts,
+            reference,
+            spans,
             scale,
             fallback,
             color,
             width,
             justify,
             raster_prefix,
+            sizes,
         );
         align_galley(galley, alignment, width)
     }

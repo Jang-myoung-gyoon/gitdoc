@@ -199,7 +199,7 @@ def create_branch(doc, name, start):
 
 
 def review(doc, version, action, base, note=""):
-    review_revision(doc, version, action, base, note, desktop=True)
+    review_revision(doc, version, action, base, note)
     return version
 
 
@@ -240,13 +240,13 @@ def merge(doc, target, source, base, head, reason, file=None):
 
 
 def submit(doc, branch, base, file, reason):
-    version = save_proposal(doc, branch, base, load_local_file(file), reason, desktop=True)
+    version = save_proposal(doc, branch, base, load_local_file(file), reason, use_workspace_policy=True)
     return saved_version(doc, version)
 
 
 def edit(doc, branch, base, fields, reason, file=None):
     version = save_document_edit(doc, branch, base, fields, reason,
-                                 source=load_local_file(file) if file else None, desktop=True)
+                                 source=load_local_file(file) if file else None, use_workspace_policy=True)
     return saved_version(doc, version)
 
 
@@ -334,6 +334,16 @@ class CanvasSession:
         self.extension = extension
         return result
 
+    def font_preview(self, family):
+        from desktop.editor_fonts import single_face
+        from font_policy import editor_font_files
+
+        working = self.active()
+        source = editor_font_files({family: self.extension in ("hwp", "hwpx")}).get(family)
+        if source:
+            return {**single_face(source, Path(working.directory.name) / "fonts"), "family": family}
+        return {"family": family}
+
     def page(self, **params):
         return self.active().page(**params)
 
@@ -357,7 +367,7 @@ class CanvasSession:
                 # The normal preview path remains available when reuse is impossible.
                 pass
         label = "슬라이드 편집" if slide else "본문 편집"
-        version = save_proposal(*self.destination, upload, reason.strip() or label, desktop=True)
+        version = save_proposal(*self.destination, upload, reason.strip() or label, use_workspace_policy=True)
         result = saved_version(self.destination[0], version)
         self.close()
         return result
@@ -382,7 +392,7 @@ OPERATIONS = {
     "restore": restore, "rewind": rewind, "save": save_file, "print": print_preview, "merge": merge,
     "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects, "docx_revision_targets": docx_revision_targets,
     "browser": open_browser_view, "font_raster": font_raster,
-    "deck_open": canvas_editor.open, "deck_page": canvas_editor.page,
+    "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,
 }
 

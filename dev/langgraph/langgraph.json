@@ -1,0 +1,14 @@
+{
+  "dependencies": [
+    "."
+  ],
+  "graphs": {
+    "gitdoc_workflow": "./gitdoc_dev_graph/stages.py:graph",
+    "gitdoc_development": "./gitdoc_dev_graph/workflow.py:graph"
+  },
+  "env": ".env",
+  "python_version": "3.12",
+  "http": {
+    "app": "./gitdoc_dev_graph/progress.py:app"
+  }
+}

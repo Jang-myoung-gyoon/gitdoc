@@ -4,30 +4,36 @@ from pathlib import Path
 from unittest.mock import patch
 
 import store
-from workflow import review_revision, save_proposal
+from desktop.bridge import review, submit
+from uploads import prepare_upload
+from workflow import save_proposal
 
 
 class DesktopReviewTests(unittest.TestCase):
-    def test_review_policy_applies_only_to_new_desktop_versions(self):
+    def test_workspace_policy_keeps_existing_drafts_reviewable(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "test.db"):
             store.initialize()
-            upload = lambda text: ("example.pdf", "pdf", len(text), text, "", text, text.encode())
+            def upload(text):
+                return prepare_upload("example.csv", f"value\n{text}\n".encode())
+
+            def submit_edit(base, text):
+                path = Path(folder) / "example.csv"
+                path.write_bytes(f"value\n{text}\n".encode())
+                return submit(doc, "main", base, str(path), "edit")["id"]
+
             with store.database(write=True) as db:
                 doc = store.create_document(db, "Test", upload("original"))
                 original = store.find_document(db, doc)["current_id"]
                 self.assertFalse(store.desktop_review_enabled(db))
-            automatic = save_proposal(doc, "main", original, upload("first edit"), "edit", desktop=True)
+            automatic = submit_edit(original, "first edit")
             store.set_desktop_review(True)
-            pending = save_proposal(doc, "main", automatic, upload("second edit"), "edit", desktop=True)
+            pending = submit_edit(automatic, "second edit")
             store.set_desktop_review(False)
             mcp = save_proposal(doc, "main", automatic, upload("MCP draft"), "edit")
             with store.database(readonly=True) as db:
                 self.assertEqual(store.find_document(db, doc)["current_id"], automatic)
                 self.assertEqual([store.find_version(db, doc, v)["status"] for v in (automatic, pending, mcp)],
                                  ["approved", "pending", "pending"])
-            with self.assertRaisesRegex(ValueError, "설정"):
-                review_revision(doc, pending, "approve", automatic, desktop=True)
-            store.set_desktop_review(True)
-            review_revision(doc, pending, "approve", automatic, desktop=True)
+            review(doc, pending, "approve", automatic)
             with store.database(readonly=True) as db:
                 self.assertEqual(store.find_document(db, doc)["current_id"], pending)

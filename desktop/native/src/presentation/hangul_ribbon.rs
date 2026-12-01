@@ -19,6 +19,13 @@ impl Editor {
         &mut self, ui: &mut Ui, action: &mut Option<(&'static str, Value)>, expanded: bool,
     ) {
         let character_enabled = self.can_format_hangul();
+        let size_enabled = character_enabled || self.text.as_ref().is_some_and(|edit| {
+            self.selected == Some(edit.target)
+                && self.objects.iter().any(|item| {
+                    item.target == edit.target && (item.blank_caret || item.hangul_format)
+                })
+        });
+        let current_size = self.current_text_size(ui.ctx());
         let paragraph_enabled = self.selected.is_some_and(|target| {
             self.objects.iter().any(|object| object.target == target
                 && (object.hangul_paragraph_format || object.hangul_format))
@@ -27,15 +34,17 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
                 ui.strong("글자");
                 self.font_picker(ui, action);
-            ui.add_enabled_ui(character_enabled, |ui| {
+            ui.add_enabled_ui(size_enabled, |ui| {
                 ui.menu_button("글자 크기", |ui| {
                     for size in [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72] {
-                        if ui.button(format!("{size} pt")).clicked() {
+                        if ui.selectable_label(current_size == size, format!("{size} pt")).clicked() {
                             *action = Some(("size", json!(size)));
                             ui.close();
                         }
                     }
                 });
+            });
+            ui.add_enabled_ui(character_enabled, |ui| {
                 for (label, tooltip, operation) in [
                     ("B 진하게", "Ctrl/⌘+B", "bold"),
                     ("I 기울임", "Ctrl/⌘+I", "italic"),

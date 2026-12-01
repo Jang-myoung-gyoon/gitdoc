@@ -671,12 +671,20 @@ impl GitDoc {
         let wanted = match reply.op {
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
             | "edit_contents" | "pdf_text_targets" | "docx_revision_targets"
-            | "deck_open" | "deck_page" | "deck_save" => {
+            | "deck_open" | "deck_page" | "deck_save" | "deck_font_preview" => {
                 reply.scope == self.epoch
             }
             _ => true,
         };
         if !wanted {
+            return;
+        }
+        if reply.op == "deck_font_preview" {
+            if let Some(deck) = &mut self.deck
+                && let Some(font) = reply.preview_font
+            {
+                deck.show_font_preview(ctx, font);
+            }
             return;
         }
         if matches!(reply.op, "deck_open" | "deck_page" | "deck_save") {
@@ -1074,6 +1082,7 @@ impl GitDoc {
                         self.register_form(None);
                     }
                     if ui.button("새로 고침").clicked() {
+                        self.request("workspace", 0, json!({}));
                         self.refresh();
                         if self.doc > 0 {
                             self.open_doc(
@@ -1359,7 +1368,7 @@ impl GitDoc {
         let row = self.record(selected);
         let base = row.map_or(0, |v| id(&v["base_id"]));
         let approved = row.is_some_and(|v| v["status"] == "approved");
-        let pending = self.review_enabled && row.is_some_and(|v| v["status"] == "pending");
+        let pending = row.is_some_and(|v| v["status"] == "pending");
         let filename = text(&self.pane.data["filename"]).to_owned();
         let formats = rows(&self.pane.data["save_as"]).to_vec();
         let extension = row.map_or("", |v| text(&v["extension"])).to_owned();
@@ -2259,6 +2268,11 @@ impl GitDoc {
                             presentation::Command::Save(args) => ("deck_save", args),
                             presentation::Command::Close | presentation::Command::ReviewDocx => unreachable!(),
                         };
+                        if operation == "deck_page" && args["operation"] == "font"
+                            && let Some(family) = args["value"].as_str()
+                        {
+                            self.request("deck_font_preview", self.epoch, json!({"family": family}));
+                        }
                         if !self.request(operation, self.epoch, args)
                             && let Some(deck) = &mut self.deck
                         {
