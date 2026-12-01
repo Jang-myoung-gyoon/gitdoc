@@ -31,6 +31,7 @@ class ReleaseFixture:
         self.review_ci = "success"
         self.pr_state = "clean"
         self.feature_included = True
+        self.check_runs = []
 
     def call(self, path, **kwargs):
         repo = {"full_name": gh.REPO}
@@ -40,6 +41,8 @@ class ReleaseFixture:
                     "mergeable_state":self.pr_state,"state":"open","merge_commit_sha":MERGE}
         if path in {"/pulls/4","/pulls/5"}:
             return {"merged":True,"merge_commit_sha":"4"*40,"base":base}
+        if path.startswith("/commits/"):
+            return {"check_runs": self.check_runs}
         if path.startswith("/compare/"):
             basehead = path.removeprefix("/compare/")
             return {"status": "diverged" if basehead.endswith("...v0.1.8") or not self.feature_included else "ahead"}
@@ -105,7 +108,7 @@ class MergeFixture(ReleaseFixture):
                              "repo": repo},
                     "base": {"ref": self.feature_bases[number], "sha": MERGE, "repo": repo},
                     "draft": False, "merged": number in self.feature_merges,
-                    "mergeable_state": "clean", "state": "open", "merge_commit_sha": self.feature_heads[number]}
+                    "mergeable_state": self.pr_state, "state": "open", "merge_commit_sha": self.feature_heads[number]}
         if path.startswith("/actions/runs?"):
             for number, head in self.feature_heads.items():
                 if f"head_sha={head}" in path:
@@ -161,6 +164,34 @@ class MergeQueueTests(unittest.TestCase):
         ready = gh.inspect_queue(client, QUEUE)
         self.assertEqual((ready["phase"], ready["pull_request"], ready["merged_prs"]),
                          ("retarget_feature", 5, [4]))
+
+    def test_decision_report_contains_check_evidence_and_persists_after_resolution(self):
+        client = MergeFixture()
+        client.pr_state = "unstable"
+        job = {"name": "macos-extra", "status": "in_progress", "conclusion": None,
+               "details_url": f"{gh.WEB}/actions/runs/8/job/9"}
+        client.check_runs = [job]
+        with patch.dict(os.environ, {"GITDOC_DEV_GITHUB_WRITES": "0"}):
+            graph = build_graph(InMemorySaver(), release_client=lambda: client)
+            config = {"configurable": {"thread_id": "decision-fixture"}}
+            graph.invoke({"merge_queue": [QUEUE[0]]}, config)
+
+            def current():
+                return graph.get_state(config, subgraphs=True).tasks[0].state.values
+
+            self.assertEqual(current()["open_reports"], [])
+            job.update(status="completed", conclusion="cancelled")
+            graph.invoke(Command(resume={"action": "refresh"}), config)
+            active = current()["open_reports"]
+            self.assertEqual(len(active), 1)
+            report = current()["deployment_reports"][active[0]]
+            self.assertEqual(report["code"], "github_mergeability")
+            self.assertIn("macos-extra: cancelled", report["facts"])
+            self.assertIn(job["details_url"], report["links"])
+            client.pr_state = "clean"
+            graph.invoke(Command(resume={"action": "refresh"}), config)
+            self.assertEqual(current()["open_reports"], [])
+            self.assertIn(active[0], current()["deployment_reports"])
 
     def test_stacked_prs_merge_then_continue_to_verified_public_release(self):
         client = MergeFixture()

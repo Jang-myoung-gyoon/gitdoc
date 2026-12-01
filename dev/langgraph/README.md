@@ -61,6 +61,12 @@ Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live executi
 
 Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its automatic merge. If preparing the batch PR requires those merge commits, run the merge-only queue first, then prepare the batch PR.
 
+## Read a deployment decision report
+
+Open the **판단 보고서** tab on a thread's GitDoc progress page. The graph records cases requiring a decision, including a changed PR HEAD, an unexpected target, or GitHub blocking a merge after the required CI has passed. The report includes the observed state, relevant GitHub links, and the outstanding question. Ordinary CI waits stay on the progress tab. The report remains in the thread after the blocker clears.
+
+Live executions read GitHub with the same repository-owner identity used for protected writes. A trusted loopback preview can set `GITDOC_DEV_GITHUB_OWNER_READ=1` to read with that identity while writes remain disabled.
+
 ## Clean up after verified merges
 
 A live merge run cleans completed Codex worktrees and branches once GitHub confirms the merge and its exact `main` regressions pass. Local cleanup uses Git's regular worktree removal and keeps the local branch ref. It skips worktrees with tracked changes, untracked or ignored files, locks, an active process, or ambiguous history. A read-only preview has no cleanup side effects.

@@ -15,15 +15,32 @@ ol { padding:0; list-style:none; display:grid; grid-template-columns:repeat(auto
 li { border:1px solid var(--line); border-radius:10px; padding:.75rem 1rem; min-width:0; }
 li[aria-current=step] { border:2px solid var(--accent); padding:calc(.75rem - 1px) calc(1rem - 1px); }
 summary { cursor:pointer; font-weight:650; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.91rem; }
+.views { display:flex; gap:1rem; margin:1.25rem 0 .25rem; border-bottom:1px solid var(--line); }
+.views a { padding:.4rem .15rem; text-decoration:none; }
+.views a[aria-current=page] { border-bottom:3px solid var(--accent); color:CanvasText; font-weight:650; }
+article { border-top:1px solid var(--line); padding:.8rem 0; }
+article h3 { margin:.2rem 0; }
+article ul { padding-inline-start:1.4rem; }
 small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden] { display:none; }
 </style>
 </head>
 <body>
 <header><h1>GitDoc 개발 진행</h1><a id="studio" hidden>Studio에서 실행 보기</a></header>
 <main>
+<nav class="views" aria-label="배포 진행 보기">
+  <a id="progress-link">진행 상황</a>
+  <a id="report-link">판단 보고서</a>
+</nav>
 <p id="summary" role="status">실행 상태를 불러오는 중…</p>
-<ol id="stages"></ol>
-<section id="failure" hidden><h2>최근 막힌 검사</h2><pre id="issue"></pre></section>
+<div id="progress-panel">
+  <ol id="stages"></ol>
+  <section id="failure" hidden><h2>최근 막힌 검사</h2><pre id="issue"></pre></section>
+</div>
+<section id="report-panel" aria-labelledby="report-title" hidden>
+  <h2 id="report-title">배포 판단 보고서</h2>
+  <p id="report-empty">실행 상태를 불러오는 중…</p>
+  <div id="reports"></div>
+</section>
 </main>
 <script>
 "use strict";
@@ -32,6 +49,18 @@ const stages = [
 ];
 const page = new URL(location.href);
 const id = page.searchParams.get("thread");
+const reportTab = page.searchParams.get("tab") === "reports";
+const progressLink = document.querySelector("#progress-link");
+const reportLink = document.querySelector("#report-link");
+const progressURL = new URL(page);
+progressURL.searchParams.delete("tab");
+progressLink.href = progressURL;
+const reportURL = new URL(progressURL);
+reportURL.searchParams.set("tab", "reports");
+reportLink.href = reportURL;
+(reportTab ? reportLink : progressLink).setAttribute("aria-current", "page");
+document.querySelector("#progress-panel").hidden = reportTab;
+document.querySelector("#report-panel").hidden = !reportTab;
 const statusBar = document.querySelector("#summary");
 const list = document.querySelector("#stages");
 const cards = Object.fromEntries(stages.map(([key,label]) => {
@@ -74,7 +103,7 @@ function elapsed(seconds) {
 function write(node, text) { if (node.textContent !== text) node.textContent = text; }
 function showGithubLinks(element, urls) {
   const valid = [...new Set(urls)].filter(url =>
-    /^https:\/\/github\.com\/Jang-myoung-gyoon\/gitdoc\/(?:pull\/\d+|actions\/runs\/\d+|releases\/tag\/v[0-9.]+)$/.test(url));
+    /^https:\/\/github\.com\/Jang-myoung-gyoon\/gitdoc\/(?:pull\/\d+|actions\/runs\/\d+(?:\/job\/\d+)?|releases\/tag\/v[0-9.]+)$/.test(url));
   if (valid.join(" ") === element.dataset.urls) return;
   element.dataset.urls = valid.join(" ");
   element.replaceChildren(...valid.map(url => {
@@ -85,11 +114,50 @@ function showGithubLinks(element, urls) {
     return link;
   }));
 }
+let renderedReports = "";
+function updateReports(values) {
+  const reports = Object.entries(values.deployment_reports || {});
+  const outstanding = new Set(values.open_reports || []);
+  write(reportLink, outstanding.size ? `판단 보고서 (${outstanding.size})` : "판단 보고서");
+  const fingerprint = JSON.stringify([reports, [...outstanding]]);
+  if (fingerprint === renderedReports) return;
+  renderedReports = fingerprint;
+  const target = document.querySelector("#reports");
+  const empty = document.querySelector("#report-empty");
+  empty.hidden = reports.length > 0;
+  write(empty, "현재 판단이 필요한 항목이 없습니다.");
+  reports.sort(([first, a], [second, b]) =>
+    Number(outstanding.has(second)) - Number(outstanding.has(first)) || b.recorded_at - a.recorded_at);
+  target.replaceChildren(...reports.map(([key, report]) => {
+    const article = document.createElement("article");
+    const title = document.createElement("h3");
+    const state = document.createElement("small");
+    const facts = document.createElement("ul");
+    const question = document.createElement("p");
+    const links = document.createElement("div");
+    title.textContent = report.title;
+    const when = new Intl.DateTimeFormat("ko-KR", {
+      dateStyle:"medium", timeStyle:"short", timeZone:"Asia/Seoul"
+    }).format(new Date(report.recorded_at*1000));
+    state.textContent = `${outstanding.has(key) ? "판단 대기" : "이전 기록"} · ${when}`;
+    facts.replaceChildren(...report.facts.map(text => {
+      const item = document.createElement("li");
+      item.textContent = text;
+      return item;
+    }));
+    question.textContent = report.question;
+    showGithubLinks(links, report.links || []);
+    article.append(title, state, facts, question, links);
+    return article;
+  }));
+}
+
 async function monitor() {
   try {
     const response = await fetch(`/threads/${id}/state?subgraphs=true`, {cache:"no-store"});
     if (!response.ok) throw Error();
     const root = await response.json(), {values:v,nodes,snapshot} = deepest(root);
+    updateReports(v);
     const taskNames = snapshot.next || [];
     const taskLabel = taskNames.map(name => labels[name]).find(Boolean);
     const paused = nodes.some(node => node.interrupts?.length);
@@ -105,7 +173,7 @@ async function monitor() {
       : v.status === "features_merged" ? "기능 PR GitHub main 병합 완료"
       : v.status === "ready_for_release_handoff" ? "기능 검토 준비 · 공개 출시 대기"
       : v.status === "cancelled" ? "실행 취소" : "";
-    const message = finished || (paused ? taskLabel || "승인 또는 입력 대기"
+    const message = finished || (paused ? (v.open_reports?.length ? "판단 보고서 확인" : taskLabel) || "승인 또는 입력 대기"
       : (taskLabel?.includes("대기") ? null : taskLabel) || `${stages[index]?.[1] || "실행"} 진행 중`);
     write(statusBar,[total ? `구현 ${Math.min(total,done+reported)}/${total} 완료` : "",
                      message,duration ? `${duration} 경과` : ""].filter(Boolean).join(" · "));

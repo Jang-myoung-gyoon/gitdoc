@@ -124,17 +124,44 @@ def release_result(state):
     return result
 
 
+def report_receipt(receipt):
+    reports = {}
+    for item in [receipt, *receipt.get("blockers", [])]:
+        if report := item.get("decision"):
+            key = f"{report['code']}:{item.get('pull_request', '')}:{item.get('sha', '')}"
+            reports[key] = report | {"recorded_at": time(), "links": item.get("urls", [])}
+    return {"deployment_reports": reports, "open_reports": list(reports)}
+
+
+def read_github(state, factory):
+    if factory is not None:
+        return factory()
+    if (os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"
+            or os.environ.get("GITDOC_DEV_GITHUB_OWNER_READ") == "1"):
+        return github.owner_client(Path(state["root"]))
+    return github.GitHub()
+
+
+def github_error(error):
+    if error.status in (408, 429, 500, 502, 503, 504):
+        return github.progress("wait", str(error))
+    return github.needs_decision(
+        str(error), "github_access" if error.status else "release_constraints", "GitHub 배포 조건 확인",
+        [str(error), "저장소와 정확한 대상 커밋을 확인하는 과정에서 더 진행할 수 없었습니다."],
+        "GitHub 접근 권한이나 대상 PR·태그를 확인한 뒤 다시 진행할지 결정해 주세요.")
+
+
 def github_receipt(receipt):
     if receipt["phase"] == "released":
-        return {"github_release": receipt, "status": "released", "finished_at": time()}
-    return {"github_release": receipt, "status": "github_waiting"}
+        return {"github_release": receipt, "status": "released", "finished_at": time()} | report_receipt(receipt)
+    return {"github_release": receipt, "status": "github_waiting"} | report_receipt(receipt)
 
 
 def github_check(state, release_client):
     try:
-        return github_receipt(github.inspect(release_client(), state["release_batch"]))
+        return github_receipt(github.inspect(read_github(state, release_client), state["release_batch"]))
     except github.ReleaseError as error:
-        return github_receipt(github.progress("wait", str(error)))
+        return github_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError, ParseError):
         return github_receipt(github.progress("wait", "Could not verify the GitHub batch state."))
 
@@ -145,7 +172,7 @@ def github_batch_advance(state, release_advance):
         return github_receipt(release_advance(Path(state["root"]), state["release_batch"], receipt,
                                              enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"))
     except github.ReleaseError as error:
-        return github_receipt(github.progress("wait", str(error)))
+        return github_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError, ParseError, BadZipFile):
         return github_receipt(github.progress("wait", "GitHub operation could not be verified. Refresh its state."))
 
@@ -169,14 +196,14 @@ def github_gate(state, release_advance):
 
 def merge_receipt(receipt):
     return {"github_merge": receipt, "status": (
-        "features_merged" if receipt["phase"] == "features_merged" else "github_merge_waiting")}
+        "features_merged" if receipt["phase"] == "features_merged" else "github_merge_waiting")} | report_receipt(receipt)
 
 
 def merge_check(state, release_client):
     try:
-        return merge_receipt(github.inspect_queue(release_client(), state["merge_queue"]))
+        return merge_receipt(github.inspect_queue(read_github(state, release_client), state["merge_queue"]))
     except github.ReleaseError as error:
-        return merge_receipt(github.progress("wait", str(error)))
+        return merge_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError):
         return merge_receipt(github.progress("wait", "Could not verify the GitHub merge queue."))
 
@@ -186,7 +213,7 @@ def merge_feature(state, merge_advance):
     try:
         result = merge_advance(Path(state["root"]), state["merge_queue"], receipt, enabled=True)
     except github.ReleaseError as error:
-        result = github.progress("wait", str(error))
+        result = github_error(error)
     except (URLError, OSError, ValueError, KeyError, TypeError):
         result = github.progress("wait", "GitHub merge could not be verified. Refresh its state.")
     if (result["phase"] == receipt["phase"] and result.get("pull_request") == receipt["pull_request"]):
@@ -321,7 +348,7 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
 
 
 def build_graph(checkpointer=None, *, worker=steps.codex_worker, package_runner=steps.macos_package,
-                researcher=steps.collect, release_client=github.GitHub, release_advance=github.advance,
+                researcher=steps.collect, release_client=None, release_advance=github.advance,
                 merge_advance=github.advance_queue):
     graph = StateGraph(steps.State, input_schema=steps.Request)
     research = partial(steps.research, researcher=researcher)

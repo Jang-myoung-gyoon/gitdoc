@@ -46,7 +46,9 @@ class ReleaseBatch(TypedDict):
 
 
 class ReleaseError(Exception):
-    pass
+    def __init__(self, message, *, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -123,7 +125,7 @@ class GitHub:
         except HTTPError as error:
             if missing and error.code == 404:
                 return None
-            raise ReleaseError(f"GitHub {method} returned HTTP {error.code}.") from None
+            raise ReleaseError(f"GitHub {method} returned HTTP {error.code}.", status=error.code) from None
 
     def download(self, path, target=None):
         """Follow a single official download redirect without forwarding the owner credential."""
@@ -231,13 +233,43 @@ def progress(phase, detail, **meta):
     return {"phase": phase, "detail": detail, **meta}
 
 
+def needs_decision(detail, code, title, facts, question, **meta):
+    return progress("wait", detail, **meta, decision={
+        "code": code, "title": title, "facts": facts, "question": question,
+    })
+
+
+def mergeability_decision(client, head, number, state, **meta):
+    meta.setdefault("sha", head)
+    checks = client.call(f"/commits/{head}/check-runs?per_page=100")["check_runs"]
+    blocking = [check for check in checks if check["status"] == "completed"
+                and check["conclusion"] not in ("success", "neutral", "skipped")]
+    if any(check["status"] != "completed" for check in checks):
+        return progress("wait", f"PR #{number} has additional GitHub checks in progress.", **meta)
+    facts = ["이 HEAD의 필수 CI가 통과했습니다.", f"GitHub 병합 상태는 {state}입니다."]
+    for check in blocking[:8]:
+        facts.append(f"{check['name']}: {check['conclusion']}")
+        if link := check.get("details_url"):
+            meta["urls"].append(link)
+    return needs_decision(
+        f"PR #{number} passed required CI, but GitHub mergeability is {state}.",
+        "github_mergeability", f"PR #{number} 병합 조건 확인", facts,
+        "남은 검사 또는 저장소 보호 규칙을 확인해 해소할지, 이 PR을 이번 대기열에서 보류할지 결정해 주세요.",
+        **meta)
+
+
 def inspect_feature(client, item, merged):
     number, sha = item["pull_request"], item["head_sha"]
     pull = client.call(f"/pulls/{number}")
     details = {"pull_request": number, "sha": sha, "urls": [f"{WEB}/pull/{number}"]}
     if (pull["base"]["repo"]["full_name"] != REPO or (pull["head"]["repo"] or {}).get("full_name") != REPO
             or pull["head"]["sha"] != sha):
-        return progress("wait", f"PR #{number} does not match the approved GitDoc repository and head.", **details)
+        return needs_decision(
+            f"PR #{number} does not match the queued GitDoc repository and head.",
+            "head_mismatch", f"PR #{number} 대상 커밋 확인",
+            [f"대기열 HEAD: {sha}", f"GitHub HEAD: {pull['head']['sha']}",
+             f"GitHub 대상: {pull['base']['repo']['full_name']} / {pull['base']['ref']}"],
+            "현재 커밋을 검토해 대기열을 갱신할지, 이 PR을 보류할지 결정해 주세요.", **details)
     base = pull["base"]["ref"]
     if pull["merged"]:
         commit = pull.get("merge_commit_sha")
@@ -251,7 +283,11 @@ def inspect_feature(client, item, merged):
         return progress("merged", f"PR #{number} is in GitDoc main and its CI passed.",
                         branch=pull["head"]["ref"], merge_sha=commit, **details)
     if pull["state"] != "open" or pull.get("draft"):
-        return progress("wait", f"PR #{number} must be open and ready for review.", **details)
+        return needs_decision(f"PR #{number} must be open and ready for review.",
+                              "pr_unavailable", f"PR #{number} 상태 확인",
+                              [f"PR 상태: {pull['state']}", f"초안 여부: {bool(pull.get('draft'))}"],
+                              "PR을 검토 가능 상태로 바꾸고 계속할지, 이번 작업에서 제외할지 결정해 주세요.",
+                              **details)
     parent = item.get("parent_pr")
     if parent is not None and parent not in merged:
         return progress("wait", f"PR #{number} is waiting for parent PR #{parent} in main.", **details)
@@ -259,11 +295,18 @@ def inspect_feature(client, item, merged):
         if parent is not None and base == merged[parent]:
             return progress("retarget_feature", f"PR #{number} can be retargeted from {base} to main.",
                             base=base, **details)
-        return progress("wait", f"PR #{number} has an unapproved base branch ({base}).", **details)
+        return needs_decision(f"PR #{number} has an unrecognized base branch ({base}).",
+                              "base_mismatch", f"PR #{number} 대상 브랜치 확인", [f"현재 대상: {base}",
+                              "대기열에서 확인한 선행 PR로 이 대상 브랜치를 입증할 수 없습니다."],
+                              "선행 PR을 대기열에 추가할지 또는 대상 브랜치를 직접 검토할지 결정해 주세요.",
+                              **details)
     status, runs = required_runs(client, sha, "pull_request", REQUIRED, pull_request=number)
     details["urls"].extend(run["html_url"] for run in runs.values())
-    if status != "passed" or pull.get("mergeable_state") != "clean":
-        return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {pull.get('mergeable_state')}.",
+    mergeable = pull.get("mergeable_state")
+    if status == "passed" and mergeable in ("unstable", "blocked"):
+        return mergeability_decision(client, sha, number, mergeable, **details)
+    if status != "passed" or mergeable != "clean":
+        return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {mergeable}.",
                         **details)
     return progress("merge_feature", f"PR #{number} passed checks and can merge into GitDoc main.",
                     base=base, base_sha=pull["base"]["sha"], **details)
@@ -423,9 +466,12 @@ def inspect(client, batch):
         if pull["state"] != "open" or tag_commit(client, tag):
             raise ReleaseError("The unmerged batch cannot reuse an existing release tag.")
         status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING))
-        if status != "passed" or pull.get("mergeable_state") != "clean":
-            return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).",
-                            urls=[r["html_url"] for r in runs.values()])
+        mergeable = pull.get("mergeable_state")
+        urls = [f"{WEB}/pull/{pr}", *(r["html_url"] for r in runs.values())]
+        if status == "passed" and mergeable in ("unstable", "blocked"):
+            return mergeability_decision(client, head, pr, mergeable, pull_request=pr, urls=urls)
+        if status != "passed" or mergeable != "clean":
+            return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).", urls=urls)
         return progress("merge", "The tested GitHub batch PR can merge into main.", sha=head)
     commit = pull["merge_commit_sha"]
     main = client.call("/branches/main")["commit"]["sha"]

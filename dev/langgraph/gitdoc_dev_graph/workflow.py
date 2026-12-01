@@ -73,6 +73,8 @@ class State(Request, total=False):
     github_merge: dict
     cleanup_heads: list[str]
     cleanup: dict
+    deployment_reports: Annotated[dict[str, dict], or_]
+    open_reports: list[str]
 
 
 DEFAULT_MAX_RETRIES = 12
