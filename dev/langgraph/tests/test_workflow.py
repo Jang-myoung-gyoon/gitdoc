@@ -38,7 +38,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         origins.start()
         self.addCleanup(origins.stop)
         env = patch.dict(os.environ, {"GITDOC_DEV_ROOT": str(self.root), "GITDOC_DEV_WORKERS": "manual",
-                                      "LANGSMITH_TRACING": "false"})
+                                      "LANGSMITH_TRACING": "false", "GITDOC_DEV_STAGE_ADVICE": "0"})
         env.start()
         self.addCleanup(env.stop)
         temporary_root = patch("gitdoc_dev_graph.workflow.gettempdir", return_value=self.folder.name)
@@ -253,6 +253,28 @@ class DevelopmentWorkflowTests(unittest.TestCase):
     def test_reject_out_of_range_retry_budget(self):
         with self.assertRaisesRegex(ValueError, "max_retries"):
             self.start(max_retries=31)
+
+    def test_stage_models_are_used_for_work_plan_rea_checks_and_handoff(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        os.environ["GITDOC_DEV_STAGE_ADVICE"] = "1"
+        stages = []
+        def adviser(stage, instruction, context):
+            stages.append(stage)
+            return {"model": stage, "passed": True, "detail": "Synthetic note"}
+        def worker(path, item, task, feedback, evidence):
+            self.assertIn("Advisory design notes", feedback)
+            self.assertEqual(evidence[0]["model_analysis"]["model"], "rea")
+            (path / "done.txt").write_text("fixture")
+            return {"status": "ready"}
+        self.graph = build_graph(InMemorySaver(), worker=worker,
+                                 researcher=lambda *_: {"passed": True, "detail": "Fixture evidence"})
+        with patch("gitdoc_dev_graph.workflow.stage_advice", side_effect=adviser):
+            state = self.start(roles=("logic",), design_research=[{"kind": "rea", "artifact": "fixture.app"}])
+        self.assertEqual(state["status"], "ready_for_release_handoff")
+        self.assertEqual(stages, ["design", "rea", "verification", "deployment"])
+        self.assertEqual(state["model_assignments"]["design"], "gpt-6.2-astra")
+        self.assertTrue(all(model == "gpt-6.2-sol" for stage, model in state["model_assignments"].items()
+                            if stage != "design"))
 
     def test_only_the_affected_run_and_role_wait_for_owner_decision(self):
         os.environ["GITDOC_DEV_WORKERS"] = "codex"

@@ -17,8 +17,15 @@ from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, process_dir
 
 
 def stage_graph(name, nodes):
+    def begin(state):
+        update = {"stage": name, "stage_started_at": time()}
+        if name == "deployment" and (state.get("merge_queue") or state.get("release_batch")):
+            update |= steps.advise(state, "deployment", "Summarize queue review priorities without authorizing any write.",
+                                   {"queue": state.get("merge_queue"), "batch": state.get("release_batch")})
+        return update
+
     stage = StateGraph(steps.State)
-    stage.add_node("enter_stage", lambda _: {"stage": name, "stage_started_at": time()})
+    stage.add_node("enter_stage", begin)
     stage.add_edge(START, "enter_stage")
     for key, action in nodes.items():
         stage.add_node(key, action)
@@ -142,7 +149,11 @@ def github_receipt(receipt):
 
 def github_check(state, release_client):
     try:
-        return github_receipt(github.inspect(release_client(), state["release_batch"]))
+        receipt = github.inspect(release_client(), state["release_batch"])
+        result = github_receipt(receipt)
+        if receipt.get("recovery") and state.get("github_release", {}).get("recovery") != receipt["recovery"]:
+            result |= steps.advise(state, "deployment", "Summarize the verified release failure and repair path.", receipt)
+        return result
     except github.ReleaseError as error:
         return github_receipt(github.progress("wait", str(error)))
     except (URLError, OSError, ValueError, KeyError, TypeError, ParseError):
@@ -184,7 +195,11 @@ def merge_receipt(receipt):
 
 def merge_check(state, release_client):
     try:
-        return merge_receipt(github.inspect_queue(release_client(), state["merge_queue"]))
+        receipt = github.inspect_queue(release_client(), state["merge_queue"])
+        result = merge_receipt(receipt)
+        if receipt.get("recovery") and state.get("github_merge", {}).get("recovery") != receipt["recovery"]:
+            result |= steps.advise(state, "deployment", "Summarize the verified CI failure and repair path.", receipt)
+        return result
     except github.ReleaseError as error:
         return merge_receipt(github.progress("wait", str(error)))
     except (URLError, OSError, ValueError, KeyError, TypeError):

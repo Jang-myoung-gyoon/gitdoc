@@ -101,6 +101,10 @@ The graph reads GitHub on each refresh. It waits for the reviewed PR and its req
 
 For live GitHub writes, set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_BATCH_SHA256` to the output of `.venv/bin/python -m gitdoc_dev_graph batch-fingerprint approved-batch.json`. The local approval binds the PR list, commit, tag, and release notes to that one batch. Keep the server on loopback. The tested integration PR merges automatically within the selected batch. The annotated tag and publication each require `{"action":"approve","phase":"tag","sha":"<the displayed SHA>"}` with the corresponding phase and SHA. Use `{"action":"refresh"}` after CI progresses. All writes verify the repository and owner account from the repository-scoped Git credential. An existing release or tag for a different revision stops the run.
 
+## Stage model assignments
+
+Design uses `gpt-6.2-astra`. Implementation, verification, deployment preparation and REA interpretation use `gpt-6.2-sol`. The worker and public search subprocess pass the model explicitly. Stage notes supplement deterministic REA and test receipts. They do not authorize GitHub writes or change the pass/fail decisions. Set `GITDOC_DEV_STAGE_ADVICE=0` to isolate deterministic QA; automatic workers still explicitly use Sol. Design evidence proceeds without manual intake approval in automatic mode.
+
 ## Supervise independent runs from one conversation
 
 Start the loopback server with `langgraph dev --n-jobs-per-worker 3` to allow independent runs to execute concurrently. Keep dependent roles in one request. Write independent feature requests as a JSON array and submit them from the same operator conversation:

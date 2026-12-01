@@ -14,11 +14,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
 from gitdoc_dev_graph.github_release import FeaturePR, ReleaseBatch, WEB
+from gitdoc_dev_graph.models import STAGE_MODELS
 from gitdoc_dev_graph.package_cache import native_build
 from gitdoc_dev_graph.research import collect, request as research_request
 
 from gitdoc_dev_graph.worktree import (
-    PROFILES, ROLES, clean, codex_worker, commit_worker, git, rev, run_check, validate, worktree,
+    PROFILES, ROLES, clean, codex_worker, commit_worker, git, rev, run_check, stage_advice, validate, worktree,
 )
 
 
@@ -70,6 +71,8 @@ class State(Request, total=False):
     failure: dict
     failure_history: list[dict]
     decisions: dict[str, dict]
+    model_assignments: dict[str, str]
+    model_notes: Annotated[dict[str, dict], or_]
     decision_answers: Annotated[dict[str, str], or_]
     package_attempt: int
     github_release: dict
@@ -96,6 +99,12 @@ def refresh_main(root):
     return rev(root, MAIN)
 
 
+def advise(state, stage, instruction, context):
+    if state.get("backend") != "codex" or os.environ.get("GITDOC_DEV_STAGE_ADVICE") == "0":
+        return {}
+    return {"model_notes": {stage: stage_advice(stage, instruction, context)}}
+
+
 def design(state: Request):
     task = state.get("task", "").strip()
     items = state.get("work_items") or [{"role": "logic", "scope": task, "profile": "docs"}]
@@ -117,8 +126,9 @@ def design(state: Request):
         raise ValueError("Select a local GitDoc checkout.")
     base = refresh_main(root)
     run = uuid4().hex
-    return {
+    result = {
         "status": "designed", "work_items": items, "root": str(root), "run": run,
+        "model_assignments": STAGE_MODELS,
         "folder": str(Path(gettempdir()).resolve() / f"gitdoc-graph-{run}"),
         "base": base,
         "python": os.environ.get("GITDOC_DEV_PYTHON") or str(root / (
@@ -129,6 +139,8 @@ def design(state: Request):
         "research_origin": "design", "research_queue": pending, "research_round": 0,
         "started_at": time(), "stage": "design", "stage_started_at": time(),
     }
+    return result | advise(result, "design", "Draft a work plan, dependencies and acceptance checks.",
+                           {"task": task, "assignments": items, "main_sha": base})
 
 
 def research(state: State, researcher):
@@ -138,11 +150,19 @@ def research(state: State, researcher):
         receipts = evidence.setdefault(role, list(state.get("evidence", {}).get(role, [])))
         previous = next((entry for entry in receipts if entry["request"] == query and entry["passed"]), None)
         if previous is None:
-            receipts.append({"request": query, **researcher(query, Path(state["root"]))})
+            receipt = {"request": query, **researcher(query, Path(state["root"]))}
+            if query["kind"] == "rea":
+                analysis = advise(state, "rea", "Explain the static evidence and identify unverified behavior.",
+                                  receipt).get("model_notes", {})
+                if analysis:
+                    receipt["model_analysis"] = analysis["rea"]
+            receipts.append(receipt)
     return {"evidence": evidence, "research_round": state["research_round"] + 1, "research_queue": []}
 
 
 def design_review(state: State):
+    if state["backend"] == "codex":
+        return {"status": "design_approved"}
     answer = interrupt({"action": ["proceed", "research", "cancel"],
                         "instruction": "Review design evidence in state; proceed or submit another request."})
     if isinstance(answer, dict):
@@ -205,6 +225,9 @@ def implement(job, worker):
     if state["backend"] == "codex":
         evidence = state.get("evidence", {})
         feedback = state["feedback"]
+        plan = state.get("model_notes", {}).get("design", {})
+        if plan.get("passed"):
+            feedback += "\nAdvisory design notes within the assigned scope: " + plan["detail"]
         if decision := state.get("decision_answers", {}).get(role):
             feedback += "\nOwner's decision for this assignment: " + decision
         answer = worker(path, item, state["task"], feedback,
@@ -386,7 +409,9 @@ def accept_candidate(state: State):
         return rework(state, [i["role"] for i in state["work_items"] if i["profile"] in failures],
                       f"Integrated verification failed: {failures}", stage="integration", checks=checks,
                       environment=any(c.get("failure_kind") == "environment" for c in checks))
-    return {"status": "verified", "package_attempt": 1}
+    return {"status": "verified", "package_attempt": 1} | advise(
+        state, "verification", "Review the actual checks and report gaps or misleading coverage.",
+        {"task": state["task"], "candidate_sha": state["candidate"], "checks": state["checks"]})
 
 
 def merger(state: State):
@@ -465,7 +490,9 @@ def release_gate(state: State):
         return rework(state, roles, f"Merge/deployment preparation failed: {failed}",
                       stage="deployment", checks=checks,
                       environment=any(c.get("failure_kind") == "environment" for c in checks))
-    return {"status": "ready_for_release_handoff", "finished_at": time()}
+    return {"status": "ready_for_release_handoff", "finished_at": time()} | advise(
+        state, "deployment", "Summarize handoff readiness and remaining checks. Never approve publication.",
+        {"task": state["task"], "candidate_sha": sha, "checks": state["deployment"]["checks"]})
 
 
 def build_graph(checkpointer=None, *, worker=codex_worker, package_runner=macos_package, researcher=collect):
