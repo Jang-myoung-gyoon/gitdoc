@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, fs, sync::Arc};
 
 const BASE: &str = "gitdoc-base-font-definitions";
 const FONT_LIMIT: usize = 80 * 1024 * 1024;
+pub const PREVIEW_ALIAS: &str = "gitdoc-current-font-preview";
 
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Span(pub usize, pub String, pub f32, pub Option<[u8; 3]>);
@@ -13,6 +14,43 @@ pub struct Span(pub usize, pub String, pub f32, pub Option<[u8; 3]>);
 struct Face {
     data: Arc<FontData>,
     family: FontFamily,
+}
+
+pub struct PreviewFont {
+    pub name: String,
+    key: String,
+    face: Face,
+}
+
+fn source_key(source: &Value) -> Option<(&str, u32, String)> {
+    let path = source["path"].as_str()?;
+    let index = source["index"].as_u64().unwrap_or(0) as u32;
+    Some((path, index, format!("gitdoc-document-face:{path}#{index}")))
+}
+
+fn load_face(path: &str, index: u32, key: &str, source: &Value, budget: usize) -> Option<Face> {
+    if source["size"].as_u64()? > budget as u64 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() > budget || ttf_parser::Face::parse(&bytes, index).is_err() {
+        return None;
+    }
+    let mut data = FontData::from_owned(bytes);
+    data.index = index;
+    Some(Face {
+        data: Arc::new(data),
+        family: FontFamily::Name(key.into()),
+    })
+}
+
+impl PreviewFont {
+    pub fn load(source: &Value) -> Option<Self> {
+        let name = source["family"].as_str()?.to_owned();
+        let (path, index, key) = source_key(source)?;
+        let face = load_face(path, index, &key, source, FONT_LIMIT)?;
+        Some(Self { name, key, face })
+    }
 }
 
 #[derive(Default)]
@@ -31,68 +69,69 @@ fn base(ctx: &Context) -> Option<FontDefinitions> {
 
 impl Fonts {
     pub fn update(&mut self, ctx: &Context, value: &Value) {
-        let Some(mut definitions) = base(ctx) else {
-            return;
-        };
-        let fallback = definitions
-            .families
-            .get(&FontFamily::Proportional)
-            .cloned()
-            .unwrap_or_default();
         let mut previous = std::mem::take(&mut self.resources);
         let mut names = BTreeMap::new();
         let mut used = 0;
         for (name, source) in value.as_object().into_iter().flatten() {
-            let Some(path) = source["path"].as_str() else {
+            let Some((path, index, key)) = source_key(source) else {
                 continue;
             };
-            let index = source["index"].as_u64().unwrap_or(0) as u32;
-            let key = format!("gitdoc-document-face:{path}#{index}");
             if !self.resources.contains_key(&key) {
-                let face = if let Some(face) = previous.remove(&key) {
-                    face
-                } else {
-                    let Some(bytes) = source["size"].as_u64() else {
-                        continue;
-                    };
-                    if bytes as usize > FONT_LIMIT - used {
-                        continue;
-                    };
-                    let Ok(bytes) = fs::read(path) else { continue };
-                    if bytes.len() > FONT_LIMIT - used
-                        || ttf_parser::Face::parse(&bytes, index).is_err()
-                    {
-                        continue;
-                    }
-                    let mut data = FontData::from_owned(bytes);
-                    data.index = index;
-                    Face {
-                        data: Arc::new(data),
-                        family: FontFamily::Name(key.clone().into()),
-                    }
+                let Some(face) = previous.remove(&key)
+                    .or_else(|| load_face(path, index, &key, source, FONT_LIMIT - used))
+                else {
+                    continue;
                 };
                 if face.data.font.len() > FONT_LIMIT - used {
                     continue;
                 }
                 used += face.data.font.len();
-                definitions
-                    .font_data
-                    .insert(key.clone(), Arc::clone(&face.data));
-                definitions.families.insert(
-                    face.family.clone(),
-                    std::iter::once(key.clone())
-                        .chain(fallback.iter().cloned())
-                        .collect(),
-                );
                 self.resources.insert(key.clone(), face);
             }
             let label = source["label"].as_str().unwrap_or(name).to_owned();
             names.insert(name.clone(), (key, label));
         }
         if self.names != names {
-            ctx.set_fonts(definitions);
+            self.refresh(ctx);
         }
         self.names = names;
+    }
+
+    pub fn show_preview(&mut self, ctx: &Context, preview: PreviewFont) -> bool {
+        let already_loaded = self.resources.contains_key(&preview.key);
+        if !already_loaded {
+            let used: usize = self.resources.values().map(|face| face.data.font.len()).sum();
+            if used + preview.face.data.font.len() > FONT_LIMIT {
+                return false;
+            }
+            self.resources.insert(preview.key.clone(), preview.face);
+            self.refresh(ctx);
+        }
+        self.names.insert(PREVIEW_ALIAS.into(), (preview.key, preview.name));
+        true
+    }
+
+    pub fn clear_preview(&mut self, ctx: &Context) {
+        if let Some((key, _)) = self.names.remove(PREVIEW_ALIAS)
+            && !self.names.values().any(|(existing, _)| existing == &key)
+        {
+            self.resources.remove(&key);
+            self.refresh(ctx);
+        }
+    }
+
+    fn refresh(&self, ctx: &Context) {
+        let Some(mut definitions) = base(ctx) else {
+            return;
+        };
+        let fallback = definitions.families.get(&FontFamily::Proportional)
+            .cloned().unwrap_or_default();
+        for (key, face) in &self.resources {
+            definitions.font_data.insert(key.clone(), Arc::clone(&face.data));
+            definitions.families.insert(face.family.clone(),
+                std::iter::once(key.clone()).chain(fallback.iter().cloned()).collect());
+        }
+        ctx.set_fonts(definitions);
     }
 
     pub fn reset(&mut self, ctx: &Context) {
@@ -121,15 +160,16 @@ impl Fonts {
         width: f32,
         justify: bool,
         raster_prefix: usize,
+        sizes: &[Option<u16>],
     ) -> Arc<Galley> {
         let mut job = text::LayoutJob::default();
         job.wrap.max_width = width;
         job.justify = justify;
-        if spans.is_empty() {
+        if spans.is_empty() && sizes.is_empty() {
             job.append(input, 0.0, text::TextFormat::simple(fallback, color));
         } else {
             let families = ui.fonts(|fonts| fonts.families());
-            let styles: Vec<_> = spans
+            let mut styles: Vec<_> = spans
                 .iter()
                 .map(|Span(_, name, size, ink)| {
                     let family = self
@@ -153,27 +193,19 @@ impl Fonts {
                 })
                 .collect();
 
-            let (prefix, old_suffix, new_suffix) = change_bounds(reference, input);
-            let inserted_offsets = multiline_insertion_offsets(reference, input);
+            if styles.is_empty() {
+                styles.push(text::TextFormat::simple(fallback, color));
+            }
+            let indices = style_offsets(reference, input);
             let style_at = |i| {
-                let index = if let Some(index) = inserted_offsets.as_ref().and_then(|map| map.get(i)) {
-                    *index
-                } else if i < prefix {
-                    i
-                } else if i >= new_suffix {
-                    old_suffix + i - new_suffix
-                } else if old_suffix > prefix {
-                    prefix
-                } else {
-                    prefix.saturating_sub(1)
-                };
-                spans
-                    .partition_point(|span| span.0 <= index)
-                    .saturating_sub(1)
+                spans.partition_point(|span| span.0 <= indices(i)).saturating_sub(1)
             };
-            let style_at = |i| (style_at(i), i < raster_prefix);
-            let mut append = |start, end, (index, raster): (usize, bool)| {
+            let style_at = |i| (style_at(i), i < raster_prefix, sizes.get(i).copied().flatten());
+            let mut append = |start, end, (index, raster, size): (usize, bool, Option<u16>)| {
                 let mut format = styles[index].clone();
+                if let Some(points) = size {
+                    format.font_id.size = (f32::from(points) * scale).clamp(4.0, 160.0);
+                }
                 if raster {
                     format.color = Color32::TRANSPARENT;
                 }
@@ -193,6 +225,49 @@ impl Fonts {
         }
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     }
+}
+
+// Map a character in a draft back to the style it inherits in the previous text.
+fn style_offsets(reference: &str, input: &str) -> impl Fn(usize) -> usize + use<> {
+    let (prefix, old_suffix, new_suffix) = change_bounds(reference, input);
+    let inserted = multiline_insertion_offsets(reference, input);
+    move |i| {
+        if let Some(index) = inserted.as_ref().and_then(|map| map.get(i)) {
+            *index
+        } else if i < prefix {
+            i
+        } else if i >= new_suffix {
+            old_suffix + i - new_suffix
+        } else if old_suffix > prefix {
+            prefix
+        } else {
+            prefix.saturating_sub(1)
+        }
+    }
+}
+
+pub fn preview_spans(
+    reference: &str,
+    submitted: &str,
+    original: &[Span],
+    selection: std::ops::Range<usize>,
+    default_size: f32,
+) -> Vec<Span> {
+    let index_at = style_offsets(reference, submitted);
+    let mut decorated: Vec<Span> = Vec::new();
+    for index in 0..submitted.chars().count().max(1) {
+        let prior = original.partition_point(|span| span.0 <= index_at(index));
+        let mut style = original.get(prior.saturating_sub(1)).cloned()
+            .unwrap_or_else(|| Span(index, String::new(), default_size, None));
+        style.0 = index;
+        if selection.contains(&index) {
+            style.1 = PREVIEW_ALIAS.into();
+        }
+        if decorated.last().is_none_or(|last| (last.1.as_str(), last.2, last.3) != (style.1.as_str(), style.2, style.3)) {
+            decorated.push(style);
+        }
+    }
+    decorated
 }
 
 fn multiline_insertion_offsets(before: &str, after: &str) -> Option<Vec<usize>> {

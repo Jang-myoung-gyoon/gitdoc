@@ -21,6 +21,7 @@ pub struct Reply {
     pub result: Result<Value, String>,
     pub images: Vec<Option<PageImage>>,
     pub page: Option<usize>,
+    pub preview_font: Option<crate::editor_fonts::PreviewFont>,
 }
 
 fn decode_preview(path: &str) -> Result<PageImage, String> {
@@ -86,6 +87,7 @@ impl Bridge {
                         result: Err(error.to_string()),
                         images: vec![],
                         page: None,
+                        preview_font: None,
                     });
                     ui.request_repaint();
                     return;
@@ -140,12 +142,16 @@ impl Bridge {
                     }
                     _ => call(request.op, &request.params),
                 };
+                let preview_font = (request.op == "deck_font_preview")
+                    .then(|| result.as_ref().ok().and_then(crate::editor_fonts::PreviewFont::load))
+                    .flatten();
                 if output
                     .send(Reply {
                         op: request.op,
                         scope: request.scope,
                         result,
                         images,
+                        preview_font,
                         page: request.params["number"].as_u64().map(|n| n as usize),
                     })
                     .is_err()

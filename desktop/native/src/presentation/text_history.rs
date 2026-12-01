@@ -8,6 +8,7 @@ const MAX_DOCUMENT_STEPS: usize = 23;
 pub(super) struct Snapshot {
     pub value: String,
     pub cursor: CCursorRange,
+    pub sizes: Vec<Option<u16>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,7 +77,7 @@ impl History {
         self.break_group();
     }
 
-    pub fn committed_steps(&self, original: &str) -> Vec<&str> {
+    pub fn committed_steps(&self, original: &str) -> Vec<serde_json::Value> {
         let mut steps = self
             .undo
             .iter()
@@ -84,11 +85,18 @@ impl History {
             .peekable();
         if steps
             .peek()
-            .is_some_and(|step| step.before.value == original)
+            .is_some_and(|step| step.before.value == original && step.before.sizes.is_empty())
         {
             steps.next();
         }
-        steps.map(|step| step.before.value.as_str()).collect()
+        steps.map(|step| {
+            let before = &step.before;
+            if before.sizes.is_empty() {
+                serde_json::json!(before.value)
+            } else {
+                serde_json::json!({"text": before.value, "sizes": super::text_sizes::runs(&before.sizes)})
+            }
+        }).collect()
     }
 
     pub fn record(&mut self, mut before: Snapshot, after: Snapshot, events: &[Event]) {
@@ -126,7 +134,7 @@ impl History {
         if self.composing() {
             return;
         }
-        if before.value == after.value {
+        if before.value == after.value && before.sizes == after.sizes {
             if before.cursor != after.cursor {
                 self.join_typing = false;
             }
@@ -144,6 +152,7 @@ impl History {
             && step.kind == kind
             && step.after.cursor == before.cursor
             && step.after.value == before.value
+            && step.after.sizes == before.sizes
         {
             step.after = after;
         } else {

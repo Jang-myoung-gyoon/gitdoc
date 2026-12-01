@@ -80,11 +80,13 @@ The [product icon source](static/gitdoc.svg) is shared by the web header and fav
 
 ## Reporting a bug
 
-Select **버그 신고** in the desktop header. Enter a title, reproduction steps, expected result, and actual result. Preview the public text and confirm before submitting. GitDoc version and operating system are optional. The form sends the displayed title and body.
+Select the bug icon in the desktop header. Enter a title, reproduction steps, expected result, and actual result. Preview the public text and confirm before submitting. GitDoc version and operating system are optional. The form sends the displayed title and body.
 
 Direct submission uses your GitHub account. To enable it, set `DOCVERS_GITHUB_APP_CLIENT_ID` in the app process environment to the public client ID of a GitHub App with device flow enabled. Install the GitHub App on the GitDoc repository only, with repository **Issues: Read and write**, and enable expiring user access tokens. Keep the signing key and client secret outside the app. Access tokens are held in memory for the current app session. GitHub enforces both the user's and the app's permissions. Verify that a non-collaborator can authorize the app and submit in a test repository before enabling this for a public build. [GitHub device flow and token permissions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app), [issue creation permissions](https://docs.github.com/en/rest/issues/issues#create-an-issue).
 
 **GitHub 작성 화면 열기 (직접 등록)** opens a filled issue draft in your browser. Review and submit it there. After a lost response, GitDoc preserves the draft in the current app session and blocks repeat transmission of the same body and title. Check the issue list to see whether GitHub received it.
+
+The installed GitDoc skill can organize the details of a bug that comes up in conversation. After you approve the public draft, the agent can submit it through an authorized GitHub connection. The skill provides a prefilled GitHub link for manual submission when that connection is unavailable.
 
 ## Browser viewer
 
@@ -172,7 +174,7 @@ Enable **설정 → 수정안 검토 사용** in the desktop app to save new des
 
 PPTX opens with slide navigation and slide and object tools. DOC and DOCX open with page navigation, a ruler in centimeters, and text formatting tools. HWP and HWPX open with a list of editable paragraphs on the current page. Page and zoom controls stay along the bottom. The current page's thumbnail uses the existing render.
 
-Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Switching tabs and dismissing toolbar menus returns input to the current caret or selection.
+Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Under **보기**, change zoom, toggle the navigator, page outline or paragraph marks, and enter full screen. **도구 접기** hides the current tab’s tools while keeping the quick actions available. Switching tabs and dismissing toolbar menus returns input to the current caret or selection. Change the point size with text selected to resize that range. With only a caret, the size applies to subsequent typing, including after Enter.
 
 You can keep typing while formatting refreshes the current paragraph or text box. When moving between editable blocks on the same page, GitDoc also continues input while applying the previous block when the change keeps the document structure intact. Saving and page changes wait for the preceding edit to finish.
 

@@ -30,10 +30,11 @@ pub struct BugReport {
 
 pub fn report_button(ui: &mut Ui) -> Response {
     let response = ui
-        .button("    버그 신고")
+        .add_sized(vec2(25.0, ui.spacing().interact_size.y), Button::new(""))
         .on_hover_text("버그를 신고하고 GitHub 이슈를 등록합니다.");
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "버그 신고"));
     let stroke = ui.style().interact(&response).fg_stroke;
-    let center = response.rect.left_center() + vec2(9.0, 0.0);
+    let center = response.rect.center();
     let painter = ui.painter();
     painter.circle_stroke(center, 3.5, stroke);
     for direction in [-1.0, 1.0] {
@@ -335,6 +336,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clicking_the_bug_icon_opens_the_report() {
+        let ctx = Context::default();
+        let mut report = BugReport::default();
+        let mut frame = |events| {
+            let mut result = None;
+            let mut center = Pos2::ZERO;
+            let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let icon = report_button(ui);
+                    center = icon.rect.center();
+                    if icon.clicked() {
+                        result = report.prepare();
+                    }
+                });
+            });
+            (center, result)
+        };
+        let (pos, _) = frame(vec![]);
+        let event = |pressed| Event::PointerButton {
+            pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos), event(true)]);
+        assert!(matches!(frame(vec![event(false)]).1, Some(("bug_report_status", _))));
+        assert!(report.open);
+    }
+
+    #[test]
     fn report_posts_only_after_confirmation_and_shows_issue_number() {
         let ctx = Context::default();
         let mut report = BugReport {
@@ -387,7 +415,10 @@ mod tests {
             frame(report, vec![button(false)]).0
         };
         let (_, output) = frame(&mut report, vec![]);
-        find(&output, "    버그 신고");
+        assert!(!output.shapes.iter().any(|shape| match &shape.shape {
+            epaint::Shape::Text(text) => text.galley.job.text.trim() == "버그 신고",
+            _ => false,
+        }));
         let submit = find(&output, "공개 GitHub 이슈로 제출");
         assert!(click(&mut report, submit).is_none());
         let confirm = find(&output, CONFIRM);

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -14,6 +15,11 @@ import store
 
 NAME = "gitdoc-local"
 SKILL = "document-versions-desktop"
+# Recognize the last bundled and installer-generated copies for in-place upgrades.
+PREVIOUS_SKILL_DIGESTS = {
+    "7e3b1b5e633bed2e99110c9c4649bd6e41a147e6834d928907cc64bc9880b187",
+    "c989fd599c3bf88660b97f1d963a29047b6f5bc50ef3f949b3d424f7b2b5c480",
+}
 LANGUAGES = {"codex": "Codex", "claude": "Claude Code"}
 ENV_KEYS = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT",
             "WINDIR", "TMP", "TEMP", "TMPDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME")
@@ -56,7 +62,8 @@ def skill_bytes():
     notice = ("\n## Local read-only connection\n\n"
               "When using gitdoc-local, call only tools that the server advertises. "
               "Use the GitDoc desktop app for actions that change documents. "
-              "This connection reads one explicitly chosen workspace.\n")
+              "This connection reads one explicitly chosen workspace. Use prepare_bug_report "
+              "for a report draft and an authorized GitHub tool for approved publication.\n")
     content = content[:end] + notice + content[end:]
     return content.encode()
 
@@ -99,7 +106,7 @@ async def verify_server(plan):
         await session.initialize()
         result = await session.list_tools()
         names = {tool.name for tool in result.tools}
-        if not {"search_documents", "list_versions"} <= names or any(
+        if not {"search_documents", "list_versions", "prepare_bug_report"} <= names or any(
                 not tool.annotations or not tool.annotations.readOnlyHint for tool in result.tools):
             raise ValueError("읽기 전용 MCP 도구를 확인할 수 없습니다.")
 
@@ -141,7 +148,7 @@ class AgentSetup:
         entry = configured_entry(plan)
         if entry is not None and not matches(plan, entry):
             raise ValueError("같은 이름의 MCP 설정이 이미 있습니다. 기존 항목은 변경하지 않았습니다.")
-        self.check_skill(skill, payload)
+        plan["installed_skill_digest"] = self.check_skill(skill, payload)
         plan["registered"] = entry is not None
         check = run_cli([cli, "--version"], home)
         if check.returncode:
@@ -153,10 +160,32 @@ class AgentSetup:
 
     @staticmethod
     def check_skill(folder, payload):
-        if folder.is_symlink() or (folder.exists() and (
-                not folder.is_dir() or list(folder.iterdir()) != [folder / "SKILL.md"]
-                or (folder / "SKILL.md").is_symlink() or (folder / "SKILL.md").read_bytes() != payload)):
-            raise ValueError("같은 이름의 스킬이 이미 있습니다. 기존 스킬은 변경하지 않았습니다.")
+        manifest = folder / "SKILL.md"
+        collision = "같은 이름의 스킬이 이미 있습니다. 기존 스킬은 변경하지 않았습니다."
+        if folder.is_symlink():
+            raise ValueError(collision)
+        if not folder.exists():
+            return None
+        if not folder.is_dir() or list(folder.iterdir()) != [manifest] or manifest.is_symlink() or not manifest.is_file():
+            raise ValueError(collision)
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        if digest != hashlib.sha256(payload).hexdigest() and digest not in PREVIOUS_SKILL_DIGESTS:
+            raise ValueError(collision)
+        return digest
+
+    @staticmethod
+    def update_skill(folder, payload, installed_digest):
+        manifest = folder / "SKILL.md"
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as output:
+            pending = Path(output.name)
+            try:
+                output.write(payload)
+                output.close()
+                if manifest.is_symlink() or hashlib.sha256(manifest.read_bytes()).hexdigest() != installed_digest:
+                    raise ValueError("설치된 스킬이 바뀌었습니다. 새 설치 계획을 확인하세요.")
+                pending.replace(manifest)
+            finally:
+                pending.unlink(missing_ok=True)
 
     def apply(self, target, plan_id, confirmed, operation):
         plan = self.prepared.get(target)
@@ -196,6 +225,9 @@ class AgentSetup:
                 run_cli(plan["install"], plan["home"])
                 if not matches(plan, configured_entry(plan)):
                     raise ValueError("에이전트에 GitDoc MCP를 등록하지 못했습니다.")
+            installed = plan["installed_skill_digest"]
+            if installed is not None and installed != plan["skill_digest"]:
+                self.update_skill(folder, payload, installed)
         except (OSError, ValueError):
             if made_skill:
                 (folder / "SKILL.md").unlink(missing_ok=True)

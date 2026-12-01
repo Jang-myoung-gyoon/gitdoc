@@ -18,6 +18,28 @@ DEVICE_URL = "https://github.com/login/device"
 SUBMISSION_UNKNOWN = "전송 결과를 확인할 수 없습니다. 중복 등록을 막기 위해 같은 내용은 다시 전송하지 않습니다. GitHub 이슈 목록을 확인하세요."
 
 
+def report_payload(title, body):
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 200 or title.splitlines() != [title]:
+        raise ValueError("제목을 한 줄로 200자 이내로 입력하세요.")
+    if not isinstance(body, str) or not 1 <= len(body.strip()) <= 12000:
+        raise ValueError("신고 내용을 12,000자 이내로 입력하세요.")
+    return {"title": title.strip(), "body": body}
+
+
+def draft_report(title, steps, expected, actual):
+    body = f"## 재현 방법\n{steps.strip()}\n\n## 기대 결과\n{expected.strip()}\n\n## 실제 결과\n{actual.strip()}"
+    payload = report_payload(title, body)
+    issue_path = ISSUE_PATH.removeprefix("/repos/")
+    entry = f"https://github.com/{issue_path}/new?"
+    draft_url = entry + urlencode(payload)
+    prefilled = len(draft_url) <= 7500
+    return {
+        **payload, "repository": issue_path.removesuffix("/issues"),
+        "draft_url": draft_url if prefilled else entry + urlencode({"title": payload["title"]}),
+        "body_prefilled": prefilled,
+    }
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -131,13 +153,9 @@ class IssueReporter:
     def submit(self, title, body, confirmed):
         if confirmed is not True:
             raise ValueError("공개 이슈 제출을 먼저 확인하세요.")
-        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 200 or title.splitlines() != [title]:
-            raise ValueError("제목을 한 줄로 200자 이내로 입력하세요.")
-        if not isinstance(body, str) or not 1 <= len(body.strip()) <= 12000:
-            raise ValueError("신고 내용을 12,000자 이내로 입력하세요.")
+        payload = report_payload(title, body)
         if not self.token:
             raise ValueError("GitHub에 먼저 로그인하세요.")
-        payload = {"title": title.strip(), "body": body}
         digest = sha256(json.dumps(payload).encode()).hexdigest()
         try:
             fresh, number = self.record_attempt(digest)

@@ -565,6 +565,203 @@ mod tests {
     }
 
     #[test]
+    fn ribbon_view_and_collapse_preserve_the_active_text_range() {
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            let size = vec2(560.0, 840.0);
+            let mut editor = fixture(format, &ctx);
+            editor.start_text(editor.objects[0].target, Some(2));
+            frame(&ctx, &mut editor, size, vec![]);
+            press_control(&ctx, &mut editor, size, "전체 선택");
+            assert_eq!(editor.selection(&ctx), Some([0, 4]));
+            press_control(&ctx, &mut editor, size, "보기");
+            press_control(&ctx, &mut editor, size, "쪽 윤곽");
+            press_control(&ctx, &mut editor, size, "탐색 영역");
+            press_control(&ctx, &mut editor, size, "문단 부호");
+            assert!(!editor.show_page_outline && !editor.show_navigator && editor.show_paragraph_marks);
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(display.shapes.iter().filter(|entry| match &entry.shape {
+                Shape::Text(text) => text.galley.job.text == "¶",
+                _ => false,
+            }).count() >= 2);
+            press_control(&ctx, &mut editor, size, "도구 접기");
+            assert!(editor.toolbar_collapsed);
+            press_control(&ctx, &mut editor, size, "도구 펼치기");
+            assert!(!editor.toolbar_collapsed);
+            assert_eq!(editor.selection(&ctx), Some([0, 4]));
+            frame(&ctx, &mut editor, size, vec![Event::Text("새 글".into())]);
+            assert_eq!(editor.text_edit().unwrap()["text"], "새 글");
+        }
+    }
+
+    fn choose_size(ctx: &Context, editor: &mut Editor, area: Vec2, size: u16) {
+        let menu = if editor.format == Format::Hangul {
+            "글자 크기".to_owned()
+        } else {
+            editor.current_text_size(ctx).to_string()
+        };
+        let item = if editor.format == Format::Hangul { format!("{size} pt") } else { size.to_string() };
+        assert!(press_control(ctx, editor, area, &menu).is_none());
+        assert!(press_control(ctx, editor, area, &item).is_none());
+    }
+
+    #[test]
+    fn point_size_changes_only_selected_text_or_later_typing() {
+        let area = vec2(980.0, 840.0);
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            let mut editor = fixture(format, &ctx);
+            editor.objects[0].hangul_format = true;
+            editor.objects[0].glyph_boxes = vec![
+                (0, [0.20, 0.30, 0.22, 0.32]),
+                (1, [0.22, 0.30, 0.24, 0.32]),
+                (2, [0.24, 0.30, 0.26, 0.32]),
+                (3, [0.26, 0.30, 0.28, 0.32]),
+            ];
+            editor.start_text(editor.objects[0].target, Some(2));
+            frame(&ctx, &mut editor, area, vec![]);
+            let (initial, _) = frame(&ctx, &mut editor, area, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = initial.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let start = canvas.min + canvas.size() * vec2(0.242, 0.31);
+            let end = canvas.min + canvas.size() * vec2(0.258, 0.31);
+            let pointer = |pos, pressed| Event::PointerButton {
+                pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+            };
+            frame(&ctx, &mut editor, area, vec![Event::PointerMoved(start), pointer(start, true)]);
+            frame(&ctx, &mut editor, area, vec![Event::PointerMoved(end)]);
+            frame(&ctx, &mut editor, area, vec![pointer(end, false)]);
+            assert_eq!(editor.selection(&ctx), Some([2, 3]));
+            choose_size(&ctx, &mut editor, area, 28);
+            assert_eq!(editor.selection(&ctx), Some([2, 3]));
+            assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[2, 3, 28]]));
+            press_control(&ctx, &mut editor, area, "↶ 실행 취소");
+            assert!(editor.text_edit().is_none());
+            press_control(&ctx, &mut editor, area, "↷ 다시 실행");
+            assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[2, 3, 28]]));
+            let right = Event::Key {
+                key: Key::ArrowRight, physical_key: None, modifiers: Modifiers::NONE,
+                pressed: true, repeat: false,
+            };
+            frame(&ctx, &mut editor, area, vec![right]);
+            assert_eq!(editor.selection(&ctx), Some([3, 3]));
+            choose_size(&ctx, &mut editor, area, 32);
+            assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[2, 3, 28]]));
+            frame(&ctx, &mut editor, area, vec![Event::Text("한".into())]);
+            let enter = Event::Key {
+                key: Key::Enter, physical_key: None, modifiers: Modifiers::NONE,
+                pressed: true, repeat: false,
+            };
+            frame(&ctx, &mut editor, area, vec![enter]);
+            let (display, _) = frame(&ctx, &mut editor, area, vec![Event::Text("글".into())]);
+            let draft = editor.text_edit().unwrap();
+            assert_eq!(draft["text"], "Bod한\n글y");
+            assert_eq!(draft["sizes"], json!([[2, 3, 28], [3, 6, 32]]));
+            let job = display.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == "Bod한\n글y" => Some(&text.galley.job),
+                _ => None,
+            }).unwrap();
+            let size_at = |byte| job.sections.iter().find(|item| item.byte_range.contains(&byte))
+                .unwrap().format.font_id.size;
+            assert!(size_at(0) < size_at(2) && size_at(2) < size_at(3));
+            assert_eq!(size_at(3), size_at("Bod한\n".len()));
+            assert_eq!(size_at(0), size_at("Bod한\n글".len()));
+        }
+    }
+
+    #[test]
+    fn larger_inline_glyphs_fit_before_pressing_enter() {
+        let area = vec2(1050.0, 920.0);
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            let mut editor = fixture(format, &ctx);
+            editor.objects[0] = Object::read(&json!({
+                "id":1, "box":[0.2,0.25,0.8,0.268], "ink":[0.2,0.25,0.25,0.268],
+                "text":"Body", "size":10, "hangul_format":true,
+                "baselines":[[0,0.2,0.263]],
+            })).unwrap();
+            let target = editor.objects[0].target;
+            editor.start_text(target, Some(1));
+            frame(&ctx, &mut editor, area, vec![]);
+            let shift_right = Event::Key {
+                key: Key::ArrowRight, physical_key: None, modifiers: Modifiers::SHIFT,
+                pressed:true, repeat:false,
+            };
+            frame(&ctx, &mut editor, area, vec![shift_right]);
+            assert_eq!(editor.selection(&ctx), Some([1, 2]));
+            choose_size(&ctx, &mut editor, area, 72);
+            let assert_visible = |display: &FullOutput, value| {
+                let (ink, clip) = display.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == value => {
+                        Some((text.galley.mesh_bounds.translate(text.pos.to_vec2()), entry.clip_rect))
+                    }
+                    _ => None,
+                }).unwrap();
+                assert!(clip.expand(0.5).contains_rect(ink), "ink {ink:?}, clip {clip:?}");
+            };
+            let (selected, _) = frame(&ctx, &mut editor, area, vec![]);
+            assert_visible(&selected, "Body");
+            let right = Event::Key {
+                key:Key::ArrowRight, physical_key:None, modifiers:Modifiers::NONE,
+                pressed:true, repeat:false,
+            };
+            frame(&ctx, &mut editor, area, vec![right]);
+            choose_size(&ctx, &mut editor, area, 72);
+            let (typed, _) = frame(&ctx, &mut editor, area, vec![Event::Text("Wg".into())]);
+            assert_visible(&typed, "BoWgdy");
+        }
+    }
+
+    #[test]
+    fn point_size_can_be_set_before_the_first_character_of_a_blank_document() {
+        let ctx = Context::default();
+        let area = vec2(980.0, 840.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0].text = Some(String::new());
+        editor.objects[0].blank_caret = true;
+        editor.start_text(editor.objects[0].target, Some(0));
+        frame(&ctx, &mut editor, area, vec![]);
+        choose_size(&ctx, &mut editor, area, 32);
+        assert!(editor.text_edit().is_none());
+        frame(&ctx, &mut editor, area, vec![Event::Text("한글".into())]);
+        assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[0, 2, 32]]));
+        frame(&ctx, &mut editor, area, vec![Event::Paste("\r\n새 줄".into())]);
+        let draft = editor.text_edit().unwrap();
+        assert_eq!(draft["text"], "한글\n새 줄");
+        assert_eq!(draft["sizes"], json!([[0, 6, 32]]));
+    }
+
+    #[test]
+    fn word_font_request_keeps_local_line_break_and_later_input() {
+        let ctx = Context::default();
+        let size = vec2(980.0, 840.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        let target = editor.objects[0].target;
+        editor.start_text(target, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("\nX".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "Bo\nXdy");
+        let Command::Page(params) = editor.request(&ctx, "font", json!("Arial")) else {
+            unreachable!();
+        };
+        assert!(params.get("text_edit").is_none());
+        frame(&ctx, &mut editor, size, vec![Event::Text("Y".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "Bo\nXYdy");
+        let pixels = ColorImage::filled([2, 2], Color32::WHITE);
+        editor.update_background(
+            &ctx,
+            &json!({"page":1, "dirty":true,
+                "objects":[{"id":target.id, "box":[0.2,0.3,0.8,0.4], "text":"Body"}]}),
+            Some(pixels.into()),
+        ).unwrap();
+        assert_eq!(editor.text_edit().unwrap()["text"], "Bo\nXYdy");
+        assert_eq!(editor.text.as_ref().unwrap().original, "Body");
+    }
+
+    #[test]
     fn slide_and_page_navigation_have_a_fixed_footer_and_send_page_commands() {
         for (format, size) in [
             (Format::Slides, vec2(1080.0, 820.0)),
@@ -1660,17 +1857,24 @@ mod tests {
         bridge: &crate::bridge::Bridge,
     ) -> String {
         let size = vec2(560.0, 920.0);
-        let button = if editor.format == Format::Hangul {
-            "B 진하게"
-        } else {
-            "B"
-        };
+        let face = if editor.format == Format::Hangul { "Apple SD Gothic Neo" } else { "Courier New" };
         let submitted = editor.text.as_ref().unwrap().value.clone();
         let [offset, end] = editor.selection(ctx).unwrap();
         assert_eq!(offset, end);
-        let Some(Command::Page(params)) = press_control(ctx, editor, size, button) else {
-            panic!("expected a background formatting request");
+        assert!(press_control(ctx, editor, size, "글꼴").is_none());
+        frame(ctx, editor, size, vec![Event::Text(face[..5].into())]);
+        let Some(Command::Page(params)) = press_control(ctx, editor, size, face) else {
+            panic!("expected a background font request");
         };
+        bridge
+            .send
+            .send(crate::bridge::Message {
+                op: "deck_font_preview",
+                scope: 0,
+                params: json!({"family":face}),
+            })
+            .unwrap();
+        let start = std::time::Instant::now();
         bridge
             .send
             .send(crate::bridge::Message {
@@ -1679,7 +1883,18 @@ mod tests {
                 params,
             })
             .unwrap();
-
+        let preview = bridge.read.recv_timeout(std::time::Duration::from_secs(45)).unwrap();
+        assert_eq!(preview.op, "deck_font_preview");
+        let fast = start.elapsed();
+        editor.show_font_preview(ctx, preview.preview_font.expect("installed font preview"));
+        let (display, _) = frame(ctx, editor, size, vec![]);
+        assert!(editor.waiting);
+        let spans = editor.pending_input.as_ref().unwrap().font.as_ref().unwrap().spans.as_ref().unwrap();
+        assert!(spans.iter().any(|span| span.1 == crate::editor_fonts::PREVIEW_ALIAS));
+        assert!(display.shapes.iter().any(|entry| match &entry.shape {
+            Shape::Text(text) => text.galley.job.text == submitted,
+            _ => false,
+        }));
         // Hold the bridge reply until input, undo and redo have all run through the native canvas.
         frame(ctx, editor, size, vec![Event::Text("Z".into())]);
         let mut expected = submitted.chars().take(offset).collect::<String>();
@@ -1695,6 +1910,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(45))
             .unwrap();
         assert_eq!(reply.op, "deck_page");
+        eprintln!("{} font preview {:?}, page {:?}", editor.extension, fast, start.elapsed());
         editor
             .update_background(
                 ctx,
@@ -2005,6 +2221,19 @@ mod tests {
                     .unwrap();
                 image
             };
+            if extension == "hwpx" {
+                let (first, _) = frame(&ctx, &mut editor, size, vec![]);
+                raster.render(&ctx, first);
+                let (edit, _) = frame(&ctx, &mut editor, size, vec![]);
+                capture(&mut raster, edit, "ribbon-edit");
+                editor.toolbar_tab = super::super::toolbar::Tab::View;
+                editor.show_paragraph_marks = true;
+                let (view, _) = frame(&ctx, &mut editor, size, vec![]);
+                capture(&mut raster, view, "ribbon-view");
+                editor.show_paragraph_marks = false;
+                editor.toolbar_tab = super::super::toolbar::Tab::Edit;
+                assert_eq!(editor.selection(&ctx), Some([2, 4]));
+            }
             let time = ctx.input(|input| input.time) + 1.0;
             let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time));
             raster.render(&ctx, initial);
@@ -2015,6 +2244,17 @@ mod tests {
                 !matches!(&entry.shape, Shape::Rect(rect) if rect.fill == highlight)
             });
             let before = capture(&mut raster, initial, "before-enter");
+            editor.apply_text_size(&ctx, 72);
+            let (resized, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.46));
+            let (ink, clip) = resized.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == "가나다라마바" => {
+                    Some((text.galley.mesh_bounds.translate(text.pos.to_vec2()), entry.clip_rect))
+                }
+                _ => None,
+            }).unwrap();
+            assert!(clip.contains_rect(ink), "{extension}: resized inline ink {ink:?}, clip {clip:?}");
+            capture(&mut raster, resized, "inline-size-before-enter");
+            assert!(editor.step_history(&ctx, false).is_none());
             let enter = Event::Key {
                 key: Key::Enter,
                 physical_key: None,

@@ -19,7 +19,7 @@ from pptx.oxml.xmlchemy import OxmlElement
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Pt
 
-from desktop.edit_history import TextCheckpoint, append_edit
+from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.find_replace import find_next, replace_all
 from desktop.editor_fonts import use_rendered_fonts
 from editing import SLIDE, format_block, open_package, replace_run_span, valid_text, XML_SPACE
@@ -491,7 +491,7 @@ class Deck:
         edit_index = index if text_page is None else text_page - 1
         if text_edit is not None:
             target = text_edit["target"]
-            shape_id = self.edit_text(deck, edit_index, target, text_edit["text"])
+            shape_id = self.edit_text(deck, edit_index, target, text_edit["text"], text_edit.get("sizes", ()))
             if target["id"] == 0 and fields.get("target") == target and edit_index == index:
                 fields["target"] = {"id": shape_id}
         if operation in ("undo", "redo"):
@@ -500,7 +500,7 @@ class Deck:
                 state = self.states[position]
                 if isinstance(state, TextCheckpoint):
                     checkpoint = Presentation(io.BytesIO(state.source))
-                    self.edit_text(checkpoint, state.anchor, state.target, state.value)
+                    self.edit_text(checkpoint, state.anchor, state.target, state.value, state.sizes)
                     state = save(checkpoint)
                 result = self.render(Presentation(io.BytesIO(state)), index, state)
                 self.position = position
@@ -543,7 +543,7 @@ class Deck:
         return dict(result, undo=self.position > 0, redo=self.position+1 < len(self.states),
                     dirty=self.position > 0)
 
-    def edit_text(self, deck, index, target, value):
+    def edit_text(self, deck, index, target, value, size_ranges=()):
         shapes = deck.slides[index].shapes
         shape = find_shape(shapes, target["id"])
         if shape is None and target == {"id": 0} and not shapes:
@@ -551,7 +551,10 @@ class Deck:
         if shape is None:
             raise ValueError("편집할 개체를 찾을 수 없습니다.")
         value = valid_text(value.replace("\t", " ").replace("\r", "").replace("\v", "\n"), 20000, multiline=True)
-        resize_paragraphs(frame_at(shape, target), value.split("\n"))
+        frame = frame_at(shape, target)
+        resize_paragraphs(frame, value.split("\n"))
+        for first, last, size in valid_size_runs(size_ranges, value):
+            format_text(frame, "size", size, (first, last))
         return shape.shape_id
 
     def apply(self, deck, index, operation, target=None, ids=(), value=None, selection=None):
