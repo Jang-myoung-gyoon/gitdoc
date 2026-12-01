@@ -1082,6 +1082,7 @@ impl GitDoc {
                         self.register_form(None);
                     }
                     if ui.button("새로 고침").clicked() {
+                        self.request("workspace", 0, json!({}));
                         self.refresh();
                         if self.doc > 0 {
                             self.open_doc(
@@ -1367,7 +1368,7 @@ impl GitDoc {
         let row = self.record(selected);
         let base = row.map_or(0, |v| id(&v["base_id"]));
         let approved = row.is_some_and(|v| v["status"] == "approved");
-        let pending = self.review_enabled && row.is_some_and(|v| v["status"] == "pending");
+        let pending = row.is_some_and(|v| v["status"] == "pending");
         let filename = text(&self.pane.data["filename"]).to_owned();
         let formats = rows(&self.pane.data["save_as"]).to_vec();
         let extension = row.map_or("", |v| text(&v["extension"])).to_owned();

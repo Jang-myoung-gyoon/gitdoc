@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% block main %}
   <div class="page-heading"><h1>문서함</h1><p>확정본을 찾고 문서의 수정 이력을 확인하세요.</p></div>
+  <form class="actions review-setting" method="post" action="{{ url_for('review_setting') }}">
+    <input type="hidden" name="token" value="{{ review_token }}">
+    <span>수정안 검토 {{ '켜짐' if review_enabled else '꺼짐' }}</span>
+    <button class="secondary" name="enabled" value="{{ 'off' if review_enabled else 'on' }}">
+      {{ '검토 끄기' if review_enabled else '검토 필요 켜기' }}
+    </button>
+  </form>
   <div class="library-layout">
     <section class="panel" aria-labelledby="documents-title">
       <div class="section-head">

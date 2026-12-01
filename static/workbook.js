@@ -253,14 +253,14 @@ async function mountWorkbook(root) {
         return;
       }
       pasteForm.elements.clipboard.value = clipboard;
-      notice.textContent = '선택한 범위를 비우려면 수정안을 저장하세요.';
+      notice.textContent = '선택한 범위를 비우려면 저장하세요.';
     });
     pasteForm.addEventListener('submit', async event => {
       event.preventDefault();
       const button = pasteForm.querySelector('[type="submit"]');
       const notice = pasteForm.querySelector('[data-paste-status]');
       button.disabled = true;
-      notice.textContent = '수정안을 저장하는 중입니다.';
+      notice.textContent = '저장하는 중입니다.';
       try {
         const response = await fetch(pasteForm.dataset.endpoint, {
           method: 'POST',
@@ -275,7 +275,7 @@ async function mountWorkbook(root) {
         if (!response.ok) throw new Error(result.error);
         location.assign(result.url);
       } catch (error) {
-        notice.textContent = error.message || '수정안을 저장하지 못했습니다.';
+        notice.textContent = error.message || '저장하지 못했습니다.';
         button.disabled = false;
       }
     });

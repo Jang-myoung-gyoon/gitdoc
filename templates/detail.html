@@ -6,5 +6,17 @@
 {% block title %}{{ doc.title }} · 문서 버전 관리{% endblock %}
 {% block main %}
   {% set actions %}{{ toolbar(doc, active, current, branches, versions, opened=opened) }}{% endset %}
-  {{ viewer(doc.id, opened, branch=active.name, title=doc.title, actions=actions, confirmed=current) }}
+  {% set pending_count = versions|selectattr('status', 'equalto', 'pending')|list|length %}
+  {% set review %}
+  {% if opened.status == 'pending' and opened.branch_name == active.name and opened.base_id == current.id %}
+  <a class="reader-review" href="{{ url_for('compare', document_id=doc.id, branch=active.name, target=opened.id) }}" aria-label="검토 및 확정">
+    <span class="review-full">검토 및 확정</span><span class="review-compact" aria-hidden="true">검토</span>
+  </a>
+  {% elif pending_count %}
+  <button class="secondary reader-review" type="button" data-open-document-dialog aria-haspopup="dialog" aria-controls="history-dialog" aria-label="검토 대기 {{ pending_count }}">
+    <span class="review-full">검토 대기 {{ pending_count }}</span><span class="review-compact" aria-hidden="true">검토 {{ pending_count }}</span>
+  </button>
+  {% endif %}
+  {% endset %}
+  {{ viewer(doc.id, opened, branch=active.name, title=doc.title, actions=actions, confirmed=current, review=review, review_enabled=review_enabled) }}
 {% endblock %}
