@@ -14,6 +14,24 @@ class TextCheckpoint:
     target: dict
     value: str
     anchor: str | int | None
+    sizes: tuple = ()
+
+
+def valid_size_runs(ranges, text, minimum=6, maximum=120):
+    if not isinstance(ranges, (list, tuple)) or len(ranges) > len(text):
+        raise ValueError("글자 크기를 적용할 범위를 확인하세요.")
+    end = 0
+    result = []
+    for item in ranges:
+        if (not isinstance(item, (list, tuple)) or len(item) != 3
+                or any(type(value) is not int for value in item)):
+            raise ValueError("글자 크기를 적용할 범위를 확인하세요.")
+        first, last, size = item
+        if not end <= first < last <= len(text) or not minimum <= size <= maximum:
+            raise ValueError("글자 크기를 적용할 범위를 확인하세요.")
+        result.append((first, last, size))
+        end = last
+    return tuple(result)
 
 
 def append_edit(states, position, source, output, text_edit=None, *, anchor=None, separate_operation=False):
@@ -21,16 +39,18 @@ def append_edit(states, position, source, output, text_edit=None, *, anchor=None
     if text_edit and isinstance(steps := text_edit.get("undo"), list):
         values = steps[-(MAX_STATES - 2):]
         if separate_operation:
-            values = [*values, text_edit["text"]]
-        for value in values:
+            values = [*values, text_edit]
+        for item in values:
+            value = item.get("text") if isinstance(item, dict) else item
             if not isinstance(value, str):
                 continue
             try:
                 value = valid_text(value.replace("\t", " "), 20000, multiline=True)
+                sizes = valid_size_runs(item.get("sizes", ()), value) if isinstance(item, dict) else ()
             except ValueError:
                 continue
-            if not checkpoints or value != checkpoints[-1].value:
-                checkpoints.append(TextCheckpoint(source, text_edit["target"], value, anchor))
+            if not checkpoints or (value, sizes) != (checkpoints[-1].value, checkpoints[-1].sizes):
+                checkpoints.append(TextCheckpoint(source, text_edit["target"], value, anchor, sizes))
     states[position + 1:] = [*checkpoints, output]
     while len(states) > 2 and (len(states) > MAX_STATES or history_size(states) > MAX_HISTORY):
         del states[1]
@@ -43,7 +63,7 @@ def history_size(states):
     for state in states:
         if isinstance(state, TextCheckpoint):
             sources[id(state.source)] = len(state.source)
-            text += len(state.value.encode("utf-8"))
+            text += len(state.value.encode("utf-8")) + len(state.sizes) * 24
         else:
             sources[id(state)] = len(state)
     return sum(sources.values()) + text

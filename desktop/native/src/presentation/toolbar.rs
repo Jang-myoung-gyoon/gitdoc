@@ -229,17 +229,17 @@ impl Editor {
     fn office_character_tools(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
         let text = self.has_selected_text();
         self.font_picker(ui, action);
+        let current_size = self.current_text_size(ui.ctx());
         ui.add_enabled_ui(text, |ui| {
             let size_button = ui.add_sized(
                 [36.0, ui.spacing().interact_size.y],
-                Button::new(self.font_size.to_string()).truncate(),
+                Button::new(current_size.to_string()).truncate(),
             );
             Popup::menu(&size_button).show(|ui| {
                 for value in [
                     8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 54, 72, 96, 120,
                 ] {
-                    if ui.button(value.to_string()).clicked() {
-                        self.font_size = value;
+                    if ui.selectable_label(value == current_size, value.to_string()).clicked() {
                         *action = Some(("size", json!(value)));
                         ui.close();
                     }

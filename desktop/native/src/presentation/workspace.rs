@@ -594,6 +594,103 @@ mod tests {
         }
     }
 
+    fn choose_size(ctx: &Context, editor: &mut Editor, area: Vec2, size: u16) {
+        let menu = if editor.format == Format::Hangul {
+            "글자 크기".to_owned()
+        } else {
+            editor.current_text_size(ctx).to_string()
+        };
+        let item = if editor.format == Format::Hangul { format!("{size} pt") } else { size.to_string() };
+        assert!(press_control(ctx, editor, area, &menu).is_none());
+        assert!(press_control(ctx, editor, area, &item).is_none());
+    }
+
+    #[test]
+    fn point_size_changes_only_selected_text_or_later_typing() {
+        let area = vec2(980.0, 840.0);
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            let mut editor = fixture(format, &ctx);
+            editor.objects[0].hangul_format = true;
+            editor.objects[0].glyph_boxes = vec![
+                (0, [0.20, 0.30, 0.22, 0.32]),
+                (1, [0.22, 0.30, 0.24, 0.32]),
+                (2, [0.24, 0.30, 0.26, 0.32]),
+                (3, [0.26, 0.30, 0.28, 0.32]),
+            ];
+            editor.start_text(editor.objects[0].target, Some(2));
+            frame(&ctx, &mut editor, area, vec![]);
+            let (initial, _) = frame(&ctx, &mut editor, area, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = initial.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let start = canvas.min + canvas.size() * vec2(0.242, 0.31);
+            let end = canvas.min + canvas.size() * vec2(0.258, 0.31);
+            let pointer = |pos, pressed| Event::PointerButton {
+                pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+            };
+            frame(&ctx, &mut editor, area, vec![Event::PointerMoved(start), pointer(start, true)]);
+            frame(&ctx, &mut editor, area, vec![Event::PointerMoved(end)]);
+            frame(&ctx, &mut editor, area, vec![pointer(end, false)]);
+            assert_eq!(editor.selection(&ctx), Some([2, 3]));
+            choose_size(&ctx, &mut editor, area, 28);
+            assert_eq!(editor.selection(&ctx), Some([2, 3]));
+            assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[2, 3, 28]]));
+            press_control(&ctx, &mut editor, area, "↶ 실행 취소");
+            assert!(editor.text_edit().is_none());
+            press_control(&ctx, &mut editor, area, "↷ 다시 실행");
+            assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[2, 3, 28]]));
+            let right = Event::Key {
+                key: Key::ArrowRight, physical_key: None, modifiers: Modifiers::NONE,
+                pressed: true, repeat: false,
+            };
+            frame(&ctx, &mut editor, area, vec![right]);
+            assert_eq!(editor.selection(&ctx), Some([3, 3]));
+            choose_size(&ctx, &mut editor, area, 32);
+            assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[2, 3, 28]]));
+            frame(&ctx, &mut editor, area, vec![Event::Text("한".into())]);
+            let enter = Event::Key {
+                key: Key::Enter, physical_key: None, modifiers: Modifiers::NONE,
+                pressed: true, repeat: false,
+            };
+            frame(&ctx, &mut editor, area, vec![enter]);
+            let (display, _) = frame(&ctx, &mut editor, area, vec![Event::Text("글".into())]);
+            let draft = editor.text_edit().unwrap();
+            assert_eq!(draft["text"], "Bod한\n글y");
+            assert_eq!(draft["sizes"], json!([[2, 3, 28], [3, 6, 32]]));
+            let job = display.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == "Bod한\n글y" => Some(&text.galley.job),
+                _ => None,
+            }).unwrap();
+            let size_at = |byte| job.sections.iter().find(|item| item.byte_range.contains(&byte))
+                .unwrap().format.font_id.size;
+            assert!(size_at(0) < size_at(2) && size_at(2) < size_at(3));
+            assert_eq!(size_at(3), size_at("Bod한\n".len()));
+            assert_eq!(size_at(0), size_at("Bod한\n글".len()));
+        }
+    }
+
+    #[test]
+    fn point_size_can_be_set_before_the_first_character_of_a_blank_document() {
+        let ctx = Context::default();
+        let area = vec2(980.0, 840.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0].text = Some(String::new());
+        editor.objects[0].blank_caret = true;
+        editor.start_text(editor.objects[0].target, Some(0));
+        frame(&ctx, &mut editor, area, vec![]);
+        choose_size(&ctx, &mut editor, area, 32);
+        assert!(editor.text_edit().is_none());
+        frame(&ctx, &mut editor, area, vec![Event::Text("한글".into())]);
+        assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[0, 2, 32]]));
+        frame(&ctx, &mut editor, area, vec![Event::Paste("\r\n새 줄".into())]);
+        let draft = editor.text_edit().unwrap();
+        assert_eq!(draft["text"], "한글\n새 줄");
+        assert_eq!(draft["sizes"], json!([[0, 6, 32]]));
+    }
+
     #[test]
     fn word_font_request_keeps_local_line_break_and_later_input() {
         let ctx = Context::default();

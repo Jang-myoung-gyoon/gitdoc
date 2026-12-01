@@ -160,15 +160,16 @@ impl Fonts {
         width: f32,
         justify: bool,
         raster_prefix: usize,
+        sizes: &[Option<u16>],
     ) -> Arc<Galley> {
         let mut job = text::LayoutJob::default();
         job.wrap.max_width = width;
         job.justify = justify;
-        if spans.is_empty() {
+        if spans.is_empty() && sizes.is_empty() {
             job.append(input, 0.0, text::TextFormat::simple(fallback, color));
         } else {
             let families = ui.fonts(|fonts| fonts.families());
-            let styles: Vec<_> = spans
+            let mut styles: Vec<_> = spans
                 .iter()
                 .map(|Span(_, name, size, ink)| {
                     let family = self
@@ -192,13 +193,19 @@ impl Fonts {
                 })
                 .collect();
 
+            if styles.is_empty() {
+                styles.push(text::TextFormat::simple(fallback, color));
+            }
             let indices = style_offsets(reference, input);
             let style_at = |i| {
                 spans.partition_point(|span| span.0 <= indices(i)).saturating_sub(1)
             };
-            let style_at = |i| (style_at(i), i < raster_prefix);
-            let mut append = |start, end, (index, raster): (usize, bool)| {
+            let style_at = |i| (style_at(i), i < raster_prefix, sizes.get(i).copied().flatten());
+            let mut append = |start, end, (index, raster, size): (usize, bool, Option<u16>)| {
                 let mut format = styles[index].clone();
+                if let Some(points) = size {
+                    format.font_id.size = (f32::from(points) * scale).clamp(4.0, 160.0);
+                }
                 if raster {
                     format.color = Color32::TRANSPARENT;
                 }

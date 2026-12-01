@@ -16,7 +16,7 @@ from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
 )
-from desktop.edit_history import TextCheckpoint, append_edit
+from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
 from desktop.find_replace import find_next, replace_all
@@ -610,12 +610,13 @@ class PagedEditor:
         else:
             updated = source
         if isinstance(updated, TextCheckpoint):
+            draft = {"target": updated.target, "text": updated.value, "sizes": updated.sizes}
             if self.extension in HANGUL_EXTENSIONS:
                 identity = updated.target["id"]
-                updated = self.replace_hangul_text(updated.source, identity, updated.anchor, updated.value)
+                updated = self.replace_hangul_text(updated.source, identity, updated.anchor, updated.value,
+                                                   updated.sizes)
             else:
-                updated = self.apply(updated.source, None, {"target": updated.target, "text": updated.value},
-                                     None, None)
+                updated = self.apply(updated.source, None, draft, None, None)
         if len(updated) > MAX_FILE:
             raise ValueError("문서가 최대 파일 크기를 초과했습니다.")
         selected_shape = None
@@ -703,13 +704,27 @@ class PagedEditor:
                 if prefix and visible.get(identity) == prefix:
                     return identity, offset
 
-    def replace_hangul_text(self, source, identity, original, edited):
+    def replace_hangul_text(self, source, identity, original, edited, ranges=()):
+        sizes = valid_size_runs(ranges, edited, 7, 72)
+        if sizes and not self.hwp_shapes_allowed:
+            raise ValueError("보호된 한글 문서의 글자 크기를 바꿀 수 없습니다.")
         section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
         with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
             folder = Path(work)
             input_file = folder / f"document.{self.extension}"
             input_file.write_bytes(source)
-            return change_hwp(input_file, original, edited, section, paragraph)
+            if original != edited:
+                changed = change_hwp(input_file, original, edited, section, paragraph)
+            else:
+                changed = source
+            if not sizes:
+                return changed
+            if self.extension == "hwp":
+                input_file.write_bytes(changed)
+                changed = hangul_xml(input_file)
+            result = format_paragraph(changed, section, paragraph, "size", None,
+                                      original=edited, character_sizes=sizes)
+            return convert_format("hwpx", "hwp", result) if self.extension == "hwp" else result
 
     def change_cell_layout(self, source, chosen, coordinate, value):
         change, amount = value.get("change"), value.get("value")
@@ -1083,7 +1098,7 @@ class PagedEditor:
                 not original and not any(item["id"] == identity for item in self.page_objects)
             ):
                 raise ValueError("편집할 한글 문단을 확인하세요.")
-            return self.replace_hangul_text(source, identity, original, edited)
+            return self.replace_hangul_text(source, identity, original, edited, text_edit.get("sizes", ()))
         with open_package(source) as archive:
             block = next((item for item in office_blocks(archive, "docx") if item[0] == identity), None)
             include_empty = block is None
@@ -1107,15 +1122,17 @@ class PagedEditor:
             elif operation in ("font", "size", "color", "align"):
                 style[operation] = value
         content = original if edited is None else edited
-        font_selection = None
-        if operation == "font" and selection is not None:
+        sizes = valid_size_runs(text_edit.get("sizes", ()), content) if text_edit else ()
+        character_selection = None
+        if operation in ("font", "size") and selection is not None:
             if (not isinstance(selection, list) or len(selection) != 2
                     or any(type(index) is not int for index in selection)
                     or not 0 <= selection[0] <= selection[1] <= len(content)):
-                raise ValueError("글꼴을 바꿀 글자 범위를 다시 선택하세요.")
+                raise ValueError("서식을 적용할 글자 범위를 다시 선택하세요.")
             if selection[0] != selection[1]:
-                font_selection = selection
-        if not style and content == original:
+                character_selection = selection
+        if not style and not sizes and content == original:
             return source
         return replace_office_blocks("docx", source, [{"id": identity, "text": content, "style": style}],
-                                     allow_line_breaks=True, include_empty=include_empty, font_selection=font_selection)
+                                     allow_line_breaks=True, include_empty=include_empty,
+                                     font_selection=character_selection, character_sizes=sizes)

@@ -309,7 +309,7 @@ def selected_runs(paragraph, selection, original):
         yield run
 
 
-def format_paragraph(data, section, index, operation, value, *, selection=None, original=None):
+def format_paragraph(data, section, index, operation, value, *, selection=None, original=None, character_sizes=()):
     part = f"Contents/section{section}.xml"
     with open_package(data) as archive:
         if any("signature" in name.lower() for name in archive.namelist()
@@ -322,7 +322,16 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
             raise ValueError(UNSUPPORTED)
         paragraph = paragraphs[index]
         runs = plain_runs(paragraph)
-        if operation in PARAGRAPH:
+        if character_sizes:
+            group, nodes = property_nodes(header, "char")
+            changed = False
+            for first, last, size in character_sizes:
+                targets = list(selected_runs(paragraph, (first, last), original))
+                if not targets:
+                    raise ValueError(UNSUPPORTED)
+                changed |= clone_properties(group, nodes, targets, "charPrIDRef",
+                                            lambda node: character_update(node, "size", size, True, {}))
+        elif operation in PARAGRAPH:
             group, nodes = property_nodes(header, "para")
             changed = clone_properties(group, nodes, [paragraph], "paraPrIDRef",
                              lambda node: paragraph_update(node, operation, value))
