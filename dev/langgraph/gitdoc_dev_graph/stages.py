@@ -262,9 +262,11 @@ def cleanup_worktrees(state):
                                                    sha, main, check=False).returncode for sha in context):
             return output | {"cleanup": {"detail": "Verified merge heads are unavailable in fetched GitDoc main."}}
         client = github.owner_client(root)
-        result = cleanup_merged_worktrees(root, main, active_paths=active_paths)
+        release_heads, release_branches = github.release_retention(client)
+        retention = {"release_heads": release_heads, "release_branches": release_branches}
+        result = cleanup_merged_worktrees(root, main, active_paths=active_paths, **retention)
         try:
-            result["remote_branches"] = github.cleanup_remote_branches(root, client, main)
+            result["remote_branches"] = github.cleanup_remote_branches(root, client, main, **retention)
         except (github.ReleaseError, OSError, ValueError, TimeoutExpired, URLError, KeyError, TypeError):
             result["detail"] = "Remote branch cleanup could not be verified."
         return output | {"cleanup": result}

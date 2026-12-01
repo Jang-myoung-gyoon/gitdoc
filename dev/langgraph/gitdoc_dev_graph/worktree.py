@@ -80,7 +80,11 @@ def process_directories():
     return paths or None
 
 
-def cleanup_merged_worktrees(root, main, *, active_paths, dry_run=False):
+def release_branch(name):
+    return name.startswith(("codex/release-", "release/"))
+
+
+def cleanup_merged_worktrees(root, main, *, active_paths, release_heads=(), release_branches=(), dry_run=False):
     """Remove clean merged Codex worktrees while keeping their local branches."""
     listing = git(root, "worktree", "list", "--porcelain", "-z").stdout
     common_history = set(git(root, "rev-list", "--first-parent", main).stdout.splitlines())
@@ -91,10 +95,14 @@ def cleanup_merged_worktrees(root, main, *, active_paths, dry_run=False):
         if not position or not fields.get("branch", "").startswith("refs/heads/codex/"):
             continue
         head = fields.get("HEAD")
+        path = Path(fields["worktree"]).resolve()
+        name = fields["branch"].removeprefix("refs/heads/")
+        if release_branch(name) or name in release_branches or head in release_heads:
+            retained[str(path)] = "linked to an existing release"
+            continue
         if not head or head in common_history or git(root, "merge-base", "--is-ancestor",
                                                     head, main, check=False).returncode:
             continue
-        path = Path(fields["worktree"]).resolve()
         if ("locked" in fields or "prunable" in fields or not path.is_dir()
                 or any(p == path or path in p.parents for p in protected)):
             retained[str(path)] = "in use, locked, or unavailable"

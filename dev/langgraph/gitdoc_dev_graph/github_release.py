@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
-from gitdoc_dev_graph.worktree import git
+from gitdoc_dev_graph.worktree import git, release_branch
 
 
 OWNER = "Jang-myoung-gyoon"
@@ -355,17 +355,37 @@ def advance_queue(root, queue, expected, *, enabled):
     return inspect_queue(client, queue)
 
 
-def pull_requests(client, **query):
+def github_pages(client, endpoint, **query):
     for page in range(1, 21):
-        rows = client.call("/pulls?" + urlencode({**query, "per_page": 100, "page": page}))
+        rows = client.call(endpoint + "?" + urlencode({**query, "per_page": 100, "page": page}))
         yield from rows
         if len(rows) < 100:
             return
-    raise ReleaseError("Could not verify the complete GitHub PR inventory for branch cleanup.")
+    raise ReleaseError("Could not verify the complete GitHub inventory for branch cleanup.")
 
 
-def cleanup_remote_branches(root, client, main, *, dry_run=False):
-    open_refs = {side["ref"] for pull in pull_requests(client, state="open")
+def release_retention(client):
+    heads, branches = set(), set()
+    for release in github_pages(client, "/releases"):
+        if target := release.get("target_commitish"):
+            if SHA.fullmatch(target):
+                heads.add(target)
+            elif target != "main":
+                branches.add(target.removeprefix("refs/heads/"))
+        tag = release.get("tag_name")
+        if not tag:
+            continue
+        commit = tag_commit(client, quote(tag, safe=""))
+        if commit is None:
+            if not release.get("draft"):
+                raise ReleaseError("An existing release tag could not be verified.")
+            continue
+        heads.add(commit)
+    return heads, branches
+
+
+def cleanup_remote_branches(root, client, main, *, release_heads=(), release_branches=(), dry_run=False):
+    open_refs = {side["ref"] for pull in github_pages(client, "/pulls", state="open")
                  for side in (pull["base"], pull["head"]) if (side["repo"] or {}).get("full_name") == REPO}
     protected_refs = {
         line.removeprefix("branch refs/heads/")
@@ -374,7 +394,7 @@ def cleanup_remote_branches(root, client, main, *, dry_run=False):
     }
     keep = {name.strip() for name in os.environ.get("GITDOC_DEV_KEEP_BRANCHES", "").split(",") if name.strip()}
     removed, retained, visited = [], {}, set()
-    history = list(pull_requests(client, state="closed", base="main", sort="updated", direction="desc"))
+    history = list(github_pages(client, "/pulls", state="closed", base="main", sort="updated", direction="desc"))
     for pull in history:
         head = pull["head"]
         name, sha = head["ref"], head["sha"]
@@ -396,7 +416,10 @@ def cleanup_remote_branches(root, client, main, *, dry_run=False):
         if branch["commit"]["sha"] != sha or branch.get("protected"):
             retained[name] = "branch moved or is protected"
             continue
-        if name in keep or name.startswith("codex/release-") or any(
+        if release_branch(name) or name in release_branches or sha in release_heads:
+            retained[name] = "linked to an existing release"
+            continue
+        if name in keep or any(
                 label["name"].casefold() == "keep-branch" for label in pull.get("labels", [])):
             retained[name] = "marked to keep"
             continue

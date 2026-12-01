@@ -257,7 +257,7 @@ class CleanupTests(unittest.TestCase):
             git(root, "config", "user.name", "Test")
             git(root, "config", "user.email", "test@example.invalid")
             git(root, "commit", "--allow-empty", "-m", "Root")
-            for name in ("clean", "dirty", "ignored", "active", "locked", "unmerged"):
+            for name in ("clean", "dirty", "ignored", "active", "locked", "unmerged", "release-v1.2.3", "tagged"):
                 path = folder / name
                 git(root, "worktree", "add", "-b", f"codex/{name}", str(path))
                 git(path, "commit", "--allow-empty", "-m", name)
@@ -267,16 +267,33 @@ class CleanupTests(unittest.TestCase):
             (root / ".git" / "info" / "exclude").write_text("private.sqlite3\n")
             (folder / "ignored" / "private.sqlite3").write_text("keep")
             git(root, "worktree", "lock", str(folder / "locked"))
-            result = cleanup_merged_worktrees(root, rev(root), active_paths={folder / "active"})
+            result = cleanup_merged_worktrees(root, rev(root), active_paths={folder / "active"},
+                                              release_heads={rev(root, "codex/tagged")})
             self.assertEqual(result["removed"], [str((folder / "clean").resolve())])
             self.assertFalse((folder / "clean").exists())
-            for name in ("dirty", "ignored", "active", "locked", "unmerged"):
+            for name in ("dirty", "ignored", "active", "locked", "unmerged", "release-v1.2.3", "tagged"):
                 self.assertTrue((folder / name).exists())
             git(root, "show-ref", "--verify", "refs/heads/codex/clean")
 
+    def test_release_inventory_only_protects_tags_and_explicit_targets(self):
+        def api(path, **_):
+            if path.startswith("/releases?"):
+                return [{"tag_name": "v0.1.9", "target_commitish": "codex/version", "draft": False},
+                        {"tag_name": "v0.1.8", "target_commitish": HEAD, "draft": False}]
+            if path == "/git/ref/tags/v0.1.9":
+                return {"object": {"type": "tag", "sha": "3" * 40}}
+            if path == "/git/tags/" + "3" * 40:
+                return {"object": {"type": "commit", "sha": MERGE}}
+            if path == "/git/ref/tags/v0.1.8":
+                return {"object": {"type": "commit", "sha": HEAD}}
+            raise AssertionError(path)
+
+        self.assertEqual(gh.release_retention(SimpleNamespace(call=api)),
+                         ({HEAD, MERGE}, {"codex/version"}))
+
     def test_remote_cleanup_pins_deletions_and_honors_keep_and_open_prs(self):
         repo = {"full_name": gh.REPO}
-        names = ["remove", "label", "local-config", "open-base", "moved", "protected", "checked-out"]
+        names = ["remove", "label", "local-config", "open-base", "moved", "protected", "checked-out", "custom-release"]
 
         def head(name):
             return {"repo": repo, "ref": "codex/" + name, "sha": HEAD}
@@ -301,7 +318,8 @@ class CleanupTests(unittest.TestCase):
         with (patch.object(gh, "git", side_effect=local_git),
               patch.object(gh.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as push,
               patch.dict(os.environ, {"GITDOC_DEV_KEEP_BRANCHES": "codex/local-config"})):
-            result = gh.cleanup_remote_branches(Path("."), SimpleNamespace(call=api), MERGE)
+            result = gh.cleanup_remote_branches(Path("."), SimpleNamespace(call=api), MERGE,
+                                                release_branches={"codex/custom-release"})
         self.assertEqual(result["removed"], ["codex/remove"])
         self.assertEqual(set(result["retained"]), {"codex/" + name for name in names[1:]})
         push.assert_called_once()
