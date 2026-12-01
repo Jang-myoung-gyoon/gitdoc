@@ -232,6 +232,10 @@ To insert pages, enter the page number they should go before. Enter the current 
 
 In the DOCX desktop viewer, open **변경 추적 검토**, select a tracked insertion or deletion, and choose **변경 수락** or **변경 거절** before saving. Supported changes are text runs in body paragraphs and table cells. Other markup, including moves and formatting revisions, stays in the file. In MCP, read the list with `list_docx_tracked_changes` and pass the listed `id` as `change_id` to `edit_revision` with `operation: resolve_docx_tracked_change` and `action: accept` or `reject`. The MCP decision saves a pending DOCX revision. Fetch the list again on the new branch head before reviewing another change.
 
+In the HWP/HWPX **Table Layout** tab, select a table with designated header cells and enable or disable repeating the header row on subsequent pages.
+
+For DOCX, choose **Insert** → **Table** to fit the table to the text area, size columns to their contents, or set a fixed column width. To record new inline text revisions, open **Review** in the DOCX canvas and turn on **Track Changes** for that editing session. Save the proposal to keep the insertions and deletions in the DOCX. The command accepts plain inline edits in body paragraphs and table cells.
+
 For PDFs, **본문 수정** opens an editor for supported existing text objects on the current page. Select the highlighted text or choose it from the list. To edit a supported group of consecutive lines together, choose **문단**. Keep the original number of lines and fit each replacement into its existing space. Save the result as a new PDF version. The editor verifies the saved text and the unchanged area around the edit. Scanned pages, interactive forms, signed or encrypted files, and unsupported font encodings have limited or unavailable text editing.
 
 In MCP, call `list_pdf_text_targets` for the source version and page. For a target with paragraph information, pass its `paragraph_index` as `index` and `paragraph_text` as `original` to `edit_revision` with `operation: replace_text_paragraph`. Separate the replacement lines with line breaks.

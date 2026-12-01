@@ -11,8 +11,11 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 import store
 from blank_documents import blank_bytes
+from desktop.bridge import CanvasSession
 from editing import WORD, XML_SPACE, docx_tracked_changes, modify_document, rewrite_package
-from mcp_server import server
+from mcp_server import register_document, server
+from preview import BUNDLED_BIN, PreviewError, executable
+from workflow import review_revision
 from uploads import MAX_FILE
 
 
@@ -95,6 +98,68 @@ class DocxTrackedChangeTests(unittest.TestCase):
             modify_document("docm", tracked_document(), edit, MAX_FILE)
         with self.assertRaisesRegex(ValueError, "변경 번호"):
             modify_document("docx", tracked_document(), {**edit, "change_id": 4}, MAX_FILE)
+
+
+    def test_canvas_records_new_revisions_and_reopens_the_same_docx(self):
+        try:
+            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+        except PreviewError as error:
+            self.skipTest(str(error))
+        fixture = etree.fromstring(f"""
+            <w:document xmlns:w="{WORD}"><w:body>
+              <w:p>
+                <w:r><w:t xml:space="preserve">Alpha </w:t></w:r>
+                <w:r><w:rPr><w:b/></w:rPr><w:t>old</w:t></w:r>
+                <w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> Omega</w:t></w:r>
+              </w:p>
+              <w:p><w:r><w:t>Untouched paragraph</w:t></w:r></w:p>
+              <w:sectPr/>
+            </w:body></w:document>
+        """)
+        with ZipFile(io.BytesIO(blank_bytes("docx"))) as archive:
+            initial = rewrite_package(archive, {MAIN_PART: fixture})
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "typing.docx"
+            source.write_bytes(initial)
+            with patch.object(store, "DATABASE", folder / "canvas.sqlite3"):
+                store.initialize()
+                store.set_desktop_review(True)
+                version = register_document(str(source), "Generated tracked DOCX")["version"]
+                doc, base = version["document_id"], version["id"]
+                canvas = CanvasSession()
+                self.addCleanup(canvas.close)
+                first = canvas.open(doc, "main", base, 1)
+                self.assertFalse(first["track_changes"])
+                enabled = canvas.page(number=1, operation="track_changes", value=True)
+                self.assertTrue(enabled["track_changes"])
+                self.assertFalse(enabled["dirty"])
+                target = {"id": next(o["id"] for o in first["objects"] if o["text"] == "Alpha old Omega")}
+                edit = {"target": target, "text": "Alpha new Omega"}
+                invalid = {**edit, "text": "Alpha new\nOmega"}
+                with self.assertRaises(ValueError):
+                    canvas.page(number=1, text_edit=invalid)
+                self.assertEqual(canvas.working.data, initial)
+                updated = canvas.page(number=1, text_edit=edit)
+                self.assertTrue(updated["dirty"])
+                self.assertEqual(
+                    [(r["kind"], r["author"], r["text"]) for r in docx_tracked_changes(canvas.working.data)],
+                    [("deletion", "GitDoc", "old"), ("insertion", "GitDoc", "new")])
+                self.assertFalse(canvas.page(number=1, operation="undo")["dirty"])
+                self.assertEqual(canvas.working.data, initial)
+                self.assertTrue(canvas.page(number=1, operation="redo")["dirty"])
+                saved = canvas.save("Record tracked typing", 1)
+                with store.database(readonly=True) as db:
+                    self.assertEqual(store.find_version(db, doc, base, "content")["content"], initial)
+                    revision = store.find_version(db, doc, saved["id"], "content, extension")
+                    self.assertEqual(revision["extension"], "docx")
+                with ZipFile(io.BytesIO(revision["content"])) as archive:
+                    root = etree.fromstring(archive.read(MAIN_PART))
+                    self.assertEqual(root.xpath("//w:del/w:r[w:rPr/w:b]/w:delText/text()", namespaces=NS), ["old"])
+                    self.assertEqual(root.xpath("//w:ins/w:r[w:rPr/w:b]/w:t/text()", namespaces=NS), ["new"])
+                    self.assertEqual(root.xpath("//w:p/w:r[w:rPr/w:i]/w:t/text()", namespaces=NS), [" Omega"])
+                review_revision(doc, saved["id"], "approve", base)
+                self.assertTrue(canvas.open(doc, "main", saved["id"], 1)["image"])
 
     def test_mcp_lists_edits_reopens_and_checks_the_branch_head(self):
         def call(name, **arguments):

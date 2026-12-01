@@ -108,6 +108,10 @@ struct PageTable {
     layout_grid: bool,
     #[serde(default)]
     subdivision: bool,
+    #[serde(default)]
+    repeat_header: Option<bool>,
+    #[serde(default)]
+    fragment: bool,
 }
 
 struct Text {
@@ -223,6 +227,7 @@ pub struct Editor {
     undo: bool,
     redo: bool,
     dirty: bool,
+    track_changes: bool,
     zoom: f32,
     show_navigator: bool,
     show_page_outline: bool,
@@ -233,6 +238,8 @@ pub struct Editor {
     color: Color32,
     highlight: Color32,
     table: [u32; 2],
+    table_fit: &'static str,
+    table_width_mm: u32,
     page_tables: Vec<PageTable>,
     page_shapes: Vec<PageShape>,
     selected_shape: Option<usize>,
@@ -294,6 +301,7 @@ impl Editor {
             undo: false,
             redo: false,
             dirty: false,
+            track_changes: false,
             zoom: 100.0,
             show_navigator: true,
             show_page_outline: true,
@@ -304,6 +312,8 @@ impl Editor {
             color: Color32::from_rgb(30, 89, 181),
             highlight: Color32::YELLOW,
             table: [2, 2],
+            table_fit: "window",
+            table_width_mm: 25,
             page_tables: Vec::new(),
             page_shapes: Vec::new(),
             selected_shape: None,
@@ -358,6 +368,7 @@ impl Editor {
         self.undo = result["undo"] == true;
         self.redo = result["redo"] == true;
         self.dirty = result["dirty"] == true;
+        self.track_changes = result["track_changes"].as_bool().unwrap_or(false);
         if let Some(target) = Target::read(&result["patch"]) {
             let item = self
                 .objects
@@ -672,26 +683,45 @@ impl Editor {
             } else {
                 "▦ 표"
             };
-            ui.menu_button(label, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        DragValue::new(&mut self.table[0])
-                            .range(1..=12)
-                            .suffix("행"),
-                    );
-                    ui.add(
-                        DragValue::new(&mut self.table[1])
-                            .range(1..=12)
-                            .suffix("열"),
-                    );
+            let trigger = ui.button(label);
+            Popup::menu(&trigger)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            DragValue::new(&mut self.table[0])
+                                .range(1..=12)
+                                .suffix("행"),
+                        );
+                        ui.add(
+                            DragValue::new(&mut self.table[1])
+                                .range(1..=12)
+                                .suffix("열"),
+                        );
+                    });
+                    if self.extension == "DOCX" {
+                        ui.label("열 너비");
+                        ui.radio_value(&mut self.table_fit, "window", "본문 폭에 맞춤");
+                        ui.radio_value(&mut self.table_fit, "contents", "내용에 맞춤");
+                        ui.radio_value(&mut self.table_fit, "fixed", "고정 열 너비");
+                        if self.table_fit == "fixed" {
+                            ui.add(
+                            DragValue::new(&mut self.table_width_mm).range(1..=100).suffix(" mm"),
+                        );
+                        }
+                    }
+                    if ui.button("표 삽입").clicked() {
+                        let value = if self.extension == "DOCX" && self.table_fit != "window" {
+                            json!({"dimensions": self.table, "fit": self.table_fit,
+                                   "width_mm": (self.table_fit == "fixed").then_some(self.table_width_mm)})
+                        } else {
+                            json!(self.table)
+                        };
+                        *action = Some(("table", value));
+                        ui.close();
+                    }
                 });
-                if ui.button("표 삽입").clicked() {
-                    *action = Some(("table", json!(self.table)));
-                    ui.close();
-                }
-            })
-            .response
-            .on_hover_text("행과 열 수를 지정해 본문에 표를 삽입합니다.");
+            trigger.on_hover_text("행과 열 수를 지정해 본문에 표를 삽입합니다.");
         };
         ui.add_enabled_ui(self.count > 0, |ui| {
             if self.format == Format::Word {
@@ -741,9 +771,22 @@ impl Editor {
             .selected_table
             .and_then(|index| self.page_tables.get(index))
         {
+            if let Some(enabled) = table.repeat_header {
+                button(
+                    ui,
+                    self.text_edit().is_none(),
+                    if enabled { "제목 줄 반복 끄기" } else { "제목 줄 반복 켜기" },
+                    "다음 쪽에서도 이 표의 지정된 제목 줄을 표시합니다.",
+                    || {
+                        *action = Some(("repeat_table_header", json!({
+                            "address": table.address, "digest": self.edit_digest, "enabled": !enabled,
+                        })));
+                    },
+                );
+            }
             button(
                 ui,
-                self.text_edit().is_none(),
+                self.text_edit().is_none() && !table.fragment,
                 "표 전체 삭제",
                 "표와 셀 내용을 삭제합니다. 입력 중인 본문을 먼저 반영하세요.",
                 || {

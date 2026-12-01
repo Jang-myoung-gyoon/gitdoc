@@ -26,7 +26,8 @@ from desktop.hangul_cell_appearance import (
 from desktop.hangul_cells import (
     CELL_LAYOUT_COMMANDS, GRID_MISMATCH, GRID_OPERATIONS, LAYOUT_MISMATCH, MAX_SUBDIVISION, SPAN_MISMATCH,
     STALE_CELL, SUBDIVISION_MISMATCH, UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SUBDIVISION,
-    cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, subdivision_axes, subdivision_children,
+    cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, set_repeated_header,
+    subdivision_axes, subdivision_children,
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
 from desktop.hangul_format import (
@@ -38,7 +39,7 @@ from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, prepare_legacy_shapes, shape_catalog, verify_inline_hwp,
 )
 from editing import (WORD, editable_office_blocks, multiline_insertions, office_blocks,
-                     open_package, parse_part, replace_office_blocks, valid_text)
+                     open_package, parse_part, record_docx_block_edit, replace_office_blocks, valid_text)
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, rhwp_command, run_converter
 from uploads import MAX_FILE
@@ -155,9 +156,9 @@ def hwp_locations(source, page, placement, text):
     root = json.loads((folder/f"render_tree_{page:03d}.json").read_bytes())
     width, height = root["bbox"]["w"], root["bbox"]["h"]
     body = next((item for item in root["children"] if item["type"] == "Body"), {})
-    layout = {(item["paraIndex"], item["controlIndex"]): item["table"]
+    layout = {(item["paraIndex"], item["controlIndex"]): (item["table"], item["kind"] == "partialTable")
               for column in placement["columns"] for item in column["items"]
-              if item["kind"] == "table" and not item.get("isEndnote")}
+              if item["kind"] in ("table", "partialTable") and not item.get("isEndnote")}
     lines = defaultdict(list)
     empty_lines = {}
     table_cells = {}
@@ -172,17 +173,17 @@ def hwp_locations(source, page, placement, text):
             address = (item.get("pi"), item.get("ci"))
             if item["type"] == "Table" and address in layout:
                 x, y, w, h = (item["bbox"][key] for key in ("x", "y", "w", "h"))
-                table = layout[address]
+                table, fragment = layout[address]
                 table_address = (section, *address)
                 cells = table_cells.setdefault(table_address, {})
                 for cell in item.get("children", []):
-                    if cell["type"] == "Cell":
+                    if not fragment and cell["type"] == "Cell":
                         coordinate = cell.get("row"), cell.get("col")
                         left, top, w_cell, h_cell = (cell["bbox"][key] for key in ("x", "y", "w", "h"))
                         cells[coordinate] = None if coordinate in cells else [
                             left/width, top/height, (left+w_cell)/width, (top+h_cell)/height]
                 tables.append({"address": list(table_address), "box": [x/width, y/height, (x+w)/width, (y+h)/height],
-                               "rows": table["rowCount"], "columns": table["colCount"]})
+                               "rows": table["rowCount"], "columns": table["colCount"], "fragment": fragment})
     full = {item["paraIndex"] for column in placement["columns"] for item in column["items"]
             if item["kind"] == "fullParagraph" and not item.get("isEndnote")}
     items = []
@@ -409,6 +410,7 @@ class PagedEditor:
         self.data = convert_format("doc", "docx", data) if extension == "doc" else data
         self.states = [self.data]
         self.position = 0
+        self.track_changes = False
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-document-")
         self.current_key = None
         self.current_page = None
@@ -495,8 +497,9 @@ class PagedEditor:
                             pass
                 for table in tables:
                     address = tuple(table["address"])
-                    supported, grid, spans, layout, subdivision = (native_cells or {}).get(
-                        address, ({}, False, {}, {}, False))
+                    supported, grid, spans, layout, subdivision, repeat_header = (native_cells or {}).get(
+                        address, ({}, False, {}, {}, False, None))
+                    table["repeat_header"] = repeat_header
                     cells = []
                     for coordinate, box in sorted(page_cells[address].items()):
                         if box is None or (coordinate not in supported and coordinate not in spans and coordinate not in layout):
@@ -583,7 +586,13 @@ class PagedEditor:
             identity = (text_edit.get("target") or target or {}).get("id")
             if type(identity) is int:
                 text_anchor = self.texts.get((identity >> 32, (identity & 0xffffffff) - 1))
-        if operation == "undo":
+        track_changes = self.track_changes
+        if operation == "track_changes":
+            if self.extension != "docx" or type(value) is not bool:
+                raise ValueError("DOCX의 변경 추적 설정을 확인하세요.")
+            updated = self.apply(source, None, text_edit, target, None) if text_edit else source
+            track_changes = value
+        elif operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
         elif operation == "redo":
@@ -593,6 +602,8 @@ class PagedEditor:
             updated = self.apply(source, None, text_edit, target, None) if text_edit else source
             number, found = self.find_text(updated, number, value)
         elif operation == "replace_all":
+            if self.track_changes:
+                raise ValueError("모두 바꾸려면 먼저 변경 추적을 끄세요.")
             pending = self.apply(source, None, text_edit, target, None) if text_edit else source
             extension = "docx" if self.extension == "doc" else self.extension
             if extension in HANGUL_EXTENSIONS and not self.hwp_shapes_allowed:
@@ -636,10 +647,12 @@ class PagedEditor:
         result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout)
         result.update(found)
         if index == self.position and updated != source:
-            index = append_edit(self.states, index, source, updated, text_edit, anchor=text_anchor,
+            history_input = None if self.track_changes else text_edit
+            index = append_edit(self.states, index, source, updated, history_input, anchor=text_anchor,
                                 separate_operation=operation not in (None, "page", "find"))
         self.position = index
         self.data = updated
+        self.track_changes = track_changes
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS and selection:
             result["hangul_selection"] = selection
         if insertion_anchor is not None:
@@ -652,7 +665,8 @@ class PagedEditor:
             result["shape_selection"] = selected_shape
         if layout is not None:
             result["table_selection"] = {key: value[key] for key in ("address", "coordinate", "end") if key in value}
-        return dict(result, undo=index > 0, redo=index+1 < len(self.states), dirty=index > 0)
+        return dict(result, undo=index > 0, redo=index+1 < len(self.states), dirty=index > 0,
+                    track_changes=self.track_changes)
 
     def find_text(self, data, number, value):
         if self.extension not in HANGUL_EXTENSIONS:
@@ -1036,11 +1050,39 @@ class PagedEditor:
                       "-o", str(output)], Path(work))
                 verify_cell(expected, hangul_xml(output), native, tuple(coordinate))
                 return output.read_bytes()
+        if operation == "repeat_table_header":
+            data = value if isinstance(value, dict) else {}
+            address = data.get("address")
+            enabled = data.get("enabled")
+            chosen = next((item for item in self.tables if item["address"] == address), None)
+            if (self.extension not in HANGUL_EXTENSIONS or text_edit or type(enabled) is not bool
+                    or data.get("digest") != self.current_key or chosen is None or chosen["repeat_header"] is None):
+                raise ValueError("쪽을 나눌 수 있고 제목 셀이 지정된 표를 다시 선택하세요.")
+            if chosen["repeat_header"] == enabled:
+                return source
+            message = "제목 줄 반복과 주변 내용을 확인할 수 없어 변경을 적용하지 않았습니다."
+            with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                folder = Path(work)
+                document = folder / f"document.{self.extension}"
+                document.write_bytes(source)
+                target = next((table for table in exported_tables(document)
+                               if [table["section"], table["paragraph"], table["control"]] == address), None)
+                if target is None:
+                    raise ValueError(message)
+                if self.extension == "hwpx":
+                    return set_repeated_header(source, target, enabled)
+                expected = set_repeated_header(hangul_xml(document), target, enabled)
+                output = folder / "changed.hwp"
+                edit_native_table(document, output, address, "set-table-props",
+                                  ["--props", json.dumps({"repeatHeader": enabled})], message=message)
+                verify_hwp_streams(source, output, target["section"], message)
+                verify_inline_hwp(expected, hangul_xml(output), target["section"], message=message)
+                return output.read_bytes()
         if operation == "delete_table":
             address = value.get("address") if isinstance(value, dict) else None
             if (text_edit or not isinstance(address, list) or any(type(i) is not int for i in address)
                     or value.get("digest") != self.current_key
-                    or not any(table["address"] == address for table in self.tables)):
+                    or not any(table["address"] == address and not table.get("fragment") for table in self.tables)):
                 raise ValueError("삭제할 표를 다시 선택하세요.")
             if self.extension not in HANGUL_EXTENSIONS:
                 return delete_word_table(source, address[0])
@@ -1054,7 +1096,7 @@ class PagedEditor:
                       "--para", str(paragraph), "--ctrl", str(control), "-o", str(output)], folder)
                 return output.read_bytes()
         if operation in ("table", "shape"):
-            value = insertion_value(operation, value)
+            value = insertion_value(operation, value, word_layout=self.extension == "docx")
             if self.extension in HANGUL_EXTENSIONS:
                 identity = (target or {}).get("id")
                 selected = next((item for item in self.page_objects if item["id"] == identity), None)
@@ -1110,6 +1152,10 @@ class PagedEditor:
                 raise ValueError("편집할 Word 문단을 확인하세요.")
             runs = block[-1]
             original = "".join(run.text for run in runs)
+            if self.track_changes and edited is not None and edited != original:
+                if operation not in (None, "page") or valid_size_runs(text_edit.get("sizes", ()), edited):
+                    raise ValueError("서식을 바꾸기 전에 추적할 텍스트 입력을 먼저 반영하세요.")
+                return record_docx_block_edit(archive, block, edited)
             style = {}
             if operation in ("bold", "italic", "underline"):
                 attribute = {"bold": "b", "italic": "i", "underline": "u"}[operation]
