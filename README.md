@@ -226,6 +226,8 @@ DOC uses LibreOffice to convert to DOCX for editing and back to DOC when saving.
 
 The desktop app, MCP, and CLI use the same Rust PDF editor, powered by [lopdf](https://github.com/J-F-Liu/lopdf). The macOS app bundle includes the editor, and the standard Cargo build creates it alongside the Windows app. Password-protected and signed originals cannot be edited.
 
+Use **페이지 도구 → 페이지 순서 변경** to move the current PDF page to its final page number. The edit creates a new PDF version and keeps links and bookmarks pointing to the same page. The local MCP equivalent is `edit_revision` with `{"operation":"move","page":1,"destination":3}`. Both numbers are one-based. Moves across separate page-tree branches are unavailable.
+
 To insert pages, enter the page number they should go before. Enter the current page count plus one to append. GitDoc records the insertion position and page count in the version history. When comparing versions, **GitDoc 편집 기록** takes priority through recorded PDF edits. **자동 판정** identifies inferred insertions from uploaded versions where no applicable record exists.
 
 [office_oxide](https://github.com/yfedoseev/office_oxide) handles compatible Word and PowerPoint find-and-replace edits. GitDoc edits the document XML directly for individual text blocks, formatting, and spreadsheet cells. Save several text block changes together as one draft, then review the rendered comparison. The equivalent MCP workflow is `list_editable_blocks` followed by `edit_revision` with `operation: edit_blocks`.
