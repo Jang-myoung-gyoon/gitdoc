@@ -52,7 +52,7 @@ def editor_executable():
     return editor
 
 
-def edit_pdf_bytes(data, page, operation, note, source=None):
+def edit_pdf_bytes(data, page, operation, note, source=None, *, destination=None):
     executable = editor_executable()
     with TemporaryDirectory(prefix="gitdoc-pdf-") as directory:
         work = Path(directory)
@@ -64,8 +64,11 @@ def edit_pdf_bytes(data, page, operation, note, source=None):
             incoming = work / "incoming.pdf"
             incoming.write_bytes(source)
             arguments.append(incoming)
+        request = dict(page=page, operation=operation, note=note)
+        if operation == "move":
+            request["destination"] = destination
         try:
-            result = subprocess.run(arguments, input=json.dumps(dict(page=page, operation=operation, note=note)),
+            result = subprocess.run(arguments, input=json.dumps(request),
                                     encoding="utf-8", errors="replace", capture_output=True,
                                     timeout=60, creationflags=NO_WINDOW)
             if result.returncode:
