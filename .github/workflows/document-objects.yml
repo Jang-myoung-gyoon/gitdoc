@@ -2,24 +2,9 @@ name: Document editor regression
 
 on:
   push:
-    branches: ["main", "codex/**"]
-    paths:
-      - ".github/workflows/document-objects.yml"
-      - "desktop/**"
-      - "static/**"
-      - "templates/**"
-      - "*.py"
-      - "tests/**"
-      - "requirements*.txt"
+    branches: ["main"]
   pull_request:
-    paths:
-      - ".github/workflows/document-objects.yml"
-      - "desktop/**"
-      - "static/**"
-      - "templates/**"
-      - "*.py"
-      - "tests/**"
-      - "requirements*.txt"
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read
