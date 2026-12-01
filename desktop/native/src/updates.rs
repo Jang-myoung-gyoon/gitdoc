@@ -133,6 +133,15 @@ impl Updates {
     }
 
     pub fn control(&mut self, ui: &mut egui::Ui, idle: bool) {
+        if self.header_control(ui, idle) {
+            ui.close();
+        }
+        if let State::Error(message) = &self.state {
+            ui.label(message);
+        }
+    }
+
+    pub fn header_control(&mut self, ui: &mut egui::Ui, idle: bool) -> bool {
         let label = if matches!(self.state, State::Available { .. }) {
             "새 업데이트"
         } else {
@@ -145,11 +154,9 @@ impl Updates {
                 "문서 편집과 진행 중인 작업을 마친 뒤 확인할 수 있습니다."
             }).clicked() {
             self.start(Request::Manual, true);
-            ui.close();
+            return true;
         }
-        if let State::Error(message) = &self.state {
-            ui.label(message);
-        }
+        false
     }
 
     pub fn dialog(&mut self, ctx: &egui::Context) -> bool {
@@ -363,7 +370,7 @@ mod tests {
                     if updates.dialog(ctx) {
                         return;
                     }
-                    egui::CentralPanel::default().show(ctx, |ui| updates.control(ui, true));
+                    egui::CentralPanel::default().show(ctx, |ui| updates.header_control(ui, true));
                 },
             )
         };

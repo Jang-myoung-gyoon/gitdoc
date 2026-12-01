@@ -41,7 +41,7 @@ pub struct Destination {
 
 fn destination(link: &str) -> Result<Destination, String> {
     let url = Url::parse(link).map_err(|_| "GitDoc 링크가 올바르지 않습니다.")?;
-    if url.scheme() != "gitdoc" || url.host_str() != Some("open") {
+    if !matches!(url.scheme(), "gitdoc" | "gitdoc-dev") || url.host_str() != Some("open") {
         return Err("GitDoc 링크가 올바르지 않습니다.".into());
     }
     let parts: Vec<_> = url.path().split('/').filter(|s| !s.is_empty()).collect();
@@ -303,6 +303,7 @@ fn main() -> eframe::Result {
         );
         return Ok(());
     }
+    let app_name = if root.join("PACKAGED").is_file() { "GitDoc" } else { "GitDoc Dev" };
     let setup = env::args()
         .nth(1)
         .map_or_else(|| Ok(Destination::default()), |arg| destination(&arg));
@@ -311,7 +312,7 @@ fn main() -> eframe::Result {
             .expect("GitDoc icon must be a valid PNG"),
     );
     eframe::run_native(
-        "GitDoc",
+        app_name,
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_icon(icon.clone())
@@ -331,7 +332,7 @@ fn main() -> eframe::Result {
                 ),
                 egui::TextureOptions::LINEAR,
             );
-            Ok(Box::new(GitDoc::new(bridge, setup, updates, brand_icon)))
+            Ok(Box::new(GitDoc::new(bridge, setup, updates, brand_icon, app_name)))
         }),
     )
 }

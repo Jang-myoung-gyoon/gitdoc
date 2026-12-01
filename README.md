@@ -54,7 +54,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe docvers.py open
 ```
 
-`docvers.py open` builds the executable with Cargo on first launch. After updating the source, rebuild with `cargo build --locked --manifest-path desktop/native/Cargo.toml`. On macOS, run `./desktop/build.sh` to build `.build/GitDoc.app` for Finder.
+`docvers.py open` builds the executable with Cargo on first launch. After updating the source, rebuild with `cargo build --locked --manifest-path desktop/native/Cargo.toml`. On macOS, run `./desktop/build.sh` to build `.build/GitDoc Dev.app` for Finder. GitDoc Dev uses its checkout’s workspace and the gitdoc-dev link scheme. The installed release keeps its own application identity and workspace.
 
 When a development app runs from a linked Git worktree, it can reuse the main checkout's `.venv` and `data/tools/rhwp/rhwp` (`rhwp.exe` on Windows). Install these tools once in the main checkout, or set `DOCVERS_PYTHON` and `DOCVERS_RHWP` to select them explicitly.
 

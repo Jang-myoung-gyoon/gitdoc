@@ -216,6 +216,7 @@ pub struct GitDoc {
     agent_setup: AgentSetup,
     bug_report: BugReport,
     brand_icon: TextureHandle,
+    app_name: &'static str,
     busy: usize,
     epoch: u64,
     doc: i64,
@@ -248,6 +249,7 @@ impl GitDoc {
         destination: Result<Destination, String>,
         updates: Updates,
         brand_icon: TextureHandle,
+        app_name: &'static str,
     ) -> Self {
         let mut app = Self {
             bridge,
@@ -255,6 +257,7 @@ impl GitDoc {
             agent_setup: AgentSetup::default(),
             bug_report: BugReport::default(),
             brand_icon,
+            app_name,
             busy: 0,
             epoch: 0,
             doc: 0,
@@ -1047,7 +1050,7 @@ impl GitDoc {
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 ui.image((self.brand_icon.id(), vec2(24.0, 24.0)));
-                ui.heading("GitDoc");
+                ui.heading(self.app_name);
                 ui.separator();
                 ui.label(&self.workspace);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1056,6 +1059,8 @@ impl GitDoc {
                     {
                         self.request_bug_report(request);
                     }
+                    let idle = self.form.is_none() && self.deck.is_none() && self.busy == 0;
+                    self.updates.header_control(ui, idle);
                     if self.deck.is_some() {
                         return;
                     }
@@ -1071,7 +1076,6 @@ impl GitDoc {
                         }
                         ui.weak("켜면 새 수정안에 승인 또는 반려가 필요합니다.");
                         ui.separator();
-                        let idle = self.form.is_none() && self.deck.is_none() && self.busy == 0;
                         self.updates.control(ui, idle);
                         if ui.button("에이전트 연결…").clicked() {
                             self.agent_setup.open = true;
@@ -2879,7 +2883,7 @@ mod tests {
         let bridge = Bridge::start(root.clone(), python.clone(), shared, ctx.clone());
         let updates = Updates::new(&root, &python, &ctx);
         let icon = ctx.load_texture("QA icon", ColorImage::filled([8, 8], Color32::WHITE), TextureOptions::LINEAR);
-        let mut app = GitDoc::new(bridge, Ok(Destination::default()), updates, icon);
+        let mut app = GitDoc::new(bridge, Ok(Destination::default()), updates, icon, "GitDoc Dev");
         let pump = |app: &mut GitDoc| {
             let mut opened = None;
             while app.busy > 0 {
@@ -3047,7 +3051,7 @@ mod tests {
             ColorImage::filled([1, 1], Color32::WHITE),
             TextureOptions::LINEAR,
         );
-        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon, "GitDoc Dev");
         while requests.try_recv().is_ok() {}
         app.doc = 5;
         app.branch = "draft".into();
@@ -3139,7 +3143,7 @@ mod tests {
         let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
         let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
                                     TextureOptions::LINEAR);
-        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon, "GitDoc Dev");
         while requests.try_recv().is_ok() {}
         app.doc = 5;
         app.branch = "draft".into();

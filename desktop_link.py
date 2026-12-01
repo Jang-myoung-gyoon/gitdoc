@@ -2,7 +2,7 @@
 
 from urllib.parse import quote, urlencode
 
-from store import database, detached_branch_document, find_document, find_version, view_branch
+from store import PACKAGED, database, detached_branch_document, find_document, find_version, view_branch
 
 
 def document_path(document_id=None, *, base=None, target=None, version=None, branch=None,
@@ -19,7 +19,7 @@ def document_path(document_id=None, *, base=None, target=None, version=None, bra
 
 
 def desktop_url(path):
-    return "gitdoc://open" + path
+    return ("gitdoc://open" if PACKAGED else "gitdoc-dev://open") + path
 
 
 def checked_document_path(document_id=None, *, base=None, target=None, version=None, branch=None,

@@ -18,7 +18,7 @@
 
     sh desktop/build.sh
     gitdoc_qa_dir=$(mktemp -d)
-    DOCVERS_DB="$gitdoc_qa_dir/gitdoc-ui-qa.sqlite3" ./.build/GitDoc.app/Contents/MacOS/GitDoc
+    DOCVERS_DB="$gitdoc_qa_dir/gitdoc-ui-qa.sqlite3" "./.build/GitDoc Dev.app/Contents/MacOS/GitDoc"
 
 Windows에서는 [소스 실행 방법](../README.ko.md#소스에서-실행)에 따라 빌드한 실행 파일이나 격리된 설치본을 실행하고, 해당 프로세스에 같은 **DOCVERS_DB** 설정을 전달합니다.
 

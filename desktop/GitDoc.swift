@@ -19,6 +19,9 @@ final class Launcher: NSObject, NSApplicationDelegate {
     private var toDesktop: FileHandle?
     private var fromDesktop: FileHandle?
     private var check: String?
+    private var scheme: String {
+        Bundle.main.bundleIdentifier == "local.gitdoc.desktop.dev" ? "gitdoc-dev" : "gitdoc"
+    }
 
     static func main() {
         let application = NSApplication.shared
@@ -29,7 +32,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.last, url.scheme == "gitdoc", url.host == "open" else { return }
+        guard let url = urls.last, url.scheme == scheme, url.host == "open" else { return }
         if started {
             if check == "check" { queuedLink = url.absoluteString }
             else { launchDesktop(url.absoluteString, primary: false) }
@@ -47,7 +50,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         guard !started else { return }
         started = true
         let initial = CommandLine.arguments.dropFirst().first
-        launchDesktop(link ?? initial ?? "gitdoc://open/", primary: true)
+        launchDesktop(link ?? initial ?? "\(scheme)://open/", primary: true)
     }
 
     private func launchDesktop(_ destination: String, primary: Bool) {
