@@ -565,6 +565,36 @@ mod tests {
     }
 
     #[test]
+    fn ribbon_view_and_collapse_preserve_the_active_text_range() {
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            let size = vec2(560.0, 840.0);
+            let mut editor = fixture(format, &ctx);
+            editor.start_text(editor.objects[0].target, Some(2));
+            frame(&ctx, &mut editor, size, vec![]);
+            press_control(&ctx, &mut editor, size, "전체 선택");
+            assert_eq!(editor.selection(&ctx), Some([0, 4]));
+            press_control(&ctx, &mut editor, size, "보기");
+            press_control(&ctx, &mut editor, size, "쪽 윤곽");
+            press_control(&ctx, &mut editor, size, "탐색 영역");
+            press_control(&ctx, &mut editor, size, "문단 부호");
+            assert!(!editor.show_page_outline && !editor.show_navigator && editor.show_paragraph_marks);
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(display.shapes.iter().filter(|entry| match &entry.shape {
+                Shape::Text(text) => text.galley.job.text == "¶",
+                _ => false,
+            }).count() >= 2);
+            press_control(&ctx, &mut editor, size, "도구 접기");
+            assert!(editor.toolbar_collapsed);
+            press_control(&ctx, &mut editor, size, "도구 펼치기");
+            assert!(!editor.toolbar_collapsed);
+            assert_eq!(editor.selection(&ctx), Some([0, 4]));
+            frame(&ctx, &mut editor, size, vec![Event::Text("새 글".into())]);
+            assert_eq!(editor.text_edit().unwrap()["text"], "새 글");
+        }
+    }
+
+    #[test]
     fn word_font_request_keeps_local_line_break_and_later_input() {
         let ctx = Context::default();
         let size = vec2(980.0, 840.0);
@@ -2051,6 +2081,19 @@ mod tests {
                     .unwrap();
                 image
             };
+            if extension == "hwpx" {
+                let (first, _) = frame(&ctx, &mut editor, size, vec![]);
+                raster.render(&ctx, first);
+                let (edit, _) = frame(&ctx, &mut editor, size, vec![]);
+                capture(&mut raster, edit, "ribbon-edit");
+                editor.toolbar_tab = super::super::toolbar::Tab::View;
+                editor.show_paragraph_marks = true;
+                let (view, _) = frame(&ctx, &mut editor, size, vec![]);
+                capture(&mut raster, view, "ribbon-view");
+                editor.show_paragraph_marks = false;
+                editor.toolbar_tab = super::super::toolbar::Tab::Edit;
+                assert_eq!(editor.selection(&ctx), Some([2, 4]));
+            }
             let time = ctx.input(|input| input.time) + 1.0;
             let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time));
             raster.render(&ctx, initial);

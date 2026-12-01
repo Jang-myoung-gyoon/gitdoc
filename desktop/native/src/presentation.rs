@@ -216,6 +216,8 @@ pub struct Editor {
     dirty: bool,
     zoom: f32,
     show_navigator: bool,
+    show_page_outline: bool,
+    show_paragraph_marks: bool,
     reveal: Option<Target>,
     font: String,
     font_size: i32,
@@ -228,6 +230,7 @@ pub struct Editor {
     shape_size: [u32; 2],
     toolbar_tab: toolbar::Tab,
     toolbar_more: bool,
+    toolbar_collapsed: bool,
     toolbar_popup: bool,
     font_families: Vec<String>,
     font_query: String,
@@ -284,6 +287,8 @@ impl Editor {
             dirty: false,
             zoom: 100.0,
             show_navigator: true,
+            show_page_outline: true,
+            show_paragraph_marks: false,
             reveal: None,
             font: "Aptos".into(),
             font_size: 24,
@@ -296,6 +301,7 @@ impl Editor {
             shape_size: [0, 0],
             toolbar_tab: Default::default(),
             toolbar_more: false,
+            toolbar_collapsed: false,
             toolbar_popup: false,
             font_families: Vec::new(),
             font_query: String::new(),
@@ -1266,6 +1272,23 @@ impl Editor {
                 self.select(ui.ctx(), target, false, None)
             }
             Some(("review_docx", _)) => Some(Command::ReviewDocx),
+            Some(("select_all", _)) => {
+                if let Some(edit) = &mut self.text {
+                    let range = text::CCursorRange::two(
+                        text::CCursor::new(0),
+                        text::CCursor::new(edit.value.chars().count()),
+                    );
+                    let id = text_id(self.session, self.history_page, edit.target);
+                    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(range));
+                    state.store(ui.ctx(), id);
+                    edit.rendered_range = Some(range);
+                    edit.font_selection = None;
+                }
+                self.focus_text(ui.ctx());
+                ui.ctx().request_repaint();
+                None
+            }
             Some(("undo_tool", _)) => self.step_history(ui.ctx(), false),
             Some(("redo_tool", _)) => self.step_history(ui.ctx(), true),
             Some((operation @ ("copy" | "cut" | "paste"), _)) => {
@@ -1507,17 +1530,35 @@ impl Editor {
                 ui.scroll_to_rect(position, Some(Align::Center));
             }
         }
-        ui.painter().rect_filled(
-            canvas.translate(vec2(1.0, 3.0)).expand(1.0),
-            3.0,
-            Color32::from_black_alpha(36),
-        );
+        if self.show_page_outline {
+            ui.painter().rect_filled(
+                canvas.translate(vec2(1.0, 3.0)).expand(1.0),
+                3.0,
+                Color32::from_black_alpha(36),
+            );
+        }
         ui.painter().image(
             texture,
             canvas,
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        if self.show_paragraph_marks {
+            let painter = ui.painter().with_clip_rect(canvas.intersect(ui.clip_rect()));
+            for object in &self.objects {
+                if self.text.as_ref().is_some_and(|edit| edit.target == object.target) {
+                    continue;
+                }
+                if object.text.is_none() {
+                    continue;
+                }
+                if let Some((_, bounds)) = object.glyph_boxes.last() {
+                    paint_paragraph_mark(&painter, project(canvas, *bounds).right_center(), "¶");
+                } else if object.blank_caret {
+                    paint_paragraph_mark(&painter, project(canvas, object.bounds).left_center(), "¶");
+                }
+            }
+        }
         let response = ui.interact(
             canvas,
             ui.id().with("slide-canvas"),
@@ -1887,6 +1928,18 @@ impl Editor {
                 );
                 text_selection::visuals::paint_text_cursor(ui, &painter, rect, elapsed);
             }
+            if self.show_paragraph_marks {
+                let painter = ui.painter().with_clip_rect(editor_visible);
+                let breaks = edit.value.chars().enumerate().filter_map(|(index, ch)| {
+                    (ch == '\n').then_some((index, "↵"))
+                });
+                for (index, symbol) in breaks.chain([(edit.value.chars().count(), "¶")]) {
+                    let rect = text_selection::text_cursor_state::cursor_rect(
+                        &rendered.galley, &text::CCursor::new(index), font_size,
+                    ).translate(rendered.galley_pos.to_vec2());
+                    paint_paragraph_mark(&painter, rect.right_center(), symbol);
+                }
+            }
             if localized || preview.is_some() || edit.value != edit.original {
                 ui.painter()
                     .set(background, Shape::rect_filled(ink_area, 0.0, color));
@@ -2143,6 +2196,11 @@ fn project(rect: Rect, [left, top, right, bottom]: [f32; 4]) -> Rect {
         rect.min + vec2(left * rect.width(), top * rect.height()),
         rect.min + vec2(right * rect.width(), bottom * rect.height()),
     )
+}
+
+fn paint_paragraph_mark(painter: &Painter, position: Pos2, symbol: &str) {
+    painter.text(position + vec2(2.0, 0.0), Align2::LEFT_CENTER, symbol,
+                 FontId::proportional(11.0), Color32::from_rgb(15, 104, 118));
 }
 
 fn editing_rect(canvas: Rect, object: &Object, width: f32, localized: bool) -> (Rect, Rect, f32) {

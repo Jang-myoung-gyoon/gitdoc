@@ -12,6 +12,7 @@ pub(super) enum Tab {
     Insert,
     Slide,
     Review,
+    View,
     Table,
     Shape,
 }
@@ -42,6 +43,7 @@ impl Editor {
                 true,
             ),
             (Tab::Slide, "슬라이드", self.format == Format::Slides),
+            (Tab::View, "보기", true),
             (Tab::Review, "검토", self.extension == "DOCX"),
             (Tab::Table, "표 레이아웃", table),
             (Tab::Shape, "개체 배치", shape),
@@ -53,26 +55,51 @@ impl Editor {
             self.toolbar_tab = Tab::Edit;
             self.toolbar_more = false;
         }
-        ui.add_enabled_ui(self.engine_ready(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (tab, label, visible) in tabs {
-                    if visible
-                        && ui
-                            .selectable_label(self.toolbar_tab == tab, label)
-                            .clicked()
-                    {
-                        self.toolbar_tab = tab;
-                        self.toolbar_more = false;
+        Frame::new()
+            .fill(Color32::from_rgb(232, 240, 241))
+            .corner_radius(5)
+            .inner_margin(Margin::symmetric(5, 3))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    for (tab, label, visible) in tabs {
+                        if !visible {
+                            continue;
+                        }
+                        let active = self.toolbar_tab == tab;
+                        let title = RichText::new(label).color(if active {
+                            Color32::from_rgb(13, 83, 74)
+                        } else {
+                            Color32::from_rgb(46, 62, 71)
+                        });
+                        let button = if active {
+                            Button::new(title.strong())
+                                .fill(Color32::WHITE)
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(130, 177, 171)))
+                        } else {
+                            Button::new(title).frame(false)
+                        };
+                        if ui.add(button.min_size(vec2(54.0, 24.0))).clicked() {
+                            self.toolbar_tab = tab;
+                            self.toolbar_collapsed = false;
+                            self.toolbar_more = false;
+                        }
                     }
-                }
+                    if ui.button(if self.toolbar_collapsed { "도구 펼치기" } else { "도구 접기" }).clicked() {
+                        self.toolbar_collapsed = !self.toolbar_collapsed;
+                    }
+                });
             });
-            ui.separator();
+        if self.toolbar_collapsed {
+            return None;
+        }
+        ui.add_enabled_ui(self.engine_ready() || self.toolbar_tab == Tab::View, |ui| {
             match self.toolbar_tab {
                 Tab::Edit => {
                     ui.horizontal_wrapped(|ui| {
                         self.clipboard_tools(ui, &mut action);
-                        ui.separator();
                         if self.format != Format::Hangul {
+                            ui.separator();
                             self.office_character_tools(ui, &mut action);
                         }
                     });
@@ -98,6 +125,7 @@ impl Editor {
                     let expanded = self.expand_tools(ui, compact);
                     ui.horizontal_wrapped(|ui| self.slide_tools(ui, &mut action, expanded));
                 }
+                Tab::View => self.view_tools(ui),
                 Tab::Review => {
                     if ui
                         .add_enabled(!self.changed(), Button::new("변경 추적 검토"))
@@ -148,16 +176,46 @@ impl Editor {
         self.toolbar_more
     }
 
+    fn view_tools(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ribbon_button(ui, "▤", "탐색 영역", self.show_navigator).clicked() {
+                self.show_navigator = !self.show_navigator;
+            }
+            if ribbon_button(ui, "▣", "쪽 윤곽", self.show_page_outline).clicked() {
+                self.show_page_outline = !self.show_page_outline;
+            }
+            if ribbon_button(ui, "¶", "문단 부호", self.show_paragraph_marks)
+                .on_hover_text("편집 가능 텍스트의 끝과 입력한 줄바꿈 표시").clicked() {
+                self.show_paragraph_marks = !self.show_paragraph_marks;
+            }
+            let fullscreen = ui.input(|input| input.viewport().fullscreen.unwrap_or(false));
+            if ribbon_button(ui, "⛶", "전체 화면", fullscreen).clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
+            }
+            ui.separator();
+            ComboBox::from_id_salt("ribbon-zoom")
+                .selected_text(format!("확대 {:.0}%", self.zoom))
+                .show_ui(ui, |ui| {
+                    for zoom in [50.0, 75.0, 100.0, 125.0, 150.0, 200.0] {
+                        ui.selectable_value(&mut self.zoom, zoom, format!("{zoom:.0}%"));
+                    }
+                });
+        });
+    }
+
     fn clipboard_tools(&self, ui: &mut Ui, action: &mut Option<Action>) {
-        for (label, shortcut, operation) in [
-            ("잘라내기", "Ctrl/⌘+X", "cut"),
-            ("복사", "Ctrl/⌘+C", "copy"),
-            ("붙여넣기", "Ctrl/⌘+V", "paste"),
-        ] {
-            button(ui, self.text.is_some(), label, shortcut, || {
-                *action = Some((operation, Value::Null));
-            });
-        }
+        ui.add_enabled_ui(self.text.is_some(), |ui| {
+            for (icon, label, shortcut, operation) in [
+                ("✂", "잘라내기", "Ctrl/⌘+X", "cut"),
+                ("▧", "복사", "Ctrl/⌘+C", "copy"),
+                ("▣", "붙여넣기", "Ctrl/⌘+V", "paste"),
+                ("▥", "전체 선택", "Ctrl/⌘+A · 현재 편집 영역", "select_all"),
+            ] {
+                if ribbon_button(ui, icon, label, false).on_hover_text(shortcut).clicked() {
+                    *action = Some((operation, Value::Null));
+                }
+            }
+        });
     }
 
     fn has_selected_text(&self) -> bool {
@@ -407,4 +465,21 @@ impl Editor {
             || *action = Some(("ungroup", Value::Null)),
         );
     }
+}
+
+fn ribbon_button(ui: &mut Ui, icon: &str, label: &str, active: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(66.0, 42.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    let style = ui.style().interact_selectable(&response, active);
+    let painter = ui.painter();
+    painter.rect(rect, 5, style.weak_bg_fill, style.bg_stroke, StrokeKind::Inside);
+    painter.text(
+        rect.center_top() + vec2(0.0, 11.0), Align2::CENTER_CENTER, icon,
+        FontId::proportional(16.0), style.text_color(),
+    );
+    painter.text(
+        rect.center_bottom() - vec2(0.0, 11.0), Align2::CENTER_CENTER, label,
+        FontId::proportional(12.0), style.text_color(),
+    );
+    response
 }
