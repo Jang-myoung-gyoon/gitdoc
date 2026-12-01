@@ -1,6 +1,7 @@
 use eframe::egui::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::ops::Range;
 
 #[derive(Deserialize)]
 struct Target {
@@ -11,6 +12,7 @@ struct Target {
     paragraph_index: Option<usize>,
     paragraph_text: Option<String>,
     fill_color: Option<String>,
+    char_boxes: Option<Vec<[f32; 4]>>,
 }
 
 impl Target {
@@ -19,6 +21,26 @@ impl Target {
             return text;
         }
         &self.text
+    }
+
+    fn recolor_boxes(&self) -> Option<&[[f32; 4]]> {
+        let boxes = self.char_boxes.as_deref()?;
+        parse_hex_color(self.fill_color.as_deref()?)?;
+        if self.text.is_empty()
+            || !self.text.is_ascii()
+            || self.text.len() != boxes.len()
+            || boxes.iter().any(|&[left, top, right, bottom]| {
+                !(0.0 <= left
+                    && left < right
+                    && right <= 1.0
+                    && 0.0 <= top
+                    && top < bottom
+                    && bottom <= 1.0)
+            })
+        {
+            return None;
+        }
+        Some(boxes)
     }
 }
 
@@ -31,25 +53,71 @@ pub struct PdfTextEditor {
     replacement: String,
     recolor: bool,
     color: String,
+    drag_origin: Option<Pos2>,
+    range: Option<Range<usize>>,
 }
 
 impl PdfTextEditor {
     pub fn load(&mut self, value: Value) {
         self.targets = serde_json::from_value(value).unwrap_or_default();
+        self.selected = None;
+        self.clear_range();
         self.loaded = true;
+    }
+
+    fn clear_range(&mut self) {
+        self.drag_origin = None;
+        self.range = None;
     }
 
     fn select(&mut self, index: usize) {
         if self.selected != Some(index) {
+            self.clear_range();
             let target = &self.targets[index];
             let previous_paragraph = self.selected.and_then(|i| self.targets[i].paragraph_index);
             self.selected = Some(index);
-            self.recolor &= target.fill_color.is_some();
             self.color = target.fill_color.clone().unwrap_or_default();
             self.paragraph &= target.paragraph_index.is_some();
             if !self.paragraph || previous_paragraph != target.paragraph_index {
                 self.replacement = target.original(self.paragraph).into();
             }
+        }
+    }
+
+    fn select_range(&mut self, image: &Response) {
+        let primary = PointerButton::Primary;
+        let dragging = image.dragged_by(primary);
+        let released = image.drag_stopped_by(primary);
+        if image.drag_started_by(primary) {
+            self.clear_range();
+            if let (Some(position), Some(delta)) =
+                (image.interact_pointer_pos(), image.total_drag_delta())
+            {
+                self.drag_origin = Some(position - delta);
+            }
+        }
+        if dragging || released {
+            self.range = self
+                .drag_origin
+                .zip(image.interact_pointer_pos())
+                .filter(|&(start, end)| {
+                    start != end
+                        && image.interact_rect.contains(start)
+                        && image.interact_rect.contains(end)
+                })
+                .and_then(|(start, end)| {
+                    let boxes = self.targets.get(self.selected?)?.recolor_boxes()?;
+                    let hit = |position| {
+                        boxes
+                            .iter()
+                            .position(|&bounds| preview_rect(image.rect, bounds).contains(position))
+                    };
+                    let (start, end) = (hit(start)?, hit(end)?);
+                    Some(start.min(end)..start.max(end) + 1)
+                });
+        }
+        if !dragging && self.drag_origin.take().is_some() && !released {
+            self.range = None;
         }
     }
 
@@ -69,15 +137,26 @@ impl PdfTextEditor {
             let image = ui.add(
                 Image::new(texture)
                     .max_size(vec2(ui.available_width(), 330.0))
-                    .sense(Sense::click()),
+                    .sense(if self.recolor {
+                        Sense::click_and_drag()
+                    } else {
+                        Sense::click()
+                    }),
             );
-            let bounds = |target: &Target| {
-                let [x0, y0, x1, y1] = target.bounds;
-                Rect::from_min_max(
-                    image.rect.min + image.rect.size() * vec2(x0, y0),
-                    image.rect.min + image.rect.size() * vec2(x1, y1),
-                )
-            };
+            let bounds = |target: &Target| preview_rect(image.rect, target.bounds);
+            if self.recolor {
+                self.select_range(&image);
+                if let Some((range, boxes)) = self.range.as_ref().zip(
+                    self.selected
+                        .and_then(|index| self.targets[index].recolor_boxes()),
+                ) {
+                    let color = ui.visuals().selection.bg_fill.gamma_multiply(0.45);
+                    for &bounds in &boxes[range.clone()] {
+                        ui.painter()
+                            .rect_filled(preview_rect(image.rect, bounds), 0.0, color);
+                    }
+                }
+            }
             for (index, target) in self.targets.iter().enumerate() {
                 let in_paragraph = !self.recolor
                     && self.paragraph
@@ -112,6 +191,8 @@ impl PdfTextEditor {
                     self.select(index);
                 }
             }
+        } else if self.drag_origin.is_some() {
+            self.clear_range();
         }
         let label = self
             .selected
@@ -131,15 +212,26 @@ impl PdfTextEditor {
             });
         if let Some(index) = chosen {
             self.select(index);
-            let target = &self.targets[index];
-            if target.fill_color.is_some() {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.recolor, false, "내용");
-                    ui.selectable_value(&mut self.recolor, true, "글자색");
-                });
+            let was_recolor = self.recolor;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.recolor, false, "내용");
+                ui.selectable_value(&mut self.recolor, true, "글자색");
+            });
+            if self.recolor != was_recolor {
+                self.clear_range();
+                ui.ctx().request_repaint();
             }
+            let target = &self.targets[index];
             if self.recolor {
-                ui.label("선택한 본문 한 개체의 글자색만 저장합니다.");
+                if target.recolor_boxes().is_none() {
+                    ui.label("이 본문은 글자색 범위 편집을 지원하지 않습니다.");
+                    return;
+                }
+                if let Some(range) = &self.range {
+                    ui.label(format!("선택한 글자 {}개", range.len()));
+                } else {
+                    ui.label("미리보기에서 색을 바꿀 글자를 드래그하세요.");
+                }
                 ui.horizontal(|ui| {
                     let label = ui.label("글자색 (#RRGGBB)");
                     ui.add(TextEdit::singleline(&mut self.color).desired_width(90.0))
@@ -184,12 +276,18 @@ impl PdfTextEditor {
     pub fn fields(&self, page: usize) -> Option<Value> {
         let target = self.targets.get(self.selected?)?;
         if self.recolor {
+            let range = self.range.as_ref()?;
+            target.recolor_boxes()?;
+            if self.drag_origin.is_some() {
+                return None;
+            }
             let color = parse_hex_color(&self.color)?;
             if color == parse_hex_color(target.fill_color.as_deref()?)? {
                 return None;
             }
-            return Some(json!({"operation":"recolor_text_object", "page":page,
-                "index":target.index, "original":target.text, "color":self.color}));
+            return Some(json!({"operation":"recolor_text_range", "page":page,
+                "index":target.index, "original":target.text, "color":self.color,
+                "start":range.start, "end":range.end}));
         }
         let original = target.original(self.paragraph);
         let rows = self.replacement.split('\n');
@@ -207,6 +305,13 @@ impl PdfTextEditor {
         Some(json!({"operation":operation, "page":page, "index":index,
                     "original":original, "replacement":self.replacement}))
     }
+}
+
+fn preview_rect(image: Rect, [left, top, right, bottom]: [f32; 4]) -> Rect {
+    Rect::from_min_max(
+        image.min + image.size() * vec2(left, top),
+        image.min + image.size() * vec2(right, bottom),
+    )
 }
 
 fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
@@ -245,12 +350,19 @@ mod tests {
     }
 
     #[test]
-    fn preview_hit_and_color_controls_target_the_second_duplicate() {
+    fn preview_drag_and_color_controls_recolor_only_selected_characters() {
         let ctx = Context::default();
         let mut editor = PdfTextEditor::default();
+        let char_boxes: Vec<_> = (0..9)
+            .map(|index| {
+                let left = 0.1 + index as f32 * 0.04;
+                [left, 0.55, left + 0.04, 0.65]
+            })
+            .collect();
         editor.load(json!([
             {"index": 3, "text": "Duplicate", "box": [0.1, 0.15, 0.5, 0.25], "fill_color":"#000000"},
-            {"index": 7, "text": "Duplicate", "box": [0.1, 0.55, 0.5, 0.65], "fill_color":"#000000"}
+            {"index": 7, "text": "Duplicate", "box": [0.1, 0.55, 0.5, 0.65],
+             "fill_color":"#000000", "char_boxes":char_boxes}
         ]));
         let preview = ctx.load_texture(
             "fixture",
@@ -269,19 +381,30 @@ mod tests {
             )
         };
         let output = frame(&mut editor, vec![]);
-        let point = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                epaint::Shape::Rect(rect)
-                    if rect.stroke.color == Color32::from_rgba_unmultiplied(53, 123, 184, 120)
-                        && rect.rect.center().y > 100.0 =>
-                {
-                    Some(rect.rect.center())
-                }
-                _ => None,
-            })
-            .expect("second visible hit region");
+        let target_rect = |output: &FullOutput, second| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    epaint::Shape::Rect(rect)
+                        if rect.stroke.color
+                            == Color32::from_rgba_unmultiplied(53, 123, 184, 120)
+                            && (rect.rect.center().y > 100.0) == second =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .expect("visible target region")
+        };
+        let second = target_rect(&output, true);
+        let first = target_rect(&output, false);
+        let glyph = |index: usize| {
+            pos2(
+                second.left() + second.width() * (index as f32 + 0.5) / 10.0,
+                second.center().y,
+            )
+        };
         let pointer = |pos, pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -295,6 +418,13 @@ mod tests {
             );
             frame(editor, vec![pointer(point, false)])
         };
+        let drag = |editor: &mut PdfTextEditor, start, end| {
+            frame(editor, vec![Event::PointerMoved(start)]);
+            frame(editor, vec![pointer(start, true)]);
+            frame(editor, vec![Event::PointerMoved(end)]);
+            assert!(editor.fields(2).is_none());
+            frame(editor, vec![pointer(end, false)])
+        };
         let text_center = |output: FullOutput, label| {
             output
                 .shapes
@@ -307,12 +437,19 @@ mod tests {
                 })
                 .expect("visible text")
         };
-        let selected = click(&mut editor, point);
+        let selected = click(&mut editor, second.center());
         assert_eq!(editor.selected, Some(1));
         let color_mode = text_center(selected, "글자색");
         let color_controls = click(&mut editor, color_mode);
         assert!(editor.fields(2).is_none());
-        let hex_field = text_center(color_controls, "#000000");
+        text_center(
+            color_controls,
+            "미리보기에서 색을 바꿀 글자를 드래그하세요.",
+        );
+        let range_controls = drag(&mut editor, glyph(2), glyph(5));
+        assert_eq!(editor.range, Some(2..6));
+        text_center(drag(&mut editor, glyph(5), glyph(2)), "선택한 글자 4개");
+        let hex_field = text_center(range_controls, "#000000");
         click(&mut editor, hex_field);
         let select_all = Event::Key {
             key: Key::A,
@@ -332,8 +469,21 @@ mod tests {
         );
         assert_eq!(
             editor.fields(2).unwrap(),
-            json!({"operation":"recolor_text_object","page":2,"index":7,
-                   "original":"Duplicate","color":"#1976D2"})
+            json!({"operation":"recolor_text_range","page":2,"index":7,
+                   "original":"Duplicate","color":"#1976D2","start":2,"end":6})
         );
+        drag(&mut editor, glyph(2), first.center());
+        assert!(editor.fields(2).is_none());
+        click(&mut editor, glyph(2));
+        assert!(editor.fields(2).is_none());
+        drag(&mut editor, glyph(2), glyph(5));
+        assert!(editor.fields(2).is_some());
+        let unsupported = click(&mut editor, first.center());
+        text_center(
+            unsupported,
+            "이 본문은 글자색 범위 편집을 지원하지 않습니다.",
+        );
+        assert!(editor.range.is_none());
+        assert!(editor.fields(2).is_none());
     }
 }
