@@ -38,6 +38,7 @@ jobs:
           echo "GITDOC_QA_INSTALL=$install" >> $env:GITHUB_ENV
           echo "GITDOC_QA_ENGINE=$install\app" >> $env:GITHUB_ENV
           echo "GITDOC_QA_PYTHON=$install\python\python.exe" >> $env:GITHUB_ENV
+          echo "DOCVERS_FONT_DIRS=$install\app\assets\fonts\nanummyeongjo" >> $env:GITHUB_ENV
 
       - name: Verify the installed executable and packaged bug-report skill and engine
         shell: pwsh
@@ -89,7 +90,7 @@ jobs:
           [IO.File]::WriteAllText($file, ($content.Substring(0, $content.Length-1) + '    include!("installed_qa.rs");' + "`n}`n"))
           $env:DOCVERS_DB = Join-Path $env:RUNNER_TEMP 'gitdoc-v018-editor.sqlite3'
           $manifest = Join-Path $source 'desktop/native/Cargo.toml'
-          cargo test --locked --manifest-path $manifest installed_v018_editor_uses_packaged_engine -- --nocapture
-          if ($LASTEXITCODE -ne 0) { throw 'Installed editor exercise failed' }
           cargo test --locked --manifest-path $manifest bug_report::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Desktop bug icon or confirmation exercise failed' }
+          cargo test --locked --manifest-path $manifest installed_v018_editor_uses_packaged_engine -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Installed editor exercise failed' }
