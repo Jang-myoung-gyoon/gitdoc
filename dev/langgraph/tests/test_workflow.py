@@ -12,7 +12,7 @@ from langgraph.types import Command
 
 from gitdoc_dev_graph.research import collect
 from gitdoc_dev_graph.stages import build_graph
-from gitdoc_dev_graph.workflow import merger
+from gitdoc_dev_graph.workflow import merger, refresh_main
 
 
 class DevelopmentWorkflowTests(unittest.TestCase):
@@ -30,6 +30,13 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.release_workflow.write_text("name: Fixture\n")
         self.commit(self.root)
         self.baseline = self.git(self.root, "rev-parse", "HEAD")
+        self.git(self.root, "branch", "main")
+        self.remote = Path(self.folder.name) / "origin.git"
+        self.git(self.root, "clone", "--bare", str(self.root), str(self.remote))
+        self.git(self.root, "remote", "add", "origin", str(self.remote))
+        origins = patch("gitdoc_dev_graph.workflow.MAIN_ORIGINS", {str(self.remote).lower().removesuffix(".git")})
+        origins.start()
+        self.addCleanup(origins.stop)
         env = patch.dict(os.environ, {"GITDOC_DEV_ROOT": str(self.root), "GITDOC_DEV_WORKERS": "manual",
                                       "LANGSMITH_TRACING": "false"})
         env.start()
@@ -70,6 +77,26 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         (path / (name or f"{role}.txt")).write_text(value)
         self.commit(path)
         return path
+
+    def test_run_refreshes_origin_main_and_never_uses_current_branch(self):
+        self.git(self.root, "checkout", "main")
+        (self.root / "new.txt").write_text("new remote main")
+        self.commit(self.root)
+        upstream = self.git(self.root, "rev-parse", "HEAD")
+        self.git(self.root, "push", "origin", "main")
+        self.git(self.root, "update-ref", "refs/remotes/origin/main", self.baseline)
+        self.git(self.root, "checkout", "work")
+        (self.root / "local.txt").write_text("uncommitted work")
+        result = self.start(roles=("logic",))
+        self.assertEqual(result["base"], upstream)
+        self.assertEqual(self.git(self.root, "branch", "--show-current"), "work")
+        self.assertEqual((self.root / "local.txt").read_text(), "uncommitted work")
+
+    def test_missing_remote_main_cannot_fall_back_to_stale_ref_or_head(self):
+        self.assertEqual(refresh_main(self.root), self.baseline)
+        self.remote.rename(self.remote.with_name("unavailable.git"))
+        with self.assertRaisesRegex(ValueError, "Could not refresh GitDoc origin/main"):
+            refresh_main(self.root)
 
     def test_distinct_worktrees_and_parallel_workers_then_one_verified_candidate(self):
         os.environ["GITDOC_DEV_WORKERS"] = "codex"
@@ -298,8 +325,14 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         folder.mkdir()
         (self.root / "private.asar").touch()
         (folder / "link.asar").symlink_to(self.root / "private.asar")
+        app = folder / "Redirect.app"
+        app.mkdir()
+        (app / "Info.plist").symlink_to(self.root / "private.asar")
         with patch.dict(os.environ, {"GITDOC_DEV_REA_ARTIFACTS": str(folder), "GITDOC_DEV_REA": "/usr/bin/false"}):
             for target in ("../private.asar", "link.asar", str(self.root / "private.asar")):
                 result = collect({"kind": "rea", "artifact": target}, self.root)
                 self.assertFalse(result["passed"])
                 self.assertIn("configured directory", result["detail"])
+            result = collect({"kind": "rea", "artifact": app.name}, self.root)
+            self.assertFalse(result["passed"])
+            self.assertIn("own Info.plist", result["detail"])

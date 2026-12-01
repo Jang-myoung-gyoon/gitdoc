@@ -2,7 +2,7 @@
 
 Submit product changes and editor capability studies to `gitdoc_workflow` using the latest `origin/main`. The project conversation is used to improve or supervise the graph and answer project questions. Record the thread link and base SHA before implementation. Pass existing patches and research receipts into the graph so its assigned worktrees can continue them.
 
-Run the local graph in LangSmith Studio or the terminal. A run pins the local `origin/main` commit and uses a dedicated branch and worktree per feature. The GitDoc checkout used to start the graph stays available for other work.
+Run the local graph in LangSmith Studio or the terminal. Each new run refreshes GitDoc's official `origin/main` and pins the fetched commit and uses a dedicated branch and worktree per feature. A refresh failure blocks the new run. Existing runs keep their original base. The GitDoc checkout used to start the graph stays available for other work.
 
 | Stage | What runs |
 | --- | --- |
@@ -25,7 +25,7 @@ cp .env.example .env
 
 Select `gitdoc_workflow` in Studio Graph mode to see the four collapsed stages. Expand a stage for its agents and checks. View a thread at `http://127.0.0.1:2024/gitdoc-progress?thread=<Studio-thread-ID>` for a status strip, elapsed clock, completed role count and failure details. `gitdoc_development` remains available for older threads. Studio access may require a LangSmith session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
 
-Set `GITDOC_DEV_ROOT` to the GitDoc checkout and refresh its `origin/main` before starting a task. Set `GITDOC_DEV_PYTHON` to the interpreter containing GitDoc’s dependencies. `GITDOC_DEV_WORKERS=codex` enables independently running, workspace-write Codex CLI workers using the operator’s configured CLI login. Only opt in on a trusted local checkout. The default is an implementation interrupt; commit the changes in the paths under `work_paths`, then resume with `{"action":"ready"}`. A role must include actual committed changes. Candidate and review paths are in the thread state.
+Set `GITDOC_DEV_ROOT` to the GitDoc checkout with the official GitDoc repository configured as `origin`. The graph fetches `main` before planning each new task. Set `GITDOC_DEV_PYTHON` to the interpreter containing GitDoc’s dependencies. `GITDOC_DEV_WORKERS=codex` enables independently running, workspace-write Codex CLI workers using the operator’s configured CLI login. Only opt in on a trusted local checkout. The default is an implementation interrupt; commit the changes in the paths under `work_paths`, then resume with `{"action":"ready"}`. A role must include actual committed changes. Candidate and review paths are in the thread state.
 
 Use a synthetic input to try Studio:
 
@@ -63,6 +63,10 @@ Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live executi
 
 Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its automatic merge. If preparing the batch PR requires those merge commits, run the merge-only queue first, then prepare the batch PR.
 
+## Recover failed delivery checks
+
+Process every ready PR in the delivery queue. After a merge, verify the exact main commit before continuing. Record the PR, SHA, failed jobs, and log URLs on a failure. For a code or configuration problem, send an implementation request through the workflow and verify the fix. Refresh the queue with the tested replacement PR head. Recover a failed main check before resuming the rest of the queue. If a repair PR fixes a failed main commit, start the refreshed queue with that item’s `main_recovery_sha` set to the tested repair commit. The graph requires it to be the current GitHub main tip, descend from the original merge, and have passing main checks. Retry the failed jobs on the same SHA only for an identified transient failure. Keep working through recoverable failures until the required checks pass. A release source fix uses a new validated batch and keeps existing tags immutable. The progress page shows failure receipts and the recovery action. Send Studio decision reports only when the owner must resolve permissions, signing, or release scope.
+
 ## Clean up after verified merges
 
 A live merge run cleans completed Codex worktrees and branches once GitHub confirms the merge and its exact `main` regressions pass. Local cleanup uses Git's regular worktree removal and keeps the local branch ref. It skips worktrees with tracked changes, untracked or ignored files, locks, an active process, or ambiguous history. A read-only preview has no cleanup side effects.
@@ -96,7 +100,7 @@ The research node returns separate evidence records to the requesting stage and 
 During manual implementation, use `{"action":"research","role":"ui","request":{"kind":"web","query":"Official accessibility guidance for a text color control"}}`. Automated workers can return the same kind of request via their response schema and continue when the graph supplies the receipt. A failed or unavailable provider produces a failure receipt. It does not manufacture evidence.
 
 - Set `GITDOC_DEV_WEB_SEARCH=1` for public technical queries through Codex CLI search. Supply public search terms only.
-- Set `GITDOC_DEV_REA` to a compatible installed REA CLI and `GITDOC_DEV_REA_ARTIFACTS` to an operator-approved local directory. The implemented route extracts static evidence from ASAR fixtures. It reports the evidence ID, artifact digest, locations and limitations. Native process observation and live browser extraction require a separate authorized workflow.
+- Set `GITDOC_DEV_REA` to a compatible installed REA CLI and `GITDOC_DEV_REA_ARTIFACTS` to an operator-approved local directory. Use a relative path inside that directory. ASAR inputs retain the Electron analysis. Apple `.app` bundles return Info.plist evidence, Android APK and iOS IPA inputs return package inventory and an application graph when the installed REA supports projection, and other install files or directories go through REA's generic artifact or desktop inspection. A missing projection is reported with the inventory. Evidence includes the observed SHA when supplied by REA, the type of inspection, and its limits. Static receipts do not establish runtime behavior. Native process observation and live browser extraction use separate workflows.
 - Keep `LANGSMITH_TRACING=false` for local task data. The optional tracing example masks inputs, outputs and metadata. Treat provider output as reference evidence, including its stated limitations.
 
 Run focused regression tests with `.venv/bin/python -m unittest discover -s tests -v`. The terminal demo creates and removes a separate synthetic repository. It models the worktree, verification and approval path without changing your GitDoc branches.

@@ -32,8 +32,12 @@ def demo():
         git(root, "add", ".")
         git(root, "commit", "-m", "Synthetic baseline")
 
+        origin = Path(folder) / "origin.git"
+        git(root, "clone", "--bare", str(root), str(origin))
+        git(root, "remote", "add", "origin", str(origin))
         env = {"GITDOC_DEV_ROOT": str(root), "GITDOC_DEV_WORKERS": "manual", "LANGSMITH_TRACING": "false"}
-        with patch.dict(os.environ, env), patch("gitdoc_dev_graph.workflow.gettempdir", return_value=folder):
+        with (patch.dict(os.environ, env), patch("gitdoc_dev_graph.workflow.gettempdir", return_value=folder),
+              patch("gitdoc_dev_graph.workflow.MAIN_ORIGINS", {str(origin).lower().removesuffix(".git")})):
             app = build_graph(InMemorySaver())
             config = {"configurable": {"thread_id": str(uuid4())}, "recursion_limit": 100}
             result = app.invoke({"task": "Exercise two independent GitDoc assignments", "work_items": [
