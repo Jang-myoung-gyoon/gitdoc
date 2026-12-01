@@ -28,7 +28,7 @@ fn prompt(target: &str) -> String {
         )
     };
     format!(
-        "{label}에 로컬 GitDoc MCP와 document-versions-desktop 스킬을 연결해 주세요.\n\n        GitDoc 데스크톱의 설정 → 에이전트 연결에서 설치 경로와 현재 문서함을 확인하고, 내가 선택한 문서함 하나에 대해 읽기 전용 연결을 설치해 주세요.         설치된 GitDoc의 Python과 mcp_server.py를 사용하고 문서함 DB 및 CLI 경로를 확인해 주세요.         기존 등록과 스킬을 변경하기 전에 충돌을 확인하고 사용자 동의를 받으세요.\n\n        공식 CLI 명령 형식\n{command}\n\n        GitDoc에 포함된 SKILL.md를 {skill}에 배치하세요. 경로 자리표시는 현재 연결에서 확인한 로컬 값으로 바꾸고 명령을 인자 배열로 실행하세요.         임의 프롬프트를 셸에서 실행하지 마세요. MCP initialize/tools/list에서 search_documents와 list_versions가 보이고 쓰기 도구가 없는지, 설치한 스킬을 로컬 에이전트가 찾는지 확인하세요."
+        "{label}에 로컬 GitDoc MCP와 document-versions-desktop 스킬을 연결해 주세요.\n\n        GitDoc 데스크톱의 설정 → 에이전트 연결에서 설치 경로와 현재 문서함을 확인하고, 내가 선택한 문서함 하나에 대해 읽기 전용 연결을 설치해 주세요.         설치된 GitDoc의 Python과 mcp_server.py를 사용하고 문서함 DB 및 CLI 경로를 확인해 주세요.         기존 등록과 스킬을 변경하기 전에 충돌을 확인하고 사용자 동의를 받으세요.\n\n        공식 CLI 명령 형식\n{command}\n\n        GitDoc에 포함된 SKILL.md를 {skill}에 배치하세요. 경로 자리표시는 현재 연결에서 확인한 로컬 값으로 바꾸고 명령을 인자 배열로 실행하세요.         임의 프롬프트를 셸에서 실행하지 마세요. MCP initialize/tools/list에서 search_documents, list_versions, prepare_bug_report가 보이고 문서 쓰기 도구가 없는지, 설치한 스킬을 로컬 에이전트가 찾는지 확인하세요."
     )
 }
 

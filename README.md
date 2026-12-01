@@ -80,11 +80,13 @@ The [product icon source](static/gitdoc.svg) is shared by the web header and fav
 
 ## Reporting a bug
 
-Select **버그 신고** in the desktop header. Enter a title, reproduction steps, expected result, and actual result. Preview the public text and confirm before submitting. GitDoc version and operating system are optional. The form sends the displayed title and body.
+Select the bug icon in the desktop header. Enter a title, reproduction steps, expected result, and actual result. Preview the public text and confirm before submitting. GitDoc version and operating system are optional. The form sends the displayed title and body.
 
 Direct submission uses your GitHub account. To enable it, set `DOCVERS_GITHUB_APP_CLIENT_ID` in the app process environment to the public client ID of a GitHub App with device flow enabled. Install the GitHub App on the GitDoc repository only, with repository **Issues: Read and write**, and enable expiring user access tokens. Keep the signing key and client secret outside the app. Access tokens are held in memory for the current app session. GitHub enforces both the user's and the app's permissions. Verify that a non-collaborator can authorize the app and submit in a test repository before enabling this for a public build. [GitHub device flow and token permissions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app), [issue creation permissions](https://docs.github.com/en/rest/issues/issues#create-an-issue).
 
 **GitHub 작성 화면 열기 (직접 등록)** opens a filled issue draft in your browser. Review and submit it there. After a lost response, GitDoc preserves the draft in the current app session and blocks repeat transmission of the same body and title. Check the issue list to see whether GitHub received it.
+
+The installed GitDoc skill can organize the details of a bug that comes up in conversation. After you approve the public draft, the agent can submit it through an authorized GitHub connection. The skill provides a prefilled GitHub link for manual submission when that connection is unavailable.
 
 ## Browser viewer
 
