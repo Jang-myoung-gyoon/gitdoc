@@ -29,6 +29,8 @@ PACKAGING = "Release packages"
 VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_ARCHIVE = 500 * 1024 * 1024
+MAX_RUNNER_ATTEMPTS = 4
+RUNNER_NOT_ACQUIRED = "The job was not acquired by Runner of type hosted"
 
 
 class FeaturePR(TypedDict):
@@ -128,6 +130,18 @@ class GitHub:
             if missing and error.code == 404:
                 return None
             raise ReleaseError(f"GitHub {method} returned HTTP {error.code}.") from None
+
+    def rerun_failed_jobs(self, run_id):
+        url = f"{API}/repos/{REPO}/actions/runs/{run_id}/rerun-failed-jobs"
+        try:
+            with self.request(url, "POST") as response:
+                if response.status != 201:
+                    raise ReleaseError(f"GitHub rerun returned HTTP {response.status}.")
+                return True
+        except HTTPError as error:
+            if error.code in {409, 422}:
+                return False
+            raise ReleaseError(f"GitHub rerun returned HTTP {error.code}.") from None
 
     def download(self, path, target=None):
         """Follow a single official download redirect without forwarding the owner credential."""
@@ -239,7 +253,7 @@ def progress(phase, detail, **meta):
 
 RECOVERY = {
     "pr_ci": "Read the failing job logs. Send the fix to implementation and verification, then wait for checks on the new PR head.",
-    "main_ci": "Pause further merges. Repair main in a focused PR and verify the resulting main checks before resuming.",
+    "main_ci": "Check the failed jobs. The delivery worker retries confirmed hosted-runner assignment failures. If a job ran and failed, repair it and verify the resulting main checks.",
     "release_package": "Inspect packaging logs. Retry an identified transient job on the same SHA. For a code fix, validate a new batch without moving an existing tag.",
 }
 
@@ -251,6 +265,56 @@ def recovery(stage, sha, status, runs):
               for name, run in runs.items()
               if run["status"] == "completed" and run["conclusion"] != "success"]
     return {"recovery": {"stage": stage, "sha": sha, "instruction": RECOVERY[stage], "checks": failed}}
+
+
+def unassigned_hosted_jobs(client, run):
+    run_id, attempt = run.get("id"), run.get("run_attempt")
+    if type(run_id) is not int or run_id < 1 or type(attempt) is not int or not 1 <= attempt < MAX_RUNNER_ATTEMPTS:
+        return False
+    result = client.call(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    jobs = result["jobs"]
+    if result["total_count"] != len(jobs) or not all(
+            job.get("run_id") == run_id and job.get("head_sha") == run["head_sha"]
+            and job.get("status") == "completed" for job in jobs):
+        return False
+    failed = [job for job in jobs if job.get("conclusion") not in {"success", "skipped", "neutral"}]
+    return bool(failed) and all(
+        job.get("conclusion") in {"cancelled", "failure"}
+        and job.get("runner_id") in {None, 0} and not job.get("runner_name") and not job.get("steps")
+        and type(job.get("id")) is int and job["id"] > 0
+        and any(RUNNER_NOT_ACQUIRED in note.get("message", "") for note in
+                client.call(f"/check-runs/{job['id']}/annotations?per_page=100"))
+        for job in failed
+    )
+
+
+def retry_main_ci(root, receipt, *, enabled):
+    problem = receipt.get("recovery", {})
+    sha = problem.get("sha", "")
+    if not enabled or problem.get("stage") != "main_ci" or not SHA.fullmatch(sha):
+        return receipt
+    retried = []
+    try:
+        client = owner_client(root)
+        _, runs = required_runs(client, sha, "push", REQUIRED, branch="main")
+        for run in runs.values():
+            if (run.get("head_branch") != "main" or run["status"] != "completed"
+                    or run["conclusion"] not in {"failure", "cancelled"}
+                    or not unassigned_hosted_jobs(client, run)):
+                continue
+            latest = client.call(f"/actions/runs/{run['id']}")
+            keys = ("id", "head_sha", "head_branch", "event", "name", "run_attempt", "status", "conclusion")
+            if all(latest.get(key) == run[key] for key in keys) and client.rerun_failed_jobs(run["id"]):
+                retried.append(run["name"])
+    except ReleaseError as error:
+        receipt = receipt | {"detail": f"{receipt['detail']} Automatic runner retry: {error}"}
+    except (OSError, ValueError, KeyError, TypeError):
+        receipt = receipt | {"detail": f"{receipt['detail']} Could not verify the automatic runner retry."}
+    if retried:
+        return receipt | {"detail": f"{receipt['detail']} Restarted unassigned jobs: {', '.join(retried)}. Waiting for completion.",
+                          "recovery": problem | {"retried": retried,
+                                                 "instruction": "The runner retry will be checked on the next Actions completion signal."}}
+    return receipt
 
 
 def base_change_time(client, number):
