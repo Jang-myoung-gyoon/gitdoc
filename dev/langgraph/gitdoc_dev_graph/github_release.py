@@ -189,13 +189,15 @@ def owner_client(root):
     return client
 
 
-def required_runs(client, sha, event, required, branch=None, pull_request=None):
+def required_runs(client, sha, event, required, branch=None, pull_request=None, after=""):
     params = {"head_sha": sha, "event": event, "per_page": 100}
     if branch:
         params["branch"] = branch
     rows = client.call("/actions/runs?" + urlencode(params))["workflow_runs"]
     selected = {}
     for row in rows:
+        if after and row.get("created_at", "") < after:
+            continue
         if pull_request is not None and not any(
                 pr["number"] == pull_request and pr["base"]["ref"] == "main"
                 for pr in row.get("pull_requests", [])):
@@ -251,6 +253,18 @@ def recovery(stage, sha, status, runs):
     return {"recovery": {"stage": stage, "sha": sha, "instruction": RECOVERY[stage], "checks": failed}}
 
 
+def base_change_time(client, number):
+    latest = ""
+    for page in range(1, 21):
+        events = client.call(f"/issues/{number}/timeline?per_page=100&page={page}")
+        for event in events:
+            if event.get("event") == "base_ref_changed":
+                latest = max(latest, event["created_at"])
+        if len(events) < 100:
+            return latest
+    raise ReleaseError("Could not verify the latest PR retarget event.")
+
+
 def inspect_feature(client, item, merged):
     number, sha = item["pull_request"], item["head_sha"]
     pull = client.call(f"/pulls/{number}")
@@ -286,11 +300,16 @@ def inspect_feature(client, item, merged):
     if parent is not None and parent not in merged:
         return progress("wait", f"PR #{number} is waiting for parent PR #{parent} in main.", **details)
     if base != "main":
-        if parent is not None and base == merged[parent]:
-            return progress("retarget_feature", f"PR #{number} can be retargeted from {base} to main.",
-                            base=base, **details)
-        return progress("wait", f"PR #{number} has an unapproved base branch ({base}).", **details)
-    status, runs = required_runs(client, sha, "pull_request", REQUIRED, pull_request=number)
+        base_sha = pull["base"]["sha"]
+        release_base = base.startswith(("release/", "release-", "codex/release-"))
+        known_parent = parent is not None and base == merged[parent]
+        if not release_base and SHA.fullmatch(base_sha) and (known_parent or parent is None) and compare(client, base_sha, "main"):
+            return progress("retarget_feature", f"PR #{number} can be retargeted from merged base {base} to main.",
+                            base=base, base_sha=base_sha, **details)
+        return progress("wait", f"PR #{number} targets {base}, whose current head is not eligible for retargeting.",
+                        **details)
+    after = base_change_time(client, number) if pull.get("updated_at") else ""
+    status, runs = required_runs(client, sha, "pull_request", REQUIRED, pull_request=number, after=after)
     details["urls"].extend(run["html_url"] for run in runs.values())
     if status != "passed" or pull.get("mergeable_state") != "clean":
         return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {pull.get('mergeable_state')}.",
@@ -301,7 +320,7 @@ def inspect_feature(client, item, merged):
 
 def inspect_queue(client, queue):
     merged, blockers, merge_shas = {}, [], []
-    ready = None
+    ready = retarget = None
     for item in validated_queue(queue):
         result = inspect_feature(client, item, merged)
         if result["phase"] == "merged":
@@ -309,11 +328,14 @@ def inspect_queue(client, queue):
             merge_shas.append(result["merge_sha"])
         elif result["phase"] in {"wait", "wait_main"}:
             blockers.append(result)
-        elif ready is None:
-            ready = result
+        else:
+            if ready is None:
+                ready = result
+            if result["phase"] == "retarget_feature" and retarget is None:
+                retarget = result
     summary = {"merged_prs": list(merged), "merge_shas": merge_shas, "blockers": blockers}
     if awaiting_main := next((item for item in blockers if item["phase"] == "wait_main"), None):
-        return awaiting_main | summary
+        return (retarget or awaiting_main) | summary
     if ready is not None:
         return ready | summary
     if blockers:
@@ -334,8 +356,7 @@ def advance_queue(root, queue, expected, *, enabled):
     if actual["phase"] == "retarget_feature":
         client.call(endpoint, "PATCH", {"base": "main"})
         # A base change requires current checks for the PR targeting main.
-        return progress("wait", f"PR #{actual['pull_request']} now targets main. Wait for its new PR checks.",
-                        merged_prs=actual["merged_prs"], urls=actual["urls"])
+        return inspect_queue(client, queue)
     if actual["phase"] == "merge_feature":
         result = client.call(f"{endpoint}/merge", "PUT", {"sha": actual["sha"], "merge_method": "merge"})
         if not result["merged"]:
@@ -350,6 +371,15 @@ def pull_requests(client, **query):
         if len(rows) < 100:
             return
     raise ReleaseError("Could not verify the complete GitHub PR inventory for branch cleanup.")
+
+
+def discover_queue(client, features=None):
+    scope = set(features) if features is not None else None
+    return [{"pull_request": pull["number"], "head_sha": pull["head"]["sha"]}
+            for pull in pull_requests(client, state="open", sort="created", direction="asc")
+            if not pull.get("draft")
+            and (scope is None or pull["number"] in scope)
+            and all((pull[side].get("repo") or {}).get("full_name") == REPO for side in ("base", "head"))][:30]
 
 
 def cleanup_remote_branches(root, client, main, *, dry_run=False):
@@ -455,7 +485,7 @@ def inspect(client, batch):
         status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING))
         if status != "passed" or pull.get("mergeable_state") != "clean":
             return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).",
-                            urls=[r["html_url"] for r in runs.values()], **recovery("pr_ci", head, status, runs))
+                            sha=head, urls=[r["html_url"] for r in runs.values()], **recovery("pr_ci", head, status, runs))
         return progress("merge", "The tested GitHub batch PR can merge into main.", sha=head)
     commit = pull["merge_commit_sha"]
     main = client.call("/branches/main")["commit"]["sha"]
@@ -467,7 +497,7 @@ def inspect(client, batch):
     status, checks = required_runs(client, commit, "push", REQUIRED, branch="main")
     if status != "passed":
         return progress("wait", f"GitHub main checks for the merge SHA are {status}.",
-                        urls=[r["html_url"] for r in checks.values()], **recovery("main_ci", commit, status, checks))
+                        sha=commit, urls=[r["html_url"] for r in checks.values()], **recovery("main_ci", commit, status, checks))
     if not existing:
         if previous == tag:
             raise ReleaseError("The public release tag is missing.")
@@ -475,7 +505,7 @@ def inspect(client, batch):
     status, build = required_runs(client, commit, "push", (PACKAGING,), branch=tag)
     if status != "passed":
         return progress("wait", f"Signed release packaging is {status}.",
-                        urls=[r["html_url"] for r in build.values()], **recovery("release_package", commit, status, build))
+                        sha=commit, urls=[r["html_url"] for r in build.values()], **recovery("release_package", commit, status, build))
     release = client.call(f"/releases/tags/{tag}", missing=True)
     if release and not release.get("draft"):
         if previous != tag:

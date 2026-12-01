@@ -25,10 +25,15 @@ def stage_graph(name, nodes):
     return stage
 
 
-def plan(state):
+def plan(state, release_client=github.GitHub):
     queue, batch = state.get("merge_queue"), state.get("release_batch")
     if queue is not None:
         github.validated_queue(queue)
+    if state.get("discover_merge_queue") and queue is None:
+        queue = github.discover_queue(release_client(), features=batch.get("feature_prs") if batch else None)
+        if not queue and not batch:
+            return steps.design(state | {"task": state.get("task") or "GitHub feature merge queue"}) | {
+                "status": "queue_empty", "work_items": [], "finished_at": time()}
     if batch:
         github.validated_batch(batch)
         if queue and any(item["pull_request"] not in batch["feature_prs"] for item in queue):
@@ -36,14 +41,15 @@ def plan(state):
     if queue or batch:
         title = f"GitHub release batch {batch['tag']}" if batch else "GitHub feature merge queue"
         return steps.design(state | {"task": state.get("task") or title}) | {
-            "status": "github_delivery", "work_items": []}
+            "status": "github_delivery", "work_items": [], "merge_queue": queue or []}
     return steps.design(state)
 
 
-def design_stage(research):
-    stage = stage_graph("design", {"plan": plan, "research": research, "design_review": steps.design_review})
+def design_stage(research, release_client):
+    stage = stage_graph("design", {"plan": partial(plan, release_client=release_client),
+                                    "research": research, "design_review": steps.design_review})
     stage.add_edge("enter_stage", "plan")
-    stage.add_conditional_edges("plan", lambda s: "research" if s["research_queue"] and s["status"] != "github_delivery" else END, ["research", END])
+    stage.add_conditional_edges("plan", lambda s: "research" if s["research_queue"] and s["status"] not in {"github_delivery", "queue_empty"} else END, ["research", END])
     stage.add_edge("research", "design_review")
     stage.add_conditional_edges("design_review", lambda s: (
         "research" if s["research_queue"] else END if s["status"] in {"design_approved", "cancelled"}
@@ -325,13 +331,13 @@ def build_graph(checkpointer=None, *, worker=steps.codex_worker, package_runner=
                 merge_advance=github.advance_queue):
     graph = StateGraph(steps.State, input_schema=steps.Request)
     research = partial(steps.research, researcher=researcher)
-    graph.add_node("Design", design_stage(research))
+    graph.add_node("Design", design_stage(research, release_client))
     graph.add_node("Implementation", implementation_stage(worker, research))
     graph.add_node("Verification", verification_stage())
     graph.add_node("Release Preparation", release_stage(package_runner, release_client, release_advance, merge_advance))
     graph.add_edge(START, "Design")
     graph.add_conditional_edges("Design", lambda s: (
-        END if s["status"] == "cancelled" else "Release Preparation" if s["status"] == "github_delivery" else "Implementation"),
+        END if s["status"] in {"cancelled", "queue_empty"} else "Release Preparation" if s["status"] == "github_delivery" else "Implementation"),
         ["Implementation", "Release Preparation", END])
     graph.add_conditional_edges("Implementation", lambda s: (
         END if s["status"] == "cancelled" else "Implementation" if s["status"] in {"rework", "blocked"}

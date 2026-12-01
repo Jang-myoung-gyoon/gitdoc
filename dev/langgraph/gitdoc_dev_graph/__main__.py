@@ -51,7 +51,6 @@ def demo():
                 git(worktree, "add", ".")
                 git(worktree, "commit", "-m", f"Synthetic {role} change")
             result = app.invoke(Command(resume={"action": "ready"}), config)
-            result = app.invoke(Command(resume={"action": "approve"}), config)
     print(json.dumps({key: result[key] for key in ("status", "candidate", "merge", "deployment")}, indent=2))
     return result["status"] == "ready_for_release_handoff"
 
