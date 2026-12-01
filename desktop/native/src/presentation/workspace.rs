@@ -565,6 +565,33 @@ mod tests {
     }
 
     #[test]
+    fn word_font_request_keeps_local_line_break_and_later_input() {
+        let ctx = Context::default();
+        let size = vec2(980.0, 840.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        let target = editor.objects[0].target;
+        editor.start_text(target, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("\nX".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "Bo\nXdy");
+        let Command::Page(params) = editor.request(&ctx, "font", json!("Arial")) else {
+            unreachable!();
+        };
+        assert!(params.get("text_edit").is_none());
+        frame(&ctx, &mut editor, size, vec![Event::Text("Y".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "Bo\nXYdy");
+        let pixels = ColorImage::filled([2, 2], Color32::WHITE);
+        editor.update_background(
+            &ctx,
+            &json!({"page":1, "dirty":true,
+                "objects":[{"id":target.id, "box":[0.2,0.3,0.8,0.4], "text":"Body"}]}),
+            Some(pixels.into()),
+        ).unwrap();
+        assert_eq!(editor.text_edit().unwrap()["text"], "Bo\nXYdy");
+        assert_eq!(editor.text.as_ref().unwrap().original, "Body");
+    }
+
+    #[test]
     fn slide_and_page_navigation_have_a_fixed_footer_and_send_page_commands() {
         for (format, size) in [
             (Format::Slides, vec2(1080.0, 820.0)),
@@ -1660,17 +1687,24 @@ mod tests {
         bridge: &crate::bridge::Bridge,
     ) -> String {
         let size = vec2(560.0, 920.0);
-        let button = if editor.format == Format::Hangul {
-            "B 진하게"
-        } else {
-            "B"
-        };
+        let face = if editor.format == Format::Hangul { "Apple SD Gothic Neo" } else { "Courier New" };
         let submitted = editor.text.as_ref().unwrap().value.clone();
         let [offset, end] = editor.selection(ctx).unwrap();
         assert_eq!(offset, end);
-        let Some(Command::Page(params)) = press_control(ctx, editor, size, button) else {
-            panic!("expected a background formatting request");
+        assert!(press_control(ctx, editor, size, "글꼴").is_none());
+        frame(ctx, editor, size, vec![Event::Text(face[..5].into())]);
+        let Some(Command::Page(params)) = press_control(ctx, editor, size, face) else {
+            panic!("expected a background font request");
         };
+        bridge
+            .send
+            .send(crate::bridge::Message {
+                op: "deck_font_preview",
+                scope: 0,
+                params: json!({"family":face}),
+            })
+            .unwrap();
+        let start = std::time::Instant::now();
         bridge
             .send
             .send(crate::bridge::Message {
@@ -1679,7 +1713,18 @@ mod tests {
                 params,
             })
             .unwrap();
-
+        let preview = bridge.read.recv_timeout(std::time::Duration::from_secs(45)).unwrap();
+        assert_eq!(preview.op, "deck_font_preview");
+        let fast = start.elapsed();
+        editor.show_font_preview(ctx, preview.preview_font.expect("installed font preview"));
+        let (display, _) = frame(ctx, editor, size, vec![]);
+        assert!(editor.waiting);
+        let spans = editor.pending_input.as_ref().unwrap().font.as_ref().unwrap().spans.as_ref().unwrap();
+        assert!(spans.iter().any(|span| span.1 == crate::editor_fonts::PREVIEW_ALIAS));
+        assert!(display.shapes.iter().any(|entry| match &entry.shape {
+            Shape::Text(text) => text.galley.job.text == submitted,
+            _ => false,
+        }));
         // Hold the bridge reply until input, undo and redo have all run through the native canvas.
         frame(ctx, editor, size, vec![Event::Text("Z".into())]);
         let mut expected = submitted.chars().take(offset).collect::<String>();
@@ -1695,6 +1740,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(45))
             .unwrap();
         assert_eq!(reply.op, "deck_page");
+        eprintln!("{} font preview {:?}, page {:?}", editor.extension, fast, start.elapsed());
         editor
             .update_background(
                 ctx,

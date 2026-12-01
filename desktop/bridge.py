@@ -334,6 +334,16 @@ class CanvasSession:
         self.extension = extension
         return result
 
+    def font_preview(self, family):
+        from desktop.editor_fonts import single_face
+        from font_policy import editor_font_files
+
+        working = self.active()
+        source = editor_font_files({family: self.extension in ("hwp", "hwpx")}).get(family)
+        if source:
+            return {**single_face(source, Path(working.directory.name) / "fonts"), "family": family}
+        return {"family": family}
+
     def page(self, **params):
         return self.active().page(**params)
 
@@ -382,7 +392,7 @@ OPERATIONS = {
     "restore": restore, "rewind": rewind, "save": save_file, "print": print_preview, "merge": merge,
     "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects, "docx_revision_targets": docx_revision_targets,
     "browser": open_browser_view, "font_raster": font_raster,
-    "deck_open": canvas_editor.open, "deck_page": canvas_editor.page,
+    "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,
 }
 

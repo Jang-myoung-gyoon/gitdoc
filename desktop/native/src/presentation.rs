@@ -8,7 +8,7 @@ mod text_history;
 mod toolbar;
 mod workspace;
 
-use crate::editor_fonts::{Fonts, Span, change_bounds};
+use crate::editor_fonts::{Fonts, PreviewFont, Span, change_bounds, preview_spans};
 use crate::pages::PageImage;
 use eframe::egui::*;
 use serde_json::{Value, json};
@@ -126,6 +126,20 @@ impl Text {
         !self.value.trim().is_empty() && !self.value.contains('\n')
     }
 
+    fn source_range(&self, selection: [usize; 2]) -> [usize; 2] {
+        let (prefix, old_suffix, new_suffix) =
+            crate::editor_fonts::change_bounds(&self.original, &self.value);
+        selection.map(|index| {
+            if index <= prefix {
+                index
+            } else if index >= new_suffix {
+                old_suffix + index - new_suffix
+            } else {
+                prefix
+            }
+        })
+    }
+
     fn request(&self) -> Value {
         json!({
             "target": self.target.json(), "text": self.value,
@@ -140,9 +154,17 @@ struct TextResume {
     font_changed: bool,
 }
 
+struct FontPreview {
+    reference: String,
+    family: String,
+    range: std::ops::Range<usize>,
+    spans: Option<Vec<Span>>,
+}
+
 struct PendingInput {
     submitted: String,
-    history: text_history::History,
+    font: Option<FontPreview>,
+    history: Option<text_history::History>,
 }
 
 pub enum Command {
@@ -524,6 +546,23 @@ impl Editor {
         Ok(())
     }
 
+    pub fn show_font_preview(&mut self, ctx: &Context, face: PreviewFont) {
+        let Some(input) = &mut self.pending_input else { return };
+        let Some(preview) = input.font.as_mut().filter(|preview| preview.family == face.name) else {
+            return;
+        };
+        let Some(edit) = self.text.as_ref() else { return };
+        let Some(object) = self.objects.iter().find(|object| object.target == edit.target) else {
+            return;
+        };
+        if self.typefaces.show_preview(ctx, face) {
+            preview.spans = Some(preview_spans(
+                &object.font_reference, &preview.reference, &object.fonts, preview.range.clone(), object.size,
+            ));
+            ctx.request_repaint();
+        }
+    }
+
     pub fn release_fonts(&mut self, ctx: &Context) {
         self.typefaces.reset(ctx);
     }
@@ -531,9 +570,10 @@ impl Editor {
     pub fn set_error(&mut self, error: String) {
         self.waiting = false;
         if let Some(pending) = self.pending_input.take()
+            && let Some(history) = pending.history
             && let Some(edit) = &mut self.text
         {
-            edit.history.restore_checkpoint(pending.history);
+            edit.history.restore_checkpoint(history);
         }
         if let Some(previous) = self.pending_paragraph.take() {
             self.failed_paragraph = Some(previous);
@@ -704,7 +744,19 @@ impl Editor {
         !self.waiting || self.pending_input.is_some() || self.pending_paragraph.is_some()
     }
 
-    fn keep_typing_during_style(&mut self, ctx: &Context, operation: &str) {
+    fn font_draft_to_keep(&self, operation: &str) -> Option<&Text> {
+        self.text.as_ref().filter(|edit| {
+            operation == "font"
+                && (edit.history.composing()
+                    || self.format == Format::Word
+                        && edit.value != edit.original
+                        && !edit.keeps_word_blocks())
+        })
+    }
+
+    fn keep_typing_during_style(
+        &mut self, ctx: &Context, operation: &str, family: Option<&str>, defer_draft: bool,
+    ) {
         if !matches!(
             operation,
             "font"
@@ -730,18 +782,31 @@ impl Editor {
         let range = self.text_range(ctx);
         if let Some(edit) = self.text.as_mut().filter(|edit| {
             Some(edit.target) == self.selected
-                && !edit.history.composing()
-                && (self.format != Format::Word
+                && (!edit.history.composing() || defer_draft)
+                && (defer_draft || self.format != Format::Word
                     || edit.keeps_word_blocks()
                     || edit.value == edit.original)
         }) {
-            if operation == "font" {
-                edit.font_selection = range.filter(|range| !range.is_empty());
-            }
+            let font = if operation == "font" {
+                let selected = range.filter(|range| !range.is_empty());
+                edit.font_selection = selected;
+                family.map(|family| FontPreview {
+                    reference: edit.value.clone(),
+                    family: family.to_owned(),
+                    range: selected.map_or(0..edit.value.chars().count().max(1), |range| {
+                        let [first, last] = range.sorted_cursors();
+                        first.index..last.index
+                    }),
+                    spans: None,
+                })
+            } else {
+                None
+            };
             // Later keystrokes form a local draft above the submitted backend checkpoint.
             self.pending_input = Some(PendingInput {
-                submitted: edit.value.clone(),
-                history: std::mem::take(&mut edit.history),
+                submitted: if defer_draft { edit.original.clone() } else { edit.value.clone() },
+                font,
+                history: (!defer_draft).then(|| std::mem::take(&mut edit.history)),
             });
         }
     }
@@ -757,10 +822,26 @@ impl Editor {
         value: Value,
         insertion_point: Option<(Target, usize)>,
     ) -> Command {
+        if operation == "font"
+            && self.text.is_none()
+            && let Some(target) = self.selected
+        {
+            self.start_text(target, None);
+            if let Some(edit) = &mut self.text {
+                let end = edit.value.chars().count();
+                edit.cursor = Some(end);
+                edit.rendered_range = Some(text::CCursorRange::one(text::CCursor::new(end)));
+            }
+        }
         let (target, selection) = match insertion_point {
             Some((target, offset)) => (Some(target), Some([offset, offset])),
             None => (self.selected, self.selection(ctx)),
         };
+        // Keep uncommitted IME text and Word edits that can renumber text blocks local
+        // until the next text submission. The font request still targets the source block.
+        let draft = self.font_draft_to_keep(operation);
+        let selection = selection.map(|range| draft.map_or(range, |edit| edit.source_range(range)));
+        let defer_draft = draft.is_some();
         let target = target.map(Target::json);
         let paged_insertion =
             self.format != Format::Slides && matches!(operation, "table" | "shape");
@@ -813,12 +894,12 @@ impl Editor {
         // Text belongs to the current slide, including when navigating away.
         if let Some(edit) = self
             .text_edit()
-            .filter(|_| !matches!(operation, "undo" | "redo"))
+            .filter(|_| !defer_draft && !matches!(operation, "undo" | "redo"))
         {
             params["text_edit"] = edit;
             params["text_page"] = json!(self.page);
         }
-        self.keep_typing_during_style(ctx, operation);
+        self.keep_typing_during_style(ctx, operation, params["value"].as_str(), defer_draft);
         self.waiting = true;
         self.error = None;
         Command::Page(params)
@@ -1111,6 +1192,9 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        if self.pending_input.is_none() {
+            self.typefaces.clear_preview(ui.ctx());
+        }
         if self.engine_ready() && !self.saving && !self.closing
             && self.cell_draft.is_none() && self.grid_removal.is_none()
         {
@@ -1200,6 +1284,18 @@ impl Editor {
                 self.pending_insertion = Some((name, value));
                 self.error = None;
                 ui.ctx().request_repaint();
+                None
+            }
+            Some(("font", _))
+                if self.font_draft_to_keep("font").is_some_and(|edit| {
+                    self.selection(ui.ctx()).is_some_and(|range| {
+                        let [first, last] = edit.source_range(range);
+                        range[0] != range[1] && first == last
+                    })
+                }) =>
+            {
+                self.error = Some("선택한 새 글자는 입력 내용을 반영한 뒤 글꼴을 바꿀 수 있습니다.".into());
+                self.focus_text(ui.ctx());
                 None
             }
             Some((name, value)) => {
@@ -1561,6 +1657,7 @@ impl Editor {
                     canvas.width() / self.width,
                     true,
                     0,
+                    None,
                 );
                 let galley = object.place_lines(galley, text, canvas, area.min, true);
                 ui.painter().with_clip_rect(area.expand(2.0)).galley(
@@ -1637,12 +1734,16 @@ impl Editor {
             let scale = canvas.width() / self.width;
             let typefaces = &self.typefaces;
             let original = &edit.original;
+            let preview = self.pending_input.as_ref().and_then(|input| {
+                let font = input.font.as_ref()?;
+                Some((font.reference.as_str(), font.spans.as_deref()?))
+            });
             let raster_prefix = |value: &str| {
-                if !localized { object.raster_prefix(value) } else { 0 }
+                if !localized && preview.is_none() { object.raster_prefix(value) } else { 0 }
             };
             let mut layout = |ui: &Ui, input: &dyn TextBuffer, wrap: f32| {
                 let value = input.as_str();
-                let color = if !localized && value == original {
+                let color = if !localized && preview.is_none() && value == original {
                     Color32::TRANSPARENT
                 } else {
                     foreground
@@ -1657,6 +1758,7 @@ impl Editor {
                     scale,
                     localized,
                     raster_prefix(value),
+                    preview,
                 );
                 object.place_lines(galley, value, canvas, edit_box.min, localized)
             };
@@ -1687,7 +1789,7 @@ impl Editor {
                     .layout(Layout::top_down(Align::Min)),
             );
             child.set_clip_rect(editor_visible);
-            let raster_text_visible = !localized && edit.value == edit.original;
+            let raster_text_visible = !localized && preview.is_none() && edit.value == edit.original;
             let exact_geometry = raster_text_visible && !object.glyph_boxes.is_empty();
             // The canvas draws both kinds of caret so a mapped click restarts the blink.
             child.visuals_mut().text_cursor.stroke = Stroke::NONE;
@@ -1785,7 +1887,7 @@ impl Editor {
                 );
                 text_selection::visuals::paint_text_cursor(ui, &painter, rect, elapsed);
             }
-            if localized || edit.value != edit.original {
+            if localized || preview.is_some() || edit.value != edit.original {
                 ui.painter()
                     .set(background, Shape::rect_filled(ink_area, 0.0, color));
             }
@@ -1940,6 +2042,7 @@ impl Editor {
                     canvas.width() / self.width,
                     localized,
                     0,
+                    None,
                 );
                 let galley = object.place_lines(galley, &value, canvas, editor.min, localized);
                 Some(galley.cursor_from_pos(position - editor.min).index)
@@ -2226,14 +2329,16 @@ impl Object {
         scale: f32,
         aligned: bool,
         raster_prefix: usize,
+        preview: Option<(&str, &[Span])>,
     ) -> std::sync::Arc<Galley> {
         let alignment = if aligned { self.align.as_slice() } else { &[] };
         let justify = !alignment.is_empty() && alignment.iter().all(|value| value == "justify");
+        let (reference, spans) = preview.unwrap_or((&self.font_reference, &self.fonts));
         let galley = fonts.layout(
             ui,
             value,
-            &self.font_reference,
-            &self.fonts,
+            reference,
+            spans,
             scale,
             fallback,
             color,
