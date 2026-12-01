@@ -10,6 +10,7 @@ struct Target {
     bounds: [f32; 4],
     paragraph_index: Option<usize>,
     paragraph_text: Option<String>,
+    fill_color: Option<String>,
 }
 
 impl Target {
@@ -28,6 +29,8 @@ pub struct PdfTextEditor {
     selected: Option<usize>,
     paragraph: bool,
     replacement: String,
+    recolor: bool,
+    color: String,
 }
 
 impl PdfTextEditor {
@@ -41,6 +44,8 @@ impl PdfTextEditor {
             let target = &self.targets[index];
             let previous_paragraph = self.selected.and_then(|i| self.targets[i].paragraph_index);
             self.selected = Some(index);
+            self.recolor &= target.fill_color.is_some();
+            self.color = target.fill_color.clone().unwrap_or_default();
             self.paragraph &= target.paragraph_index.is_some();
             if !self.paragraph || previous_paragraph != target.paragraph_index {
                 self.replacement = target.original(self.paragraph).into();
@@ -74,7 +79,8 @@ impl PdfTextEditor {
                 )
             };
             for (index, target) in self.targets.iter().enumerate() {
-                let in_paragraph = self.paragraph
+                let in_paragraph = !self.recolor
+                    && self.paragraph
                     && target.paragraph_index.is_some()
                     && self.selected.and_then(|i| self.targets[i].paragraph_index)
                         == target.paragraph_index;
@@ -126,6 +132,31 @@ impl PdfTextEditor {
         if let Some(index) = chosen {
             self.select(index);
             let target = &self.targets[index];
+            if target.fill_color.is_some() {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.recolor, false, "내용");
+                    ui.selectable_value(&mut self.recolor, true, "글자색");
+                });
+            }
+            if self.recolor {
+                ui.label("선택한 본문 한 개체의 글자색만 저장합니다.");
+                ui.horizontal(|ui| {
+                    let label = ui.label("글자색 (#RRGGBB)");
+                    ui.add(TextEdit::singleline(&mut self.color).desired_width(90.0))
+                        .labelled_by(label.id);
+                    let mut rgb = parse_hex_color(&self.color)
+                        .or_else(|| target.fill_color.as_deref().and_then(parse_hex_color))
+                        .unwrap_or_default();
+                    let swatch = ui.color_edit_button_srgb(&mut rgb);
+                    swatch.widget_info(|| {
+                        WidgetInfo::labeled(WidgetType::ColorButton, true, "글자색 선택")
+                    });
+                    if swatch.changed() {
+                        self.color = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                    }
+                });
+                return;
+            }
             if target.paragraph_index.is_some() {
                 let previous = self.paragraph;
                 ui.horizontal(|ui| {
@@ -152,6 +183,14 @@ impl PdfTextEditor {
 
     pub fn fields(&self, page: usize) -> Option<Value> {
         let target = self.targets.get(self.selected?)?;
+        if self.recolor {
+            let color = parse_hex_color(&self.color)?;
+            if color == parse_hex_color(target.fill_color.as_deref()?)? {
+                return None;
+            }
+            return Some(json!({"operation":"recolor_text_object", "page":page,
+                "index":target.index, "original":target.text, "color":self.color}));
+        }
         let original = target.original(self.paragraph);
         let rows = self.replacement.split('\n');
         if self.replacement == original
@@ -168,6 +207,15 @@ impl PdfTextEditor {
         Some(json!({"operation":operation, "page":page, "index":index,
                     "original":original, "replacement":self.replacement}))
     }
+}
+
+fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
+    let digits = value.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    let color = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some([color[1], color[2], color[3]])
 }
 
 #[cfg(test)]
@@ -197,12 +245,12 @@ mod tests {
     }
 
     #[test]
-    fn preview_hit_targets_the_second_duplicate() {
+    fn preview_hit_and_color_controls_target_the_second_duplicate() {
         let ctx = Context::default();
         let mut editor = PdfTextEditor::default();
         editor.load(json!([
-            {"index": 3, "text": "Duplicate", "box": [0.1, 0.15, 0.5, 0.25]},
-            {"index": 7, "text": "Duplicate", "box": [0.1, 0.55, 0.5, 0.65]}
+            {"index": 3, "text": "Duplicate", "box": [0.1, 0.15, 0.5, 0.25], "fill_color":"#000000"},
+            {"index": 7, "text": "Duplicate", "box": [0.1, 0.55, 0.5, 0.65], "fill_color":"#000000"}
         ]));
         let preview = ctx.load_texture(
             "fixture",
@@ -234,16 +282,58 @@ mod tests {
                 _ => None,
             })
             .expect("second visible hit region");
-        let pointer = |pressed| Event::PointerButton {
-            pos: point,
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
             button: PointerButton::Primary,
             pressed,
             modifiers: Modifiers::NONE,
         };
-        frame(&mut editor, vec![Event::PointerMoved(point), pointer(true)]);
-        frame(&mut editor, vec![pointer(false)]);
+        let click = |editor: &mut PdfTextEditor, point| {
+            frame(
+                editor,
+                vec![Event::PointerMoved(point), pointer(point, true)],
+            );
+            frame(editor, vec![pointer(point, false)])
+        };
+        let text_center = |output: FullOutput, label| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    epaint::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .expect("visible text")
+        };
+        let selected = click(&mut editor, point);
         assert_eq!(editor.selected, Some(1));
-        editor.replacement = "Changed".into();
-        assert_eq!(editor.fields(2).unwrap()["index"], 7);
+        let color_mode = text_center(selected, "글자색");
+        let color_controls = click(&mut editor, color_mode);
+        assert!(editor.fields(2).is_none());
+        let hex_field = text_center(color_controls, "#000000");
+        click(&mut editor, hex_field);
+        let select_all = Event::Key {
+            key: Key::A,
+            physical_key: Some(Key::A),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        frame(
+            &mut editor,
+            vec![select_all.clone(), Event::Paste("#197".into())],
+        );
+        assert!(editor.fields(2).is_none());
+        frame(
+            &mut editor,
+            vec![select_all, Event::Paste("#1976D2".into())],
+        );
+        assert_eq!(
+            editor.fields(2).unwrap(),
+            json!({"operation":"recolor_text_object","page":2,"index":7,
+                   "original":"Duplicate","color":"#1976D2"})
+        );
     }
 }
