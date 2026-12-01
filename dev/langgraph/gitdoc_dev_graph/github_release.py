@@ -446,7 +446,7 @@ def discover_queue(client, features=None):
             and all((pull[side].get("repo") or {}).get("full_name") == REPO for side in ("base", "head"))][:30]
 
 
-def cleanup_remote_branches(root, client, main, *, dry_run=False):
+def cleanup_remote_branches(root, client, main, *, dry_run=False, keep_branches=(), approved=None):
     open_refs = {side["ref"] for pull in pull_requests(client, state="open")
                  for side in (pull["base"], pull["head"]) if (side["repo"] or {}).get("full_name") == REPO}
     protected_refs = {
@@ -455,11 +455,14 @@ def cleanup_remote_branches(root, client, main, *, dry_run=False):
         if line.startswith("branch refs/heads/")
     }
     keep = {name.strip() for name in os.environ.get("GITDOC_DEV_KEEP_BRANCHES", "").split(",") if name.strip()}
-    removed, retained, visited = [], {}, set()
+    keep.update(keep_branches)
+    removed, retained, visited, heads = [], {}, set(), {}
     history = list(pull_requests(client, state="closed", base="main", sort="updated", direction="desc"))
     for pull in history:
         head = pull["head"]
         name, sha = head["ref"], head["sha"]
+        if approved is not None and approved.get(name) != sha:
+            continue
         if (name in visited or not name.startswith("codex/") or not pull.get("merged_at")
                 or not pull.get("merge_commit_sha") or (head["repo"] or {}).get("full_name") != REPO
                 or not SHA.fullmatch(sha)):
@@ -478,7 +481,7 @@ def cleanup_remote_branches(root, client, main, *, dry_run=False):
         if branch["commit"]["sha"] != sha or branch.get("protected"):
             retained[name] = "branch moved or is protected"
             continue
-        if name in keep or name.startswith("codex/release-") or any(
+        if name in keep or name.startswith(("codex/release-", "codex/release/")) or any(
                 label["name"].casefold() == "keep-branch" for label in pull.get("labels", [])):
             retained[name] = "marked to keep"
             continue
@@ -487,6 +490,7 @@ def cleanup_remote_branches(root, client, main, *, dry_run=False):
             continue
         if dry_run:
             removed.append(name)
+            heads[name] = sha
             continue
         if client.call("/pulls?" + urlencode({"state": "open", "base": name})) or client.call(
                 "/pulls?" + urlencode({"state": "open", "head": f"{OWNER}:{name}"})):
@@ -501,7 +505,8 @@ def cleanup_remote_branches(root, client, main, *, dry_run=False):
             retained[name] = "GitHub refused the exact-head deletion"
         else:
             removed.append(name)
-    return {"removed": removed, "retained": retained}
+            heads[name] = sha
+    return {"removed": removed, "retained": retained, "heads": heads}
 
 
 def verify_appcast(data, tag):

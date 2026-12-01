@@ -288,16 +288,9 @@ def cleanup_worktrees(state):
         return output | {"cleanup": {"detail": "Local worktree cleanup could not be verified."}}
 
 
-def needs_cleanup(state):
-    context = cleanup_context(state)
-    return context and context != state.get("cleanup_heads", [])
-
-
 def merge_route(state):
     if state["status"] == "github_merge_refresh":
         return "github_merge"
-    if needs_cleanup(state) and state["status"] != "cancelled":
-        return "cleanup_after_feature"
     if state["status"] == "features_merged":
         return "github_release" if state.get("release_batch") else "finish_merge"
     if state["status"] == "cancelled":
@@ -314,8 +307,6 @@ def batch_route(state, *, check_merge=False):
         return "github_release"
     if state["status"] == "cancelled":
         return END
-    if needs_cleanup(state):
-        return "cleanup_after_release"
     if state["status"] == "released":
         return END
     if check_merge and state["github_release"]["phase"] == "merge" and os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1":
@@ -333,6 +324,7 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "merge_feature": partial(merge_feature, merge_advance=merge_advance),
         "merge_release": partial(github_batch_advance, release_advance=release_advance),
         "finish_merge": lambda _: {"finished_at": time()},
+        # Preserve node names for interrupted executions created before the independent collector.
         "cleanup_after_feature": cleanup_worktrees, "cleanup_after_release": cleanup_worktrees,
         "github_release": partial(github_check, release_client=release_client),
         "github_gate": partial(github_gate, release_advance=release_advance),

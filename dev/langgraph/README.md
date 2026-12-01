@@ -81,7 +81,15 @@ Process every ready PR in the delivery queue. After a merge, verify the exact ma
 
 ## Clean up after verified merges
 
-A live merge run cleans completed Codex worktrees and branches once GitHub confirms the merge and its exact `main` regressions pass. Local cleanup uses Git's regular worktree removal and keeps the local branch ref. It skips worktrees with tracked changes, untracked or ignored files, locks, an active process, or ambiguous history. A read-only preview has no cleanup side effects.
+The garbage collector runs independently of delivery on its own local Agent Server. It can collect merged Codex worktrees, unused local Codex branches, and merged remote PR branches. It includes clean detached graph QA snapshots only when their commit is reachable from verified main. It preserves worktrees with local files, changes, locks or active processes, checked-out branches, open PR branches and release targets. A preview performs no deletion.
+
+```sh
+.venv/bin/langgraph dev --config langgraph-collector.json --host 127.0.0.1 --port 2047 --n-jobs-per-worker 1 --no-browser
+.venv/bin/python -m gitdoc_dev_graph.garbage_collector
+.venv/bin/python -m gitdoc_dev_graph.garbage_collector --ledger /absolute/collector-state
+```
+
+Use the final command as a local polling or event hook on macOS or Linux. Its inventory check confirms both workflows on the exact current main SHA. It submits a collector run only when there are eligible items and their plan differs from the previous submission. A direct CLI preview or a Studio run without input shows the candidate paths, refs and commit IDs. To enable collection, set `GITDOC_DEV_GC_WRITES=1` on the collector server and pass `--apply` to the hook. The collector compares the submitted plan with a fresh inventory before applying it. The GitDoc owner credential is verified in both modes.
 
 GitHub cleanup considers `codex/` branches whose merged PR targets this repository's `main` and whose remote HEAD still matches the merged PR. Protected branches, branches used by open PRs or retained local worktrees, and release branches are kept. Mark a PR with the `keep-branch` label or list exact branch names in the server's comma-separated `GITDOC_DEV_KEEP_BRANCHES` setting. The progress page records removal counts and the reasons remote branches were retained.
 

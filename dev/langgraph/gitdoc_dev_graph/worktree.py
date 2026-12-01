@@ -83,21 +83,31 @@ def process_directories():
     return paths or None
 
 
-def cleanup_merged_worktrees(root, main, *, active_paths, dry_run=False):
+def cleanup_merged_worktrees(root, main, *, active_paths, dry_run=False, detached_checks=False,
+                             keep_branches=(), approved=None):
     """Remove clean merged Codex worktrees while keeping their local branches."""
     listing = git(root, "worktree", "list", "--porcelain", "-z").stdout
     common_history = set(git(root, "rev-list", "--first-parent", main).stdout.splitlines())
     protected = {Path(root).resolve(), Path.cwd().resolve(), *(Path(path).resolve() for path in active_paths)}
-    removed, retained = [], {}
+    removed, retained, heads = [], {}, {}
     for position, raw in enumerate(listing.split("\0\0")):
         fields = dict(line.partition(" ")[::2] for line in raw.split("\0") if line)
-        if not position or not fields.get("branch", "").startswith("refs/heads/codex/"):
-            continue
-        head = fields.get("HEAD")
-        if not head or head in common_history or git(root, "merge-base", "--is-ancestor",
-                                                    head, main, check=False).returncode:
+        if not position or not fields.get("worktree"):
             continue
         path = Path(fields["worktree"]).resolve()
+        branch = fields.get("branch", "").removeprefix("refs/heads/")
+        check = (detached_checks and "detached" in fields
+                 and re.fullmatch(r"gitdoc-graph-[0-9a-f]{32}", path.parent.name)
+                 and re.fullmatch(r"(?:integration-)?qa-\d+-[a-z_]+", path.name))
+        if not check and (not branch.startswith("codex/") or branch in keep_branches
+                          or branch.startswith(("codex/release-", "codex/release/"))):
+            continue
+        head = fields.get("HEAD")
+        if not head or (approved is not None and approved.get(str(path)) != head):
+            continue
+        if (not check and head in common_history) or git(root, "merge-base", "--is-ancestor",
+                                                    head, main, check=False).returncode:
+            continue
         if ("locked" in fields or "prunable" in fields or not path.is_dir()
                 or any(p == path or path in p.parents for p in protected)):
             retained[str(path)] = "in use, locked, or unavailable"
@@ -112,7 +122,8 @@ def cleanup_merged_worktrees(root, main, *, active_paths, dry_run=False):
             retained[str(path)] = "Git refused removal"
         else:
             removed.append(str(path))
-    return {"main_sha": main, "removed": removed, "retained": retained}
+            heads[str(path)] = head
+    return {"main_sha": main, "removed": removed, "retained": retained, "heads": heads}
 
 
 def isolated_env(folder):
