@@ -55,7 +55,7 @@ Start a `gitdoc_workflow` thread with a list of GitDoc PRs in merge order. Pin e
 }
 ```
 
-The queue checks that each merged PR is present in `main`. If one PR is blocked, other ready PRs can advance while dependent PRs wait. It requires current GitHub mergeability and both regression workflows on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Studio shows PR and CI links while external GitHub checks run. Resume with `{"action":"refresh"}` to pick up their results. A changed HEAD requires a new queue input. A merge-only queue finishes at `features_merged`.
+The queue confirms that each merged PR is present in `main` and waits for the regressions on its exact merge commit before any next merge. Before a PR is merged, an independent PR can advance while a different PR is blocked by its own checks. It requires current GitHub mergeability and both regression workflows on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Studio shows PR and CI links while external GitHub checks run. Resume with `{"action":"refresh"}` to pick up their results. A changed HEAD requires a new queue input. A merge-only queue finishes at `features_merged`.
 
 Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live execution. Given the explicit queue and an exact passing HEAD, the graph retargets and merges automatically using the verified repository owner credential. On a read-only server, the same queue displays readiness and blockers.
 

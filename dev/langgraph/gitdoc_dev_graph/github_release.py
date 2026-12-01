@@ -243,7 +243,13 @@ def inspect_feature(client, item, merged):
         commit = pull.get("merge_commit_sha")
         if base != "main" or not commit or not compare(client, commit, "main"):
             return progress("wait", f"PR #{number} merge is not present in GitDoc main.", **details)
-        return progress("merged", f"PR #{number} is in GitDoc main.", branch=pull["head"]["ref"], **details)
+        status, runs = required_runs(client, commit, "push", REQUIRED, branch="main")
+        details["urls"].extend(run["html_url"] for run in runs.values())
+        if status != "passed":
+            return progress("wait_main", f"PR #{number} merged. Main CI for {commit[:12]} is {status}.",
+                            merge_sha=commit, **details)
+        return progress("merged", f"PR #{number} is in GitDoc main and its CI passed.",
+                        branch=pull["head"]["ref"], **details)
     if pull["state"] != "open" or pull.get("draft"):
         return progress("wait", f"PR #{number} must be open and ready for review.", **details)
     parent = item.get("parent_pr")
@@ -270,11 +276,13 @@ def inspect_queue(client, queue):
         result = inspect_feature(client, item, merged)
         if result["phase"] == "merged":
             merged[item["pull_request"]] = result["branch"]
-        elif result["phase"] == "wait":
+        elif result["phase"] in {"wait", "wait_main"}:
             blockers.append(result)
         elif ready is None:
             ready = result
     summary = {"merged_prs": list(merged), "blockers": blockers}
+    if awaiting_main := next((item for item in blockers if item["phase"] == "wait_main"), None):
+        return awaiting_main | summary
     if ready is not None:
         return ready | summary
     if blockers:

@@ -85,6 +85,7 @@ class MergeFixture(ReleaseFixture):
         self.feature_bases = {4: "main", 5: "codex/first"}
         self.checked_bases = dict(self.feature_bases)
         self.feature_merges = set()
+        self.feature_main_ci = {}
         self.writes = []
 
     def call(self, path, method="GET", payload=None, **kwargs):
@@ -107,9 +108,12 @@ class MergeFixture(ReleaseFixture):
         if path.startswith("/actions/runs?"):
             for number, head in self.feature_heads.items():
                 if f"head_sha={head}" in path:
+                    main = "event=push" in path
+                    event = "push" if main else "pull_request"
+                    conclusion = self.feature_main_ci.get(number, "success") if main else self.review_ci
                     return {"workflow_runs": [
-                        {"head_sha": head, "event": "pull_request", "name": name,
-                         "status": "completed", "conclusion": self.review_ci, "html_url": f"https://github.com/actions/{number}",
+                        {"head_sha": head, "event": event, "name": name,
+                         "status": "completed", "conclusion": conclusion, "html_url": f"https://github.com/actions/{number}",
                          "pull_requests": [{"number": number, "base": {"ref": self.checked_bases[number]}}]}
                         for name in gh.REQUIRED]}
         return super().call(path, **kwargs)
@@ -143,6 +147,19 @@ class MergeQueueTests(unittest.TestCase):
         result = gh.inspect_queue(client, queue)
         self.assertEqual((result["phase"], result["pull_request"]), ("merge_feature", 5))
         self.assertEqual([row["pull_request"] for row in result["blockers"]], [4])
+
+    def test_previous_merge_requires_its_exact_main_checks_before_next_action(self):
+        client = MergeFixture()
+        client.feature_merges.add(4)
+        client.feature_main_ci[4] = "cancelled"
+        blocked = gh.inspect_queue(client, QUEUE)
+        self.assertEqual((blocked["phase"], blocked["pull_request"], blocked["merge_sha"]),
+                         ("wait_main", 4, QUEUE[0]["head_sha"]))
+        self.assertEqual(blocked["merged_prs"], [])
+        client.feature_main_ci[4] = "success"
+        ready = gh.inspect_queue(client, QUEUE)
+        self.assertEqual((ready["phase"], ready["pull_request"], ready["merged_prs"]),
+                         ("retarget_feature", 5, [4]))
 
     def test_stacked_prs_merge_then_continue_to_verified_public_release(self):
         client = MergeFixture()
