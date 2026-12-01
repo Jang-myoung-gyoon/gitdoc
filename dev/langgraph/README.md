@@ -25,6 +25,8 @@ cp .env.example .env
 
 Select `gitdoc_workflow` in Studio Graph mode to see the four collapsed stages. Expand a stage for its agents and checks. View a thread at `http://127.0.0.1:2024/gitdoc-progress?thread=<Studio-thread-ID>` for a status strip, elapsed clock, completed role count and failure details. `gitdoc_development` remains available for older threads. Studio access may require a LangSmith session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
 
+Open `/gitdoc-progress` without a thread ID to see runs from all configured local worker servers. The dashboard groups delivery and implementation, shows the current stage and implementation roles, and links to each run. It refreshes the overview every 10 seconds while it is visible. The default pools use ports 2029 and 2030 plus the current Agent Server. Set `GITDOC_DEV_PROGRESS_PORTS` to a comma-separated list of local Agent Server ports for a different setup (for example `2024` for a single server).
+
 Set `GITDOC_DEV_ROOT` to the GitDoc checkout with the official GitDoc repository configured as `origin`. The graph fetches `main` before planning each new task. Set `GITDOC_DEV_PYTHON` to the interpreter containing GitDoc’s dependencies. `GITDOC_DEV_WORKERS=codex` enables independently running, workspace-write Codex CLI workers using the operator’s configured CLI login. Only opt in on a trusted local checkout. The default is an implementation interrupt; commit the changes in the paths under `work_paths`, then resume with `{"action":"ready"}`. A role must include actual committed changes. Candidate and review paths are in the thread state.
 
 Use a synthetic input to try Studio:
