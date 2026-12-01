@@ -195,6 +195,17 @@ async function run(config) {
 
     await page.goto(config.origin + config.routes.pdf[1]);
     await readyPage(page);
+    const fullscreen = page.getByRole('button', {name: '전체 화면', exact: true});
+    const exitFullscreen = page.getByRole('button', {name: '전체 화면 종료', exact: true});
+    await page.locator('.reader-more summary').click();
+    await fullscreen.click();
+    await page.waitForFunction(() => document.fullscreenElement === document.documentElement);
+    await page.getByRole('button', {name: '버전 이력'}).click();
+    await page.locator('#history-dialog[open]').waitFor();
+    await page.getByRole('dialog', {name: '버전 이력'}).getByRole('button', {name: '닫기'}).click();
+    await page.locator('.reader-more summary').click();
+    await exitFullscreen.click();
+    await page.waitForFunction(() => document.fullscreenElement === null);
     await page.locator('[data-page]').fill('5');
     await page.locator('[data-page]').press('Enter');
     await page.waitForFunction(() => document.querySelector('[data-paper-scroll]').scrollTop > 0);
@@ -260,6 +271,10 @@ async function run(config) {
     await page.getByText('수정안 검토 켜짐').waitFor();
     await page.goto(config.origin + config.routes.xlsx[0]);
     const workbook = page.locator('[data-workbook]');
+    await fullscreen.click();
+    await page.waitForFunction(() => document.fullscreenElement === document.documentElement);
+    await exitFullscreen.click();
+    await page.waitForFunction(() => document.fullscreenElement === null);
     await workbook.locator('[data-address="B2"]').click();
     await workbook.locator('[data-address="C3"]').click({modifiers: ['Shift']});
     assert.equal(await workbook.locator('.range-cell').count(), 4);

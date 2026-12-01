@@ -90,7 +90,7 @@ The installed GitDoc skill can organize the details of a bug that comes up in co
 
 ## Browser viewer
 
-The document viewer fills the browser window. Page and sheet controls, version history, and comparison navigation stay above the scrolling document area. Use **더보기** for file actions, branch tools, the change list, and location copying.
+The document viewer fills the browser window. Page and sheet controls, version history, and comparison navigation stay above the scrolling document area. Use **더보기** for file actions, branch tools, the change list, and location copying. Choose **전체 화면** to expand the viewer to the whole screen in browsers that support it. On narrow screens the control is under **더보기**. Choose **전체 화면 종료** or press Escape to return.
 
 The desktop app and web viewer share the same document workspace. Check the workspace label and ID in both headers. Select **브라우저에서 보기** to open the current version or comparison in your default browser. To open it in Codex's built-in browser, paste the address from **웹 링크 복사**. Use **웹 문서함 링크 복사** to open the workspace library instead. Document links carry over the branch, versions, page or changed region, and spreadsheet position. Reload the browser to see changes saved from the desktop app or command-line tools. Open **검토 대기** in the document toolbar, select a draft, then choose **검토 및 확정** in the comparison toolbar.
 

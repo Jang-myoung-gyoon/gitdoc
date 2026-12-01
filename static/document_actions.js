@@ -1,5 +1,36 @@
 const actionPositions = new WeakMap();
 
+const fullscreenButtons = document.querySelectorAll('[data-fullscreen]');
+const fullscreenMessage = document.querySelector('[data-fullscreen-message]');
+
+if (fullscreenButtons.length) {
+  const updateFullscreenButtons = () => {
+    const label = document.fullscreenElement ? '전체 화면 종료' : '전체 화면';
+    for (const button of fullscreenButtons) button.textContent = label;
+    fullscreenMessage.textContent = '';
+  };
+  document.addEventListener('fullscreenchange', updateFullscreenButtons);
+
+  for (const button of fullscreenButtons) {
+    button.addEventListener('click', async () => {
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        } else {
+          await document.documentElement.requestFullscreen();
+        }
+        const drawer = button.closest('details');
+        if (drawer) {
+          drawer.open = false;
+          drawer.querySelector('summary').focus({ preventScroll: true });
+        }
+      } catch {
+        fullscreenMessage.textContent = '이 브라우저에서는 GitDoc 전체 화면을 전환할 수 없습니다.';
+      }
+    });
+  }
+}
+
 for (const scroller of document.querySelectorAll('[data-paper-scroll], [data-sheet-scroll]')) {
   scroller.addEventListener('keydown', event => {
     if (event.target !== scroller || !['Home', 'End'].includes(event.key)) return;

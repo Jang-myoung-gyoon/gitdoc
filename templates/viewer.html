@@ -6,6 +6,11 @@
 <span class="sr-only" data-location-status role="status"></span>
 {% endmacro %}
 
+{% macro fullscreen_button(overflow=false) %}
+<button class="secondary {{ 'fullscreen-mobile' if overflow else 'fullscreen-toolbar' }}"
+        type="button" data-fullscreen>전체 화면</button>
+{% endmacro %}
+
 {% macro version_location(item) %}
 data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" data-version-branch="{{ item.branch_name }}"
 {% endmacro %}
@@ -62,10 +67,12 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
     </div>
     {% endif %}
     {{ review }}
+    {{ fullscreen_button() }}
     <details class="reader-more">
       <summary aria-label="더보기" title="더보기">⋯</summary>
       <div class="reader-popover">
         {{ reader_details(title, (after or before).filename) }}
+        {{ fullscreen_button(overflow=true) }}
         {{ actions }}
         <p class="viewer-message small" data-status role="status">문서를 불러오는 중입니다.</p>
         {{ location_button() }}
@@ -96,6 +103,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
       </div>
     </details>
   </div>
+  <p class="reader-message small" data-fullscreen-message role="status"></p>
   <p class="viewer-message reader-message small" data-reader-alert role="status"></p>
   <noscript><p>뷰어를 사용하려면 JavaScript를 활성화하세요.</p></noscript>
   <div class="viewer-scroll paper-scroll{{ ' paper-single' if not comparing }}" data-paper-scroll tabindex="0" aria-label="문서 페이지">
@@ -148,10 +156,12 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
     {% endif %}
     <select data-sheet-tabs aria-label="시트" title="시트"></select>
     {{ review }}
+    {{ fullscreen_button() }}
     <details class="reader-more">
       <summary aria-label="더보기" title="더보기">⋯</summary>
       <div class="reader-popover">
         {{ reader_details(title, (after or before).filename) }}
+        {{ fullscreen_button(overflow=true) }}
         {{ actions }}
         <p class="viewer-message small" data-status role="status">시트를 불러오는 중입니다.</p>
         {% set params = request.args.to_dict()|without_view|urlencode %}
@@ -172,6 +182,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
       </div>
     </details>
   </div>
+  <p class="reader-message small" data-fullscreen-message role="status"></p>
   <p class="viewer-message reader-message small" data-reader-alert role="status"></p>
   <div class="viewer-scroll sheet-scroll" data-sheet-scroll tabindex="0" aria-label="{{ '시트 대조' if comparing else '문서 시트' }}">
     <div class="sheet-track"><div class="sheet-panes">
