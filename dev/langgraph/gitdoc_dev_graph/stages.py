@@ -147,11 +147,18 @@ def github_receipt(receipt):
     return {"github_release": receipt, "status": "github_waiting"}
 
 
+def recover_runner(state, receipt):
+    return github.retry_main_ci(Path(state["root"]), receipt,
+                                enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1")
+
+
 def github_check(state, release_client):
     try:
         receipt = github.inspect(release_client(), state["release_batch"])
+        receipt = recover_runner(state, receipt)
         result = github_receipt(receipt)
-        if receipt.get("recovery") and state.get("github_release", {}).get("recovery") != receipt["recovery"]:
+        recovery = receipt.get("recovery")
+        if recovery and not recovery.get("retried") and state.get("github_release", {}).get("recovery") != recovery:
             result |= steps.advise(state, "deployment", "Summarize the verified release failure and repair path.", receipt)
         return result
     except github.ReleaseError as error:
@@ -196,8 +203,10 @@ def merge_receipt(receipt):
 def merge_check(state, release_client):
     try:
         receipt = github.inspect_queue(release_client(), state["merge_queue"])
+        receipt = recover_runner(state, receipt)
         result = merge_receipt(receipt)
-        if receipt.get("recovery") and state.get("github_merge", {}).get("recovery") != receipt["recovery"]:
+        recovery = receipt.get("recovery")
+        if recovery and not recovery.get("retried") and state.get("github_merge", {}).get("recovery") != recovery:
             result |= steps.advise(state, "deployment", "Summarize the verified CI failure and repair path.", receipt)
         return result
     except github.ReleaseError as error:

@@ -73,6 +73,8 @@ The GitDoc progress page's Agent Instructions tab describes the four stages and 
 
 ## Recover failed delivery checks
 
+When GitHub reports that its hosted runner never acquired a required main job, the write-enabled delivery server automatically reruns the affected workflow's failed jobs on the same SHA. It confirms that every unsuccessful job in that workflow has the runner-assignment annotation and that the attempt is still current. It allows three automatic retries and then leaves the failure visible. Code failures and cancellations without that annotation follow the ordinary recovery path. The delivery run yields its worker until the next completion signal.
+
 Process every ready PR in the delivery queue. After a merge, verify the exact main commit before continuing. Record the PR, SHA, failed jobs, and log URLs on a failure. For a code or configuration problem, send an implementation request through the workflow and verify the fix. Refresh the queue with the tested replacement PR head. Recover a failed main check before resuming the rest of the queue. If a repair PR fixes a failed main commit, start the refreshed queue with that item’s `main_recovery_sha` set to the tested repair commit. The graph requires it to be the current GitHub main tip, descend from the original merge, and have passing main checks. Retry the failed jobs on the same SHA only for an identified transient failure. Keep working through recoverable failures until the required checks pass. A release source fix uses a new validated batch and keeps existing tags immutable. The progress page shows failure receipts and the recovery action. Send Studio decision reports only when the owner must resolve permissions, signing, or release scope.
 
 ## Clean up after verified merges
