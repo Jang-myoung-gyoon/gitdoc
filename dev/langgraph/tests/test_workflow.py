@@ -263,7 +263,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.assertEqual(set(self.graph.get_graph().nodes) - {"__start__", "__end__"},
                          {"Design", "Implementation", "Verification", "Release Preparation"})
 
-    def test_batch_approval_is_bound_to_phase_and_sha_and_finishes_only_after_publication(self):
+    def test_batch_merges_automatically_and_publication_requires_matching_phase_and_sha(self):
         calls = []
         head = "1" * 40
         commit = "2" * 40
@@ -277,15 +277,16 @@ class DevelopmentWorkflowTests(unittest.TestCase):
             calls.append((receipt["phase"], receipt["sha"], enabled))
             return receipts.pop(0)
 
-        with patch("gitdoc_dev_graph.github_release.inspect",
-                   return_value={"phase": "merge", "sha": head, "detail": "Reviewed"}):
+        with (patch("gitdoc_dev_graph.github_release.inspect",
+                    return_value={"phase": "merge", "sha": head, "detail": "Verified"}),
+              patch.dict(os.environ, {"GITDOC_DEV_GITHUB_WRITES": "1"})):
             self.graph = build_graph(InMemorySaver(), release_client=lambda: None, release_advance=advance)
             self.graph.invoke({"release_batch": {"pull_request": 9, "feature_prs": [3, 4],
                                "head_sha": head, "tag": "v2.0.0", "notes": "Batch notes."}}, self.config)
             self.assertEqual(self.current()["status"], "github_waiting")
-            self.resume("approve", phase="merge", sha=commit)
-            self.assertEqual(calls, [])
-            self.resume("approve", phase="merge", sha=head)
+            self.assertEqual([phase for phase, _, _ in calls], ["merge"])
+            self.resume("approve", phase="tag", sha=head)
+            self.assertEqual([phase for phase, _, _ in calls], ["merge"])
             self.resume("approve", phase="tag", sha=commit)
             self.assertEqual(self.current()["github_release"]["phase"], "publish")
             final = self.resume("approve", phase="publish", sha=commit)

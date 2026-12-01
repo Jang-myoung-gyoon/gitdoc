@@ -50,7 +50,8 @@ const labels = {
   release_gate:"로컬 인계 승인 대기", package_wait:"패키징 재시도 확인 대기",
   verify_feature:"기능별 검사 중", compose_candidate:"통합 후보 생성 중", verify_candidate:"통합 검증 중",
   package:"패키징 중", merge_local:"로컬 통합 중", github_release:"GitHub 릴리스 상태 확인",
-  github_merge:"GitHub 기능 PR 확인", github_merge_gate:"기능 PR 검증 또는 병합 승인 대기",
+  github_merge:"GitHub 기능 PR 확인", github_merge_gate:"기능 PR 검증 · GitHub 상태 대기",
+  merge_feature:"GitHub 기능 PR 병합 중", merge_release:"GitHub 배치 PR 병합 중",
   github_gate:"GitHub 진행 조건 대기", github_approval:"GitHub 작업 승인 대기"
 };
 function deepest(root) {

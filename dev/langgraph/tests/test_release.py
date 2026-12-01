@@ -124,15 +124,14 @@ class MergeQueueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "parent must precede"):
             gh.validated_queue(list(reversed(QUEUE)))
 
-    def test_queue_waits_for_ci_and_head_changes_invalidate_approval(self):
+    def test_queue_waits_for_ci_and_head_changes_invalidate_merge(self):
         client = MergeFixture()
         client.review_ci = "failure"
         self.assertEqual(gh.inspect_queue(client, QUEUE)["phase"], "wait")
         client.review_ci = "success"
         approval = gh.inspect_queue(client, QUEUE)
         client.feature_heads[4] = "6" * 40
-        with (patch.object(gh, "owner_client", return_value=client),
-              patch.dict(os.environ, {"GITDOC_DEV_APPROVED_MERGE_SHA256": gh.merge_fingerprint(QUEUE)})):
+        with patch.object(gh, "owner_client", return_value=client):
             self.assertEqual(gh.advance_queue(Path("."), QUEUE, approval, enabled=True)["phase"], "wait")
         self.assertEqual(client.writes, [])
 
@@ -153,7 +152,7 @@ class MergeQueueTests(unittest.TestCase):
             setattr(client, {"merge": "merged", "tag": "tag", "publish": "public"}[receipt["phase"]], True)
             return gh.inspect(client, batch)
 
-        env = {"GITDOC_DEV_GITHUB_WRITES": "1", "GITDOC_DEV_APPROVED_MERGE_SHA256": gh.merge_fingerprint(QUEUE)}
+        env = {"GITDOC_DEV_GITHUB_WRITES": "1"}
         with patch.object(gh, "owner_client", return_value=client), patch.dict(os.environ, env):
             app = build_graph(InMemorySaver(), release_client=lambda: client, release_advance=release_advance)
             config = {"configurable": {"thread_id": "merge-fixture"}}
@@ -173,17 +172,17 @@ class MergeQueueTests(unittest.TestCase):
                                           "sha": receipt["sha"], **extra}), config)
                 result = current()
 
-            expect_resume("github_merge", "merge_feature", pull_request=4)
-            expect_resume("github_merge", "retarget_feature", pull_request=5)
             self.assertEqual(result["github_merge"]["phase"], "wait")
+            self.assertEqual(client.feature_merges, {4})
+            self.assertEqual(client.feature_bases[5], "main")
             app.invoke(Command(resume={"action": "refresh"}), config)
             result = current()
             self.assertEqual(result["github_merge"]["phase"], "wait")
             client.checked_bases[5] = "main"
             app.invoke(Command(resume={"action": "refresh"}), config)
             result = current()
-            expect_resume("github_merge", "merge_feature", pull_request=5)
-            expect_resume("github_release", "merge")
+            self.assertEqual(client.feature_merges, {4, 5})
+            self.assertTrue(client.merged)
             expect_resume("github_release", "tag")
             expect_resume("github_release", "publish")
         self.assertEqual(result["status"], "released")

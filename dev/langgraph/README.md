@@ -7,7 +7,7 @@ Run the local graph in LangSmith Studio or the terminal. A run pins the local `o
 | Design | Accept the task and independent assignments. Each assignment specifies its role, scope and test profile. Request technical evidence before handing off the design. |
 | Implementation | Available roles are desktop UI (`ui`), feature logic (`logic`), web (`web`), MCP and skills (`mcp_skill`), and LLM integrations (`llm`). Configured Codex CLI workers run in parallel. Manual mode supplies the same worktrees for external implementers. |
 | Verification | Check committed feature heads in separate snapshots. Integrate verified commits on a candidate branch, then check the combined commit with the selected profiles in parallel. Failed checks return the relevant assignments to implementation. Integration conflicts return the affected plan to implementation with the conflicting paths. |
-| Release preparation | Feature runs produce a verified candidate and can rehearse macOS packaging. A merge queue verifies and merges approved feature PRs on GitHub. Batch runs then review an integration PR, merge it after approval, check the merged SHA, build signed release artifacts, then publish and verify the release. |
+| Release preparation | Feature runs produce a verified candidate and can rehearse macOS packaging. A merge queue verifies and merges the selected feature PRs on GitHub. Batch runs then review an integration PR, merge it after its checks pass, check the merged SHA, build signed release artifacts, then publish and verify the release. |
 
 Feature implementation runs produce review candidates. Queue the reviewed PRs as they are ready, then release accumulated changes in a separate batch or continue into an approved batch from the same queue run. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
 
@@ -44,7 +44,7 @@ Resume a rework interruption with `{"action":"retry"}` or `{"action":"cancel"}`.
 
 ## Merge reviewed feature PRs
 
-Start a `gitdoc_workflow` thread with a list of GitDoc PRs in merge order. Pin each reviewed HEAD. For a stacked PR, include its parent earlier in the same list:
+Start a `gitdoc_workflow` thread with a list of GitDoc PRs in merge order. Pin each tested HEAD. For a stacked PR, include its parent earlier in the same list:
 
 ```json
 {
@@ -55,11 +55,11 @@ Start a `gitdoc_workflow` thread with a list of GitDoc PRs in merge order. Pin e
 }
 ```
 
-The queue checks that each merged PR is present in `main`. If one PR is blocked, other ready PRs can advance while dependent PRs wait. It requires current GitHub mergeability and both regression workflows on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Review the PR and CI URLs shown in Studio and resume with `{"action":"refresh"}` once a blocker clears. A changed HEAD requires a new queue approval. A merge-only queue finishes at `features_merged`.
+The queue checks that each merged PR is present in `main`. If one PR is blocked, other ready PRs can advance while dependent PRs wait. It requires current GitHub mergeability and both regression workflows on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Studio shows PR and CI links while external GitHub checks run. Resume with `{"action":"refresh"}` to pick up their results. A changed HEAD requires a new queue input. A merge-only queue finishes at `features_merged`.
 
-Set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_MERGE_SHA256` to the result of `.venv/bin/python -m gitdoc_dev_graph merge-fingerprint approved-queue.json`. Each merge and retarget requires the phase and exact PR identity shown in Studio, for example `{"action":"approve","phase":"merge_feature","pull_request":98,"sha":"<displayed SHA>"}`. GitHub writes use the repository owner's verified credential.
+Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live execution. Given the explicit queue and an exact passing HEAD, the graph retargets and merges automatically using the verified repository owner credential. On a read-only server, the same queue displays readiness and blockers.
 
-Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its own merge approval is enabled. If building the batch PR requires those merge commits, run the merge-only queue first, then prepare and approve the batch PR.
+Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its automatic merge. If preparing the batch PR requires those merge commits, run the merge-only queue first, then prepare the batch PR.
 
 ## Release an accumulated batch
 
@@ -79,7 +79,7 @@ Prepare a reviewed integration PR targeting GitDoc `main`. It must contain the m
 
 The graph reads GitHub on each refresh. It waits for the reviewed PR and its required checks, then verifies the exact merge SHA on `main` and its regression checks. It uses the existing tag-triggered signing, notarization and package workflows. Publication verifies artifact and uploaded asset digests before opening the public release and its Sparkle feed. A failed or pending GitHub check stays visible at its URL and never changes the approved SHA.
 
-For live GitHub writes, set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_BATCH_SHA256` to the output of `.venv/bin/python -m gitdoc_dev_graph batch-fingerprint approved-batch.json`. The local approval binds the PR list, commit, tag, and release notes to that one batch. Keep the server on loopback. Each merge, annotated tag and publication requires an explicit `{"action":"approve","phase":"merge","sha":"<the displayed SHA>"}` with the current phase and SHA. Use `{"action":"refresh"}` after CI progresses. All writes verify the repository and owner account from the repository-scoped Git credential. An existing release or tag for a different revision stops the run.
+For live GitHub writes, set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_BATCH_SHA256` to the output of `.venv/bin/python -m gitdoc_dev_graph batch-fingerprint approved-batch.json`. The local approval binds the PR list, commit, tag, and release notes to that one batch. Keep the server on loopback. The tested integration PR merges automatically within the selected batch. The annotated tag and publication each require `{"action":"approve","phase":"tag","sha":"<the displayed SHA>"}` with the corresponding phase and SHA. Use `{"action":"refresh"}` after CI progresses. All writes verify the repository and owner account from the repository-scoped Git credential. An existing release or tag for a different revision stops the run.
 
 ## Research in design and implementation
 

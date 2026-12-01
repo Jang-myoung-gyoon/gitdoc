@@ -137,9 +137,20 @@ def github_check(state, release_client):
         return github_receipt(github.progress("wait", "Could not verify the GitHub batch state."))
 
 
+def github_batch_advance(state, release_advance):
+    receipt = state["github_release"]
+    try:
+        return github_receipt(release_advance(Path(state["root"]), state["release_batch"], receipt,
+                                             enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"))
+    except github.ReleaseError as error:
+        return github_receipt(github.progress("wait", str(error)))
+    except (URLError, OSError, ValueError, KeyError, TypeError, ParseError, BadZipFile):
+        return github_receipt(github.progress("wait", "GitHub operation could not be verified. Refresh its state."))
+
+
 def github_gate(state, release_advance):
     receipt = state["github_release"]
-    action_required = receipt["phase"] in {"merge", "tag", "publish"}
+    action_required = receipt["phase"] in {"tag", "publish"}
     choices = ["approve", "refresh", "cancel"] if action_required else ["refresh", "cancel"]
     answer = steps.interrupt({"action": choices, **receipt, "tag": state["release_batch"]["tag"]})
     if isinstance(answer, dict):
@@ -150,14 +161,7 @@ def github_gate(state, release_advance):
             return {"status": "github_refresh"}
         if (action_required and action == "approve" and answer.get("sha") == receipt["sha"]
                 and answer.get("phase") == receipt["phase"]):
-            try:
-                advanced = release_advance(Path(state["root"]), state["release_batch"], receipt,
-                                           enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1")
-                return github_receipt(advanced)
-            except github.ReleaseError as error:
-                return github_receipt(github.progress("wait", str(error)))
-            except (URLError, OSError, ValueError, KeyError, TypeError, ParseError, BadZipFile):
-                return github_receipt(github.progress("wait", "GitHub operation could not be verified. Refresh its state."))
+            return github_batch_advance(state, release_advance)
     return {"status": "github_waiting"}
 
 
@@ -175,28 +179,29 @@ def merge_check(state, release_client):
         return merge_receipt(github.progress("wait", "Could not verify the GitHub merge queue."))
 
 
-def merge_gate(state, merge_advance):
+def merge_feature(state, merge_advance):
     receipt = state["github_merge"]
-    action_required = receipt["phase"] in {"merge_feature", "retarget_feature"}
-    choices = ["approve", "refresh", "cancel"] if action_required else ["refresh", "cancel"]
-    answer = steps.interrupt({"action": choices, **receipt})
-    if not isinstance(answer, dict):
-        return {"status": "github_merge_waiting"}
-    if answer.get("action") == "cancel":
-        return {"status": "cancelled", "finished_at": time()}
-    if answer.get("action") == "refresh":
-        return {"status": "github_merge_refresh"}
-    if (action_required and answer.get("action") == "approve"
-            and all(answer.get(key) == receipt[key] for key in ("phase", "pull_request", "sha"))):
-        try:
-            return merge_receipt(merge_advance(Path(state["root"]), state["merge_queue"], receipt,
-                                               enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"))
-        except github.ReleaseError as error:
-            detail = str(error)
-        except (URLError, OSError, ValueError, KeyError, TypeError):
-            detail = "GitHub merge could not be verified. Refresh its state."
-        return merge_receipt(github.progress("wait", detail, merged_prs=receipt["merged_prs"]))
-    return {"status": "github_merge_waiting"}
+    try:
+        result = merge_advance(Path(state["root"]), state["merge_queue"], receipt, enabled=True)
+    except github.ReleaseError as error:
+        result = github.progress("wait", str(error))
+    except (URLError, OSError, ValueError, KeyError, TypeError):
+        result = github.progress("wait", "GitHub merge could not be verified. Refresh its state.")
+    if (result["phase"] == receipt["phase"] and result.get("pull_request") == receipt["pull_request"]):
+        result = result | {"phase": "wait", "detail": "PR state changed or its merge is not yet confirmed. Refresh GitHub."}
+    for key in ("merged_prs", "blockers", "urls"):
+        result.setdefault(key, receipt.get(key, []))
+    return merge_receipt(result)
+
+
+def merge_gate(state):
+    answer = steps.interrupt({"action": ["refresh", "cancel"], **state["github_merge"]})
+    if isinstance(answer, dict):
+        if answer.get("action") == "cancel":
+            return {"status": "cancelled", "finished_at": time()}
+        if answer.get("action") == "refresh":
+            return {"status": "github_merge_refresh"}
+    return {"status": "github_merge_paused"}
 
 
 def merge_route(state):
@@ -204,7 +209,13 @@ def merge_route(state):
         return "github_merge"
     if state["status"] == "features_merged":
         return "github_release" if state.get("release_batch") else "finish_merge"
-    return END if state["status"] == "cancelled" else "github_merge_gate"
+    if state["status"] == "cancelled":
+        return END
+    if (state["status"] != "github_merge_paused"
+            and state["github_merge"]["phase"] in {"merge_feature", "retarget_feature"}):
+        if os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1":
+            return "merge_feature"
+    return "github_merge_gate"
 
 
 def release_stage(package_runner, release_client, release_advance, merge_advance):
@@ -213,7 +224,9 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "package_result": lambda _: {}, "advance_package": advance_package,
         "package_wait": package_wait, "release_gate": release_result,
         "github_merge": partial(merge_check, release_client=release_client),
-        "github_merge_gate": partial(merge_gate, merge_advance=merge_advance),
+        "github_merge_gate": merge_gate,
+        "merge_feature": partial(merge_feature, merge_advance=merge_advance),
+        "merge_release": partial(github_batch_advance, release_advance=release_advance),
         "finish_merge": lambda _: {"finished_at": time()},
         "github_release": partial(github_check, release_client=release_client),
         "github_gate": partial(github_gate, release_advance=release_advance),
@@ -222,12 +235,16 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "github_merge" if s.get("merge_queue") else
         "github_release" if s.get("release_batch") else ["merge_local", "package"]),
         ["github_merge", "github_release", "merge_local", "package"])
-    stage.add_conditional_edges("github_merge", merge_route, ["github_merge_gate", "github_release", "finish_merge"])
-    stage.add_conditional_edges("github_merge_gate", merge_route,
-                                ["github_merge", "github_merge_gate", "github_release", "finish_merge", END])
+    for node in ("github_merge", "github_merge_gate", "merge_feature"):
+        stage.add_conditional_edges(node, merge_route, [
+            "github_merge", "github_merge_gate", "merge_feature", "github_release", "finish_merge", END])
     stage.add_edge("finish_merge", END)
     stage.add_conditional_edges("github_release", lambda s: (
-        END if s["status"] == "released" else "github_gate"), ["github_gate", END])
+        END if s["status"] == "released" else
+        "merge_release" if s["github_release"]["phase"] == "merge" and os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"
+        else "github_gate"), ["github_gate", "merge_release", END])
+    stage.add_conditional_edges("merge_release", lambda s: END if s["status"] == "released" else "github_gate",
+                                ["github_gate", END])
     stage.add_conditional_edges("github_gate", lambda s: (
         "github_release" if s["status"] == "github_refresh" else
         END if s["status"] in {"released", "cancelled"} else "github_gate"),
