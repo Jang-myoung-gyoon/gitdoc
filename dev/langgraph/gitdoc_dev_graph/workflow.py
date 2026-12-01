@@ -105,6 +105,10 @@ def advise(state, stage, instruction, context):
     return {"model_notes": {stage: stage_advice(stage, instruction, context)}}
 
 
+def gitdoc_root():
+    return Path(os.environ.get("GITDOC_DEV_ROOT") or Path(__file__).resolve().parents[3]).resolve()
+
+
 def design(state: Request):
     task = state.get("task", "").strip()
     items = state.get("work_items") or [{"role": "logic", "scope": task, "profile": "docs"}]
@@ -121,7 +125,7 @@ def design(state: Request):
     if len(initial_research) > 3:
         raise ValueError("Submit up to three initial design research requests.")
     pending = [{"role": "design", "request": research_request(item)} for item in initial_research]
-    root = Path(os.environ.get("GITDOC_DEV_ROOT") or Path(__file__).resolve().parents[3]).resolve()
+    root = gitdoc_root()
     if not (root / "docvers.py").is_file() or git(root, "rev-parse", "--show-toplevel").stdout.strip() != str(root):
         raise ValueError("Select a local GitDoc checkout.")
     base = refresh_main(root)
