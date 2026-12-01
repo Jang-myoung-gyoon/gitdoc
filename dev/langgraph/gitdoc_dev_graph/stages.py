@@ -136,9 +136,15 @@ def github_receipt(receipt):
     return {"github_release": receipt, "status": "github_waiting"}
 
 
+def recover_runner(state, receipt):
+    return github.retry_main_ci(Path(state["root"]), receipt,
+                                enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1")
+
+
 def github_check(state, release_client):
     try:
-        return github_receipt(github.inspect(release_client(), state["release_batch"]))
+        receipt = github.inspect(release_client(), state["release_batch"])
+        return github_receipt(recover_runner(state, receipt))
     except github.ReleaseError as error:
         return github_receipt(github.progress("wait", str(error)))
     except (URLError, OSError, ValueError, KeyError, TypeError, ParseError):
@@ -180,7 +186,8 @@ def merge_receipt(receipt):
 
 def merge_check(state, release_client):
     try:
-        return merge_receipt(github.inspect_queue(release_client(), state["merge_queue"]))
+        receipt = github.inspect_queue(release_client(), state["merge_queue"])
+        return merge_receipt(recover_runner(state, receipt))
     except github.ReleaseError as error:
         return merge_receipt(github.progress("wait", str(error)))
     except (URLError, OSError, ValueError, KeyError, TypeError):
