@@ -172,9 +172,11 @@ Enable **설정 → 수정안 검토 사용** in the desktop app to save new des
 
 PPTX opens with slide navigation and slide and object tools. DOC and DOCX open with page navigation, a ruler in centimeters, and text formatting tools. HWP and HWPX open with a list of editable paragraphs on the current page. Page and zoom controls stay along the bottom. The current page's thumbnail uses the existing render.
 
+Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Switching tabs and dismissing toolbar menus returns input to the current caret or selection.
+
 Click whitespace beside a body line in a Word or Hangul document, or inside a PowerPoint text box, to place the caret after the closest character to the left. Clicking to the left of the line puts the caret at its start. The caret blinks while the editor keeps keyboard focus.
 
-Click editable text and open **글꼴** to search available fonts. In HWP and HWPX, the menu is in **편집** and **서식** and includes fonts already registered in the document. The font applies to the selected characters. With a caret, it applies to the current paragraph in Hangul or Word and the active text box in PPTX. In a blank Hangul or Word paragraph, choose a font before typing. Applying a font to selected text moves the caret to the end of that range so Enter continues in the chosen font. The HWP and HWPX font picker lists fonts with Hangul support first, including in search results.
+Click editable text and open **글꼴** to search available fonts. In HWP and HWPX, the menu is in **편집** and **서식** and includes fonts already registered in the document. The font applies to the selected characters. With a caret, it applies to the current paragraph in Hangul or Word and the active text box in PPTX. In a blank Hangul or Word paragraph, choose a font before typing. Applying a font keeps the selected range visible. Press Enter immediately afterward to continue from the end of the range in the chosen font. The HWP and HWPX font picker lists fonts with Hangul support first, including in search results.
 
 | Format | In-app edits |
 | --- | --- |

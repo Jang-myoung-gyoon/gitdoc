@@ -74,6 +74,8 @@ impl Editor {
                             .clicked()
                         {
                             self.selected_shape = Some(index);
+                            self.toolbar_tab = super::toolbar::Tab::Shape;
+                            self.toolbar_more = false;
                             self.selected_table = None;
                             self.shape_size = shape.size;
                             if self.text_edit().is_none() {

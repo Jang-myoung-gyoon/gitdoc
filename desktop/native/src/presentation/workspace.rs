@@ -85,7 +85,12 @@ impl Editor {
                 });
             });
 
-        let mut action = Frame::new()
+        let dismiss_menu = self.toolbar_popup
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        if dismiss_menu {
+            Popup::close_all(ui.ctx());
+        }
+        let toolbar = Frame::new()
             .fill(Color32::from_rgb(247, 249, 252))
             .stroke(line)
             .inner_margin(Margin::symmetric(9, 6))
@@ -93,15 +98,31 @@ impl Editor {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
                 ui.spacing_mut().button_padding = vec2(5.0, 3.0);
-                self.tool(ui)
-            })
-            .inner;
-
-        if ui.add_enabled(!self.waiting, Button::new("찾기·바꾸기"))
-            .on_hover_text("찾기 Ctrl/⌘+F · 바꾸기 Ctrl+H / ⌘⇧H").clicked()
-        {
-            self.open_find(true);
-        }
+                let mut quick = None;
+                ui.horizontal_wrapped(|ui| {
+                    button(ui, !self.waiting && self.can_step_history(false),
+                           "↶ 실행 취소", "Ctrl/⌘+Z", || quick = Some(("undo_tool", Value::Null)));
+                    button(ui, !self.waiting && self.can_step_history(true),
+                           "↷ 다시 실행", "Ctrl/⌘+Shift+Z", || quick = Some(("redo_tool", Value::Null)));
+                    if ui.add_enabled(!self.waiting, Button::new("찾기·바꾸기"))
+                        .on_hover_text("찾기 Ctrl/⌘+F · 바꾸기 Ctrl+H / ⌘⇧H").clicked()
+                    {
+                        self.open_find(true);
+                    }
+                });
+                ui.separator();
+                ui.push_id((self.session, "editor-toolbar"), |ui| self.tool(ui))
+                    .inner.or(quick)
+            });
+        let mut action = toolbar.inner;
+        let popup_open = Popup::is_any_open(ui.ctx());
+        let popup_closed = std::mem::replace(&mut self.toolbar_popup, popup_open) && !popup_open;
+        let toolbar_click = ui.input(|input| input.pointer.button_released(PointerButton::Primary)
+            && input.pointer.interact_pos().is_some_and(|pos| toolbar.response.rect.contains(pos)));
+        let toolbar_input = ui.ctx().output(|output| output.ime
+            .is_some_and(|ime| toolbar.response.rect.contains(ime.rect.center())));
+        let restore_focus = !popup_open && !toolbar_input
+            && (toolbar_click || popup_closed || dismiss_menu);
         let (find_action, closed) = self.find_replace.show(ui, self.session, self.waiting);
         if closed {
             self.error = None;
@@ -193,6 +214,10 @@ impl Editor {
             .show(ui, |ui| self.footer(ui));
         if footer.inner.is_some() {
             action = footer.inner;
+        }
+        if (restore_focus || closed) && !self.find_replace.field_focused(ui.ctx(), self.session) {
+            self.focus_text(ui.ctx());
+            ui.ctx().request_repaint();
         }
         (action, command)
     }
@@ -516,6 +541,16 @@ mod tests {
         frame(ctx, editor, size, vec![event(false)]).1
     }
 
+    fn press_control(ctx: &Context, editor: &mut Editor, size: Vec2, label: &str) -> Option<Command> {
+        let (screen, _) = frame(ctx, editor, size, vec![]);
+        click(ctx, editor, size, find_text(&screen.shapes, label))
+    }
+
+    fn open_insert_tab(ctx: &Context, editor: &mut Editor, size: Vec2) {
+        let label = if editor.format == Format::Hangul { "입력" } else { "삽입" };
+        assert!(press_control(ctx, editor, size, label).is_none());
+    }
+
     #[test]
     fn slide_and_page_navigation_have_a_fixed_footer_and_send_page_commands() {
         for (format, size) in [
@@ -598,6 +633,8 @@ mod tests {
                 ui
             };
             find_text(&ui.shapes, extension);
+            open_insert_tab(&ctx, &mut editor, size);
+            let (ui, _) = frame(&ctx, &mut editor, size, vec![]);
             let table = find_text(
                 &ui.shapes,
                 if format == Format::Slides {
@@ -634,6 +671,25 @@ mod tests {
                                  && params["value"] == "arrow"
                                  && (format != Format::Hangul || params["selection"] == json!([2, 2]))));
         }
+    }
+
+    #[test]
+    fn ribbon_review_reuses_the_docx_review_dialog() {
+        let ctx = Context::default();
+        let size = vec2(560.0, 720.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        editor.extension = "DOC".into();
+        let (doc, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(!doc.shapes.iter().any(|entry| matches!(&entry.shape, Shape::Text(text)
+            if text.galley.job.text == "검토")));
+        editor.extension = "DOCX".into();
+        frame(&ctx, &mut editor, size, vec![]);
+        assert!(press_control(&ctx, &mut editor, size, "검토").is_none());
+        editor.dirty = true;
+        assert!(press_control(&ctx, &mut editor, size, "변경 추적 검토").is_none());
+        editor.dirty = false;
+        assert!(matches!(press_control(&ctx, &mut editor, size, "변경 추적 검토"),
+            Some(Command::ReviewDocx)));
     }
 
     #[test]
@@ -752,11 +808,13 @@ mod tests {
             let texture = editor.image.as_ref().unwrap().id();
             frame(&ctx, &mut editor, size, vec![]);
             let (display, _) = frame(&ctx, &mut editor, size, vec![]);
-            let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
-                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            let (canvas, clip) = display.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some((mesh.calc_bounds(), entry.clip_rect)),
                 _ => None,
             }).unwrap();
-            assert!(click(&ctx, &mut editor, size, canvas.min + canvas.size() * position).is_none());
+            let mut point = canvas.min + canvas.size() * position;
+            point.y = point.y.min(clip.bottom() - 6.0);
+            assert!(click(&ctx, &mut editor, size, point).is_none());
             frame(&ctx, &mut editor, size, vec![]);
             assert_eq!(editor.selection(&ctx), Some([0, 0]));
             frame(&ctx, &mut editor, size, vec![Event::Text("첫 입력".into())]);
@@ -781,6 +839,7 @@ mod tests {
             })).unwrap();
             let texture = editor.image.as_ref().unwrap().id();
             frame(&ctx, &mut editor, size, vec![]);
+            open_insert_tab(&ctx, &mut editor, size);
             let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
             let tool = find_text(&initial.shapes, control);
             assert!(click(&ctx, &mut editor, size, tool).is_none());
@@ -852,6 +911,7 @@ mod tests {
             ]))
             .unwrap();
             frame(&ctx, &mut editor, size, vec![]);
+            open_insert_tab(&ctx, &mut editor, size);
             let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
             find_text(&initial.shapes, title);
             let select = find_text(&initial.shapes, "도형 선택");
@@ -915,6 +975,7 @@ mod tests {
                                 "size":[12,8], "move_up":true, "move_down":true, "resize":true});
         editor.page_shapes = serde_json::from_value(json!([first, second])).unwrap();
         frame(&ctx, &mut editor, size, vec![]);
+        open_insert_tab(&ctx, &mut editor, size);
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
         let menu = find_text(&display.shapes, "도형 선택");
         assert!(click(&ctx, &mut editor, size, menu).is_none());
@@ -1134,10 +1195,8 @@ mod tests {
             frame(&ctx, &mut editor, size, vec![]);
             let (mut ui, _) = frame(&ctx, &mut editor, size, vec![]);
             let layout = find_text(&ui.shapes, "표 레이아웃");
-            if format == Format::Hangul {
-                assert!(click(&ctx, &mut editor, size, layout).is_none());
-                (ui, _) = frame(&ctx, &mut editor, size, vec![]);
-            }
+            assert!(click(&ctx, &mut editor, size, layout).is_none());
+            (ui, _) = frame(&ctx, &mut editor, size, vec![]);
             let tables = find_text(&ui.shapes, menu_name);
             assert!(click(&ctx, &mut editor, size, tables).is_none());
             let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
@@ -1263,7 +1322,7 @@ mod tests {
             false,
         );
         assert_eq!(editor.selected_cell, Some(0));
-        assert!(editor.hangul_tab == crate::presentation::hangul_ribbon::HangulTab::Table);
+        assert!(editor.toolbar_tab == crate::presentation::toolbar::Tab::Table);
     }
 
     #[test]
@@ -1463,6 +1522,125 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn exercise_actual_toolbar(ctx: &Context, editor: &mut Editor, target: Target) -> (Value, text::CCursorRange) {
+        let wide = vec2(1200.0, 920.0);
+        let narrow = vec2(560.0, 920.0);
+        let hangul = editor.format == Format::Hangul;
+        let format_tab = if hangul { "서식" } else { "편집" };
+        let insert_tab = if hangul { "입력" } else { "삽입" };
+        let table = if editor.format == Format::Slides { "표" } else { "▦ 표" };
+        let press = |editor: &mut Editor, size, label| press_control(ctx, editor, size, label);
+        let escape = || Event::Key {
+            key: Key::Escape, physical_key: None, modifiers: Modifiers::NONE, pressed: true, repeat: false,
+        };
+        let focused = |editor: &Editor| {
+            let id = super::super::text_id(editor.session, editor.history_page, target);
+            ctx.memory(|memory| memory.has_focus(id))
+        };
+
+        editor.start_text(target, Some(2));
+        frame(ctx, editor, wide, vec![]);
+        let (display, _) = frame(ctx, editor, wide, vec![]);
+        let texture = editor.image.as_ref().unwrap().id();
+        let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).unwrap();
+        let object = editor.objects.iter().find(|object| object.target == target).unwrap();
+        let point = |index, fraction| {
+            let (_, [left, top, right, bottom]) = object.glyph_boxes[index];
+            canvas.min + canvas.size() * vec2(left + (right - left) * fraction, (top + bottom) / 2.0)
+        };
+        let from = point(3, 0.80);
+        let to = point(1, 0.20);
+        let mouse = |pos, pressed| Event::PointerButton {
+            pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+        };
+        frame(ctx, editor, wide, vec![Event::PointerMoved(from), mouse(from, true)]);
+        frame(ctx, editor, wide, vec![Event::PointerMoved(to)]);
+        frame(ctx, editor, wide, vec![mouse(to, false)]);
+        let selection = editor.text_range(ctx).unwrap();
+        assert_eq!(editor.selection(ctx), Some([1, 4]), "{} reverse drag", editor.extension);
+        assert_eq!(selection.primary.index, 1);
+        let assert_selection = |editor: &Editor, step| {
+            assert_eq!(editor.text_range(ctx), Some(selection), "{} selection", editor.extension);
+            assert!(focused(editor), "{} body focus after {step}", editor.extension);
+        };
+
+        assert!(press(editor, wide, format_tab).is_none());
+        assert_selection(editor, "wide format tab");
+        let (screen, _) = frame(ctx, editor, wide, vec![]);
+        assert!(!screen.shapes.iter().any(|entry| matches!(&entry.shape, Shape::Text(text)
+            if text.galley.job.text == "더보기")));
+        assert!(press(editor, narrow, insert_tab).is_none());
+        assert_selection(editor, "narrow insertion tab");
+        assert!(press(editor, narrow, table).is_none());
+        assert_eq!(editor.text_range(ctx), Some(selection));
+        assert!(frame(ctx, editor, narrow, vec![escape()]).1.is_none());
+        assert_selection(editor, "closing table menu");
+
+        assert!(press(editor, narrow, format_tab).is_none());
+        let additional = if hangul { "문단 위 간격" } else { "문단" };
+        let has_additional = |output: &FullOutput| output.shapes.iter().any(|entry| {
+            matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == additional)
+        });
+        assert!(!has_additional(&frame(ctx, editor, narrow, vec![]).0));
+        assert!(press(editor, narrow, "더보기").is_none());
+        assert!(has_additional(&frame(ctx, editor, narrow, vec![]).0));
+        assert_selection(editor, "opening overflow");
+        assert!(press(editor, narrow, "더보기").is_none());
+        assert_selection(editor, "closing overflow");
+
+        assert!(press(editor, narrow, "글꼴").is_none());
+        let original = editor.text.as_ref().unwrap().value.clone();
+        frame(ctx, editor, narrow, vec![Event::Text("font search only".into())]);
+        assert_eq!(editor.font_query, "font search only");
+        assert_eq!(editor.text.as_ref().unwrap().value, original);
+        frame(ctx, editor, narrow, vec![Event::Key {
+            key: Key::Escape, physical_key: None, modifiers: Modifiers::NONE, pressed: false, repeat: false,
+        }]);
+        assert!(frame(ctx, editor, narrow, vec![escape()]).1.is_none());
+        assert_selection(editor, "closing font search");
+
+        assert!(press(editor, narrow, "찾기·바꾸기").is_none());
+        assert!(editor.find_replace.field_focused(ctx, editor.session));
+        frame(ctx, editor, narrow, vec![Event::Text("search query only".into())]);
+        assert_eq!(editor.text.as_ref().unwrap().value, original);
+        assert!(press(editor, narrow, "닫기").is_none());
+        assert_selection(editor, "closing find and replace");
+
+        let button = if hangul { "B 진하게" } else { "B" };
+        let Some(Command::Page(params)) = press(editor, narrow, button) else {
+            panic!("{} bold toolbar did not send an edit", editor.extension);
+        };
+        assert_eq!(params["selection"], json!([1, 4]));
+        (params, selection)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn verify_caret_after_toolbar_action(ctx: &Context, editor: &mut Editor, selection: text::CCursorRange) {
+        let narrow = vec2(560.0, 920.0);
+        frame(ctx, editor, narrow, vec![]);
+        assert_eq!(editor.text_range(ctx), Some(selection));
+        let original = editor.text.as_ref().unwrap().value.clone();
+        let arrow = Event::Key {
+            key: Key::ArrowLeft, physical_key: None, modifiers: Modifiers::NONE, pressed: true, repeat: false,
+        };
+        frame(ctx, editor, narrow, vec![arrow]);
+        let [first, last] = editor.selection(ctx).unwrap();
+        assert_eq!(first, last);
+        open_insert_tab(ctx, editor, narrow);
+        assert!(press_control(ctx, editor, narrow, "편집").is_none());
+        assert_eq!(editor.selection(ctx), Some([first, first]));
+        frame(ctx, editor, narrow, vec![Event::Text("Q".into())]);
+        let mut wanted = original.chars().take(first).collect::<String>();
+        wanted.push('Q');
+        wanted.extend(original.chars().skip(first));
+        assert_eq!(editor.text_edit().unwrap()["text"], wanted);
+        eprintln!("{}: wide/narrow toolbar, overflow, menu input, reverse selection, formatting round trip, caret typing passed", editor.extension);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
     fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
@@ -1574,7 +1752,8 @@ mod tests {
             assert!(click(&ctx, &mut editor, size, find_text(&main.shapes, "글꼴")).is_none());
             frame(&ctx, &mut editor, size, vec![Event::Text("gothic".into())]);
             let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
-            assert!(find_text(&menu.shapes, face).y < find_text(&menu.shapes, &other_gothic).y);
+            let rank = |family: &str| editor.font_families.iter().position(|name| name == family).unwrap();
+            assert!(rank(face) < rank(&other_gothic));
             let Some(Command::Page(params)) =
                 click(&ctx, &mut editor, size, find_text(&menu.shapes, face))
             else {
@@ -1593,7 +1772,7 @@ mod tests {
                     .any(|span| span[1] == face)
             );
             editor.update(&ctx, &changed).unwrap();
-            assert_eq!(editor.selection(&ctx), Some([4, 4]));
+            assert_eq!(editor.selection(&ctx), Some([2, 4]));
             let region = editor.objects[0].glyph_boxes[..4]
                 .iter()
                 .fold(Rect::NOTHING, |rect, (_, bounds)| {
@@ -1611,7 +1790,12 @@ mod tests {
             let time = ctx.input(|input| input.time) + 1.0;
             let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time));
             raster.render(&ctx, initial);
-            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.45));
+            let (mut initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.45));
+            // Compare glyph ink independently of the selection highlight.
+            let highlight = Color32::from_rgba_unmultiplied(61, 124, 232, 76);
+            initial.shapes.retain(|entry| {
+                !matches!(&entry.shape, Shape::Rect(rect) if rect.fill == highlight)
+            });
             let before = capture(&mut raster, initial, "before-enter");
             let enter = Event::Key {
                 key: Key::Enter,
@@ -1721,6 +1905,12 @@ mod tests {
             assert_eq!(reopened["objects"][0]["text"], "가나다라\n마줄마바");
             assert_eq!(reopened["objects"][0]["font_names"][1], json!([2, face]));
             assert_eq!(reopened["objects"][0]["font_names"][2][0], 7);
+            editor.update(&ctx, &reopened).unwrap();
+            let target = editor.objects[0].target;
+            let (params, kept) = exercise_actual_toolbar(&ctx, &mut editor, target);
+            let styled = call("deck_page", params);
+            editor.update(&ctx, &styled).unwrap();
+            verify_caret_after_toolbar_action(&ctx, &mut editor, kept);
             editor.release_fonts(&ctx);
             call("deck_close", json!({}));
         }
@@ -1970,6 +2160,13 @@ mod tests {
                 "{extension}: saved suffix font boundary"
             );
             assert_ne!(spans[1][1], selected, "{extension}: saved suffix font");
+            editor.update(&ctx, &reopened).unwrap();
+            let target = editor.objects.iter().find(|object| {
+                object.text.as_deref().is_some_and(|value| value.starts_with("ABCD"))
+            }).unwrap().target;
+            let (params, kept) = exercise_actual_toolbar(&ctx, &mut editor, target);
+            editor.update(&ctx, &call("deck_page", params)).unwrap();
+            verify_caret_after_toolbar_action(&ctx, &mut editor, kept);
             editor.release_fonts(&ctx);
             call("deck_close", json!({}));
             frame(&ctx, &mut editor, size, vec![]);

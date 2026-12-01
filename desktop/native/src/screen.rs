@@ -954,6 +954,13 @@ impl GitDoc {
                 self.notify("선택한 브랜치를 새 문서로 분리했습니다.", false);
             }
             "submit" | "edit" => {
+                if reply.op == "edit"
+                    && self.form.as_ref().is_some_and(|form| form.mode == "docx_review")
+                    && let Some(mut deck) = self.deck.take()
+                {
+                    deck.release_fonts(ctx);
+                    self.request("deck_close", 0, json!({}));
+                }
                 if reply.op != "submit" {
                     self.form = None;
                 }
@@ -2226,6 +2233,10 @@ impl GitDoc {
                     .find(|row| id(&row["id"]) == id(&self.detail["branch"]["head_id"]))
                     .map_or("", |row| text(&row["version_label"]));
                 let version = format!("{}  ·  {version}", self.branch);
+                if self.form.as_ref().is_some_and(|form| form.mode == "docx_review") {
+                    deck.show_behind_review(ui, title, &version);
+                    return;
+                }
                 let command = deck.show(ui, title, &version);
                 match command {
                     Some(presentation::Command::Close) => {
@@ -2239,11 +2250,12 @@ impl GitDoc {
                         };
                         self.open_view(self.ids.clone(), place);
                     }
+                    Some(presentation::Command::ReviewDocx) => self.open_docx_review(),
                     Some(cmd) => {
                         let (operation, args) = match cmd {
                             presentation::Command::Page(args) => ("deck_page", args),
                             presentation::Command::Save(args) => ("deck_save", args),
-                            presentation::Command::Close => unreachable!(),
+                            presentation::Command::Close | presentation::Command::ReviewDocx => unreachable!(),
                         };
                         if !self.request(operation, self.epoch, args)
                             && let Some(deck) = &mut self.deck
@@ -2681,6 +2693,9 @@ impl GitDoc {
                 self.request(operation, 0, args);
             }
         } else if cancel || escape {
+            if form.mode == "docx_review" && let Some(deck) = &self.deck {
+                deck.focus_text(ctx);
+            }
             self.form = None;
         } else if let Some((scope, params)) = pdf_request
             && !self.request("pdf_objects", scope, params)

@@ -2,99 +2,7 @@ use super::{Editor, button};
 use eframe::egui::*;
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, PartialEq, Default)]
-pub(super) enum HangulTab {
-    #[default]
-    Edit,
-    Format,
-    Insert,
-    Table,
-}
-
 impl Editor {
-    pub(super) fn hangul_tools(&mut self, ui: &mut Ui) -> Option<(&'static str, Value)> {
-        let mut action = None;
-        if self.hangul_tab == HangulTab::Table && self.page_tables.is_empty() {
-            self.hangul_tab = HangulTab::Edit;
-        }
-        ui.add_enabled_ui(!self.waiting, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (value, label) in [
-                    (HangulTab::Edit, "편집"),
-                    (HangulTab::Format, "서식"),
-                    (HangulTab::Insert, "입력"),
-                ] {
-                    ui.selectable_value(&mut self.hangul_tab, value, label);
-                }
-                if !self.page_tables.is_empty() {
-                    ui.selectable_value(&mut self.hangul_tab, HangulTab::Table, "표 레이아웃");
-                }
-            });
-            ui.separator();
-            match self.hangul_tab {
-                HangulTab::Edit => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong("클립보드");
-                        for (label, shortcut, operation) in [
-                            ("오려 두기", "Ctrl/⌘+X", "cut"),
-                            ("복사하기", "Ctrl/⌘+C", "copy"),
-                            ("붙이기", "Ctrl/⌘+V", "paste"),
-                        ] {
-                            button(ui, self.text.is_some(), label, shortcut, || {
-                                action = Some((operation, Value::Null))
-                            });
-                        }
-                        ui.separator();
-                        self.hangul_history_tools(ui, &mut action);
-                        ui.separator();
-                        ui.strong("서식");
-                        self.font_picker(ui, &mut action);
-                        if ui.button("글자 · 문단 모양").clicked() {
-                            self.hangul_tab = HangulTab::Format;
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong("입력");
-                        self.insertion_tools(ui, &mut action);
-                    });
-                }
-                HangulTab::Format => self.hangul_format_tools(ui, &mut action),
-                HangulTab::Insert => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong("개체");
-                        self.insertion_tools(ui, &mut action);
-                    });
-                }
-                HangulTab::Table => {
-                    ui.horizontal_wrapped(|ui| {
-                        self.hangul_history_tools(ui, &mut action);
-                        ui.separator();
-                        self.table_tools(ui, &mut action);
-                    });
-                }
-            }
-            self.paged_shape_tools(ui, &mut action);
-        });
-        action
-    }
-
-    fn hangul_history_tools(&self, ui: &mut Ui, action: &mut Option<(&'static str, Value)>) {
-        button(
-            ui,
-            self.can_step_history(false),
-            "↶ 실행 취소",
-            "Ctrl/⌘+Z",
-            || *action = Some(("undo_tool", Value::Null)),
-        );
-        button(
-            ui,
-            self.can_step_history(true),
-            "↷ 다시 실행",
-            "Ctrl/⌘+Shift+Z",
-            || *action = Some(("redo_tool", Value::Null)),
-        );
-    }
-
     pub(super) fn can_format_hangul(&self) -> bool {
         self.selected.is_some_and(|target| {
             let draft = self.text.as_ref().filter(|edit| edit.target == target);
@@ -107,7 +15,9 @@ impl Editor {
         })
     }
 
-    fn hangul_format_tools(&mut self, ui: &mut Ui, action: &mut Option<(&'static str, Value)>) {
+    pub(super) fn hangul_format_tools(
+        &mut self, ui: &mut Ui, action: &mut Option<(&'static str, Value)>, expanded: bool,
+    ) {
         let character_enabled = self.can_format_hangul();
         let paragraph_enabled = self.selected.is_some_and(|target| {
             self.objects.iter().any(|object| object.target == target
@@ -163,10 +73,16 @@ impl Editor {
                         "화면에서 위치를 확인할 수 있는 본문 글자를 먼저 선택하세요.",
                     );
                 });
+                if !expanded {
+                    return;
+                }
                 format_number_menu(ui, action, "장평", "width", &[50, 75, 90, 100, 110, 125, 150, 200], "%");
                 format_number_menu(ui, action, "자간", "tracking", &[-20, -10, -5, 0, 5, 10, 20], "%");
             });
         });
+        if !expanded {
+            return;
+        }
         ui.add_enabled_ui(paragraph_enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("문단");
