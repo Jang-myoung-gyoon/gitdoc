@@ -46,7 +46,13 @@ def word(parent, tag, **attributes):
 def word_table(rows, columns, *, fit="window", width_mm=None):
     table = etree.Element(WORD_TAG + "tbl")
     properties = word(table, "tblPr")
-    width = round(width_mm * 1440 / 25.4) if fit == "fixed" else 9000 // columns
+    if fit == "fixed":
+        width = round(width_mm * 1440 / 25.4)
+    elif fit == "contents":
+        # Give Word a usable initial width for empty cells; the auto layout can grow it.
+        width = 360
+    else:
+        width = 9000 // columns
     if fit == "fixed":
         word(properties, "tblW", w=width * columns, type="dxa")
     elif fit == "contents":
@@ -60,13 +66,12 @@ def word_table(rows, columns, *, fit="window", width_mm=None):
         word(properties, "tblLayout", type="fixed" if fit == "fixed" else "autofit")
     grid = word(table, "tblGrid")
     for _ in range(columns):
-        word(grid, "gridCol", **({} if fit == "contents" else {"w": width}))
+        word(grid, "gridCol", w=width)
     for _ in range(rows):
         row = word(table, "tr")
         for _ in range(columns):
             cell = word(row, "tc")
-            cell_width = {"w": 0, "type": "auto"} if fit == "contents" else {"w": width, "type": "dxa"}
-            word(word(cell, "tcPr"), "tcW", **cell_width)
+            word(word(cell, "tcPr"), "tcW", w=width, type="dxa")
             word(cell, "p")
     return table
 

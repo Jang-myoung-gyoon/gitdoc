@@ -110,7 +110,7 @@ class DocumentObjectTests(unittest.TestCase):
                             [cell.get(WORD_TAG + "type") for cell in cells])
         self.assertEqual(len(tables), 3)
         self.assertEqual(actual["pct"], ("5000", None, ["4500"] * 2, ["dxa"] * 4))
-        self.assertEqual(actual["auto"], ("0", "autofit", [None] * 2, ["auto"] * 4))
+        self.assertEqual(actual["auto"], ("0", "autofit", ["360"] * 2, ["dxa"] * 4))
         self.assertEqual(actual["dxa"], ("2494", "fixed", ["1247"] * 2, ["dxa"] * 4))
         review_revision(document_id, updated, "approve", base)
         self.assertTrue(session.open(document_id, "main", updated, 1)["image"])
