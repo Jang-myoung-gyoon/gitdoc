@@ -51,6 +51,32 @@ fn library_heading(ui: &mut Ui) -> (Response, Response) {
     .inner
 }
 
+fn status_bar(ctx: &Context, notice: &str, error: bool) {
+    TopBottomPanel::bottom("status").show(ctx, |ui| {
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add(
+                Label::new(
+                    RichText::new(concat!("GitDoc v", env!("CARGO_PKG_VERSION")))
+                        .small()
+                        .weak(),
+                )
+                .extend(),
+            );
+            if !notice.is_empty() {
+                let color = if error {
+                    Color32::from_rgb(164, 47, 43)
+                } else {
+                    Color32::DARK_GRAY
+                };
+                ui.add(Label::new(RichText::new(notice).color(color)).truncate());
+            }
+        });
+        ui.add_space(3.0);
+    });
+}
+
 fn cell_editable(extension: &str) -> bool {
     matches!(extension, "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv")
 }
@@ -126,6 +152,7 @@ struct Form {
     find: String,
     replacement: String,
     page: usize,
+    page_destination: String,
     submitting: bool,
     confirmed: bool,
     error: Option<String>,
@@ -154,6 +181,7 @@ impl Form {
             find: String::new(),
             replacement: String::new(),
             page: 1,
+            page_destination: String::new(),
             submitting: false,
             confirmed: false,
             error: None,
@@ -2348,9 +2376,18 @@ impl GitDoc {
             .and_then(|preview| preview.textures.last())
             .and_then(Option::as_ref);
         let wide_editor = form.mode == "blocks" && editor_width >= 850.0 && preview.is_some();
+        // Comparison rows can outnumber the pages in the version being edited.
+        let page_count = if form.mode == "page"
+            && self.ids.last().is_some_and(|&version| form.values["base"] == version)
+        {
+            rows(&self.pane.data["counts"]).last().map_or(0, count)
+        } else {
+            0
+        };
         let mut save = false;
         let mut cancel = false;
         let mut pdf_request = None;
+        let mut move_destination = None;
         let modal = Modal::new(Id::new(("form", form.title))).show(ctx, |ui| {
             ui.set_width(if wide_editor { editor_width } else if matches!(form.mode.as_str(), "blocks" | "pdf_objects") { editor_width.clamp(230.0, 670.0) } else { 390.0 });
             ui.heading(form.title);
@@ -2499,8 +2536,13 @@ impl GitDoc {
                         }
                         _ => {
                             ui.horizontal(|ui| {
-                                ui.label("페이지");
-                                ui.add(DragValue::new(&mut form.page).range(1..=usize::MAX));
+                                let label = ui.label("페이지");
+                                let moving = form.kind == "move";
+                                let limit = if moving { page_count.max(1) } else { usize::MAX };
+                                ui.add_enabled(!moving || page_count > 0, DragValue::new(&mut form.page)
+                                    .range(1..=limit)
+                                    .clamp_existing_to_range(!moving))
+                                    .labelled_by(label.id);
                             });
                             if form.kind == "text" {
                                 form.kind = "right".into();
@@ -2511,6 +2553,7 @@ impl GitDoc {
                                     "left" => "왼쪽 회전",
                                     "insert" => "페이지 삽입",
                                     "delete" => "페이지 삭제",
+                                    "move" => "페이지 순서 변경",
                                     "ocr_page" => "스캔 페이지 OCR",
                                     _ => "오른쪽 회전",
                                 })
@@ -2521,6 +2564,7 @@ impl GitDoc {
                                         ("note", "메모 추가"),
                                         ("insert", "페이지 삽입"),
                                         ("delete", "페이지 삭제"),
+                                        ("move", "페이지 순서 변경"),
                                         ("ocr_page", "스캔 페이지 OCR"),
                                     ] {
                                         ui.selectable_value(&mut form.kind, key.into(), label);
@@ -2528,6 +2572,22 @@ impl GitDoc {
                                 });
                             if form.kind == "note" {
                                 ui.text_edit_multiline(&mut form.replacement);
+                            } else if form.kind == "move" {
+                                ui.horizontal(|ui| {
+                                    let label = ui.label("이동할 위치");
+                                    ui.add_enabled(page_count > 0, TextEdit::singleline(&mut form.page_destination)
+                                        .desired_width(70.0))
+                                        .labelled_by(label.id);
+                                });
+                                if page_count > 0 {
+                                    ui.label(format!("이동 후 페이지 번호 (1–{page_count})"));
+                                } else {
+                                    ui.label("페이지 수를 확인할 수 없습니다.");
+                                }
+                                let positions = 1..=page_count;
+                                move_destination = form.page_destination.trim().parse::<usize>().ok()
+                                    .filter(|dest| positions.contains(dest)
+                                        && positions.contains(&form.page) && *dest != form.page);
                             } else if form.kind == "delete" {
                                 ui.label("지정한 쪽을 새 수정안에서 제거합니다.");
                             } else if form.kind == "ocr_page" {
@@ -2581,6 +2641,7 @@ impl GitDoc {
                     && (form.mode != "pdf_text" || form.pdf_text.as_ref().and_then(|editor| editor.fields(form.page)).is_some())
                     && (form.mode != "pdf_objects" || form.pdf_objects.as_ref().and_then(|editor| editor.fields(form.page)).is_some())
                     && (form.mode != "docx_review" || form.docx_change.is_some())
+                    && (form.mode != "page" || form.kind != "move" || move_destination.is_some())
                     && (form.action != Action::SplitBranch || form.confirmed)
                     && (form.mode != "blocks" || if form.find_mode {
                         !form.find.is_empty() && form.find != form.replacement
@@ -2656,6 +2717,9 @@ impl GitDoc {
                             "change_id":form.docx_change,"action":form.kind}),
                         "page" if form.kind == "ocr_page" => {
                             json!({"operation":"ocr_page","page":form.page})
+                        }
+                        "page" if form.kind == "move" => {
+                            json!({"operation":"move","page":form.page,"destination":move_destination})
                         }
                         "cell" | "table" => {
                             json!({"sheet":form.sheet,"cell":form.cell,"value_kind":form.kind,"value":form.replacement})
@@ -2746,18 +2810,7 @@ impl eframe::App for GitDoc {
             self.register_form(Some(path));
         }
         self.title(ctx);
-        TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.add_space(3.0);
-            ui.colored_label(
-                if self.error {
-                    Color32::from_rgb(164, 47, 43)
-                } else {
-                    Color32::DARK_GRAY
-                },
-                &self.notice,
-            );
-            ui.add_space(3.0);
-        });
+        status_bar(ctx, &self.notice, self.error);
         self.sidebar(ctx);
         self.central(ctx);
         self.edit_dialog(ctx);
@@ -2954,6 +3007,41 @@ mod tests {
     }
 
     #[test]
+    fn status_bar_keeps_version_visible_beside_a_long_notice() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(220.0, 340.0));
+        let version = format!("GitDoc v{}", env!("CARGO_PKG_VERSION"));
+        let notice = "A long status message ".repeat(20);
+        for message in ["", "Saved", notice.as_str()] {
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| status_bar(ctx, message, false),
+            );
+            let find_label = |label: &str| {
+                output.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == label => Some((entry, text)),
+                    _ => None,
+                })
+            };
+            let (entry, version_text) = find_label(&version).expect("version label");
+            assert!(!version_text.galley.elided);
+            let bounds = Rect::from_min_size(version_text.pos, version_text.galley.size());
+            assert!(entry.clip_rect.intersect(screen).contains_rect(bounds));
+            assert!(bounds.left() < screen.left() + 16.0);
+            assert!(bounds.bottom() > screen.bottom() - 16.0);
+
+            if !message.is_empty() {
+                let (_, notice_text) = find_label(message).expect("notice label");
+                assert!(notice_text.pos.x >= bounds.right() + 6.0);
+                assert_eq!(notice_text.galley.elided, message == notice);
+            }
+        }
+    }
+
+    #[test]
     fn library_create_button_responds_at_narrow_width() {
         let ctx = Context::default();
         let mut clicked = false;
@@ -3131,7 +3219,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_dialogs_send_scoped_docx_review_and_pdf_ocr_requests() {
+    fn editor_dialogs_send_scoped_docx_review_and_pdf_page_requests() {
         use std::sync::mpsc::channel;
 
         let (send, requests) = channel();
@@ -3199,5 +3287,37 @@ mod tests {
         assert_eq!(request.op, "edit");
         assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"reason":"",
             "fields":{"operation":"ocr_page","page":2}}));
+
+        app.form = None;
+        app.busy = 0;
+        app.ids = vec![81, 82];
+        app.pane.data = json!({"pages":5,"counts":[5,3]});
+        app.pane.page = 3;
+        app.pane.page_pairs = vec![
+            vec![Some(1), Some(1)],
+            vec![Some(2), None],
+            vec![Some(3), Some(2)],
+            vec![Some(4), Some(3)],
+            vec![Some(5), None],
+        ];
+        app.open_editor_form();
+        assert_eq!(app.form.as_ref().unwrap().page, 2);
+        click(&mut app, "오른쪽 회전");
+        click(&mut app, "페이지 순서 변경");
+        for (page, destination) in [(2, ""), (2, "2"), (2, "0"), (2, "4"), (2, "1.5"), (4, "3")] {
+            let form = app.form.as_mut().unwrap();
+            form.page = page;
+            form.page_destination = destination.into();
+            click(&mut app, "수정안 저장");
+            assert!(requests.try_recv().is_err(), "sent invalid move {page} → {destination:?}");
+        }
+        let form = app.form.as_mut().unwrap();
+        form.page = 2;
+        form.page_destination = "3".into();
+        click(&mut app, "수정안 저장");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "edit");
+        assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"reason":"",
+            "fields":{"operation":"move","page":2,"destination":3}}));
     }
 }

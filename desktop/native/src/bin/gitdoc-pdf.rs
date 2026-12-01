@@ -4,6 +4,7 @@ use std::{collections::HashSet, env, error::Error, io, process::ExitCode};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const INVALID: &str = "PDF 구조를 읽을 수 없습니다. 원본을 확인하세요.";
+const UNSUPPORTED_MOVE_TREE: &str = "이 PDF 페이지 구조에서는 선택한 위치로 이동할 수 없습니다.";
 
 fn main() -> ExitCode {
     match edit() {
@@ -44,6 +45,18 @@ fn edit() -> Result<Value> {
         "insert" => {
             let source = paths.next();
             inserted = insert_pages(&mut doc, &pages, index, source)?;
+        }
+        "move" => {
+            let destination = request["destination"]
+                .as_u64()
+                .and_then(|number| usize::try_from(number).ok())
+                .and_then(|number| number.checked_sub(1))
+                .filter(|&index| index < count)
+                .ok_or("PDF 페이지 이동 위치를 확인하세요.")?;
+            if index == destination {
+                return Err("현재 페이지와 다른 이동 위치를 선택하세요.".into());
+            }
+            move_page(&mut doc, pages, index, destination)?;
         }
         "left" | "right" => {
             let page = pages[index];
@@ -161,6 +174,60 @@ fn adjust_counts(doc: &mut Document, ancestors: &[ObjectId], delta: i64) -> Resu
         let count = doc.get_dictionary(id)?.get_deref(b"Count", doc)?.as_i64()?;
         doc.get_dictionary_mut(id)?
             .set("Count", count.checked_add(delta).ok_or(INVALID)?);
+    }
+    Ok(())
+}
+
+fn move_page(doc: &mut Document, mut pages: Vec<ObjectId>, from: usize, to: usize) -> Result<()> {
+    let source = pages[from];
+    let destination = pages[to];
+    let lineage = ancestors(doc, source)?;
+    let parent = *lineage.first().ok_or(UNSUPPORTED_MOVE_TREE)?;
+    let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
+    if lineage.last() != Some(&root)
+        || doc
+            .get_dictionary(destination)?
+            .get(b"Parent")?
+            .as_reference()?
+            != parent
+        || pages.iter().collect::<HashSet<_>>().len() != pages.len()
+    {
+        return Err(UNSUPPORTED_MOVE_TREE.into());
+    }
+
+    let branch = doc.get_dictionary(parent)?;
+    let (kids_id, kids) = doc.dereference(branch.get(b"Kids")?)?;
+    let mut kids = kids.as_array()?.clone();
+    if branch.get_type()? != b"Pages"
+        || usize::try_from(branch.get_deref(b"Count", doc)?.as_i64()?).ok() != Some(kids.len())
+    {
+        return Err(UNSUPPORTED_MOVE_TREE.into());
+    }
+    for kid in &kids {
+        let leaf = doc.get_dictionary(kid.as_reference()?)?;
+        if leaf.get_type()? != b"Page" || leaf.get(b"Parent")?.as_reference()? != parent {
+            return Err(UNSUPPORTED_MOVE_TREE.into());
+        }
+    }
+    let position = |page| {
+        kids.iter()
+            .position(|kid| kid.as_reference().ok() == Some(page))
+    };
+    let from_child = position(source).ok_or(UNSUPPORTED_MOVE_TREE)?;
+    let to_child = position(destination).ok_or(UNSUPPORTED_MOVE_TREE)?;
+
+    // Keep the page and its parent intact so references and inherited properties follow it.
+    let page_ref = kids.remove(from_child);
+    kids.insert(to_child, page_ref);
+    if let Some(id) = kids_id {
+        *doc.get_object_mut(id)? = Object::Array(kids);
+    } else {
+        doc.get_dictionary_mut(parent)?.set("Kids", kids);
+    }
+    pages.remove(from);
+    pages.insert(to, source);
+    if !doc.page_iter().eq(pages) {
+        return Err(UNSUPPORTED_MOVE_TREE.into());
     }
     Ok(())
 }
