@@ -38,6 +38,8 @@ class Request(TypedDict, total=False):
     merge_queue: list[FeaturePR]
     discover_merge_queue: bool
     release_batch: ReleaseBatch
+    collect_garbage: bool
+    collection_plan_id: str
 
 
 class State(Request, total=False):
@@ -79,6 +81,7 @@ class State(Request, total=False):
     github_merge: dict
     cleanup_heads: list[str]
     cleanup: dict
+    garbage_collection: dict
 
 
 DEFAULT_MAX_RETRIES = 12

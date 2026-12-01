@@ -334,9 +334,14 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.assertEqual(stopped["failure"]["changed_roles"], [])
         self.assertEqual(stopped["failure"]["checks"][0]["name"], "Git diff whitespace")
 
-    def test_studio_root_exposes_only_four_workflow_stages(self):
-        self.assertEqual(set(self.graph.get_graph().nodes) - {"__start__", "__end__"},
-                         {"Design", "Implementation", "Verification", "Release Preparation"})
+    def test_studio_exposes_four_development_stages_and_independent_collection(self):
+        diagram = self.graph.get_graph()
+        self.assertEqual(set(diagram.nodes) - {"__start__", "__end__"},
+                         {"Design", "Implementation", "Verification", "Release Preparation", "Garbage Collector"})
+        collector = "Garbage Collector"
+        self.assertEqual({(edge.source, edge.target) for edge in diagram.edges
+                          if collector in (edge.source, edge.target)},
+                         {("__start__", collector), (collector, "__end__")})
 
     def test_batch_merges_automatically_and_publication_requires_matching_phase_and_sha(self):
         calls = []

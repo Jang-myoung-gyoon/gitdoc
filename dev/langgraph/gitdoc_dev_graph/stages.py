@@ -13,6 +13,7 @@ from langgraph.graph import END, START, StateGraph
 
 from gitdoc_dev_graph import github_release as github
 from gitdoc_dev_graph import workflow as steps
+from gitdoc_dev_graph.garbage_collector import collect_state
 from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, process_directories, rev
 
 
@@ -355,6 +356,12 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
     return stage.compile(name="Release Preparation")
 
 
+def garbage_collection(state):
+    result = collect_state({"expected_plan": state.get("collection_plan_id", "")})
+    return {"status": f"maintenance_{result['status']}", "stage": "maintenance", "finished_at": time(),
+            "garbage_collection": result, "collect_garbage": False, "collection_plan_id": ""}
+
+
 def build_graph(checkpointer=None, *, worker=steps.codex_worker, package_runner=steps.macos_package,
                 researcher=steps.collect, release_client=None, release_advance=github.advance,
                 merge_advance=github.advance_queue):
@@ -364,7 +371,10 @@ def build_graph(checkpointer=None, *, worker=steps.codex_worker, package_runner=
     graph.add_node("Implementation", implementation_stage(worker, research))
     graph.add_node("Verification", verification_stage())
     graph.add_node("Release Preparation", release_stage(package_runner, release_client, release_advance, merge_advance))
-    graph.add_edge(START, "Design")
+    graph.add_node("Garbage Collector", garbage_collection)
+    graph.add_conditional_edges(START, lambda s: "Garbage Collector" if s.get("collect_garbage") else "Design",
+                                ["Design", "Garbage Collector"])
+    graph.add_edge("Garbage Collector", END)
     graph.add_conditional_edges("Design", lambda s: (
         END if s["status"] in {"cancelled", "queue_empty"} else "Release Preparation" if s["status"] == "github_delivery" else "Implementation"),
         ["Implementation", "Release Preparation", END])

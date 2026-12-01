@@ -5,10 +5,21 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from gitdoc_dev_graph import garbage_collector as collector
+from gitdoc_dev_graph import stages
 from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, rev
 
 
 class GarbageCollectorTests(unittest.TestCase):
+    def test_manual_requests_use_the_collector_branch_of_the_main_graph(self):
+        with (patch.object(stages, "collect_state", return_value={"status": "preview", "plan": {}}) as collect,
+              patch.object(stages.steps, "design") as design):
+            result = stages.build_graph().invoke({"collect_garbage": True, "collection_plan_id": "selected"})
+        collect.assert_called_once_with({"expected_plan": "selected"})
+        design.assert_not_called()
+        self.assertEqual(result["garbage_collection"]["status"], "preview")
+        self.assertFalse(result["collect_garbage"])
+        self.assertEqual(result["collection_plan_id"], "")
+
     def test_collection_requires_exact_passed_main_and_matching_plan(self):
         root, main, client = Path("/gitdoc"), "a" * 40, Mock()
         client.call.return_value = {"commit": {"sha": main}}

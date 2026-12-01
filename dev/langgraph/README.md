@@ -23,7 +23,7 @@ cp .env.example .env
 .venv/bin/langgraph dev --host 127.0.0.1 --port 2024 --no-browser
 ```
 
-Select `gitdoc_workflow` in Studio Graph mode to see the four collapsed stages. Expand a stage for its agents and checks. View a thread at `http://127.0.0.1:2024/gitdoc-progress?thread=<Studio-thread-ID>` for a status strip, elapsed clock, completed role count and failure details. `gitdoc_development` remains available for older threads. Studio access may require a LangSmith session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
+Select `gitdoc_workflow` in Studio Graph mode to see the four development stages and the independent Garbage Collector branch. Expand a stage for its agents and checks. View a thread at `http://127.0.0.1:2024/gitdoc-progress?thread=<Studio-thread-ID>` for a status strip, elapsed clock, completed role count and failure details. `gitdoc_development` remains available for older threads. Studio access may require a LangSmith session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
 
 Set `GITDOC_DEV_ROOT` to the GitDoc checkout with the official GitDoc repository configured as `origin`. The graph fetches `main` before planning each new task. Set `GITDOC_DEV_PYTHON` to the interpreter containing GitDoc’s dependencies. `GITDOC_DEV_WORKERS=codex` enables independently running, workspace-write Codex CLI workers using the operator’s configured CLI login. Only opt in on a trusted local checkout. The default is an implementation interrupt; commit the changes in the paths under `work_paths`, then resume with `{"action":"ready"}`. A role must include actual committed changes. Candidate and review paths are in the thread state.
 
@@ -82,6 +82,8 @@ Process every ready PR in the delivery queue. After a merge, verify the exact ma
 ## Clean up after verified merges
 
 The garbage collector runs independently of delivery on its own local Agent Server. It can collect merged Codex worktrees, unused local Codex branches, and merged remote PR branches. It includes clean detached graph QA snapshots only when their commit is reachable from verified main. It preserves worktrees with local files, changes, locks or active processes, checked-out branches, open PR branches and release targets. A preview performs no deletion.
+
+To invoke it directly in the overall `gitdoc_workflow` Studio graph, start a run with `{"collect_garbage":true}`. It goes directly to **Garbage Collector** and writes its report to `garbage_collection`. An explicit `collection_plan_id` requests application of the matching plan and still requires the maintenance write switch. Automatic signals continue to use the separate server and graph below, even when the overall graph is idle.
 
 ```sh
 .venv/bin/langgraph dev --config langgraph-collector.json --host 127.0.0.1 --port 2047 --n-jobs-per-worker 1 --no-browser
