@@ -13,7 +13,7 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
-from gitdoc_dev_graph.github_release import FeaturePR, ReleaseBatch
+from gitdoc_dev_graph.github_release import FeaturePR, ReleaseBatch, WEB
 from gitdoc_dev_graph.package_cache import native_build
 from gitdoc_dev_graph.research import collect, request as research_request
 
@@ -78,6 +78,19 @@ class State(Request, total=False):
 DEFAULT_MAX_RETRIES = 12
 MAX_RETRIES = 30
 GRAPH_RECURSION_LIMIT = 600
+MAIN = "refs/remotes/origin/main"
+MAIN_ORIGINS = {WEB.lower(), "git@github.com:jang-myoung-gyoon/gitdoc",
+                "ssh://git@github.com/jang-myoung-gyoon/gitdoc"}
+
+
+def refresh_main(root):
+    remote = git(root, "remote", "get-url", "origin", check=False)
+    if remote.returncode or remote.stdout.strip().lower().removesuffix(".git") not in MAIN_ORIGINS:
+        raise ValueError("Configure GitDoc's official repository as origin before starting a run.")
+    fetched = git(root, "fetch", "--no-tags", "origin", f"refs/heads/main:{MAIN}", check=False)
+    if fetched.returncode:
+        raise ValueError("Could not refresh GitDoc origin/main. Retry after restoring Git access.")
+    return rev(root, MAIN)
 
 
 def design(state: Request):
@@ -99,12 +112,12 @@ def design(state: Request):
     root = Path(os.environ.get("GITDOC_DEV_ROOT") or Path(__file__).resolve().parents[3]).resolve()
     if not (root / "docvers.py").is_file() or git(root, "rev-parse", "--show-toplevel").stdout.strip() != str(root):
         raise ValueError("Select a local GitDoc checkout.")
-    has_main = not git(root, "show-ref", "--verify", "--quiet", "refs/remotes/origin/main", check=False).returncode
+    base = refresh_main(root)
     run = uuid4().hex
     return {
         "status": "designed", "work_items": items, "root": str(root), "run": run,
         "folder": str(Path(gettempdir()).resolve() / f"gitdoc-graph-{run}"),
-        "base": rev(root, "refs/remotes/origin/main" if has_main else "HEAD"),
+        "base": base,
         "python": os.environ.get("GITDOC_DEV_PYTHON") or str(root / (
             ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")),
         "backend": "codex" if os.environ.get("GITDOC_DEV_WORKERS") == "codex" else "manual",

@@ -35,6 +35,7 @@ class FeaturePR(TypedDict):
     pull_request: int
     head_sha: str
     parent_pr: NotRequired[int]
+    main_recovery_sha: NotRequired[str]
 
 
 class ReleaseBatch(TypedDict):
@@ -80,6 +81,9 @@ def validated_queue(queue):
                 or not isinstance(sha, str) or not SHA.fullmatch(sha)
                 or (parent is not None and (type(parent) is not int or parent not in seen))):
             raise ValueError("Feature PRs must be unique and any stack parent must precede its child.")
+        replacement = item.get("main_recovery_sha")
+        if replacement is not None and (not isinstance(replacement, str) or not SHA.fullmatch(replacement)):
+            raise ValueError("A main recovery commit must be an exact SHA.")
         seen.add(number)
     return queue
 
@@ -231,6 +235,22 @@ def progress(phase, detail, **meta):
     return {"phase": phase, "detail": detail, **meta}
 
 
+RECOVERY = {
+    "pr_ci": "Read the failing job logs. Send the fix to implementation and verification, then wait for checks on the new PR head.",
+    "main_ci": "Pause further merges. Repair main in a focused PR and verify the resulting main checks before resuming.",
+    "release_package": "Inspect packaging logs. Retry an identified transient job on the same SHA. For a code fix, validate a new batch without moving an existing tag.",
+}
+
+
+def recovery(stage, sha, status, runs):
+    if status != "failed":
+        return {}
+    failed = [{"name": name, "url": run["html_url"], "conclusion": run["conclusion"]}
+              for name, run in runs.items()
+              if run["status"] == "completed" and run["conclusion"] != "success"]
+    return {"recovery": {"stage": stage, "sha": sha, "instruction": RECOVERY[stage], "checks": failed}}
+
+
 def inspect_feature(client, item, merged):
     number, sha = item["pull_request"], item["head_sha"]
     pull = client.call(f"/pulls/{number}")
@@ -245,9 +265,19 @@ def inspect_feature(client, item, merged):
             return progress("wait", f"PR #{number} merge is not present in GitDoc main.", **details)
         status, runs = required_runs(client, commit, "push", REQUIRED, branch="main")
         details["urls"].extend(run["html_url"] for run in runs.values())
+        replacement = item.get("main_recovery_sha")
+        if (status == "failed" and replacement and replacement != commit
+                and replacement == client.call("/branches/main")["commit"]["sha"]
+                and compare(client, commit, replacement)):
+            recovered, repair_runs = required_runs(client, replacement, "push", REQUIRED, branch="main")
+            details["urls"].extend(run["html_url"] for run in repair_runs.values())
+            if recovered == "passed":
+                return progress("merged", f"PR #{number} is in main and recovery CI passed on {replacement[:12]}.",
+                                branch=pull["head"]["ref"], merge_sha=commit,
+                                main_recovery_sha=replacement, **details)
         if status != "passed":
             return progress("wait_main", f"PR #{number} merged. Main CI for {commit[:12]} is {status}.",
-                            merge_sha=commit, **details)
+                            merge_sha=commit, **details, **recovery("main_ci", commit, status, runs))
         return progress("merged", f"PR #{number} is in GitDoc main and its CI passed.",
                         branch=pull["head"]["ref"], merge_sha=commit, **details)
     if pull["state"] != "open" or pull.get("draft"):
@@ -264,7 +294,7 @@ def inspect_feature(client, item, merged):
     details["urls"].extend(run["html_url"] for run in runs.values())
     if status != "passed" or pull.get("mergeable_state") != "clean":
         return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {pull.get('mergeable_state')}.",
-                        **details)
+                        **details, **recovery("pr_ci", sha, status, runs))
     return progress("merge_feature", f"PR #{number} passed checks and can merge into GitDoc main.",
                     base=base, base_sha=pull["base"]["sha"], **details)
 
@@ -425,7 +455,7 @@ def inspect(client, batch):
         status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING))
         if status != "passed" or pull.get("mergeable_state") != "clean":
             return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).",
-                            urls=[r["html_url"] for r in runs.values()])
+                            urls=[r["html_url"] for r in runs.values()], **recovery("pr_ci", head, status, runs))
         return progress("merge", "The tested GitHub batch PR can merge into main.", sha=head)
     commit = pull["merge_commit_sha"]
     main = client.call("/branches/main")["commit"]["sha"]
@@ -437,7 +467,7 @@ def inspect(client, batch):
     status, checks = required_runs(client, commit, "push", REQUIRED, branch="main")
     if status != "passed":
         return progress("wait", f"GitHub main checks for the merge SHA are {status}.",
-                        urls=[r["html_url"] for r in checks.values()])
+                        urls=[r["html_url"] for r in checks.values()], **recovery("main_ci", commit, status, checks))
     if not existing:
         if previous == tag:
             raise ReleaseError("The public release tag is missing.")
@@ -445,7 +475,7 @@ def inspect(client, batch):
     status, build = required_runs(client, commit, "push", (PACKAGING,), branch=tag)
     if status != "passed":
         return progress("wait", f"Signed release packaging is {status}.",
-                        urls=[r["html_url"] for r in build.values()])
+                        urls=[r["html_url"] for r in build.values()], **recovery("release_package", commit, status, build))
     release = client.call(f"/releases/tags/{tag}", missing=True)
     if release and not release.get("draft"):
         if previous != tag:
