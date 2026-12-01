@@ -25,12 +25,21 @@ def stage_graph(name, nodes):
     return stage
 
 
-def plan(state, release_client=github.GitHub):
+def delivery_reader(release_client, root):
+    if release_client is not None:
+        return release_client()
+    if os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1":
+        return github.owner_client(root)
+    return github.GitHub()
+
+
+def plan(state, release_client=None):
     queue, batch = state.get("merge_queue"), state.get("release_batch")
     if queue is not None:
         github.validated_queue(queue)
     if state.get("discover_merge_queue") and queue is None:
-        queue = github.discover_queue(release_client(), features=batch.get("feature_prs") if batch else None)
+        queue = github.discover_queue(delivery_reader(release_client, steps.gitdoc_root()),
+                                      features=batch.get("feature_prs") if batch else None)
         if not queue and not batch:
             return steps.design(state | {"task": state.get("task") or "GitHub feature merge queue"}) | {
                 "status": "queue_empty", "work_items": [], "finished_at": time()}
@@ -143,7 +152,7 @@ def recover_runner(state, receipt):
 
 def github_check(state, release_client):
     try:
-        receipt = github.inspect(release_client(), state["release_batch"])
+        receipt = github.inspect(delivery_reader(release_client, Path(state["root"])), state["release_batch"])
         return github_receipt(recover_runner(state, receipt))
     except github.ReleaseError as error:
         return github_receipt(github.progress("wait", str(error)))
@@ -186,7 +195,7 @@ def merge_receipt(receipt):
 
 def merge_check(state, release_client):
     try:
-        receipt = github.inspect_queue(release_client(), state["merge_queue"])
+        receipt = github.inspect_queue(delivery_reader(release_client, Path(state["root"])), state["merge_queue"])
         return merge_receipt(recover_runner(state, receipt))
     except github.ReleaseError as error:
         return merge_receipt(github.progress("wait", str(error)))
@@ -334,7 +343,7 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
 
 
 def build_graph(checkpointer=None, *, worker=steps.codex_worker, package_runner=steps.macos_package,
-                researcher=steps.collect, release_client=github.GitHub, release_advance=github.advance,
+                researcher=steps.collect, release_client=None, release_advance=github.advance,
                 merge_advance=github.advance_queue):
     graph = StateGraph(steps.State, input_schema=steps.Request)
     research = partial(steps.research, researcher=researcher)
