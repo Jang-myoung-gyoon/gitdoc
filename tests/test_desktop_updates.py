@@ -1,10 +1,13 @@
 import hashlib
 import io
+import json
 import subprocess
 import tempfile
 import unittest
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.request import Request
 
 from desktop import update_windows as updates
@@ -90,3 +93,45 @@ class WindowsUpdatesTests(unittest.TestCase):
                     self.assertEqual((stage/"GitDoc-setup.exe").read_bytes(), INSTALLER)
                     with open(f'{stage/"GitDoc-setup.exe"}:Zone.Identifier', encoding="ascii") as zone:
                         self.assertIn("ZoneId=3", zone.read())
+
+
+class ReleaseLookupTests(unittest.TestCase):
+    def test_read_only_lookup_bypasses_windows_installation_configuration(self):
+        mac_image = "GitDoc-0.1.10-macos-arm64.dmg"
+        mac_asset = {"name": mac_image, "state": "uploaded",
+                     "browser_download_url": f"{updates.WEB}/releases/download/v0.1.10/{mac_image}"}
+        for system, machine, fixture in (
+            ("darwin", "arm64", release("0.1.10", assets=[mac_asset])),
+            ("win32", "AMD64", release("0.1.10")),
+            ("linux", "aarch64", release("0.1.10", assets=[])),
+        ):
+            with self.subTest(system=system), patch.object(updates.sys, "platform", system), \
+                    patch.object(updates.platform, "machine", return_value=machine), \
+                    patch.object(updates, "open_release", return_value=io.BytesIO(json.dumps(fixture).encode())) as fetch, \
+                    patch.object(updates, "publisher_pins") as pins, patch.object(updates, "install") as install, \
+                    patch.object(updates, "download") as download:
+                result = updates.cli_result(["check-release", "0.1.9"])
+                self.assertEqual(result, {"status": "available", "version": "0.1.10", "notes": "Release notes"})
+                fetch.assert_called_once_with(updates.LATEST)
+                pins.assert_not_called()
+                install.assert_not_called()
+                download.assert_not_called()
+
+    def test_current_requires_valid_stable_metadata(self):
+        for version in ("0.1.8", "0.1.9"):
+            with patch.object(updates, "fetch_latest_release", return_value=release(version, assets=[])):
+                self.assertEqual(updates.cli_result(["check-release", "0.1.9"]), {"status": "current"})
+        for fixture in (release(prerelease=True), release(draft=True), release("0.1.10-rc.1"),
+                        release(), release(assets=[])):
+            with patch.object(updates, "fetch_latest_release", return_value=fixture), \
+                    patch.object(updates.sys, "platform", "darwin"), \
+                    patch.object(updates.platform, "machine", return_value="arm64"):
+                self.assertEqual(updates.cli_result(["check-release", "0.1.9"])["status"], "error")
+
+    def test_transport_invalid_payload_and_size_fail_as_errors(self):
+        for error in (TimeoutError(), HTTPError(updates.LATEST, 404, "", {}, None), IncompleteRead(b"")):
+            with patch.object(updates, "open_release", side_effect=error):
+                self.assertEqual(updates.cli_result(["check-release", "0.1.9"])["status"], "error")
+        for payload in (b"invalid JSON", b" " * (updates.MAX_RESPONSE + 1)):
+            with patch.object(updates, "open_release", return_value=io.BytesIO(payload)):
+                self.assertEqual(updates.cli_result(["check-release", "0.1.9"])["status"], "error")
