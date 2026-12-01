@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
@@ -249,7 +249,7 @@ def inspect_feature(client, item, merged):
             return progress("wait_main", f"PR #{number} merged. Main CI for {commit[:12]} is {status}.",
                             merge_sha=commit, **details)
         return progress("merged", f"PR #{number} is in GitDoc main and its CI passed.",
-                        branch=pull["head"]["ref"], **details)
+                        branch=pull["head"]["ref"], merge_sha=commit, **details)
     if pull["state"] != "open" or pull.get("draft"):
         return progress("wait", f"PR #{number} must be open and ready for review.", **details)
     parent = item.get("parent_pr")
@@ -270,17 +270,18 @@ def inspect_feature(client, item, merged):
 
 
 def inspect_queue(client, queue):
-    merged, blockers = {}, []
+    merged, blockers, merge_shas = {}, [], []
     ready = None
     for item in validated_queue(queue):
         result = inspect_feature(client, item, merged)
         if result["phase"] == "merged":
             merged[item["pull_request"]] = result["branch"]
+            merge_shas.append(result["merge_sha"])
         elif result["phase"] in {"wait", "wait_main"}:
             blockers.append(result)
         elif ready is None:
             ready = result
-    summary = {"merged_prs": list(merged), "blockers": blockers}
+    summary = {"merged_prs": list(merged), "merge_shas": merge_shas, "blockers": blockers}
     if awaiting_main := next((item for item in blockers if item["phase"] == "wait_main"), None):
         return awaiting_main | summary
     if ready is not None:
@@ -310,6 +311,73 @@ def advance_queue(root, queue, expected, *, enabled):
         if not result["merged"]:
             raise ReleaseError("GitHub did not merge the approved feature PR.")
     return inspect_queue(client, queue)
+
+
+def pull_requests(client, **query):
+    for page in range(1, 21):
+        rows = client.call("/pulls?" + urlencode({**query, "per_page": 100, "page": page}))
+        yield from rows
+        if len(rows) < 100:
+            return
+    raise ReleaseError("Could not verify the complete GitHub PR inventory for branch cleanup.")
+
+
+def cleanup_remote_branches(root, client, main, *, dry_run=False):
+    open_refs = {side["ref"] for pull in pull_requests(client, state="open")
+                 for side in (pull["base"], pull["head"]) if (side["repo"] or {}).get("full_name") == REPO}
+    protected_refs = {
+        line.removeprefix("branch refs/heads/")
+        for line in git(root, "worktree", "list", "--porcelain").stdout.splitlines()
+        if line.startswith("branch refs/heads/")
+    }
+    keep = {name.strip() for name in os.environ.get("GITDOC_DEV_KEEP_BRANCHES", "").split(",") if name.strip()}
+    removed, retained, visited = [], {}, set()
+    history = list(pull_requests(client, state="closed", base="main", sort="updated", direction="desc"))
+    for pull in history:
+        head = pull["head"]
+        name, sha = head["ref"], head["sha"]
+        if (name in visited or not name.startswith("codex/") or not pull.get("merged_at")
+                or not pull.get("merge_commit_sha") or (head["repo"] or {}).get("full_name") != REPO
+                or not SHA.fullmatch(sha)):
+            continue
+        if git(root, "check-ref-format", f"refs/heads/{name}", check=False).returncode:
+            continue
+        merge = pull["merge_commit_sha"]
+        if not SHA.fullmatch(merge) or any(
+                git(root, "merge-base", "--is-ancestor", commit, main, check=False).returncode
+                for commit in (sha, merge)):
+            continue
+        branch = client.call("/branches/" + quote(name, safe=""), missing=True)
+        if branch is None:
+            continue
+        visited.add(name)
+        if branch["commit"]["sha"] != sha or branch.get("protected"):
+            retained[name] = "branch moved or is protected"
+            continue
+        if name in keep or name.startswith("codex/release-") or any(
+                label["name"].casefold() == "keep-branch" for label in pull.get("labels", [])):
+            retained[name] = "marked to keep"
+            continue
+        if name in open_refs or name in protected_refs:
+            retained[name] = "used by an open PR or local worktree"
+            continue
+        if dry_run:
+            removed.append(name)
+            continue
+        if client.call("/pulls?" + urlencode({"state": "open", "base": name})) or client.call(
+                "/pulls?" + urlencode({"state": "open", "head": f"{OWNER}:{name}"})):
+            retained[name] = "used by a newly opened PR"
+            continue
+        reference = f"refs/heads/{name}"
+        # The lease prevents deleting a branch updated since inspection.
+        result = subprocess.run(["git", "push", f"--force-with-lease={reference}:{sha}", "origin", f":{reference}"],
+                                cwd=root, capture_output=True, text=True, timeout=60, check=False,
+                                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        if result.returncode:
+            retained[name] = "GitHub refused the exact-head deletion"
+        else:
+            removed.append(name)
+    return {"removed": removed, "retained": retained}
 
 
 def verify_appcast(data, tag):

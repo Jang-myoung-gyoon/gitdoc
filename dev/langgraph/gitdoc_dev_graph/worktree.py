@@ -70,6 +70,48 @@ def worktree(state, name, sha, *, detached=False):
     return path
 
 
+def process_directories():
+    lsof = shutil.which("lsof")
+    if not lsof:
+        return None
+    result = subprocess.run([lsof, "-n", "-P", "-d", "cwd", "-Fn"], text=True,
+                            capture_output=True, timeout=20, check=False)
+    paths = {Path(line[1:]).resolve() for line in result.stdout.splitlines() if line.startswith("n/")}
+    return paths or None
+
+
+def cleanup_merged_worktrees(root, main, *, active_paths, dry_run=False):
+    """Remove clean merged Codex worktrees while keeping their local branches."""
+    listing = git(root, "worktree", "list", "--porcelain", "-z").stdout
+    common_history = set(git(root, "rev-list", "--first-parent", main).stdout.splitlines())
+    protected = {Path(root).resolve(), Path.cwd().resolve(), *(Path(path).resolve() for path in active_paths)}
+    removed, retained = [], {}
+    for position, raw in enumerate(listing.split("\0\0")):
+        fields = dict(line.partition(" ")[::2] for line in raw.split("\0") if line)
+        if not position or not fields.get("branch", "").startswith("refs/heads/codex/"):
+            continue
+        head = fields.get("HEAD")
+        if not head or head in common_history or git(root, "merge-base", "--is-ancestor",
+                                                    head, main, check=False).returncode:
+            continue
+        path = Path(fields["worktree"]).resolve()
+        if ("locked" in fields or "prunable" in fields or not path.is_dir()
+                or any(p == path or path in p.parents for p in protected)):
+            retained[str(path)] = "in use, locked, or unavailable"
+            continue
+        actual = git(path, "rev-parse", "--verify", "HEAD", check=False)
+        flags = git(path, "status", "--porcelain", "--ignored=matching", "--untracked-files=all",
+                    "--ignore-submodules=none", check=False)
+        if actual.returncode or actual.stdout.strip() != head or flags.returncode or flags.stdout:
+            retained[str(path)] = "local changes or local files"
+            continue
+        if not dry_run and git(root, "worktree", "remove", "--", str(path), check=False).returncode:
+            retained[str(path)] = "Git refused removal"
+        else:
+            removed.append(str(path))
+    return {"main_sha": main, "removed": removed, "retained": retained}
+
+
 def isolated_env(folder):
     allowed = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT",
                "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "VIRTUAL_ENV", "NODE_PATH",

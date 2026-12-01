@@ -3,6 +3,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -11,7 +12,7 @@ from langgraph.types import Command
 from gitdoc_dev_graph import github_release as gh
 from gitdoc_dev_graph import package_cache as cache
 from gitdoc_dev_graph.stages import build_graph
-from gitdoc_dev_graph.worktree import run_check
+from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, rev, run_check
 
 
 HEAD = "1" * 40
@@ -206,6 +207,69 @@ class MergeQueueTests(unittest.TestCase):
         self.assertEqual(result["github_merge"]["merged_prs"], [4, 5])
         self.assertEqual([(p, method) for p, method, _ in client.writes],
                          [("/pulls/4/merge", "PUT"), ("/pulls/5", "PATCH"), ("/pulls/5/merge", "PUT")])
+
+
+class CleanupTests(unittest.TestCase):
+    def test_clean_merged_worktree_only_and_local_ref_remains(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            root = folder / "root"
+            root.mkdir()
+            git(root, "init", "-b", "main")
+            git(root, "config", "user.name", "Test")
+            git(root, "config", "user.email", "test@example.invalid")
+            git(root, "commit", "--allow-empty", "-m", "Root")
+            for name in ("clean", "dirty", "ignored", "active", "locked", "unmerged"):
+                path = folder / name
+                git(root, "worktree", "add", "-b", f"codex/{name}", str(path))
+                git(path, "commit", "--allow-empty", "-m", name)
+                if name != "unmerged":
+                    git(root, "merge", "--no-ff", "-m", f"Merge {name}", f"codex/{name}")
+            (folder / "dirty" / "user-note").write_text("keep")
+            (root / ".git" / "info" / "exclude").write_text("private.sqlite3\n")
+            (folder / "ignored" / "private.sqlite3").write_text("keep")
+            git(root, "worktree", "lock", str(folder / "locked"))
+            result = cleanup_merged_worktrees(root, rev(root), active_paths={folder / "active"})
+            self.assertEqual(result["removed"], [str((folder / "clean").resolve())])
+            self.assertFalse((folder / "clean").exists())
+            for name in ("dirty", "ignored", "active", "locked", "unmerged"):
+                self.assertTrue((folder / name).exists())
+            git(root, "show-ref", "--verify", "refs/heads/codex/clean")
+
+    def test_remote_cleanup_pins_deletions_and_honors_keep_and_open_prs(self):
+        repo = {"full_name": gh.REPO}
+        names = ["remove", "label", "local-config", "open-base", "moved", "protected", "checked-out"]
+
+        def head(name):
+            return {"repo": repo, "ref": "codex/" + name, "sha": HEAD}
+
+        def api(path, **_):
+            if path.startswith("/pulls?state=open&per_page"):
+                return [{"head": head("elsewhere"), "base": head("open-base")}]
+            if path.startswith("/pulls?state=closed"):
+                return [{"head": head(name), "merge_commit_sha": MERGE, "merged_at": "same-day",
+                         "labels": [{"name": "keep-branch"}] if name == "label" else []} for name in names]
+            if path.startswith("/branches/"):
+                name = path.rsplit("%2F", 1)[1]
+                return {"protected": name == "protected", "commit": {"sha": MERGE if name == "moved" else HEAD}}
+            if path.startswith("/pulls?state=open&"):
+                return []
+            raise AssertionError(path)
+
+        def local_git(root, *args, **_):
+            return SimpleNamespace(returncode=0, stdout=("branch refs/heads/codex/checked-out\n"
+                                                         if args[0] == "worktree" else ""))
+
+        with (patch.object(gh, "git", side_effect=local_git),
+              patch.object(gh.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as push,
+              patch.dict(os.environ, {"GITDOC_DEV_KEEP_BRANCHES": "codex/local-config"})):
+            result = gh.cleanup_remote_branches(Path("."), SimpleNamespace(call=api), MERGE)
+        self.assertEqual(result["removed"], ["codex/remove"])
+        self.assertEqual(set(result["retained"]), {"codex/" + name for name in names[1:]})
+        push.assert_called_once()
+        self.assertEqual(push.call_args.args[0],
+                         ["git", "push", f"--force-with-lease=refs/heads/codex/remove:{HEAD}",
+                          "origin", ":refs/heads/codex/remove"])
 
 
 class ReleaseTests(unittest.TestCase):

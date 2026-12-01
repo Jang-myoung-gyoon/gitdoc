@@ -52,6 +52,7 @@ const labels = {
   package:"패키징 중", merge_local:"로컬 통합 중", github_release:"GitHub 릴리스 상태 확인",
   github_merge:"GitHub 기능 PR 확인", github_merge_gate:"기능 PR 검증 · GitHub 상태 대기",
   merge_feature:"GitHub 기능 PR 병합 중", merge_release:"GitHub 배치 PR 병합 중",
+  cleanup_after_feature:"병합된 워크트리와 브랜치 정리 중", cleanup_after_release:"병합된 워크트리와 브랜치 정리 중",
   github_gate:"GitHub 진행 조건 대기", github_approval:"GitHub 작업 승인 대기"
 };
 function deepest(root) {
@@ -125,7 +126,11 @@ async function monitor() {
       v.github_merge?.merged_prs?.length ? `병합 완료: ${v.github_merge.merged_prs.map(n=>`#${n}`).join(", ")}` : "",
       v.github_merge?.detail || "",
       ...(v.github_merge?.blockers||[]).map(blocker=>blocker.detail).filter(line=>line!==v.github_merge.detail),
-      v.github_release?.detail || ""].filter(Boolean).join("\n"));
+      v.github_release?.detail || "",
+      v.cleanup?.removed ? `로컬 워크트리 ${v.cleanup.removed.length}개 정리 · ${Object.keys(v.cleanup.retained || {}).length}개 유지` : "",
+      v.cleanup?.remote_branches ? `원격 브랜치 ${v.cleanup.remote_branches.removed.length}개 정리` : "",
+      ...Object.entries(v.cleanup?.remote_branches?.retained || {}).map(([branch, reason])=>`${branch} · ${reason}`),
+      v.cleanup?.detail || ""].filter(Boolean).join("\n"));
     showGithubLinks(cards.deployment.links, [
       ...(v.github_merge?.urls || []),
       ...(v.github_merge?.blockers || []).flatMap(blocker=>blocker.urls || []),

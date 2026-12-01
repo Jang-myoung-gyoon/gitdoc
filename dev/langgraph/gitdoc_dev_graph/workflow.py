@@ -71,6 +71,8 @@ class State(Request, total=False):
     package_attempt: int
     github_release: dict
     github_merge: dict
+    cleanup_heads: list[str]
+    cleanup: dict
 
 
 DEFAULT_MAX_RETRIES = 12

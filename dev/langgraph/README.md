@@ -61,6 +61,12 @@ Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live executi
 
 Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its automatic merge. If preparing the batch PR requires those merge commits, run the merge-only queue first, then prepare the batch PR.
 
+## Clean up after verified merges
+
+A live merge run cleans completed Codex worktrees and branches once GitHub confirms the merge and its exact `main` regressions pass. Local cleanup uses Git's regular worktree removal and keeps the local branch ref. It skips worktrees with tracked changes, untracked or ignored files, locks, an active process, or ambiguous history. A read-only preview has no cleanup side effects.
+
+GitHub cleanup considers `codex/` branches whose merged PR targets this repository's `main` and whose remote HEAD still matches the merged PR. Protected branches, branches used by open PRs or retained local worktrees, and release branches are kept. Mark a PR with the `keep-branch` label or list exact branch names in the server's comma-separated `GITDOC_DEV_KEEP_BRANCHES` setting. The progress page records removal counts and the reasons remote branches were retained.
+
 ## Release an accumulated batch
 
 Prepare a reviewed integration PR targeting GitDoc `main`. It must contain the merge commits of at least two feature PRs added since the previous stable release. It must also set the desktop manifest to the intended stable tag version. Start a new `gitdoc_workflow` thread with input like:

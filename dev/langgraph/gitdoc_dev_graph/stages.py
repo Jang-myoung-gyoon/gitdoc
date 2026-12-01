@@ -1,6 +1,7 @@
 """The four-stage Studio view. The flat graph stays registered for existing threads."""
 
 import os
+from subprocess import TimeoutExpired
 from functools import partial
 from pathlib import Path
 from urllib.error import URLError
@@ -12,6 +13,7 @@ from langgraph.graph import END, START, StateGraph
 
 from gitdoc_dev_graph import github_release as github
 from gitdoc_dev_graph import workflow as steps
+from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, process_directories, rev
 
 
 def stage_graph(name, nodes):
@@ -189,7 +191,7 @@ def merge_feature(state, merge_advance):
         result = github.progress("wait", "GitHub merge could not be verified. Refresh its state.")
     if (result["phase"] == receipt["phase"] and result.get("pull_request") == receipt["pull_request"]):
         result = result | {"phase": "wait", "detail": "PR state changed or its merge is not yet confirmed. Refresh GitHub."}
-    for key in ("merged_prs", "blockers", "urls"):
+    for key in ("merged_prs", "merge_shas", "blockers", "urls"):
         result.setdefault(key, receipt.get(key, []))
     return merge_receipt(result)
 
@@ -204,9 +206,55 @@ def merge_gate(state):
     return {"status": "github_merge_paused"}
 
 
+def cleanup_context(state):
+    if os.environ.get("GITDOC_DEV_GITHUB_WRITES") != "1":
+        return []
+    if state.get("github_release", {}).get("phase") in {"tag", "publish", "released"}:
+        return [state["github_release"]["sha"]]
+    return state.get("github_merge", {}).get("merge_shas", [])
+
+
+def cleanup_worktrees(state):
+    context = cleanup_context(state)
+    output = {"cleanup_heads": context}
+    root = Path(state["root"])
+    try:
+        origin = git(root, "remote", "get-url", "origin").stdout.strip()
+        if origin.lower().removesuffix(".git") != github.WEB.lower():
+            return output | {"cleanup": {"detail": "GitDoc origin could not be verified."}}
+        active_paths = process_directories()
+        if active_paths is None:
+            return output | {"cleanup": {"detail": "Could not check which local worktrees are in use."}}
+        active_paths.add(Path(__file__).resolve().parents[3])
+        active_paths.update(Path(path) for path in state.get("work_paths", {}).values())
+        if state.get("candidate_path"):
+            active_paths.add(Path(state["candidate_path"]))
+        git(root, "fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+        main = rev(root, "refs/remotes/origin/main")
+        if any(not github.SHA.fullmatch(sha) or git(root, "merge-base", "--is-ancestor",
+                                                   sha, main, check=False).returncode for sha in context):
+            return output | {"cleanup": {"detail": "Verified merge heads are unavailable in fetched GitDoc main."}}
+        client = github.owner_client(root)
+        result = cleanup_merged_worktrees(root, main, active_paths=active_paths)
+        try:
+            result["remote_branches"] = github.cleanup_remote_branches(root, client, main)
+        except (github.ReleaseError, OSError, ValueError, TimeoutExpired, URLError, KeyError, TypeError):
+            result["detail"] = "Remote branch cleanup could not be verified."
+        return output | {"cleanup": result}
+    except (github.ReleaseError, OSError, ValueError, TimeoutExpired, URLError, KeyError, TypeError):
+        return output | {"cleanup": {"detail": "Local worktree cleanup could not be verified."}}
+
+
+def needs_cleanup(state):
+    context = cleanup_context(state)
+    return context and context != state.get("cleanup_heads", [])
+
+
 def merge_route(state):
     if state["status"] == "github_merge_refresh":
         return "github_merge"
+    if needs_cleanup(state) and state["status"] != "cancelled":
+        return "cleanup_after_feature"
     if state["status"] == "features_merged":
         return "github_release" if state.get("release_batch") else "finish_merge"
     if state["status"] == "cancelled":
@@ -216,6 +264,20 @@ def merge_route(state):
         if os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1":
             return "merge_feature"
     return "github_merge_gate"
+
+
+def batch_route(state, *, check_merge=False):
+    if state["status"] == "github_refresh":
+        return "github_release"
+    if state["status"] == "cancelled":
+        return END
+    if needs_cleanup(state):
+        return "cleanup_after_release"
+    if state["status"] == "released":
+        return END
+    if check_merge and state["github_release"]["phase"] == "merge" and os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1":
+        return "merge_release"
+    return "github_gate"
 
 
 def release_stage(package_runner, release_client, release_advance, merge_advance):
@@ -228,6 +290,7 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "merge_feature": partial(merge_feature, merge_advance=merge_advance),
         "merge_release": partial(github_batch_advance, release_advance=release_advance),
         "finish_merge": lambda _: {"finished_at": time()},
+        "cleanup_after_feature": cleanup_worktrees, "cleanup_after_release": cleanup_worktrees,
         "github_release": partial(github_check, release_client=release_client),
         "github_gate": partial(github_gate, release_advance=release_advance),
     })
@@ -235,20 +298,14 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "github_merge" if s.get("merge_queue") else
         "github_release" if s.get("release_batch") else ["merge_local", "package"]),
         ["github_merge", "github_release", "merge_local", "package"])
-    for node in ("github_merge", "github_merge_gate", "merge_feature"):
+    for node in ("github_merge", "github_merge_gate", "merge_feature", "cleanup_after_feature"):
         stage.add_conditional_edges(node, merge_route, [
-            "github_merge", "github_merge_gate", "merge_feature", "github_release", "finish_merge", END])
+            "github_merge", "github_merge_gate", "merge_feature", "github_release", "finish_merge",
+            "cleanup_after_feature", END])
     stage.add_edge("finish_merge", END)
-    stage.add_conditional_edges("github_release", lambda s: (
-        END if s["status"] == "released" else
-        "merge_release" if s["github_release"]["phase"] == "merge" and os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"
-        else "github_gate"), ["github_gate", "merge_release", END])
-    stage.add_conditional_edges("merge_release", lambda s: END if s["status"] == "released" else "github_gate",
-                                ["github_gate", END])
-    stage.add_conditional_edges("github_gate", lambda s: (
-        "github_release" if s["status"] == "github_refresh" else
-        END if s["status"] in {"released", "cancelled"} else "github_gate"),
-        ["github_release", "github_gate", END])
+    for node in ("github_release", "merge_release", "github_gate", "cleanup_after_release"):
+        stage.add_conditional_edges(node, partial(batch_route, check_merge=node == "github_release"), [
+            "github_release", "github_gate", "merge_release", "cleanup_after_release", END])
     # Wait for both initial receipts; subsequent package attempts keep the verified merge receipt.
     stage.add_edge(["merge_local", "package"], "package_result")
     stage.add_conditional_edges("package", lambda s: (
