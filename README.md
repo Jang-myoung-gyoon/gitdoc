@@ -242,14 +242,17 @@ Open **개체 편집** on the current PDF page to insert a text box, rectangle, 
 
 Open **Save** to export the selected version. Every supported format can be saved as PDF. Extra choices depend on the source format.
 
-| Source | Additional editable exports |
+| Source | Select an additional format |
 | --- | --- |
-| HWP or HWPX | The other Hangul format |
-| DOC | DOCX and ODT |
-| DOCX | ODT and DOC |
-| ODT, ODS, ODP | DOCX, XLSX, and PPTX, respectively |
-| PPT or PPTX | The other PowerPoint format and ODP |
-| XLS or XLSX | The other Excel format and ODS |
+| HWP, HWPX, DOC, DOCX, ODT | HWP, HWPX, DOC, DOCX, ODT |
+| DOCM | DOC, DOCX, ODT, HWP, HWPX |
+| PPT, PPTX, PPTM, ODP | PPT, PPTX, ODP |
+| XLS, XLSX, XLSM, ODS, CSV, TSV | XLS, XLSX, ODS, CSV, TSV |
+| PDF | HWP, HWPX |
+
+Word–Hangul conversion transfers editable paragraphs and tables, basic text styles, and merged cells. Page layout, floating images, macros, and other format-specific objects may change or be omitted. PDF conversion to Hangul uses rhwp’s editable import. Hangul conversions require rhwp, and conversions that involve legacy Microsoft or OpenDocument formats may also require LibreOffice.
+
+CSV and TSV exports use the current worksheet’s values. For `export_document`, pass `sheet` to choose a worksheet or omit it to use the first one. CSV and TSV imports into spreadsheets keep field text such as leading zeros intact.
 
 PDF export uses the app's print layout. ODT, ODP, and ODS exports can be opened in a compatible editor. On macOS and Windows, **Print** opens the system dialog for the selected version so you can choose a printer and page range. In a comparison, **Save** and **Print** act on the target version.
 

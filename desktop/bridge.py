@@ -220,7 +220,7 @@ def open_browser_view(doc=None, ids=(), branch=None, page=None, change=None, she
     return {"browser_url": viewer_url(path, open_tab=open_tab), "opened": open_tab}
 
 
-def save_file(doc, version, path, format, overwrite=True):
+def save_file(doc, version, path, format, overwrite=True, sheet=None):
     record = versions(doc, [version])[0]
     source = record["extension"]
     if format not in export_formats(source) or Path(path).suffix.lower() != f".{format}":
@@ -230,7 +230,7 @@ def save_file(doc, version, path, format, overwrite=True):
     elif format == "pdf":
         data = page_path(record).read_bytes()
     else:
-        data = convert_format(source, format, content(doc, version))
+        data = convert_format(source, format, content(doc, version), sheet=sheet)
     write_export(path, data, overwrite=overwrite)
     return format
 

@@ -293,13 +293,14 @@ def inspect_workbook(document_id: int, version_id: int, base_version_id: int | N
 
 @server.tool(annotations=write, structured_output=True)
 def export_document(document_id: int, version_id: int, output_path: str,
-                    format: str | None = None, overwrite: bool = False) -> dict[str, object]:
-    """Save a version in its original format, PDF, or a compatible format to an absolute local path."""
+                    format: str | None = None, overwrite: bool = False,
+                    sheet: str | None = None) -> dict[str, object]:
+    """Save a version to an absolute local path. CSV/TSV export uses sheet, or the first worksheet by default."""
     destination = Path(output_path).expanduser()
     if not destination.is_absolute():
         raise ValueError("내보낼 파일의 절대 경로를 지정하세요.")
     target = (format or destination.suffix.lstrip(".")).lower()
-    saved = save_file(document_id, version_id, str(destination), target, overwrite=overwrite)
+    saved = save_file(document_id, version_id, str(destination), target, overwrite=overwrite, sheet=sheet)
     return {"path": str(destination), "format": saved, "version_id": version_id}
 
 

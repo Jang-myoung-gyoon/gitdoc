@@ -1359,10 +1359,11 @@ impl GitDoc {
             self.notify(format!(".{format} 확장자로 저장하세요."), true);
             return;
         }
+        let sheet = self.pane.sheets.get(self.pane.sheet);
         self.request(
             "save",
             0,
-            json!({"doc": self.doc, "version": selected, "path": path, "format": format}),
+            json!({"doc": self.doc, "version": selected, "path": path, "format": format, "sheet": sheet}),
         );
     }
 
@@ -1383,10 +1384,21 @@ impl GitDoc {
                     for (index, format) in formats.iter().map(text).enumerate() {
                         let label = if index == 0 {
                             format!("원본 ({})", format.to_uppercase())
+                        } else if self.pane.data["workbook"] == true && matches!(format, "csv" | "tsv")
+                            && !matches!(extension.as_str(), "csv" | "tsv")
+                        {
+                            format!("{} (현재 시트 값)", format.to_uppercase())
                         } else {
                             format.to_uppercase()
                         };
-                        if ui.button(label).clicked() {
+                        let response = ui.button(label);
+                        let hangul = |name: &str| matches!(name, "hwp" | "hwpx");
+                        let response = if hangul(&extension) != hangul(format) && format != "pdf" {
+                            response.on_hover_text("한글 호환 변환 시 문단·표를 옮기며 일부 서식과 개체는 달라질 수 있습니다.")
+                        } else {
+                            response
+                        };
+                        if response.clicked() {
                             ui.close();
                             self.save_as(selected, &filename, format);
                         }

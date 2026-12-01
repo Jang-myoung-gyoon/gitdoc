@@ -7,14 +7,18 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from office_oxide import XlsxWriter
+
 import store
 from blank_documents import blank_bytes
 from delimited import TABLE_NAME, table_rows
 from desktop.bridge import edit, edit_contents, view
+from desktop.exporting import convert_format, export_formats
+from desktop.word_hangul import Cell, Paragraph, Style, Table, hangul_blocks, word_blocks, word_output
 from editing import modify_document
 from extract import matches_format
 from mcp_server import server
-from preview import BUNDLED_BIN, PreviewError, executable
+from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command
 from uploads import MAX_FILE
 from workbook import read_workbook
 
@@ -149,3 +153,88 @@ class AdditionalFormatTests(unittest.TestCase):
                 self.assertEqual(table_rows(extension, cleared), [[""]])
                 with self.assertRaisesRegex(ValueError, "셀 한도"):
                     modify_document(extension, edited, dict(fields, cell="A1048576"), MAX_FILE)
+
+
+class ExportFormatsTests(unittest.TestCase):
+    def test_save_choices_cover_compatible_families(self):
+        for source in ("hwp", "hwpx", "doc", "docx", "odt"):
+            self.assertEqual(set(export_formats(source)), {"hwp", "hwpx", "doc", "docx", "odt", "pdf"})
+        self.assertIn("ppt", export_formats("odp"))
+        self.assertIn("xls", export_formats("ods"))
+        self.assertIn("docx", export_formats("docm"))
+        self.assertNotIn("docm", export_formats("docx"))
+        self.assertEqual(set(export_formats("pdf")), {"pdf", "hwp", "hwpx"})
+
+    def test_csv_and_tsv_keep_field_boundaries_and_excel_text(self):
+        original = '"0042","=A1","탭\t포함","줄\n바꿈"\r\n'.encode()
+        tsv = convert_format("csv", "tsv", original)
+        self.assertEqual(convert_format("tsv", "csv", tsv), original)
+        xlsx = convert_format("csv", "xlsx", original)
+        self.assertEqual(convert_format("xlsx", "csv", xlsx), original)
+
+    def test_workbook_exports_the_named_sheet(self):
+        book = XlsxWriter()
+        book.set_cell(book.add_sheet("First"), 0, 0, "first")
+        book.set_cell(book.add_sheet("Current"), 1, 1, "current")
+        data = book.to_bytes()
+        self.assertEqual(convert_format("xlsx", "csv", data), b'"first"\r\n')
+        self.assertEqual(convert_format("xlsx", "tsv", data, sheet="Current"), b'""\t""\r\n""\t"current"\r\n')
+        with self.assertRaisesRegex(ValueError, "시트"):
+            convert_format("xlsx", "csv", data, sheet="missing")
+
+    def test_word_hangul_roundtrip_keeps_run_formats_and_table_merges(self):
+        try:
+            rhwp_command(require_current=True)
+        except PreviewError:
+            self.skipTest("rhwp 0.9.0+ is required")
+        text = Paragraph([("첫 문단 ", Style()), ("강조", Style("Arial", 20, "334455", True, True, True))],
+                         "center", heading=1)
+        table = Table(2, 3, [
+            Cell(0, 0, [Paragraph([("병합 표 머리", Style())])], row_span=2, col_span=2),
+            Cell(0, 2, [Paragraph([("위쪽", Style())])]),
+            Cell(1, 2, [Paragraph([("아래쪽", Style())])]),
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            docx = word_output([text, table], Path(directory))
+        for variant in ("hwpx", "hwp"):
+            with self.subTest(variant=variant):
+                output = convert_format("docx", variant, docx)
+                self.assertTrue(matches_format(variant, output))
+                xml = output if variant == "hwpx" else convert_format("hwp", "hwpx", output)
+                for document in (hangul_blocks(xml), word_blocks(convert_format(variant, "docx", output))):
+                    body = next(item for item in document if isinstance(item, Paragraph) and "첫 문단" in item.text())
+                    self.assertEqual(body.align, "center")
+                    self.assertEqual(body.heading, 1)
+                    value, selected = body.runs[-1]
+                    self.assertEqual(value, "강조")
+                    self.assertEqual(selected, Style("Arial", 20, "334455", True, True, True))
+                    grid = next(item for item in document if isinstance(item, Table))
+                    merged = grid.grid()[1, 1]
+                    self.assertEqual((merged.row_span, merged.col_span), (2, 2))
+                    self.assertEqual(merged.paragraphs[0].text(), "병합 표 머리")
+                    self.assertEqual(grid.grid()[1, 2].paragraphs[0].text(), "아래쪽")
+
+    def test_legacy_and_open_document_targets_reopen(self):
+        try:
+            rhwp_command(require_current=True)
+            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+        except PreviewError:
+            self.skipTest("LibreOffice and rhwp are required")
+        table = Table(2, 2, [
+            Cell(0, 0, [Paragraph([("머리말", Style())])], col_span=2),
+            Cell(1, 0, [Paragraph([("항목", Style())])]),
+            Cell(1, 1, [Paragraph([("0042", Style())])]),
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            docx = word_output([Paragraph([("Convertible 한글", Style())]), table], Path(directory))
+        for source in ("doc", "odt"):
+            original = convert_format("docx", source, docx)
+            hangul = convert_format(source, "hwpx", original)
+            result = convert_format("hwpx", source, hangul)
+            self.assertTrue(matches_format(source, result))
+            reopened = convert_format(source, "docx", result)
+            blocks = word_blocks(reopened)
+            self.assertIn("Convertible 한글", [block.text() for block in blocks if isinstance(block, Paragraph)])
+            reopened_grid = next(block.grid() for block in blocks if isinstance(block, Table))
+            self.assertEqual(reopened_grid[0, 1].col_span, 2)
+            self.assertEqual(reopened_grid[1, 1].paragraphs[0].text(), "0042")

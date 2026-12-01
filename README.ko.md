@@ -242,14 +242,17 @@ PDF의 **개체 편집**에서 텍스트 상자, 사각형, 타원, 삼각형, �
 
 **저장**에서 선택한 버전을 내보냅니다. 지원하는 모든 문서를 PDF로 저장할 수 있으며, 원본 형식에 따라 편집 가능한 내보내기 형식을 제공합니다.
 
-| 원본 | 추가로 내보낼 수 있는 편집 형식 |
+| 원본 | 선택할 수 있는 호환 형식 |
 | --- | --- |
-| HWP, HWPX | 다른 한글 형식 |
-| DOC | DOCX 및 ODT |
-| DOCX | ODT 및 DOC |
-| ODT, ODS, ODP | 각각 DOCX, XLSX, PPTX |
-| PPT, PPTX | 다른 PowerPoint 형식 및 ODP |
-| XLS, XLSX | 다른 Excel 형식 및 ODS |
+| HWP·HWPX·DOC·DOCX·ODT | HWP·HWPX·DOC·DOCX·ODT |
+| DOCM | DOC·DOCX·ODT·HWP·HWPX |
+| PPT·PPTX·PPTM·ODP | PPT·PPTX·ODP |
+| XLS·XLSX·XLSM·ODS·CSV·TSV | XLS·XLSX·ODS·CSV·TSV |
+| PDF | HWP·HWPX |
+
+Word와 한글을 변환하면 편집 가능한 문단과 표, 기본 글자 서식, 셀 병합을 옮깁니다. 페이지 배치와 떠 있는 그림, 매크로 등 형식에 종속된 개체는 달라지거나 빠질 수 있습니다. PDF에서 한글로 변환할 때는 rhwp의 편집 모드로 가져옵니다. 한글 변환에는 rhwp가 필요하며, 구형 Microsoft 형식이나 OpenDocument 형식에는 LibreOffice가 추가로 필요할 수 있습니다.
+
+CSV와 TSV는 현재 시트의 값만 저장합니다. `export_document`에서 `sheet`로 시트를 지정할 수 있고, 생략하면 첫 시트를 사용합니다. CSV와 TSV를 스프레드시트로 변환할 때는 앞자리 0을 포함한 필드 문자열을 유지합니다.
 
 PDF는 앱의 인쇄 레이아웃을 사용합니다. ODT, ODP, ODS는 해당 형식과 호환되는 편집기에서 열 수 있습니다. macOS와 Windows에서 **인쇄**를 누르면 선택한 버전의 시스템 인쇄 대화상자가 열리고 프린터와 인쇄할 페이지를 선택할 수 있습니다. 비교 화면에서는 **저장**과 **인쇄**가 수정본에 적용됩니다.
 
