@@ -30,6 +30,7 @@ class Request(TypedDict, total=False):
     work_items: list[WorkItem]
     package_macos: bool
     design_research: list[dict]
+    max_retries: int
 
 
 class State(Request, total=False):
@@ -41,6 +42,7 @@ class State(Request, total=False):
     backend: str
     status: str
     attempt: int
+    retry_through: int
     active: list[str]
     feedback: str
     work_paths: Annotated[dict[str, str], or_]
@@ -57,7 +59,9 @@ class State(Request, total=False):
     research_round: int
 
 
-MAX_ATTEMPTS = 5
+DEFAULT_MAX_RETRIES = 12
+MAX_RETRIES = 30
+GRAPH_RECURSION_LIMIT = 600
 
 
 def design(state: Request):
@@ -69,6 +73,9 @@ def design(state: Request):
             or any(item.get("profile") not in PROFILES or not item.get("scope", "").strip()
                    or len(item["scope"]) > 4000 for item in items)):
         raise ValueError("Enter a task and unique work items with a scope and a supported role/profile.")
+    max_retries = state.get("max_retries", DEFAULT_MAX_RETRIES)
+    if type(max_retries) is not int or not 0 <= max_retries <= MAX_RETRIES:
+        raise ValueError(f"max_retries must be an integer from 0 to {MAX_RETRIES}.")
     initial_research = state.get("design_research", [])
     if len(initial_research) > 3:
         raise ValueError("Submit up to three initial design research requests.")
@@ -85,7 +92,8 @@ def design(state: Request):
         "python": os.environ.get("GITDOC_DEV_PYTHON") or str(root / (
             ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")),
         "backend": "codex" if os.environ.get("GITDOC_DEV_WORKERS") == "codex" else "manual",
-        "attempt": 1, "active": roles, "feedback": "", "candidate": "",
+        "attempt": 1, "max_retries": max_retries, "retry_through": 1 + max_retries,
+        "active": roles, "feedback": "", "candidate": "",
         "research_origin": "design", "research_queue": pending, "research_round": 0,
     }
 
@@ -216,19 +224,25 @@ def verify_feature(job):
 
 
 def rework(state: State, roles, feedback):
+    retry_through = state.get("retry_through", 1 + state.get("max_retries", DEFAULT_MAX_RETRIES))
     return {"active": roles, "feedback": feedback, "candidate": "", "merge": {}, "deployment": {},
-            "status": "blocked" if state["attempt"] >= MAX_ATTEMPTS else "rework"}
+            "status": "blocked" if state["attempt"] >= retry_through else "rework"}
 
 
 def rework_gate(state: State):
     if state["status"] == "blocked" or state["backend"] == "manual":
         answer = interrupt({"action": ["retry", "cancel"], "roles": state["active"],
-                            "instruction": "See feedback in the thread state."})
+                            "attempt": state["attempt"],
+                            "instruction": "Review the latest feedback or approve another retry block."})
         if not isinstance(answer, dict) or answer.get("action") not in {"retry", "cancel"}:
             return {}
         if answer["action"] == "cancel":
             return {"status": "cancelled"}
-    return {"attempt": state["attempt"] + 1, "status": "retrying", "research_round": 0}
+    next_attempt = state["attempt"] + 1
+    updates = {"attempt": next_attempt, "status": "retrying", "research_round": 0}
+    if state["status"] == "blocked":
+        updates["retry_through"] = next_attempt + state.get("max_retries", DEFAULT_MAX_RETRIES)
+    return updates
 
 
 def compose_candidate(state: State):
@@ -401,7 +415,9 @@ def build_graph(checkpointer=None, *, worker=codex_worker, package_runner=macos_
     graph.add_conditional_edges("rework_gate", lambda state: (
         END if state["status"] == "cancelled" else "assign_worktrees"
         if state["status"] == "retrying" else "rework_gate"), ["assign_worktrees", "rework_gate", END])
-    return graph.compile(checkpointer=checkpointer, name="gitdoc_development")
+    return graph.compile(checkpointer=checkpointer, name="gitdoc_development").with_config(
+        {"recursion_limit": GRAPH_RECURSION_LIMIT}
+    )
 
 
 graph = build_graph()

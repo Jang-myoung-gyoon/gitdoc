@@ -40,7 +40,7 @@ Use a synthetic input to try Studio:
 
 The `docs`, `python`, `desktop` and `browser` profiles check whitespace and, when selected, run GitDoc’s Python regression, Rust desktop test or Playwright browser suite. Each command uses a temporary database. Install the relevant tools and dependencies on the host first. Set `package_macos` on Apple Silicon to exercise the existing macOS package and smoke scripts, then verify the local DMG. This rehearsal uses no production signing identity. Windows installer verification runs through the existing Windows release workflow.
 
-Resume a rework interruption with `{"action":"retry"}` or `{"action":"cancel"}`. Automatic work pauses after five failed attempts for an explicit retry. Review the candidate’s exact SHA in Studio and use `{"action":"approve"}`, `{"action":"revise","note":"Package smoke repro and fix needed"}` or `{"action":"cancel"}`.
+Resume a rework interruption with `{"action":"retry"}` or `{"action":"cancel"}`. Automatic runs allow 12 retries after the initial attempt by default. Set `max_retries` from 0 to 30 in the Studio input. When a run reaches the limit, approval starts another block at the same retry setting. Each retry goes through implementation and verification again before the release handoff. Review the candidate’s exact SHA in Studio and use `{"action":"approve"}`, `{"action":"revise","note":"Package smoke repro and fix needed"}` or `{"action":"cancel"}`.
 
 ## Research in design and implementation
 

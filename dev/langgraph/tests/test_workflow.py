@@ -180,6 +180,45 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.assertEqual(state["status"], "verified")
         self.assertEqual(received[0]["detail"], "Official source")
 
+    def test_default_budget_reaches_verification_after_more_than_five_failures(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        attempts = 0
+
+        def worker(path, *args):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 8:
+                return {"status": "blocked"}
+            (path / "actual.txt").write_text("verified\n")
+            return {"status": "ready"}
+
+        self.config.pop("recursion_limit")
+        self.graph = build_graph(InMemorySaver(), worker=worker)
+        state = self.start(roles=("ui",))
+        self.assertEqual(state["status"], "verified")
+        self.assertEqual(state["attempt"], 8)
+        self.assertEqual(state["max_retries"], 12)
+
+    def test_explicit_retry_at_cap_grants_another_block(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        calls = 0
+
+        def worker(*args):
+            nonlocal calls
+            calls += 1
+            return {"status": "blocked"}
+
+        self.graph = build_graph(InMemorySaver(), worker=worker)
+        state = self.start(roles=("logic",), max_retries=2)
+        self.assertEqual((state["status"], state["attempt"], calls), ("blocked", 3, 3))
+        state = self.resume("retry")
+        self.assertEqual((state["status"], state["attempt"], calls), ("blocked", 6, 6))
+        self.assertEqual(self.resume("cancel")["status"], "cancelled")
+
+    def test_reject_out_of_range_retry_budget(self):
+        with self.assertRaisesRegex(ValueError, "max_retries"):
+            self.start(max_retries=31)
+
     def test_rea_rejects_paths_outside_operator_directory(self):
         folder = self.root / "artifacts"
         folder.mkdir()
