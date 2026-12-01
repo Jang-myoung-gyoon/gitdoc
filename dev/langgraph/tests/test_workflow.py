@@ -254,6 +254,34 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "max_retries"):
             self.start(max_retries=31)
 
+    def test_only_the_affected_run_and_role_wait_for_owner_decision(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        visited = []
+        def worker(path, item, task, feedback, evidence):
+            role = item["role"]
+            visited.append((task, role))
+            if task == "Blocked feature" and role == "ui" and "compact" not in feedback:
+                return {"status": "decision", "decision": {
+                    "question": "Which layout?", "options": ["compact", "expanded"]}}
+            (path / f"{role}.txt").write_text(role)
+            return {"status": "ready"}
+
+        self.graph = build_graph(InMemorySaver(), worker=worker)
+        independent = dict(self.config, configurable={"thread_id": "independent"})
+        self.graph.invoke({"task": "Blocked feature", "work_items": [
+            {"role": role, "scope": role, "profile": "docs"} for role in ("ui", "logic")
+        ]}, self.config)
+        paused = self.current()
+        self.assertEqual(paused["status"], "awaiting_owner_decision")
+        self.assertTrue(paused["verified"]["logic"]["passed"])
+        self.assertEqual(list(paused["decisions"]), ["ui"])
+        other = self.graph.invoke({"task": "Independent feature"}, independent)
+        self.assertEqual(other["status"], "ready_for_release_handoff")
+        done = self.resume("answer", role="ui", value="compact")
+        self.assertEqual(done["status"], "ready_for_release_handoff")
+        self.assertEqual(visited.count(("Blocked feature", "logic")), 1)
+        self.assertEqual(visited.count(("Blocked feature", "ui")), 2)
+
     def test_transient_package_retry_keeps_candidate_and_does_not_run_workers_again(self):
         attempts = []
 

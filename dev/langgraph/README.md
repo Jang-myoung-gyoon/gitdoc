@@ -101,6 +101,18 @@ The graph reads GitHub on each refresh. It waits for the reviewed PR and its req
 
 For live GitHub writes, set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_BATCH_SHA256` to the output of `.venv/bin/python -m gitdoc_dev_graph batch-fingerprint approved-batch.json`. The local approval binds the PR list, commit, tag, and release notes to that one batch. Keep the server on loopback. The tested integration PR merges automatically within the selected batch. The annotated tag and publication each require `{"action":"approve","phase":"tag","sha":"<the displayed SHA>"}` with the corresponding phase and SHA. Use `{"action":"refresh"}` after CI progresses. All writes verify the repository and owner account from the repository-scoped Git credential. An existing release or tag for a different revision stops the run.
 
+## Supervise independent runs from one conversation
+
+Start the loopback server with `langgraph dev --n-jobs-per-worker 3` to allow independent runs to execute concurrently. Keep dependent roles in one request. Write independent feature requests as a JSON array and submit them from the same operator conversation:
+
+```sh
+.venv/bin/python -m gitdoc_dev_graph.supervision --url http://127.0.0.1:2024 submit jobs.json
+.venv/bin/python -m gitdoc_dev_graph.supervision --url http://127.0.0.1:2024 decisions
+.venv/bin/python -m gitdoc_dev_graph.supervision --url http://127.0.0.1:2024 answer THREAD_ID ROLE 'Owner decision'
+```
+
+The supervisor lists only current structured owner questions. Answering resumes only the selected thread and role. The progress page also shows its pending question and choices. Tests for completed roles can run before their dependent integration waits. Keep supervising other runs when a decision is pending.
+
 ## Research in design and implementation
 
 The research node returns separate evidence records to the requesting stage and role. Add `"design_research":[{"kind":"web","query":"Official PDFium documentation for page object fill color"}]` to the initial input. Review the results in `evidence.design`, then resume with `{"action":"proceed"}` or request another item with `{"action":"research","request":{"kind":"rea","artifact":"fixture.asar"}}`.

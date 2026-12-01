@@ -61,7 +61,7 @@ def implementation_stage(worker, research):
     stage = stage_graph("implementation", {
         "rework_gate": steps.rework_gate, "assign_worktrees": steps.assign,
         "implementation_gate": steps.implementation_gate, "research": research,
-        "implementation_result": steps.verification_dispatch,
+        "implementation_result": steps.verification_dispatch, "owner_decision": steps.decision_gate,
         **{f"implement_{role}": partial(steps.implement, worker=worker) for role in steps.ROLES},
     })
     stage.add_conditional_edges("enter_stage", lambda s: (
@@ -77,7 +77,11 @@ def implementation_stage(worker, research):
         stage.add_edge(f"implement_{role}", "implementation_result")
     stage.add_edge("research", "implementation_gate")
     stage.add_conditional_edges("implementation_result", lambda s: (
-        "research" if s["status"] == "researching" else END), ["research", END])
+        "research" if s["status"] == "researching" else
+        "owner_decision" if s["status"] == "awaiting_owner_decision" else END), ["research", "owner_decision", END])
+    stage.add_conditional_edges("owner_decision", lambda s: (
+        "implementation_gate" if s["status"] == "decision_answered" else
+        END if s["status"] == "cancelled" else "owner_decision"), ["implementation_gate", "owner_decision", END])
     return stage.compile(name="Implementation")
 
 
