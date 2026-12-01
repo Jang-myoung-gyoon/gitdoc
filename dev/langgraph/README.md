@@ -61,6 +61,8 @@ The queue confirms that each merged PR is present in `main` and waits for the re
 
 Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live execution. Given the explicit queue and an exact passing HEAD, the graph retargets and merges automatically using the verified repository owner credential. On a read-only server, the same queue displays readiness and blockers.
 
+Live delivery uses that same verified owner credential while discovering and inspecting the queue. This keeps large queues and completion-triggered refreshes off GitHub's anonymous API quota. Read-only servers continue to use the public API.
+
 Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its automatic merge. If preparing the batch PR requires those merge commits, run the merge-only queue first, then prepare the batch PR.
 
 Start a delivery-only thread with `{"discover_merge_queue":true}` when no PR list is specified. It snapshots open ready-for-review PR heads in this repository, in creation order. Repeat discovery for any remaining PRs after the current queue. For a non-main base, its current head must be reachable from main before a retarget. The graph verifies the base again before writing, then checks for workflow runs created after the base change. It can retarget other eligible PRs during main CI and waits for that main CI before the next actual merge.
