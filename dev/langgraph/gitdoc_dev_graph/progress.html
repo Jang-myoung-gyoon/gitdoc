@@ -15,18 +15,41 @@ ol { padding:0; list-style:none; display:grid; grid-template-columns:repeat(auto
 li { border:1px solid var(--line); border-radius:10px; padding:.75rem 1rem; min-width:0; }
 li[aria-current=step] { border:2px solid var(--accent); padding:calc(.75rem - 1px) calc(1rem - 1px); }
 summary { cursor:pointer; font-weight:650; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.91rem; }
+nav { display:flex; gap:.5rem; margin:1.2rem 0; } nav button { font:inherit; cursor:pointer; } nav button[aria-pressed=true] { font-weight:700; }
 small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden] { display:none; }
 </style>
 </head>
 <body>
 <header><h1>GitDoc 개발 진행</h1><a id="studio" hidden>Studio에서 실행 보기</a></header>
 <main>
+<nav aria-label="개발 진행 메뉴">
+  <button type="button" aria-controls="run-view" aria-pressed="true">실행 상태</button>
+  <button type="button" aria-controls="agent-instructions" aria-pressed="false">에이전트 지침</button>
+</nav>
+<div id="run-view">
 <p id="summary" role="status">실행 상태를 불러오는 중…</p>
 <ol id="stages"></ol>
 <section id="failure" hidden><h2>최근 막힌 검사</h2><pre id="issue"></pre></section>
+</div>
+<div id="agent-instructions" hidden>
+  <section><h2>설계 에이전트</h2><p>공식 원격 main을 갱신해 시작 커밋을 고정합니다. 요청을 역할별 작업으로 나누고, 필요할 때 공개 문서나 REA 근거를 요청합니다.</p></section>
+  <section><h2>구현 에이전트</h2><p>배정된 워크트리 안에서 구현하고 합성 자료로 테스트합니다. UI, 기능 로직, 웹, MCP·스킬, LLM 연동 역할이 독립 작업을 병렬로 처리합니다. 검증 실패의 원인을 전달받으면 해당 변경을 수정합니다.</p></section>
+  <section><h2>검증 에이전트</h2><p>기능별 커밋과 통합 후보를 별도 워크트리에서 검사합니다. 실패한 검사와 재현 근거를 구현으로 돌려보냅니다. 직접 실행한 검증용 앱과 보조 프로세스의 종료도 확인합니다.</p></section>
+  <section><h2>배포 에이전트</h2><p>준비된 PR을 처리합니다. 대상 브랜치의 현재 커밋이 main에 포함됐으면 대상을 변경하고 새 검사를 확인합니다. Actions 신호를 기다리는 동안 다른 PR 검토, 대상 변경, 실패 진단, 독립 구현을 계속합니다. 병합 직후 main 검사 중에는 다음 병합만 보류합니다.</p><p>실패 로그와 대상 커밋을 기록하고 복구한 커밋의 검사를 확인합니다. 검증 후보는 추가 승인 없이 자동 인계합니다. 별도 승인이 필요한 건만 보류합니다. 공개 출시는 검증된 배치와 기존 릴리스 절차에 따릅니다.</p></section>
+</div>
 </main>
 <script>
 "use strict";
+const navigation = [...document.querySelectorAll("nav button")];
+for (const button of navigation) {
+  button.addEventListener("click", () => {
+    for (const item of navigation) {
+      const selected = item === button;
+      item.setAttribute("aria-pressed", selected);
+      document.getElementById(item.getAttribute("aria-controls")).hidden = !selected;
+    }
+  });
+}
 const stages = [
   ["design","설계"], ["implementation","구현"], ["verification","검증"], ["deployment","배포 준비"]
 ];
@@ -47,7 +70,7 @@ const cards = Object.fromEntries(stages.map(([key,label]) => {
 }));
 const labels = {
   design_review:"설계 검토 대기", implementation_gate:"구현 응답 대기", rework_gate:"재작업 확인 대기",
-  release_gate:"로컬 인계 승인 대기", package_wait:"패키징 재시도 확인 대기",
+  release_gate:"로컬 후보 인계", package_wait:"패키징 재시도 확인 대기",
   verify_feature:"기능별 검사 중", compose_candidate:"통합 후보 생성 중", verify_candidate:"통합 검증 중",
   package:"패키징 중", merge_local:"로컬 통합 중", github_release:"GitHub 릴리스 상태 확인",
   github_merge:"GitHub 기능 PR 확인", github_merge_gate:"기능 PR 검증 · GitHub 상태 대기",
@@ -103,6 +126,7 @@ async function monitor() {
     const duration = v.started_at ? elapsed((v.finished_at || Date.now()/1000)-v.started_at) : "";
     const finished = v.status === "released" ? "GitHub 공개 출시 완료"
       : v.status === "features_merged" ? "기능 PR GitHub main 병합 완료"
+      : v.status === "queue_empty" ? "정리할 PR 없음"
       : v.status === "ready_for_release_handoff" ? "기능 검토 준비 · 공개 출시 대기"
       : v.status === "cancelled" ? "실행 취소" : "";
     const message = finished || (paused ? taskLabel || "승인 또는 입력 대기"

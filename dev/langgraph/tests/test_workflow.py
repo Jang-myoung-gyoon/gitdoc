@@ -112,14 +112,13 @@ class DevelopmentWorkflowTests(unittest.TestCase):
 
         self.graph = build_graph(InMemorySaver(), worker=worker)
         state = self.start()
-        self.assertEqual(state["status"], "verified")
+        self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(len(set(visited.values())), 2)
         self.assertEqual(state["merge"]["sha"], state["candidate"])
         self.assertEqual(state["deployment"]["sha"], state["candidate"])
         self.assertEqual(self.git(Path(state["merge"]["worktree"]), "rev-parse", "HEAD"), state["candidate"])
         self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.baseline)
         self.assertTrue(all((Path(state["candidate_path"]) / f"{role}.txt").exists() for role in visited))
-        self.assertEqual(self.resume("approve")["status"], "ready_for_release_handoff")
 
     def test_independent_check_returns_only_failed_role_for_rework(self):
         state = self.start()
@@ -132,7 +131,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         retry = self.resume("retry")
         self.change(retry, "ui", "clean\n")
         ready = self.resume("ready")
-        self.assertEqual(ready["status"], "verified")
+        self.assertEqual(ready["status"], "ready_for_release_handoff")
         self.assertEqual(ready["verified"]["web"]["sha"], good_head)
 
     def test_deployment_failure_reuses_worktree_after_implementation_fix(self):
@@ -149,7 +148,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.assertFalse(blocked["candidate"])
         self.change(self.resume("retry"), "ui", "fixed\n")
         ready = self.resume("ready")
-        self.assertEqual(ready["status"], "verified")
+        self.assertEqual(ready["status"], "ready_for_release_handoff")
         self.assertTrue(ready["deployment"]["passed"])
 
     def test_package_staging_and_local_merge_run_concurrently_for_verified_sha(self):
@@ -171,7 +170,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
             state = self.start(roles=("ui",), package_macos=True)
             self.change(state, "ui")
             result = self.resume("ready")
-        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["status"], "ready_for_release_handoff")
         self.assertEqual(expected, {"merge": result["candidate"], "package": result["candidate"]})
 
     def test_conflicting_features_leave_main_and_feature_worktrees_clean(self):
@@ -213,7 +212,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.graph = build_graph(InMemorySaver(), worker=worker,
                                  researcher=lambda q, root: {"passed": True, "detail": "Official source"})
         state = self.start(roles=("ui",))
-        self.assertEqual(state["status"], "verified")
+        self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(received[0]["detail"], "Official source")
 
     def test_default_budget_reaches_verification_after_more_than_five_failures(self):
@@ -231,7 +230,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.config.pop("recursion_limit")
         self.graph = build_graph(InMemorySaver(), worker=worker)
         state = self.start(roles=("ui",))
-        self.assertEqual(state["status"], "verified")
+        self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(state["attempt"], 8)
         self.assertEqual(state["max_retries"], 12)
 
@@ -267,11 +266,10 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         start = self.start(roles=("logic",), package_macos=True)
         self.change(start, "logic")
         state = self.resume("ready")
-        self.assertEqual(state["status"], "retrying_package")
+        self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(state["attempt"], 1)
         self.assertEqual(attempts, [state["candidate"]] * 2)
         self.assertEqual(state["deployment"]["attempt"], 2)
-        self.assertEqual(self.resume("approve")["status"], "ready_for_release_handoff")
 
     def test_three_same_verified_failures_without_changes_pause_with_diagnostics(self):
         os.environ["GITDOC_DEV_WORKERS"] = "codex"

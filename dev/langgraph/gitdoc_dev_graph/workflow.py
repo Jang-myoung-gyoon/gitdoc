@@ -35,6 +35,7 @@ class Request(TypedDict, total=False):
     design_research: list[dict]
     max_retries: int
     merge_queue: list[FeaturePR]
+    discover_merge_queue: bool
     release_batch: ReleaseBatch
 
 
@@ -424,18 +425,7 @@ def release_gate(state: State):
         return rework(state, roles, f"Merge/deployment preparation failed: {failed}",
                       stage="deployment", checks=checks,
                       environment=any(c.get("failure_kind") == "environment" for c in checks))
-    answer = interrupt({
-        "action": ["approve", "revise", "cancel"], "candidate": sha,
-        "instruction": "Approve the local handoff. GitHub publication uses the repository release process."
-    })
-    if isinstance(answer, dict):
-        if answer.get("action") == "approve":
-            return {"status": "ready_for_release_handoff"}
-        if answer.get("action") == "cancel":
-            return {"status": "cancelled", "finished_at": time()}
-        if answer.get("action") == "revise" and isinstance(answer.get("note"), str) and answer["note"].strip():
-            return rework(state, [item["role"] for item in state["work_items"]], answer["note"].strip()[:4000])
-    return {"status": "verified"}
+    return {"status": "ready_for_release_handoff", "finished_at": time()}
 
 
 def build_graph(checkpointer=None, *, worker=codex_worker, package_runner=macos_package, researcher=collect):

@@ -152,6 +152,32 @@ class MergeQueueTests(unittest.TestCase):
         self.assertEqual(blocked["phase"], "retarget_feature")
         self.assertEqual(blocked["merged_prs"], [4])
 
+    def test_discovered_stacked_pr_requires_its_current_base_on_main(self):
+        client = MergeFixture()
+        item = QUEUE[1] | {"parent_pr": None}
+        self.assertEqual(gh.inspect_feature(client, item, {})["phase"], "retarget_feature")
+        with patch.object(gh, "compare", return_value=False):
+            self.assertEqual(gh.inspect_feature(client, item, {})["phase"], "wait")
+
+    def test_retargeted_pr_ignores_old_runs_even_if_metadata_now_says_main(self):
+        client = MergeFixture()
+        client.feature_bases[5] = client.checked_bases[5] = "main"
+        original = client.call
+        def api(path, *args, **kwargs):
+            if path.startswith("/issues/5/timeline"):
+                return [{"event": "base_ref_changed", "created_at": "2026-12-01T14:00:00Z"}]
+            result = original(path, *args, **kwargs)
+            if path == "/pulls/5":
+                result["updated_at"] = "2026-12-01T14:00:00Z"
+            if path.startswith("/actions/runs?"):
+                for run in result["workflow_runs"]:
+                    run["created_at"] = "2026-12-01T13:00:00Z"
+            return result
+        with patch.object(client, "call", side_effect=api):
+            result = gh.inspect_feature(client, QUEUE[1] | {"parent_pr": None}, {})
+        self.assertEqual(result["phase"], "wait")
+        self.assertIn("CI: waiting", result["detail"])
+
     def test_an_independent_pr_advances_while_another_waits(self):
         client = MergeFixture()
         client.feature_bases[5] = client.checked_bases[5] = "main"
