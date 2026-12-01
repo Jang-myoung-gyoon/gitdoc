@@ -29,6 +29,7 @@ small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden
 <div id="run-view">
 <p id="summary" role="status">실행 상태를 불러오는 중…</p>
 <ol id="stages"></ol>
+<p id="models" hidden></p>
 <section id="decision" hidden><h2>사용자 판단 필요</h2><pre id="decision-text"></pre></section>
 <section id="failure" hidden><h2>최근 막힌 검사</h2><pre id="issue"></pre></section>
 </div>
@@ -123,6 +124,12 @@ async function monitor() {
     const reported = inFlight.filter(task=>task.result?.implementation &&
                                              Object.values(task.result.implementation).some(r=>r.passed)).length;
     const failure = v.failure || {};
+    const modelStatus = document.querySelector("#models");
+    const assigned = v.model_assignments || {};
+    modelStatus.hidden = v.backend !== "codex" || !assigned.design;
+    write(modelStatus, stages.map(([key,label]) =>
+      assigned[key] ? `${label} ${assigned[key]}` : "").concat(
+        assigned.rea ? `REA ${assigned.rea}` : "").filter(Boolean).join(" · "));
     const decisions = v.status === "awaiting_owner_decision" ? Object.entries(v.decisions || {}) : [];
     document.querySelector("#decision").hidden = !decisions.length;
     write(document.querySelector("#decision-text"), decisions.map(([role, data]) =>

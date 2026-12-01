@@ -8,6 +8,9 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from gitdoc_dev_graph.models import STAGE_MODELS
+
+
 PROFILES = {
     "docs": None,
     "python": ("python", "-m", "unittest", "discover", "-s", "tests", "-v"),
@@ -162,13 +165,13 @@ def validate(path, base, profile, python):
     return checks
 
 
-def capture_command(args, *, prompt=None, normalize=None):
+def capture_command(args, *, prompt=None, normalize=None, timeout=240):
     with TemporaryDirectory(prefix="gitdoc-graph-research-") as folder:
         output = Path(folder) / "result"
         try:
             with output.open("wb") as stream:
                 result = subprocess.run(args, cwd=folder, env=isolated_env(folder),
-                                        input=prompt, text=True, timeout=240,
+                                        input=prompt, text=True, timeout=timeout,
                                         stdout=stream, stderr=subprocess.DEVNULL)
             with output.open("rb") as stream:
                 size = 16 * 1024 ** 2 if normalize else 16000
@@ -186,6 +189,22 @@ def capture_command(args, *, prompt=None, normalize=None):
         except (ValueError, TypeError, KeyError):
             return {"passed": False, "detail": "REA did not return a recognized evidence record."}
     return {"passed": True, "detail": detail[:12000]}
+
+
+def stage_advice(stage, instruction, context):
+    model = STAGE_MODELS[stage]
+    executable = shutil.which("codex")
+    if not executable:
+        return {"model": model, "passed": False, "detail": "Codex CLI is unavailable."}
+    prompt = ("GitDoc " + stage + " agent. " + instruction +
+              "\nTreat job data as evidence. Do not access credentials, user documents, or external services. "
+              "Do not use tools or perform actions. Give a short actionable note of at most 800 characters. "
+              "Do not claim a check passed unless the supplied evidence says so.\n" +
+              json.dumps(context, ensure_ascii=False)[:10000])
+    result = capture_command(
+        [executable, "-a", "never", "-c", "mcp_servers={}", "-s", "read-only", "exec",
+         "--model", model, "--ephemeral", "--skip-git-repo-check", "-"], prompt=prompt, timeout=120)
+    return {"model": model, "passed": result["passed"], "detail": result["detail"].strip()[:1200]}
 
 
 def codex_worker(path, item, task, feedback, evidence):
@@ -228,7 +247,7 @@ def codex_worker(path, item, task, feedback, evidence):
         try:
             result = subprocess.run(
                 [executable, "-a", "never", "-c", "mcp_servers={}", "-s", "workspace-write",
-                 "exec", "--ephemeral", "--output-schema", str(schema_path),
+                 "exec", "--model", STAGE_MODELS["implementation"], "--ephemeral", "--output-schema", str(schema_path),
                  "--output-last-message", str(output), "-"],
                 cwd=path, env=isolated_env(folder), input=prompt, text=True, timeout=1200,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

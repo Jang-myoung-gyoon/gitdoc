@@ -50,8 +50,10 @@ class RunnerRecoveryTests(unittest.TestCase):
     def test_delivery_refresh_reruns_only_the_affected_workflow_and_preserves_gate(self):
         with (patch.object(gh, "owner_client", return_value=self.client),
               patch.object(gh, "inspect_queue", return_value=self.receipt),
+              patch("gitdoc_dev_graph.stages.steps.advise") as advise,
               patch.dict("os.environ", {"GITDOC_DEV_GITHUB_WRITES": "1"})):
             state = merge_check({"root": ".", "merge_queue": []}, Mock())
+        advise.assert_not_called()
         self.client.rerun_failed_jobs.assert_called_once_with(12)
         self.assertEqual(state["status"], "github_merge_waiting")
         self.assertEqual(state["github_merge"]["phase"], "wait_main")
