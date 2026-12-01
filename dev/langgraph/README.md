@@ -71,6 +71,16 @@ Keep the graph server on loopback. Forward only `POST /gitdoc-actions-completed`
 
 The GitDoc progress page's Agent Instructions tab describes the four stages and delivery rules.
 
+## Give delivery the first worker slot
+
+Reserve one Agent Server worker for GitHub merges, release batches and Actions completion. Run implementation on a separate Agent Server. New requests go through the submission command so delivery never waits for an implementation slot.
+
+```sh
+.venv/bin/python -m gitdoc_dev_graph submit task.json
+```
+
+By default the command sends merge queues, queue discovery and release batches to the delivery server on port 2029. It sends feature work, including local packaging rehearsals, to the implementation server on port 2030. It prints the assigned server and GitDoc progress link. Set `GITDOC_DEV_DELIVERY_URL` or `GITDOC_DEV_IMPLEMENTATION_URL` in the submission process if the local ports differ. When submitting directly in Studio, select the corresponding server. The Actions completion relay must point to the delivery server, and the server keeps the existing review and check requirements. GitHub schedules hosted Actions jobs independently.
+
 ## Recover failed delivery checks
 
 Process every ready PR in the delivery queue. After a merge, verify the exact main commit before continuing. Record the PR, SHA, failed jobs, and log URLs on a failure. For a code or configuration problem, send an implementation request through the workflow and verify the fix. Refresh the queue with the tested replacement PR head. Recover a failed main check before resuming the rest of the queue. If a repair PR fixes a failed main commit, start the refreshed queue with that item’s `main_recovery_sha` set to the tested repair commit. The graph requires it to be the current GitHub main tip, descend from the original merge, and have passing main checks. Retry the failed jobs on the same SHA only for an identified transient failure. Keep working through recoverable failures until the required checks pass. A release source fix uses a new validated batch and keeps existing tags immutable. The progress page shows failure receipts and the recovery action. Send Studio decision reports only when the owner must resolve permissions, signing, or release scope.

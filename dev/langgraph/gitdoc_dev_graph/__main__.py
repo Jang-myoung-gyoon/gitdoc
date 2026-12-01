@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
+from langgraph_sdk import get_sync_client
 
 from .github_release import batch_fingerprint
 from .stages import build_graph, graph
@@ -55,16 +56,38 @@ def demo():
     return result["status"] == "ready_for_release_handoff"
 
 
+def submit(task):
+    delivery = bool(task.get("merge_queue") or task.get("discover_merge_queue") or task.get("release_batch"))
+    delivery_url = os.environ.get("GITDOC_DEV_DELIVERY_URL", "http://127.0.0.1:2029").rstrip("/")
+    implementation_url = os.environ.get("GITDOC_DEV_IMPLEMENTATION_URL", "http://127.0.0.1:2030").rstrip("/")
+    if delivery_url == implementation_url:
+        raise ValueError("Delivery and implementation must use separate worker servers.")
+    queue, url = ("delivery", delivery_url) if delivery else ("implementation", implementation_url)
+    with get_sync_client(url=url) as client:
+        thread = client.threads.create(metadata={"gitdoc_queue": queue})
+        thread_id = thread["thread_id"]
+        run = client.runs.create(thread_id, "gitdoc_workflow", input=task)
+    return {
+        "queue": queue, "server": url, "thread_id": thread_id,
+        "run_id": run["run_id"], "progress": f"{url}/gitdoc-progress?thread={thread_id}",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Inspect or exercise the GitDoc development workflow.")
-    parser.add_argument("mode", choices=("diagram", "demo", "batch-fingerprint"))
+    parser.add_argument("mode", choices=("diagram", "demo", "batch-fingerprint", "submit"))
     parser.add_argument("file", nargs="?", type=Path)
     args = parser.parse_args()
-    if args.mode == "batch-fingerprint":
+    if args.mode in ("batch-fingerprint", "submit"):
         if args.file is None:
             parser.error(f"{args.mode} requires an approved JSON file")
         raw = json.loads(args.file.read_text(encoding="utf-8"))
-        print(batch_fingerprint(raw.get("release_batch", raw)))
+        if not isinstance(raw, dict):
+            parser.error("The JSON file must contain an object.")
+        if args.mode == "submit":
+            print(json.dumps(submit(raw), ensure_ascii=False))
+        else:
+            print(batch_fingerprint(raw.get("release_batch", raw)))
     elif args.mode == "diagram":
         print(graph.get_graph().draw_mermaid())
     else:
