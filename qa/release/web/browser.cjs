@@ -169,17 +169,24 @@ async function pairedPreview(page, capture, evidence) {
   const alignmentURL = documentURL + '/page-alignment';
   const expected = new Set([...metadataURLs, ...pageURLs, alignmentURL]);
   const responses = new Map();
+  const failedResponses = [];
   evidence.preview_responses = {};
   const recordResponse = response => {
     const url = new URL(response.url());
     const endpoint = url.origin + url.pathname;
     if (expected.has(endpoint)) {
       responses.set(endpoint, response);
-      evidence.preview_responses[endpoint] = {
+      const observed = {
         url: response.url(),
         status: response.status(),
         content_type: response.headers()['content-type'],
       };
+      evidence.preview_responses[endpoint] = observed;
+      if (response.status() === 422 && observed.content_type === 'application/json') {
+        failedResponses.push(response.json().then(payload => {
+          if (typeof payload?.error === 'string') observed.server_error = payload.error;
+        }, error => { observed.body_error = error.message; }));
+      }
     }
   };
   page.on('response', recordResponse);
@@ -237,6 +244,7 @@ async function pairedPreview(page, capture, evidence) {
     };
   } finally {
     page.off('response', recordResponse);
+    await Promise.all(failedResponses);
   }
 }
 

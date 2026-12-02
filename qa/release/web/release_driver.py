@@ -12,6 +12,15 @@ from run import (
     digest, package_paths, read_json, require, run_checks, write_json,
 )
 
+BROWSER_EVIDENCE = {
+    "web.docx.compare": {"compare-desktop.png", "compare-version-links.png", "browser-trace.zip"},
+    "web.docx.preview": {"compare-preview.png", "browser-trace.zip"},
+    "web.docx.responsive": {
+        "compare-390.png", "compare-320.png", "compare-menu-390.png", "compare-menu-320.png",
+        "browser-trace.zip",
+    },
+}
+
 
 def desktop_fixture(context, identity, destination):
     work = Path(context["workspace"]).resolve(strict=True)
@@ -58,13 +67,23 @@ def gate_case(case_id, ids, report, output, evidence_dir, build):
         evidence = case["evidence"]
         details.append(f'{case["case_id"]}={case["status"]}'
                        + (f' ({evidence["error"]})' if "error" in evidence else ""))
-        paths.update(evidence.get("screenshots", []))
+        recorded = set(evidence.get("screenshots", []))
         for key in ("failure_screenshot", "trace", "viewer_log", "browser_log", "tool_list", "stderr"):
             if key in evidence:
-                paths.add(evidence[key])
-    if status == "pass" and case_id == "web.docx.compare-saved":
-        require({"compare-preview.png", "browser-trace.zip"} <= paths,
-                "Successful comparison is missing rendered screenshot or trace")
+                recorded.add(evidence[key])
+        available = set()
+        for name in recorded:
+            file = evidence_dir / name
+            if file.is_file() and (file.suffix == ".log" or file.stat().st_size > 0):
+                available.add(name)
+        missing = recorded - available
+        if case["status"] == "pass":
+            missing |= BROWSER_EVIDENCE.get(case["case_id"], set()) - available
+        if missing:
+            details.append(f'{case["case_id"]} missing evidence ({", ".join(sorted(missing))})')
+            if status == "pass":
+                status = "blocked"
+        paths.update(available)
     return dict(case_id=case_id, **{key: build[key] for key in ("target", "commit", "version", "package_sha256")},
                 status=status, failure_kind={"pass": None, "fail": "product", "blocked": "environment"}[status],
                 observed="See web-driver/report.json for " + ", ".join(details),
