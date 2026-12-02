@@ -13,14 +13,12 @@ jobs:
   document-objects:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
       - name: Prepare document pixel evidence
         run: |
           evidence="$RUNNER_TEMP/gitdoc-document-pixels"
           mkdir -p "$evidence"
-          git rev-parse HEAD > "$evidence/commit.txt"
-          uname -sm > "$evidence/platform.txt"
           echo "DOCVERS_QA_ARTIFACTS=$evidence" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -62,6 +60,11 @@ jobs:
         if: ${{ !matrix.suite || matrix.suite == 'core' }}
         run: python -m unittest discover -s tests -p test_installed_text_qa.py -v
 
+      - name: Record the document QA checkout
+        if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
+        run: |
+          git rev-parse HEAD > "$DOCVERS_QA_ARTIFACTS/commit.txt"
+          uname -sm > "$DOCVERS_QA_ARTIFACTS/platform.txt"
       - name: Upload document pixel evidence
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
         uses: actions/upload-artifact@v4

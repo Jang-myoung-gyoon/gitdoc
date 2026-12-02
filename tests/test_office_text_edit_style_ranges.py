@@ -14,11 +14,20 @@ from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches, Pt
 
 from blank_documents import blank_bytes
-from desktop.bridge import CanvasSession, detail, register
+from desktop.bridge import CanvasSession, detail, register, save_file
 from desktop.paged_editor import PagedEditor
 from desktop.presentation import Deck, find_shape, frame_at, save
 from editing import WORD, office_blocks, open_package, parse_part, rewrite_package
 import store
+
+
+def reopen_canvas_file(canvas, source, doc, version):
+    path = source.with_stem("reopened")
+    extension = source.suffix[1:]
+    save_file(doc, version, str(path), extension, overwrite=False)
+    reopened = register(str(path), "Reopened synthetic Office file")
+    head = detail(reopened, "main")["branch"]["head_id"]
+    canvas.open(reopened, "main", head, 1)
 
 
 class WordRangePreservationTests(unittest.TestCase):
@@ -109,7 +118,7 @@ class WordRangePreservationTests(unittest.TestCase):
             self.assertEqual(at_render, [original, entered, original, typed, entered, original, entered, typed])
 
             saved = canvas.save("Preserve the original Word runs after Enter", 1)
-            canvas.open(doc, "main", saved["id"], 1)
+            reopen_canvas_file(canvas, path, doc, saved["id"])
             self.assertEqual(canvas.extension, "docx")
             self.assertEqual(at_render[-1], typed)
             self.assertEqual(path.read_bytes(), initial)
@@ -203,7 +212,7 @@ class WordRangePreservationTests(unittest.TestCase):
             canvas.page(number=1, operation="undo")
             canvas.page(number=1, operation="redo")
             saved = canvas.save("Preserve Word runs outside the selected size range", 1)
-            canvas.open(doc, "main", saved["id"], 1)
+            reopen_canvas_file(canvas, path, doc, saved["id"])
             self.assertEqual(canvas.extension, "docx")
             self.assertEqual(path.read_bytes(), original)
         self.assertEqual(rendered, [before, expected, before, expected, expected])
@@ -238,7 +247,7 @@ class SlideRangePreservationTests(unittest.TestCase):
                 for _ in operations:
                     canvas.page(number=1, operation=step)
             saved = canvas.save("Synthetic slide preservation", 1)
-            canvas.open(doc, "main", saved["id"], 1)
+            reopen_canvas_file(canvas, path, doc, saved["id"])
             self.assertEqual(canvas.extension, "pptx")
             self.assertEqual(path.read_bytes(), original)
             saved_data = canvas.active().data

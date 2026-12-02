@@ -131,6 +131,17 @@ class PdfColorPreservationTests(unittest.TestCase):
             with store.database(readonly=True) as database:
                 version = store.find_version(database, doc, saved["id"], "content, extension")
             self.assertEqual(version["extension"], "pdf")
+            before = raster(original)
+            rendered = raster(version["content"])
+            protected = target["char_boxes"][:start] if same_line else [reference["box"]]
+            selected = target["char_boxes"][start:end]
+            operation = "same-line-color" if same_line else "other-line-color"
+            protected_count, target_count, report = pixel_checkpoint(
+                "pdf", before, rendered, protected, selected, f"{operation}-bridge-rendered",
+            )
+            self.assertEqual(protected_count, 0, report)
+            self.assertGreater(target_count, 0, report)
+
             imported, head, output = reopen_pdf(folder, doc, saved["id"])
             self.assertEqual(output, version["content"])
             reopened = PdfReader(io.BytesIO(output)).pages[0]
@@ -159,15 +170,16 @@ class PdfColorPreservationTests(unittest.TestCase):
                  (target["text"][start:end], "#C53140"),
                  (target["text"][end:].strip(), target["fill_color"])],
             )
-            before, after = raster(original), raster(output)
-            protected = target["char_boxes"][:start] if same_line else [reference["box"]]
-            selected = target["char_boxes"][start:end]
-            operation = "same-line-color" if same_line else "other-line-color"
-            protected_count, target_count, report = pixel_checkpoint(
+            after = raster(output)
+            protected_count, reopened_count, report = pixel_checkpoint(
                 "pdf", before, after, protected, selected, f"{operation}-reopened",
             )
-            self.assertEqual(protected_count, 0, report)
-            self.assertGreater(target_count, 0, report)
+            self.assertEqual((protected_count, reopened_count), (0, target_count), report)
+            protected_count, reopened_count, report = pixel_checkpoint(
+                "pdf", rendered, after, protected, selected, f"{operation}-reopen-against-render",
+                target_changed=False,
+            )
+            self.assertEqual((protected_count, reopened_count), (0, 0), report)
             # Locate each protected Korean line independently in the original
             # frame so whitespace between separate lines cannot hide overlap.
             for index, neighbor in enumerate((korean_reference, korean_neighbor), 1):
@@ -186,7 +198,7 @@ class PdfColorPreservationTests(unittest.TestCase):
                     mutated = store.find_version(database, doc, injected["id"], "content")
                 changed = raster(mutated["content"])
                 protected_count, injected_target_count, report = pixel_checkpoint(
-                    "pdf", before, changed, protected, selected, f"{operation}-injected-reopened",
+                    "pdf", before, changed, protected, selected, f"{operation}-injected-render",
                 )
                 self.assertGreater(protected_count, 0, report)
                 self.assertEqual(injected_target_count, target_count, report)

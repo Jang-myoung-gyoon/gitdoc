@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 from lxml import etree
 
-from desktop.bridge import CanvasSession, detail, register
+from desktop.bridge import CanvasSession, detail, register, save_file
 from desktop.hangul_format import HANGUL, HEADER, HH, formatting_catalog, set_text_with_breaks, text_with_breaks
 from desktop.paged_editor import PagedEditor, hwp_id, hwp_paragraphs
 from editing import open_package, parse_part
@@ -117,7 +117,11 @@ class HangulRangePreservationTests(unittest.TestCase):
             canvas.page(number=1, operation="undo")
             canvas.page(number=1, operation="redo")
             saved = canvas.save("Synthetic Hangul range preservation", 1)
-            canvas.open(doc, "main", saved["id"], 1)
+            exported = Path(directory) / "reopened.hwpx"
+            save_file(doc, saved["id"], str(exported), "hwpx", overwrite=False)
+            reopened = register(str(exported), "Reopened synthetic Hangul file")
+            head = detail(reopened, "main")["branch"]["head_id"]
+            canvas.open(reopened, "main", head, 1)
             self.assertEqual(canvas.extension, "hwpx")
             self.assertEqual(path.read_bytes(), original)
 
