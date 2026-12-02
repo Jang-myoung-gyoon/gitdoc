@@ -23,6 +23,7 @@ from zipfile import BadZipFile, ZipFile
 HERE = Path(__file__).resolve().parent
 WEB = ("web.docx.compare", "web.docx.preview", "web.docx.responsive")
 MCP = ("mcp.stdio.tools", "mcp.docx.roundtrip", "mcp.docx.reject")
+MCP_CSV = (MCP[0], "mcp.csv.roundtrip", "mcp.csv.reject")
 PLATFORM = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 GAPS = [
@@ -88,8 +89,12 @@ def check_downloads(scratch, fixture, spec):
     text = "".join(parts)
     original = shape(before)
     saved = shape(after)
-    require(original == [[(char, False) for char in text]], "Unexpected original text or formatting")
-    require(saved == [[(char, i == 1) for i, part in enumerate(parts) for char in part]],
+    if spec.get("blank_original"):
+        require(original and not any(original), "The original desktop DOCX is not blank")
+    else:
+        require(original == [[(char, False) for char in text]], "Unexpected original text or formatting")
+    expected = [(char, i == 1) for i, part in enumerate(parts) for char in part]
+    require(saved == [expected, *original[1:]],
             "The saved DOCX changed the text or bold outside the selected range")
 
 
@@ -108,10 +113,14 @@ def snapshot(handoff, provenance, database):
     source = (handoff.parent / spec["database"]).resolve(strict=True)
     require(handoff.parent.resolve() in source.parents and source.is_file(),
             "Desktop DB must be inside the handoff directory")
+    backup_database(source, database)
+    return spec
+
+
+def backup_database(source, database):
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as incoming:
         with closing(sqlite3.connect(database)) as copy:
             incoming.backup(copy)
-    return spec
 
 
 def make_docx(path, runs):
@@ -234,34 +243,59 @@ async def read_web_fixture(session, spec):
             and saved["status"] in {"approved", "pending"},
             "Desktop handoff IDs do not describe an original and its saved DOCX revision")
     require(original["sha256"] == spec["original_sha256"], "Desktop original changed after the edit")
+    if "saved_sha256" in spec:
+        require(saved["sha256"] == spec["saved_sha256"], "Saved version differs from the desktop digest")
+        require(saved["branch_name"] == spec["branch"], "Saved version differs from the desktop branch")
     info = await call(session, "get_document_capabilities")
     return dict(document_id=doc, title=spec["title"], original=original, saved=saved,
                 workspace=info["workspace_id"])
 
 
-async def edit_mcp(session, scratch):
+async def docx_mcp_fixture(session, scratch):
     sample = scratch / "mcp-document.docx"
-    make_docx(sample, [("MCP original content", False)])
-    original = (await call(session, "register_document", file_path=str(sample), title="GitDoc QA MCP"))["version"]
+    before, after = "MCP original content", "MCP edited content"
+    make_docx(sample, [(before, False)])
+    original = await register_mcp(session, sample, before)
     doc, base = original["document_id"], original["id"]
-    before = await call(session, "read_version", document_id=doc, version_id=base)
-    require(before["version"]["sha256"] == digest(sample) and before["text"] == "MCP original content",
-            "MCP registration did not preserve the originating document")
     blocks = (await call(session, "list_editable_blocks", document_id=doc, version_id=base))["blocks"]
-    require(len(blocks) == 1 and blocks[0]["text"] == before["text"], "Wrong DOCX block returned")
-    edit = {"operation": "edit_blocks", "changes": [{"id": blocks[0]["id"], "text": "MCP edited content"}]}
+    require(len(blocks) == 1 and blocks[0]["text"] == before, "Wrong DOCX block returned")
+    return original, {"operation": "edit_blocks", "changes": [{"id": blocks[0]["id"], "text": after}]}, (before, after)
+
+
+async def csv_mcp_fixture(session, scratch):
+    sample = scratch / "mcp-document.csv"
+    sample.write_bytes(b"left,old,right\nkeep,other,unchanged\n")
+    before = "데이터!A1  'left'\n데이터!B1  'old'\n데이터!C1  'right'\n" \
+             "데이터!A2  'keep'\n데이터!B2  'other'\n데이터!C2  'unchanged'"
+    after = before.replace("'old'", "'new'")
+    original = await register_mcp(session, sample, before)
+    edit = {"operation": "edit_cell", "sheet": "데이터", "cell": "B1", "value_kind": "text", "value": "new"}
+    return original, edit, (before, after)
+
+
+async def register_mcp(session, sample, text):
+    original = (await call(session, "register_document", file_path=str(sample), title="GitDoc QA MCP"))["version"]
+    reopened = await call(session, "read_version", document_id=original["document_id"], version_id=original["id"])
+    require(reopened["version"] == original and original["sha256"] == digest(sample) and reopened["text"] == text,
+            "MCP registration did not preserve the originating document")
+    return original
+
+
+async def edit_mcp(session, scratch, fixture_factory):
+    original, edit, texts = await fixture_factory(session, scratch)
+    doc, base = original["document_id"], original["id"]
     saved = (await call(session, "edit_revision", document_id=doc, base_version_id=base,
                         edit=edit, reason="QA roundtrip"))["version"]
     require(saved["id"] != base and saved["base_id"] == base and saved["status"] == "pending"
             and saved["sha256"] != original["sha256"], "Unexpected MCP draft identity")
-    return doc, original, saved
+    return doc, original, saved, texts
 
 
-async def reopen_mcp(session, doc, original, saved):
+async def reopen_mcp(session, doc, original, saved, texts):
     history = await call(session, "list_versions", document_id=doc)
     require({v["id"]: v for v in history["versions"]} == {v["id"]: v for v in (original, saved)},
             "MCP history differs after restarting the installed stdio server")
-    for version, expected in ((original, "MCP original content"), (saved, "MCP edited content")):
+    for version, expected in zip((original, saved), texts, strict=True):
         reopened = await call(session, "read_version", document_id=doc, version_id=version["id"])
         require(reopened["version"] == version and reopened["text"] == expected, "MCP reopen differs")
     return history
@@ -271,11 +305,13 @@ async def reject_mcp(session, doc, original, history):
     branches = await call(session, "list_branches", document_id=doc)
     result = await request(session, "edit_revision", document_id=doc, base_version_id=original["id"],
                            edit={"operation": "invalid_qa_operation"}, reason="QA rejection")
-    require(result.isError and any("invalid_qa_operation" in getattr(item, "text", "") for item in result.content),
+    messages = [item.text for item in result.content if item.type == "text"]
+    require(result.isError and any("invalid_qa_operation" in message for message in messages),
             "MCP did not report the invalid operation")
     require(await call(session, "list_versions", document_id=doc) == history
             and await call(session, "list_branches", document_id=doc) == branches,
             "The rejected MCP operation changed versions or branch state")
+    return messages
 
 
 def verify_download_case(cases, case, scratch, fixture, spec, evidence):
@@ -287,8 +323,10 @@ def verify_download_case(cases, case, scratch, fixture, spec, evidence):
         cases[case] = dict(status="pass", evidence=evidence, failure_kind=None)
 
 
-async def exercise_mcp(python, engine, env, scratch, output, spec, cases, *, rehearsal=False):
-    tool_case, edit_case, reject_case = MCP
+async def exercise_mcp(python, engine, env, scratch, output, spec, cases, *, rehearsal=False,
+                       csv_fixture=False):
+    tool_case, edit_case, reject_case = MCP_CSV if csv_fixture else MCP
+    fixture_factory = csv_mcp_fixture if csv_fixture else docx_mcp_fixture
     tool_log = "mcp-stderr.log"
     stage = tool_case
     fixture = None
@@ -312,16 +350,19 @@ async def exercise_mcp(python, engine, env, scratch, output, spec, cases, *, reh
                     except Exception as error:
                         block(cases, WEB, "fixture", str(error))
                 stage = edit_case
-                doc, original, saved = await edit_mcp(session, scratch)
+                doc, original, saved, texts = await edit_mcp(session, scratch, fixture_factory)
             async with mcp_session(python, engine, env, scratch, log) as (session, _):
-                history = await reopen_mcp(session, doc, original, saved)
+                history = await reopen_mcp(session, doc, original, saved, texts)
                 evidence = dict(document_id=doc, original_version_id=original["id"],
-                                saved_version_id=saved["id"], versions=history["versions"], stderr=tool_log)
+                                saved_version_id=saved["id"], versions=history["versions"],
+                                original_text=texts[0], saved_text=texts[1], stderr=tool_log)
                 cases[edit_case] = dict(status="pass", failure_kind=None, evidence=evidence)
                 stage = reject_case
-                await reject_mcp(session, doc, original, history)
+                rejection = await reject_mcp(session, doc, original, history)
                 cases[reject_case] = dict(status="pass", failure_kind=None,
-                                          evidence=dict(evidence, rejected_operation="invalid_qa_operation"))
+                                          evidence=dict(rejected_operation="invalid_qa_operation", response=rejection,
+                                                        unchanged_versions=[v["id"] for v in history["versions"]],
+                                                        unchanged_branch=history["branch"]["name"], stderr=tool_log))
         except Exception as error:
             cases[stage] = dict(status="fail", failure_kind="mcp_protocol" if stage == tool_case else "assertion",
                                 evidence=dict(stderr=tool_log, error=str(error)))
@@ -331,6 +372,18 @@ async def exercise_mcp(python, engine, env, scratch, output, spec, cases, *, reh
 def block(cases, ids, kind, message):
     for case in ids:
         cases.setdefault(case, dict(status="blocked", evidence={"error": message}, failure_kind=kind))
+
+
+def terminate_windows_tree(process, env, log):
+    taskkill = Path(env["SYSTEMROOT"]) / "System32/taskkill.exe"
+    try:
+        subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"],
+                       stdout=log, stderr=subprocess.STDOUT, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        raise
 
 
 @contextmanager
@@ -367,7 +420,7 @@ def web_server(python, engine, env, output, workspace):
         finally:
             if process.poll() is None:
                 if os.name == "nt":
-                    process.terminate()
+                    terminate_windows_tree(process, env, log)
                 else:
                     os.killpg(process.pid, signal.SIGTERM)
                 try:
@@ -404,12 +457,7 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
                 finally:
                     if process.poll() is None:
                         if os.name == "nt":
-                            try:
-                                subprocess.run([str(Path(env["SYSTEMROOT"]) / "System32/taskkill.exe"),
-                                                "/PID", str(process.pid), "/T", "/F"],
-                                               stdout=log, stderr=subprocess.STDOUT, check=False, timeout=10)
-                            except (OSError, subprocess.TimeoutExpired):
-                                process.kill()
+                            terminate_windows_tree(process, env, log)
                         else:
                             # Playwright closes Chromium and its profile on SIGTERM.
                             process.terminate()
@@ -467,32 +515,27 @@ def preview_arguments(parser):
     parser.add_argument("--pdftoppm", type=Path, help="Optional local Poppler executable for previews that require it")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("installed", "package", "output"):
-        parser.add_argument("--" + name, type=Path, required=True)
-    for name in ("commit", "version", "package-sha256"):
-        parser.add_argument("--" + name, required=True)
-    fixture = parser.add_mutually_exclusive_group(required=True)
-    fixture.add_argument("--desktop-handoff", type=Path)
-    fixture.add_argument("--rehearsal", action="store_true")
+def browser_arguments(parser):
     parser.add_argument("--node")
-    parser.add_argument("--node-path", type=Path, help="Optional existing Playwright node_modules directory")
+    parser.add_argument("--node-path", type=Path, default=os.environ.get("NODE_PATH"),
+                        help="Existing Playwright node_modules directory")
     cache = (Path.home() / "Library/Caches" if PLATFORM == "macos" else
              Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")))
-    parser.add_argument("--browser-cache", type=Path, default=cache / "ms-playwright",
+    parser.add_argument("--browser-cache", type=Path,
+                        default=os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or cache / "ms-playwright",
                         help="Existing Playwright browser cache, defaults to this platform's standard cache")
     preview_arguments(parser)
-    args = parser.parse_args()
-    for value, pattern in ((args.commit, r"[0-9a-f]{40}"), (args.version, r"[0-9]+\.[0-9]+\.[0-9]+"),
-                           (args.package_sha256, r"[0-9a-f]{64}")):
-        if not re.fullmatch(pattern, value):
-            parser.error("Provide a full lowercase commit SHA, X.Y.Z version and lowercase package SHA-256")
+
+
+def run_checks(args, load_fixture, *, csv_fixture=False):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     identity = dict(commit=args.commit, version=args.version, package_sha256=None, platform=PLATFORM)
     cases = {}
+    case_ids = WEB + (MCP_CSV if csv_fixture else MCP)
     gaps = list(GAPS)
+    if csv_fixture:
+        gaps[1] = "MCP covers the full tool profile and one CSV editing flow. TSV, read-only configuration and other tool behavior remain unverified."
     if args.rehearsal:
         gaps.append("The rehearsal seeds its own original and bold save. Desktop capture and release approval are unverified.")
     try:
@@ -504,13 +547,15 @@ def main():
             db = scratch / "synthetic.sqlite3"
             env = isolated_env(scratch, db)
             try:
-                spec = snapshot(args.desktop_handoff, identity, db) if args.desktop_handoff else None
-            except (KeyError, OSError, ValueError, sqlite3.Error) as error:
+                spec = load_fixture(identity, db)
+            except (KeyError, OSError, TypeError, ValueError, sqlite3.Error) as error:
                 block(cases, WEB, "fixture", str(error))
                 spec = None
+                # A failed SQLite backup can leave a partially initialized destination.
+                db.unlink(missing_ok=True)
             # Even an invalid desktop handoff leaves the independent synthetic MCP cases runnable.
             result = asyncio.run(exercise_mcp(python, engine, env, scratch, output, spec, cases,
-                                              rehearsal=args.rehearsal))
+                                              rehearsal=args.rehearsal, csv_fixture=csv_fixture))
             if result is not None and not any(case in cases for case in WEB):
                 try:
                     exercise_browser(args, python, engine, env, scratch, output, *result, cases)
@@ -519,19 +564,44 @@ def main():
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     block(cases, WEB, "browser_runtime", str(error))
     except (OSError, ValueError) as error:
-        block(cases, WEB + MCP, "package_preflight", str(error))
-    block(cases, WEB + MCP, "dependency", "A prerequisite QA case did not complete")
+        block(cases, case_ids, "package_preflight", str(error))
+    block(cases, case_ids, "dependency", "A prerequisite QA case did not complete")
     attach_browser_logs(cases, output)
     mode = "rehearsal" if args.rehearsal else "desktop-handoff"
     for case in cases.values():
         case["evidence"]["mode"] = mode
-    write_json(output / "report.json", {
+    report = {
         "mode": mode,
         "gaps": gaps,
-        "cases": [dict(case_id=case, target=case.split(".")[0], **identity, **cases[case]) for case in WEB + MCP],
-    })
-    print(output / "report.json")
-    return int(any(case["status"] != "pass" for case in cases.values()))
+        "cases": [dict(case_id=case, target=case.split(".")[0], **identity, **cases[case]) for case in case_ids],
+    }
+    write_json(output / "report.json", report)
+    return report
+
+
+def main():
+    if any(arg == "--context" or arg.startswith("--context=") for arg in sys.argv[1:]):
+        from release_driver import main as run_driver
+        return run_driver()
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("installed", "package", "output"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    for name in ("commit", "version", "package-sha256"):
+        parser.add_argument("--" + name, required=True)
+    fixture = parser.add_mutually_exclusive_group(required=True)
+    fixture.add_argument("--desktop-handoff", type=Path)
+    fixture.add_argument("--rehearsal", action="store_true")
+    browser_arguments(parser)
+    args = parser.parse_args()
+    for value, pattern in ((args.commit, r"[0-9a-f]{40}"), (args.version, r"[0-9]+\.[0-9]+\.[0-9]+"),
+                           (args.package_sha256, r"[0-9a-f]{64}")):
+        if not re.fullmatch(pattern, value):
+            parser.error("Provide a full lowercase commit SHA, X.Y.Z version and lowercase package SHA-256")
+    report = run_checks(args, lambda identity, db: snapshot(args.desktop_handoff, identity, db)
+                        if args.desktop_handoff else None)
+    print(args.output.resolve() / "report.json")
+    return int(any(case["status"] != "pass" for case in report["cases"]))
 
 
 if __name__ == "__main__":

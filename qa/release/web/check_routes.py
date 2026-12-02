@@ -9,9 +9,10 @@ import sys
 import tempfile
 
 from run import (
-    check_downloads, digest, isolated_env, mcp_session, preview_arguments, preview_env,
+    call, check_downloads, digest, isolated_env, make_docx, mcp_session, preview_arguments, preview_env,
     read_web_fixture, require, seed_web, snapshot, write_json,
 )
+from release_driver import desktop_fixture
 
 
 ROUTE_CHECK = r"""
@@ -80,21 +81,28 @@ async def check(args, scratch):
     source.mkdir()
     runner.mkdir()
     source_db = source / "documents.sqlite3"
+    handoff = source / "handoff.json"
+    identity = dict(commit="0" * 40, version="0.0.0", package_sha256="0" * 64)
+    database = runner / "copy.sqlite3"
     with (scratch / "mcp.log").open("w+", encoding="utf-8") as log:
         async with mcp_session(python, engine, isolated_env(source, source_db), source, log) as (session, _):
-            spec = await seed_web(session, source)
+            if args.desktop_fixture:
+                # Nontrivial IDs make accidental fixture re-registration detectable.
+                await seed_web(session, source)
+                manifest = await seed_desktop_handoff(session, source, source_db.name)
+            else:
+                spec = await seed_web(session, source)
         before = digest(source_db)
-        handoff = source / "handoff.json"
-        identity = dict(commit="0" * 40, version="0.0.0", package_sha256="0" * 64)
-        write_json(handoff, dict(spec, **identity, synthetic=True, database=source_db.name))
-        try:
-            snapshot(handoff, dict(identity, package_sha256="1" * 64), runner / "rejected.sqlite3")
-        except ValueError as error:
-            require("package_sha256 differs" in str(error), str(error))
+        if args.desktop_fixture:
+            context = dict(workspace=str(source), database=str(source_db), handoff=str(handoff))
+            write_json(handoff, dict(manifest, database="wrong.sqlite3"))
+            check_rejected(desktop_fixture, context, identity, runner, "database differs")
+            write_json(handoff, manifest)
+            spec = desktop_fixture(context, identity, database)
         else:
-            raise AssertionError("Handoff with a different installer digest was accepted")
-        database = runner / "copy.sqlite3"
-        spec = snapshot(handoff, identity, database)
+            write_json(handoff, dict(spec, **identity, synthetic=True, database=source_db.name))
+            check_rejected(snapshot, handoff, dict(identity, package_sha256="1" * 64), runner, "package_sha256 differs")
+            spec = snapshot(handoff, identity, database)
         environment = isolated_env(runner, database)
         async with mcp_session(python, engine, environment, runner, log) as (session, _):
             fixture = await read_web_fixture(session, spec)
@@ -110,11 +118,38 @@ async def check(args, scratch):
     require(digest(source_db) == before, "The desktop handoff database changed")
 
 
+def check_rejected(loader, source, identity, runner, message):
+    destination = runner / "rejected.sqlite3"
+    try:
+        loader(source, identity, destination)
+    except ValueError as error:
+        require(message in str(error) and not destination.exists(), str(error))
+    else:
+        raise AssertionError("Invalid handoff was accepted")
+
+
+async def seed_desktop_handoff(session, source, database):
+    path = source / "gitdoc desktop qa.docx"
+    make_docx(path, [])
+    base_sha256 = digest(path)
+    base = (await call(session, "register_document", title=path.stem, file_path=str(path)))["version"]
+    document_id, base_id = base["document_id"], base["id"]
+    make_docx(path, [("left ", False), ("new", True), (" right", False)])
+    target = (await call(session, "submit_revision", document_id=document_id, base_version_id=base_id,
+                         file_path=str(path), reason="Synthetic desktop save"))["version"]
+    await call(session, "review_draft", document_id=document_id, version_id=target["id"],
+               base_version_id=base_id, action="approve")
+    return dict(database=database, document_id=document_id, base_version_id=base_id,
+                target_version_id=target["id"], branch="main", base_sha256=base_sha256,
+                target_sha256=digest(path), expected_text="left new right")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("python", type=Path)
     parser.add_argument("engine", type=Path)
     parser.add_argument("--render-preview", action="store_true")
+    parser.add_argument("--desktop-fixture", action="store_true", help="Validate the controller's desktop handoff shape")
     preview_arguments(parser)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="gitdoc-route-check-") as directory:

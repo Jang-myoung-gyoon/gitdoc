@@ -13,7 +13,15 @@ Provision Node.js, Playwright and its Chromium build ahead of the run. Use the s
 
 On Windows, use `<install>\python\python.exe`, the installation root and its candidate EXE. If Playwright was provisioned elsewhere, pass `--node-path <node_modules>`. Use `--rehearsal` in place of the handoff to seed a synthetic comparison through the installed MCP server. A report with mode `rehearsal` is ineligible for release approval.
 
-## Desktop handoff
+## Installed QA controller
+
+The controller invokes `run.py --context <context.json> --result <web.json>`. The driver uses the installed Python and writes two gate cases, `web.docx.compare-saved` and `mcp.stdio.edit-reopen`. The gate fragment adds timestamps and SHA-256 digests for the evidence files. Detailed subcase results are in `web-driver/report.json` under the controller's output directory. A recorded failure or block still yields a successful driver process exit so the controller can read the fragment.
+
+In controller mode, use the desktop GUI handoff with `document_id`, `base_version_id`, `target_version_id`, `base_sha256`, `target_sha256`, `branch` and `expected_text`. The controller supplies the synthetic database path. If the handoff includes a database filename, it must point to that same database. The desktop fixture begins with a blank DOCX and saves `left new right` with only `new` bold. The viewer checks both downloaded contents and their desktop digests. The independent stdio case edits one cell in a two-row CSV and checks the unchanged cells, both versions after a fresh session and rejection without any version or branch change. A missing or invalid handoff blocks the comparison and leaves the MCP checks runnable.
+
+Provision Playwright and Chromium on the controller's disposable host before invoking the driver. Set `NODE_PATH` if Playwright is outside the project and `PLAYWRIGHT_BROWSERS_PATH` if Chromium is outside the test profile. A missing browser or converter requires another run on a provisioned host.
+
+## Standalone desktop handoff
 
 After saving and reopening the synthetic first-slice DOCX, close the desktop test session. Give the runner a JSON manifest and the isolated synthetic database under the same directory. Include SQLite sidecars if the desktop process left them. The runner opens the DB read-only and uses SQLite backup so the web viewer and MCP share one disposable snapshot with the original document, branch and version IDs intact. All app state, downloads and generated DOCX files are discarded on exit.
 
@@ -58,6 +66,6 @@ If the host blocks loopback or browser startup, use the socket-free route check 
 "$python" -E -s -B qa/release/web/check_routes.py "$python" "$installed/Contents/Resources/app"
 ```
 
-Use `<install>\app` for the installed engine on Windows, or pass the repository root to check source routes with the required Python dependencies. Add `--render-preview` on a host with the converters available to check page alignment and decode both PNG responses through Flask. The route check produces no release report. Browser interactions, screenshots and traces require the installed Playwright run.
+Use `<install>\app` for the installed engine on Windows, or pass the repository root to check source routes with the required Python dependencies. Add `--desktop-fixture` to exercise the controller handoff with an approved revision and a blank original. Add `--render-preview` on a host with the converters available to check page alignment and decode both PNG responses through Flask. The route check produces no release report. Browser interactions, screenshots and traces require the installed Playwright run.
 
 Update the tool inventory when MCP tool registration changes. Follow-up coverage includes other formats and MCP operations, web write actions, other browsers and physical mobile devices. Hub and external services require separate QA.

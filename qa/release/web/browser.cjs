@@ -88,8 +88,8 @@ async function openMenu(page) {
 async function openAndDownload(page, version, file) {
   await openMenu(page);
   const viewLink = page.locator(`[data-preview][data-version-id="${version.id}"] [data-view-link]`);
-  assert.ok(matchesURL(new URL(await viewLink.getAttribute('href'), page.url()), documentURL,
-    { version: version.id }));
+  const viewURL = new URL(await viewLink.getAttribute('href'), page.url());
+  assert.ok(matchesURL(viewURL, documentURL, { version: version.id }), viewURL.href);
   await clickAndNavigate(page, viewLink, documentURL, { version: version.id });
   const viewer = page.locator('[data-visual-viewer]');
   assert.equal(await viewer.getAttribute('data-document-id'), String(document_id));
@@ -106,6 +106,7 @@ async function openAndDownload(page, version, file) {
   await download.saveAs(path.join(scratch, file));
   await page.goBack();
   await comparison(page);
+  return { version_id: version.id, view_url: viewURL.href, download_url: downloadURL.href };
 }
 
 async function loadComparison(page) {
@@ -157,6 +158,8 @@ async function pairedPreview(page, capture) {
     await loadComparison(page);
     const dimensions = await waitForPairedImages(page);
     const previews = page.locator(firstRow).locator('.viewer-sheet img');
+    assert.deepEqual(await previews.evaluateAll(images => images.map(image => image.alt)),
+      ['기준 버전 1쪽', '비교 버전 1쪽']);
     for (const endpoint of pageURLs) {
       const response = pngResponses.get(endpoint);
       assert.equal(response?.status, 200, endpoint);
@@ -180,7 +183,8 @@ async function responsive(page, capture) {
     await page.setViewportSize({ width, height: 720 });
     await comparison(page);
     const layout = await page.locator('.reader-controls').evaluate(header => {
-      const controls = ['.reader-home', '.reader-history', '.reader-more summary', '[data-zoom]'];
+      const controls = ['.reader-home', '.reader-history', '.reader-more summary', '[data-zoom]',
+        '[data-previous]', '[data-page]', '[data-next]', '[data-previous-change]', '[data-next-change]'];
       return {
         overflow: document.documentElement.scrollWidth > innerWidth + 1,
         controlsFit: controls.every(selector => {
@@ -271,8 +275,18 @@ async function main() {
       await record(page, 'web.docx.compare', async capture => {
         await navigateFromLibrary(page);
         await capture('compare-desktop.png');
-        await openAndDownload(page, original, 'original.docx');
-        await openAndDownload(page, saved, 'saved.docx');
+        const comparisonURL = page.url();
+        await openMenu(page);
+        const links = page.locator('.reader-popover [data-view-link]');
+        assert.equal(await links.count(), 2);
+        await visible(links.first());
+        await visible(links.last());
+        await capture('compare-version-links.png');
+        const versions = [
+          await openAndDownload(page, original, 'original.docx'),
+          await openAndDownload(page, saved, 'saved.docx'),
+        ];
+        return { comparison_url: comparisonURL, versions };
       });
       if (await record(page, 'web.docx.preview', capture => pairedPreview(page, capture))) {
         await record(page, 'web.docx.responsive', capture => responsive(page, capture));
