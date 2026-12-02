@@ -51,7 +51,8 @@ native() {
 }
 
 python_test() {
-    run "$1" "$DOCVERS_PYTHON" -m unittest discover -s tests -p "test_text_edit_$1.py" -v
+    pattern=$1
+    run "$pattern" "$DOCVERS_PYTHON" -m unittest discover -s tests -p "$pattern.py" -v
 }
 
 canvas() {
@@ -77,11 +78,11 @@ case "$suite" in
 esac
 case "$suite" in
     all|engine-office)
-        python_test data_preservation
-        python_test style_ranges ;;
+        python_test test_office_text_edit_data_preservation
+        python_test test_office_text_edit_style_ranges ;;
 esac
 case "$suite" in
-    all|engine-pdf) python_test pdf_preservation ;;
+    all|engine-pdf) python_test test_pdf_text_edit_preservation ;;
 esac
 case "$suite" in
     all) for format in hwp hwpx doc docx pptx; do canvas "$format"; done ;;

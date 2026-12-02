@@ -7,6 +7,7 @@ import unittest
 from lxml import etree
 from pptx import Presentation
 from pptx.dml.color import RGBColor
+from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches, Pt
 
 from blank_documents import blank_bytes
@@ -75,6 +76,48 @@ class WordRangePreservationTests(unittest.TestCase):
 
 
 class SlideRangePreservationTests(unittest.TestCase):
+    def test_centered_line_end_enter_preserves_alignment_and_original_runs(self):
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(8), Inches(3))
+        paragraph = box.text_frame.paragraphs[0]
+        paragraph.alignment = PP_ALIGN.CENTER
+        for value, family, size, color in (
+            ("기준 A12 ", "Arial", 14, "225CA0"),
+            ("대상 B34", "Courier New", 19, "452A61"),
+        ):
+            run = paragraph.add_run()
+            run.text = value
+            run.font.name = family
+            run.font.size = Pt(size)
+            run.font.color.rgb = RGBColor.from_string(color)
+
+        def reopen(data):
+            return Presentation(io.BytesIO(data)).slides[0].shapes[0]
+
+        def geometry(shape):
+            return (shape.left, shape.top, shape.width, shape.height)
+
+        def runs(paragraph):
+            return [(run.text, etree.tostring(run._r.rPr)) for run in paragraph.runs]
+
+        initial = save(presentation)
+        original = reopen(initial)
+        original_runs = runs(original.text_frame.paragraphs[0])
+        original_text = original.text_frame.text
+        with closing(Deck(initial)) as working:
+            for suffix in ("\n", "\n다음 C56"):
+                with self.subTest(suffix=suffix):
+                    candidate = Presentation(io.BytesIO(initial))
+                    working.edit_text(candidate, 0, {"id": box.shape_id}, original_text + suffix)
+                    after = reopen(save(candidate))
+                    first, second = after.text_frame.paragraphs
+                    self.assertEqual(geometry(after), geometry(original))
+                    self.assertEqual(first.alignment, PP_ALIGN.CENTER)
+                    self.assertEqual(second.alignment, PP_ALIGN.CENTER)
+                    self.assertEqual(runs(first), original_runs)
+                    self.assertEqual(second.text, suffix[1:])
+
     def test_size_on_later_part_of_same_line(self):
         self.check_range("size", same_line=True)
 

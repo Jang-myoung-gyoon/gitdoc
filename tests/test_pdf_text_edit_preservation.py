@@ -9,12 +9,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PIL import ImageChops
+from PIL import Image, ImageChops
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from pypdfium2 import PdfDocument
 
-from desktop.bridge import detail, edit, edit_pdf_contents, register
+from desktop.bridge import detail, edit, edit_pdf_contents, pdf_objects, register
 from pdf_text_edit import render
 import store
 
@@ -58,7 +58,7 @@ def region(boxes, size):
             math.ceil(max(box[3] for box in boxes) * height))
 
 
-def pixel_checkpoint(before, after, protected, target, stage):
+def pixel_checkpoint(before, after, protected, target, stage, *, target_changed=True):
     if before.mode != "RGB" or after.mode != "RGB" or before.size != after.size:
         raise AssertionError("PDF checkpoint requires matching RGB rasters")
     delta = ImageChops.difference(before, after)
@@ -75,10 +75,10 @@ def pixel_checkpoint(before, after, protected, target, stage):
     target_count = changed_pixels(target_roi)
     label = f"pdf-{stage}"
     report = (f"{label} protected={protected_roi} changed={protected_count} "
-              f"target={target_roi} changed={target_count}")
+              f"target={target_roi} changed={target_count} expected_target_change={target_changed}")
     print(report)
     artifacts = os.environ.get("DOCVERS_QA_ARTIFACTS")
-    if artifacts and (protected_count != 0 or target_count == 0):
+    if artifacts and (protected_count != 0 or (target_count > 0) != target_changed):
         for kind, image in (("before", before), ("after", after), ("diff", delta)):
             image.save(Path(artifacts) / f"{label}-{kind}.png")
         (Path(artifacts) / f"{label}.txt").write_text(report, encoding="utf-8")
@@ -198,3 +198,66 @@ class PdfTextReplacementPreservationTests(unittest.TestCase):
                 )
                 self.assertEqual(protected_count, 0, report)
                 self.assertGreater(target_count, 0, report)
+
+
+class PdfTextBoxPreservationTests(unittest.TestCase):
+    def test_multiline_insertion_keeps_existing_body_in_preview_and_after_reopen(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            store, "DATABASE", Path(folder) / "synthetic.sqlite3"
+        ):
+            store.initialize()
+            path = Path(folder) / "textbox.pdf"
+            path.write_bytes(sample())
+            doc = register(str(path), "Synthetic PDF text box")
+            base = detail(doc, "main")["branch"]["head_id"]
+            original = pdf_objects(doc, base, 1)
+            self.assertEqual(original["objects"], [])
+            with Image.open(original["image"]) as image:
+                before = image.copy()
+            protected = [line["box"] for line in edit_pdf_contents(doc, base, 1)]
+            # The blank box is in the lower half of a 440 × 270 point page.
+            box = [0.1, 0.62, 0.9, 0.91]
+            changed = {"kind": "text", "box": box, "text": "기준 A12\n대상 B34"}
+            rows = (
+                [box[0], box[1], box[2], box[1] + 17 / 270],
+                [box[0], box[1] + 19 / 270, box[2], box[3]],
+            )
+
+            def check(stage, version, *, objects=None, expected=None):
+                result = pdf_objects(doc, version, 1, objects)
+                active = stage != "undo"
+                if active:
+                    actual, = result["objects"]
+                    self.assertEqual({key: actual[key] for key in changed}, changed)
+                else:
+                    self.assertEqual(result["objects"], [])
+                with Image.open(result["image"]) as image:
+                    for index, row in enumerate(rows, 1):
+                        outside, visible, report = pixel_checkpoint(
+                            before, image, protected, [row], f"textbox-line-{index}-{stage}",
+                            target_changed=active,
+                        )
+                        self.assertEqual(outside, 0, report)
+                        self.assertEqual(visible > 0, active, report)
+                        if expected is not None:
+                            outside, different, report = pixel_checkpoint(
+                                expected, image, protected, [row], f"textbox-line-{index}-{stage}-match",
+                                target_changed=False,
+                            )
+                            self.assertEqual((outside, different), (0, 0), report)
+                    return image.copy()
+
+            preview = check("preview", base, objects=[changed])
+            # Match the canvas history requests: open the base on Undo and
+            # render the original pending object payload again on Redo.
+            check("undo", base)
+            check("redo", base, objects=[changed], expected=preview)
+            saved = edit(doc, "main", base, {
+                "operation": "edit_page_objects", "page": 1, "objects": [changed],
+            }, "Insert a synthetic multiline text box")["id"]
+            with store.database(readonly=True) as database:
+                stored = store.find_version(database, doc, saved, "extension, content")
+            self.assertEqual(stored["extension"], "pdf")
+            self.assertEqual(PdfReader(io.BytesIO(stored["content"])).pages[0].extract_text().splitlines()[-2:],
+                             changed["text"].splitlines())
+            check("reopened", saved, expected=preview)

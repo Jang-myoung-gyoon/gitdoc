@@ -1,6 +1,6 @@
 # 텍스트 편집 픽셀·배치 보존 검사
 
-작업 트리의 그래프 기준은 `52ef338b8e9dfef3d06bdd7abff0053580b0c3f0`이다. 처음에는 로컬 `origin/main`도 같은 SHA였으나 재확인 시 `635b647248d1924a0d397e060307194490eae7be`로 갱신됐다. 이 커밋은 [PR #55](https://github.com/Jang-myoung-gyoon/gitdoc/pull/55)의 병합 커밋이며 `ci_scope.py`와 범위별 CI를 포함한다. 공개 페이지와 GitHub DNS 조회는 이 환경에서 실패했다. 그래프가 배정한 기준에서 작업했고, 아래 연결 방법은 병합된 범위 선택기 기준이다.
+그래프가 배정한 기준은 `52ef338b8e9dfef3d06bdd7abff0053580b0c3f0`이다. 로컬 `origin/main`은 `635b647248d1924a0d397e060307194490eae7be`이며 이 커밋에 범위별 CI가 병합됐다. GitHub DNS 조회가 실패해 원격의 추가 갱신 여부는 미확인이다. 두 기준으로 같은 환경의 합성 검사를 대조했다. [PR #55](https://github.com/Jang-myoung-gyoon/gitdoc/pull/55)
 
 ## 소스에서 확인한 편집·저장 지원
 
@@ -15,14 +15,14 @@ Enter는 편집 위치에 개행을 삽입하는 조작이다. '크기'와 '색'
 | DOC | 캔버스에 매핑된 Word 문단/본문 표 셀 안의 문단 | 지원 | 지원 | 미구현 | 작업본 DOCX. Word 색 도구는 문단 서식을 적용한다. `deck_save`에서 DOC로 다시 변환 | 헤드리스 위젯 논리만. 실제 렌더·재열기 미검증 |
 | DOCX | 캔버스에 매핑된 Word 문단/본문 표 셀 안의 문단 | 지원 | 지원 | 미구현 | `deck_page`가 DOCX 문단과 run을 수정, `deck_save`. Word 색 도구에 선택값이 전달돼도 저장은 전체 문단 범위 | 헤드리스 위젯 논리와 DOCX 본문 두 가지 부분 크기의 직렬화 통과. 실제 렌더·앱 저장 및 재열기, 표 셀 미검증 |
 | DOCX (블록 폼), DOCM, ODT | 목록에 나온 문단/텍스트 그룹. 가용 OOXML 파트의 본문·표·머리글·바닥글·각주·미주 | 미구현 | 미구현 | 미구현 | `edit_contents → edit(edit_blocks)`. 블록 폼은 개행을 공백으로 정규화한다. DOCM 패키지 직접 갱신. ODT는 DOCX 변환 후 복귀. 별도 API의 블록 전체 서식은 부분 서식과 다름 | 미검증 |
-| PPTX | 텍스트 프레임, 그룹 내 텍스트 프레임, 병합에 가려지지 않은 표 셀의 텍스트 프레임 | 지원 | 지원 | 지원 | `Deck.page → deck_save`, 원래 PPTX. 문단 경계와 소프트 브레이크를 구별. 가로 중앙 정렬 줄 끝 Enter의 평행 이동 예외는 이 형식의 지원 캔버스에 적용 | 헤드리스 줄 끝 Enter 및 실제 포맷터의 4개 문자 범위 저장 구조 통과. 픽셀·앱 재열기 미검증 |
+| PPTX | 텍스트 프레임, 그룹 내 텍스트 프레임, 병합에 가려지지 않은 표 셀의 텍스트 프레임 | 지원 | 지원 | 지원 | `Deck.page → deck_save`, 원래 PPTX. 문단 경계와 소프트 브레이크를 구별. 가로 중앙 정렬 줄 끝 Enter의 평행 이동 예외는 이 형식의 지원 캔버스에 적용 | 헤드리스 줄 끝 Enter, 중앙 정렬 문단·글상자 위치·기존 run 보존, 문자 범위 서식 4개 직렬화 통과. 그룹·표 셀 및 픽셀·앱 재열기 미검증 |
 | PPT | 슬라이드의 블록 폼 텍스트 그룹 | 미구현 | 미구현 | 미구현 | `edit(edit_blocks)`에서 PPTX 변환 후 PPT로 복귀. 중앙 정렬 텍스트를 갖고 있어도 현재 블록 폼의 Enter는 미구현 | 미검증 |
 | PPTX (블록 폼), PPTM, ODP | 슬라이드의 블록 폼 텍스트 그룹 | 미구현 | 미구현 | 미구현 | `edit(edit_blocks)`. PPTM 패키지 직접 갱신. ODP는 PPTX 변환 후 복귀 | 미검증 |
 | XLSX, XLSM | 셀의 텍스트·숫자·수식·값 지우기, 범위 붙여넣기 | 텍스트 값 내 개행 지원. 변경 시 기존 대상 셀 값 전체를 교체 | 미구현 | 미구현 | `edit → update_cells`가 워크시트 OOXML을 갱신한다. 인접 rich text run 보존과 대상 셀 부분 서식 편집은 별개 | 실제 브리지 저장·재열기에서 혼합 서식 이웃 및 수식 보존 통과. GUI/픽셀 미검증 |
 | XLS, ODS | 셀의 텍스트·숫자·수식·값 지우기, 범위 붙여넣기 | 텍스트 값 내 개행 지원 경로. 변환 후 보존 미검증 | 미구현 | 미구현 | `edit → XLSX 변환 → update_cells → 원형식 변환`. XLS는 A1–IV65536 범위 | 미검증 |
 | CSV, TSV | 데이터 시트의 필드 텍스트·값 지우기·범위 붙여넣기 | 인용된 필드 안 개행 지원 | 형식 한계 | 형식 한계 | `edit → update_fields`가 원래 구분자·인코딩·BOM으로 직렬화한다. 불필요한 따옴표나 레코드 개행 표기는 다시 직렬화될 수 있다. 숫자처럼 보이는 값도 텍스트 | 실제 브리지 저장·재열기에서 대상과 전체 테이블 값, 원본 인코딩·BOM 통과. GUI 미검증 |
 | PDF 기존 본문 | 조건을 충족하는 텍스트 개체 한 줄 또는 기존 2–12줄 단락 | 형식/편집기 한계. 원래 줄 수와 원래 영역 안에서 교체 | 미구현 | 지원. 안전하게 구간을 분리할 수 있는 표준 Latin 단일 바이트 텍스트 개체만 | `edit_pdf_contents → edit(replace_text_object / replace_text_paragraph / recolor_text_range)`. 기존 글꼴이 표시할 수 있는 문자, 검증된 스트림/텍스트 개체 필요. 스캔 본문, 암호화·잠금 및 부적합 개체는 제한 | 저장·재열기 뒤 독립 PDFium RGB로 부분 색 2건과 한 줄·기존 단락 교체 2건 통과. GUI 미검증 |
-| PDF 삽입 글상자 | 페이지의 삽입 텍스트 개체. 편집 가능한 개체 속성 단위 | 빈 줄을 제외한 멀티라인 내용 지원 | 미구현 | 미구현 | `pdf_objects → edit(edit_page_objects)`. 글상자 텍스트는 12pt로 렌더링 | 미검증 |
+| PDF 삽입 글상자 | 삽입 전 글상자 입력, 저장된 개체의 이동·삭제 | 신규 삽입 시 빈 줄을 제외한 멀티라인 내용 지원. 기존 개체 ID로 텍스트를 수정하는 기능은 미구현 | 미구현 | 미구현 | `pdf_objects → edit(edit_page_objects)`. 글상자 텍스트는 12pt로 렌더링 | 새 글상자의 두 줄 및 기존 본문을 브리지 미리보기·Undo/Redo 요청·재열기에서 PDFium RGB로 확인. GUI 미검증 |
 
 편집 진입은 [screen.rs](../../desktop/native/src/screen.rs), [office_editor.rs](../../desktop/native/src/office_editor.rs), [pdf_text_tools.rs](../../desktop/native/src/pdf_text_tools.rs)를 확인했다. 저장 분기는 [bridge.py](../../desktop/bridge.py), [paged_editor.py](../../desktop/paged_editor.py), [presentation.py](../../desktop/presentation.py), [editing.py](../../editing.py), [pdf_text_edit.py](../../pdf_text_edit.py)에서 확인했다. 모든 브리지 저장은 `workflow.save_proposal`의 확장자 검사를 통과하며 작업공간 설정에 따라 수정안을 만들거나 확정한다.
 
@@ -35,10 +35,14 @@ Enter는 편집 위치에 개행을 삽입하는 조작이다. '크기'와 '색'
 - macOS arm64에서 다섯 캔버스 형식을 개별 실행했다. HWP/HWPX는 rhwp 지원 버전 확인, DOC는 합성 변환, DOCX/PPTX는 `deck_open` 미리보기에서 중단됐다. 변환기에 사용하는 중첩 `sandbox-exec`가 `Operation not permitted`로 실패하는 것을 별도 확인했다. 다섯 형식 모두 RGB 비교 전 환경 단계에서 중단되어 렌더 결함 여부는 미검증이다.
 - Hangul·Word·Slides 위젯의 줄 끝 Enter는 합성 입력에서 검증했다. 같은 프레임에서 빈 줄과 캐럿 이동을 확인했고 Undo/Redo와 다음 줄 입력이 통과했다. 실제 파일·페이지 텍스처가 없는 헤드리스 위젯 검사다.
 - PPTX에서 같은 줄 뒤쪽과 다른 줄의 크기·색을 네 개 테스트로 실행했다. 실제 포맷터로 한·영·숫자와 여러 서식이 있는 합성 프레젠테이션을 수정하고 패키지로 직렬화한 뒤 문자별 서식을 재확인했다. 선택한 `B34`만 요청한 크기 또는 색으로 바뀌었고 글꼴·굵기와 이웃 run은 유지됐다. 컨버터와 앱 미리보기 단계는 미검증이다.
+- 중앙 정렬 PPTX 글상자에서는 줄 끝 Enter 및 Enter 후 입력을 각각 직렬화했다. 글상자 위치·크기, 두 문단의 가로 중앙 정렬과 기존 문자·run 서식이 유지됐다. 평행 이동 보정과 글자별 상대 위치는 캔버스 RGB 단계의 검증 항목이다.
 - DOCX에서는 같은 줄의 뒤쪽과 다른 문단에서 `B34`만 27pt로 바뀌고 모든 문자의 텍스트·글꼴·색과 다른 크기가 보존되는지, 실제 `PagedEditor.apply`가 직렬화한 문서의 run에서 검사했다.
 - PDF는 여러 글꼴·크기·색이 섞인 Latin/숫자 합성 파일로 검사했다. 부분 색 두 케이스에서 실제 스트림 범위와 재열기 색이 일치했다. 정상 조작은 보호 0, 대상 3,377픽셀이었다. 이미 수정한 PDF에서 보호 줄 첫 글자만 다시 칠한 음성 대조군은 보호 356, 대상 3,377픽셀이었으며 전후 이미지와 diff를 남겼다. 한 줄 교체와 다중 행 단락 중 한 줄 교체에서도 보호 0과 대상 8,503픽셀을 확인했다. 한글 PDF와 즉시 UI·Undo/Redo는 미검증이다.
-- 전경 GUI 없이 실행했다. 러너가 종료된 뒤 `lsof`로 작업 트리를 사용하는 프로세스를 대조했고, 시작한 테스트 실행 파일과 변환기는 관찰되지 않았다. Python 전체 회귀 재현에는 변환·미리보기 14건과 로컬 HTTP 소켓 바인딩 4건의 환경 오류가 있었다. 그래프의 전체 Python 검증은 해당 작업이 허용된 검증 환경에서 다시 실행해야 한다.
+- 새 PDF 글상자는 한·영·숫자 혼합 두 줄을 삽입했다. 브리지 미리보기, Redo와 PDF 재열기는 두 줄에서 각각 722·878 픽셀이 바뀌었고 보호 영역은 모두 0이었다. Undo 요청에서 두 대상 영역은 기준과 일치했다. Redo와 재열기의 각 대상은 첫 미리보기와 RGB로 일치했다. 요청은 Rust 화면의 이력과 동일한 브리지 인자를 사용했다. 실제 화면 조작은 남아 있다.
+- 전경 GUI 없이 실행했다. 러너가 종료된 뒤 `lsof`로 작업 트리를 사용하는 프로세스를 대조했고, 테스트 앱이나 변환기가 남아 있지 않았다. `origin/main` 스냅샷(128건)과 그 위에 이 작업 변경을 적용한 스냅샷(142건)은 동일한 환경 오류 19건과 건너뜀 15건이었다. 오류는 중첩 변환기 샌드박스·미리보기 15건과 로컬 HTTP 소켓 바인딩 4건이었다. 대상 Python 검사 14건과 Rust 비교기·헤드리스 줄 끝 Enter 검사 2건은 모두 통과했다. 그래프의 전체 Python 검증은 변환과 소켓 사용을 허용한 환경에서 재실행해야 한다.
 - CSV UTF-16BE BOM과 TSV CP949에서 한·영·숫자가 섞인 인용 필드를 바꾸고 재열었다. 다른 필드, 수식처럼 보이는 문자열, 앞자리 0, 대상의 줄바꿈, 인코딩·BOM이 보존됐다. XLSX/XLSM에서는 다른 셀의 혼합 서식 XML과 이웃 수식이 그대로였고 대상 셀의 개행을 재열기에서 확인했다. 이 검사는 데스크톱 브리지 함수와 실제 SQLite를 사용한다. 창이나 설치본을 실행하지 않는다.
+
+이번 작업 트리의 증거는 `.build/text-pixels.vYRqgsbL`(PDF 로그 및 재색칠 주입 PNG), `.build/text-pixels.Ft5ZtbcH`(Office), `.build/text-pixels.jwzlfRrQ`(Rust 대조군 및 Enter), `.build/python-baseline.EuIQqX24/baseline.log` 및 `.build/python-candidate.joAwrrmA/candidate.log`에 있다. 새 실행은 별도 증거 디렉터리를 출력한다.
 
 ## 남은 케이스와 CI 연결
 
@@ -46,6 +50,6 @@ Enter는 편집 위치에 개행을 삽입하는 조작이다. '크기'와 '색'
 2. 실제 형식마다 여유 있는 기본 페이지/슬라이드/시트에 보호 줄 `기준 A12`와 변경 부분 `대상 B34`를 둔다. 한 줄 뒤쪽 조작은 두 문자열을 같은 줄 안에서 충분히 띄운다. 글꼴, 크기, 굵기, 색을 섞고 변경값은 원본과 구분되게 지정한다. 줄 끝 Enter, 다른 줄 부분 크기, 다른 줄 부분 색, 같은 줄 뒤쪽 부분 크기, 같은 줄 뒤쪽 부분 색을 각각 초기 파일에서 실행한다. 페이지 경계와 폭이 좁은 자동 줄바꿈은 이 기본 자료와 별개로 생성한다.
 3. 줄 끝 Enter의 즉시 상태는 두 번째 줄과 이동한 캐럿을 검증하고 필요하면 입력 글자 확인 프레임을 추가한다. 같은 줄 크기/색은 선택 앞쪽, 다른 줄은 기준 줄 전체를 보호한다. 실제 UI의 범위와 저장본의 run별 크기·색을 함께 대조한다. Redo는 변경 프레임과 대상·보호 양쪽이 일치하고 Undo는 기준 프레임과 양쪽이 일치해야 한다. 색처럼 즉시 반영이 지원되지 않는 조작은 요청 직후의 중간 프레임과 완료 프레임을 별도 기록한다.
 4. PPTX 가로 중앙 정렬 줄 끝 Enter는 정렬 속성과 줄 전체 글자 위치를 확인하고, 증명된 단일 평행 이동만 픽셀 정합에 사용한다. 글꼴·크기·색과 글자 사이 상대 위치를 함께 확인한다. 문자별 정합, 스케일 보정 및 다른 조작의 이동 보정은 허용하지 않는다. PPT는 캔버스 Enter가 구현된 뒤 동일 조건을 적용한다.
-5. #55가 포함된 기준으로 통합할 때 `.github/workflows/document-objects.yml`의 기존 `document-objects` 행렬에서 office에 `engine-office`, pdf에 `engine-pdf`를 연결한다. 해당 체크아웃의 이벤트 SHA를 `DOCVERS_QA_EXPECTED_SHA`에 전달하고 기존 `required-regression`에서 그 작업의 결과를 확인한다. `.github/scripts/ci_scope.py`의 office 경로에 `tests/test_text_edit_data_preservation.py`와 `tests/test_text_edit_style_ranges.py`, pdf 경로에 `tests/test_text_edit_pdf_preservation.py`를 매핑한다. 공용 렌더·배치·서식 경로는 전체 소비 형식을 선택한다. 소스 워크플로 수정은 #55 이후 기준에서 적용할 통합 항목으로 남아 있다.
+5. PR/main의 Python 검사는 #55의 기존 범위 선택기와 `required-regression`을 사용한다. `test_office_text_edit_*.py`는 office의 `test_office_*.py`에, `test_pdf_text_edit_preservation.py`는 pdf의 `test_pdf_*.py`에 포함된다. 실제 #55 선택기에서 세 파일의 분류를 확인했다. `preview.py`, `document_render.py`, `editing.py`, `font_policy.py`, `desktop/bridge.py` 변경은 전체 소비 검사로 분류된다. 각 검사는 PR/main 이벤트 체크아웃에서 실행된다. 별도 캔버스 실행에는 그 체크아웃 SHA를 `DOCVERS_QA_EXPECTED_SHA`로 전달한다.
 6. macOS 캔버스 검증은 기존 데스크톱 검증에 형식별 진입점과 해당 변환기·글꼴을 연결하고, 실패 시 `.build/text-pixels.*`을 업로드한다. 지금 제공하는 진입점은 다섯 형식의 기존 가운데 Enter와 제한된 엔진 검사를 실행한다. 지원 조작과 형식별 검증이 채워지면 개별 편집기 변경은 해당 소비 형식을, 공용 경로 변경은 전체 소비 형식을 선택하고 필수 결과를 확인한다.
 7. 출시 후보는 macOS 및 Windows 설치본에서 모든 지원 형식의 대표 케이스와 기존 패키징·업데이터·이전 설치본 마이그레이션 검사를 통과해야 한다. 설치본의 제품 버전, 패키지 해시, 검증한 커밋 SHA를 증거에 기록한다. 이 결과를 기존 `release-assets-ready`가 확인하기 전까지 게시 게이트는 보류한다. 두 플랫폼의 설치본 검증은 남아 있다.
