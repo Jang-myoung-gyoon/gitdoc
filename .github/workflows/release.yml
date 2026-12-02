@@ -43,7 +43,7 @@ jobs:
           workspaces: desktop/native
           key: aarch64-apple-darwin
       - name: Check the release updater key configuration
-        if: env.GITDOC_DISTRIBUTION == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'codex/release-'))
+        if: env.GITDOC_DISTRIBUTION == 'true'
         env:
           GITDOC_SPARKLE_PUBLIC_KEY: ${{ vars.GITDOC_SPARKLE_PUBLIC_KEY || vars.SPARKLE_PUBLIC_KEY || secrets.GITDOC_SPARKLE_PUBLIC_KEY || secrets.SPARKLE_PUBLIC_KEY }}
           GITDOC_SPARKLE_PRIVATE_SEED: ${{ secrets.GITDOC_SPARKLE_PRIVATE_SEED || secrets.SPARKLE_PRIVATE_KEY || secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
@@ -109,7 +109,7 @@ jobs:
             spctl --assess --type execute --verbose=2 "$bundle"
           fi
       - name: Upgrade the published macOS v0.1.3 in an isolated directory
-        if: env.GITDOC_DISTRIBUTION == 'true' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'codex/release-'))
+        if: env.GITDOC_DISTRIBUTION == 'true'
         run: |
           set -eu
           installed="$RUNNER_TEMP/Applications/GitDoc.app"
@@ -168,7 +168,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $setup = (Get-Item dist\GitDoc-*-windows-x64-setup.exe).FullName
           $install = "$env:RUNNER_TEMP\GitDoc"
-          $migrate = $env:GITDOC_DISTRIBUTION -eq 'true' -or $env:GITHUB_HEAD_REF -like 'codex/release-*'
+          $migrate = $env:GITDOC_DISTRIBUTION -eq 'true'
           if ($migrate) {
             $old = "$env:RUNNER_TEMP\GitDoc-0.1.3-windows-x64-setup.exe"
             Invoke-WebRequest -Uri 'https://github.com/Jang-myoung-gyoon/gitdoc/releases/download/v0.1.3/GitDoc-0.1.3-windows-x64-setup.exe' -OutFile $old
