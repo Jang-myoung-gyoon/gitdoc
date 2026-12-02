@@ -11,7 +11,7 @@ from desktop.document_objects import (
     DRAWING, DRAWING_WORD, HANGUL, LEGACY_PATHS, VML, VML_OFFICE, WORD_SHAPE, WORD_TAG,
 )
 from desktop.hangul_format import property_signature
-from editing import office_parts, open_package, parse_part, rewrite_package
+from editing import docm_field_paragraphs, docm_has_edit_barrier, office_parts, open_package, parse_part, rewrite_package
 
 WORD_PART = "word/document.xml"
 WP = f"{{{DRAWING_WORD}}}"
@@ -358,25 +358,29 @@ def shape_can_move(shape, index, direction, hangul, binary_word):
     return movable_neighbor(shape.paragraph, neighbor, hangul, binary_word)
 
 
-def apply_shape(data, address, operation, size, *, hangul, binary_word=False):
+def apply_shape(data, address, operation, size, *, hangul, binary_word=False, extension="docx"):
     section, *indices = address
     index = tuple(indices)
     part = f"Contents/section{section}.xml" if hangul else WORD_PART
     with open_package(data) as archive:
         if not hangul:
-            office_parts(archive, "docx")
+            office_parts(archive, extension)
         root = parse_part(archive, part)
         shape = next((shape for position, shape in shapes_in(root, hangul, binary_word) if position == index), None)
         if shape is None:
             raise ValueError("편집할 인라인 도형을 다시 선택하세요.")
         paragraph = shape.paragraph
+        field_paragraphs = docm_field_paragraphs(root) if extension == "docm" else ()
+        if extension == "docm" and (paragraph in field_paragraphs or docm_has_edit_barrier(paragraph)):
+            raise ValueError("필드 또는 변경 추적이 포함된 DOCM 도형은 편집할 수 없습니다.")
         if len(index) == 2 and operation in ("delete_shape", "shape_up", "shape_down"):
             edit_inline_hangul(shape, operation)
         elif operation == "delete_shape":
             paragraph.getparent().remove(paragraph)
         elif operation in ("shape_up", "shape_down"):
             neighbor = paragraph.getprevious() if operation == "shape_up" else paragraph.getnext()
-            if not movable_neighbor(paragraph, neighbor, hangul, binary_word):
+            if not movable_neighbor(paragraph, neighbor, hangul, binary_word) or (
+                    extension == "docm" and (neighbor in field_paragraphs or docm_has_edit_barrier(neighbor))):
                 raise ValueError("문단 경계를 넘어 도형을 이동할 수 없습니다.")
             if operation == "shape_up":
                 neighbor.addprevious(paragraph)
