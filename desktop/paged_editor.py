@@ -29,14 +29,16 @@ from desktop.hangul_cell_appearance import (
 )
 from desktop.hangul_cells import (
     CELL_LAYOUT_COMMANDS, GRID_MISMATCH, GRID_OPERATIONS, LAYOUT_MISMATCH, MAX_SUBDIVISION, SPAN_MISMATCH,
-    STALE_CELL, SUBDIVISION_MISMATCH, UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SUBDIVISION,
+    STALE_CELL, SUBDIVISION_MISMATCH, TABLE_PAGINATION_ERROR, TABLE_PAGE_MODES,
+    UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SUBDIVISION,
     cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, set_repeated_header,
+    set_table_page_mode,
     subdivision_axes, subdivision_children,
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
 from desktop.hangul_format import (
-    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, declared_font_reader, format_paragraph,
-    formatting_catalog, text_with_breaks,
+    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, PARTIAL_CHARACTER, declared_font_reader,
+    format_paragraph, formatting_catalog, text_with_breaks, verify_partial_character_format,
 )
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
@@ -561,9 +563,10 @@ class PagedEditor:
                             pass
                 for table in tables:
                     address = tuple(table["address"])
-                    supported, grid, spans, layout, subdivision, repeat_header = (native_cells or {}).get(
-                        address, ({}, False, {}, {}, False, None))
+                    supported, grid, spans, layout, subdivision, repeat_header, page_mode = (native_cells or {}).get(
+                        address, ({}, False, {}, {}, False, None, None))
                     table["repeat_header"] = repeat_header
+                    table["page_mode"] = page_mode
                     cells = []
                     for coordinate, box in sorted(page_cells[address].items()):
                         if box is None or (coordinate not in supported and coordinate not in spans and coordinate not in layout):
@@ -1097,10 +1100,28 @@ class PagedEditor:
                 selection = None
             if operation == "color" and selection is None:
                 raise ValueError("글자 색을 바꿀 범위를 먼저 선택하세요.")
+            if operation in PARTIAL_CHARACTER and selection is None:
+                raise ValueError("글자 서식을 바꿀 범위를 먼저 선택하세요.")
             changed = format_paragraph(data, section, paragraph, operation, value,
                                        selection=selection, original=text)
             if changed == data:
                 return source
+            if self.extension == "hwp" and operation in PARTIAL_CHARACTER:
+                if operation == "shade" and value == "none":
+                    raise ValueError("현재 HWP 편집기는 글자 음영 해제를 지원하지 않습니다.")
+                props = ({"shadeColor": "#" + value.upper()} if operation == "shade" else
+                         {"superscript": value == "super", "subscript": value == "sub"})
+                first, last = selection
+                with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                    folder = Path(work)
+                    document, output = folder / "source.hwp", folder / "changed.hwp"
+                    document.write_bytes(source)
+                    rhwp(["edit", "apply-char-format", str(document), "--section", str(section),
+                          "--para", str(paragraph), "--offset", str(first), "--count", str(last - first),
+                          "--props", json.dumps(props), "-o", str(output)], folder)
+                    verify_hwp_streams(source, output, section, doc_info=True)
+                    verify_partial_character_format(data, changed, hangul_xml(output), section)
+                    return output.read_bytes()
             return convert_format("hwpx", "hwp", changed) if self.extension == "hwp" else changed
         if operation in SHAPE_EDITS:
             address = value.get("address") if isinstance(value, dict) else None
@@ -1171,17 +1192,27 @@ class PagedEditor:
                       "-o", str(output)], Path(work))
                 verify_cell(expected, hangul_xml(output), native, tuple(coordinate))
                 return output.read_bytes()
-        if operation == "repeat_table_header":
+        if operation in ("repeat_table_header", "edit_table_pagination"):
             data = value if isinstance(value, dict) else {}
             address = data.get("address")
-            enabled = data.get("enabled")
             chosen = next((item for item in self.tables if item["address"] == address), None)
-            if (self.extension not in HANGUL_EXTENSIONS or text_edit or type(enabled) is not bool
-                    or data.get("digest") != self.current_key or chosen is None or chosen["repeat_header"] is None):
-                raise ValueError("쪽을 나눌 수 있고 제목 셀이 지정된 표를 다시 선택하세요.")
-            if chosen["repeat_header"] == enabled:
+            if operation == "repeat_table_header":
+                field, setting = "repeat_header", data.get("enabled")
+                valid = type(setting) is bool
+                edit, props = set_repeated_header, {"repeatHeader": setting}
+                prompt = "쪽을 나눌 수 있고 제목 셀이 지정된 표를 다시 선택하세요."
+                message = "제목 줄 반복과 주변 내용을 확인할 수 없어 변경을 적용하지 않았습니다."
+            else:
+                field, setting = "page_mode", data.get("mode")
+                valid = (isinstance(setting, str) and setting in TABLE_PAGE_MODES
+                         and isinstance(address, list) and all(type(index) is int for index in address))
+                edit, props = set_table_page_mode, {"pageBreak": TABLE_PAGE_MODES[setting] if valid else None}
+                prompt = message = TABLE_PAGINATION_ERROR
+            if (self.extension not in HANGUL_EXTENSIONS or text_edit or not valid
+                    or data.get("digest") != self.current_key or chosen is None or chosen.get(field) is None):
+                raise ValueError(prompt)
+            if chosen[field] == setting:
                 return source
-            message = "제목 줄 반복과 주변 내용을 확인할 수 없어 변경을 적용하지 않았습니다."
             with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
                 folder = Path(work)
                 document = folder / f"document.{self.extension}"
@@ -1191,11 +1222,11 @@ class PagedEditor:
                 if target is None:
                     raise ValueError(message)
                 if self.extension == "hwpx":
-                    return set_repeated_header(source, target, enabled)
-                expected = set_repeated_header(hangul_xml(document), target, enabled)
+                    return edit(source, target, setting)
+                expected = edit(hangul_xml(document), target, setting)
                 output = folder / "changed.hwp"
                 edit_native_table(document, output, address, "set-table-props",
-                                  ["--props", json.dumps({"repeatHeader": enabled})], message=message)
+                                  ["--props", json.dumps(props)], message=message)
                 verify_hwp_streams(source, output, target["section"], message)
                 verify_inline_hwp(expected, hangul_xml(output), target["section"], message=message)
                 return output.read_bytes()
