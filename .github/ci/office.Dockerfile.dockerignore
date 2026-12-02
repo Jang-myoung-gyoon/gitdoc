@@ -1,0 +1,6 @@
+**
+!.github
+!.github/scripts
+!.github/scripts/install_converter_packages.sh
+!requirements.txt
+!requirements-mcp.txt
