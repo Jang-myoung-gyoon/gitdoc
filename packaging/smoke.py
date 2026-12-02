@@ -129,10 +129,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gitdoc-smoke-") as directory:
         home = Path(directory).resolve()
         print(f"Smoke workspace: {home}", flush=True)
-        check_engine(app, install, binaries, python, native, home)
+        check_engine(app, install, binaries / ("gitdoc-desktop" + suffix), python, native, home)
 
 
-def check_engine(app, install, binaries, python, native, home):
+def check_engine(app, install, launcher, python, native, home):
     # Only system folders stay on PATH so no other Python can stand in for the bundled one.
     system = [str(Path(os.environ["SystemRoot"]) / "System32"), os.environ["SystemRoot"]] if WINDOWS else [
         "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -147,7 +147,7 @@ def check_engine(app, install, binaries, python, native, home):
     database = data / "documents.sqlite3"
 
     if native:
-        output = subprocess.run([binaries / ("gitdoc-desktop" + suffix), "--print-paths"], cwd=home, env=env,
+        output = subprocess.run([launcher, "--print-paths"], cwd=home, env=env,
                                 check=True, stdout=subprocess.PIPE, timeout=60).stdout
         paths = json.loads(output)
         check(Path(paths["root"]).resolve() == app, f"the app would start the engine in {paths['root']}")
