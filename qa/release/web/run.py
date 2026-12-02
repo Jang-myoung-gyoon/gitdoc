@@ -468,8 +468,12 @@ def collect_browser(args, python, engine, env, scratch, output, fixture, spec, c
             command = [str(node), str(HERE / "browser.cjs"), str(manifest), str(output), str(scratch)]
             with subprocess.Popen(command, cwd=scratch, env=node_env, stdin=subprocess.DEVNULL,
                                   stdout=log, stderr=subprocess.STDOUT) as process:
+                timeout_error = None
                 try:
                     returncode = process.wait(timeout=240)
+                except subprocess.TimeoutExpired:
+                    returncode = None
+                    timeout_error = dict(kind="browser_timeout", message="Playwright exceeded the 240-second limit")
                 finally:
                     if process.poll() is None:
                         if os.name == "nt":
@@ -484,6 +488,7 @@ def collect_browser(args, python, engine, env, scratch, output, fixture, spec, c
                             process.wait(timeout=5)
     result_file = scratch / "browser-results.json"
     results = read_json(result_file) if result_file.is_file() else {}
+    runtime_error = timeout_error or results.get("browser_error", {})
     for case in WEB:
         result = results.get(case)
         evidence = dict(result["evidence"]) if result else {}
@@ -491,14 +496,11 @@ def collect_browser(args, python, engine, env, scratch, output, fixture, spec, c
             cases[case] = dict(status="fail", failure_kind="browser_assertion",
                                evidence=dict(evidence, **results["browser_assertions"]))
             continue
-        if returncode or result is None:
-            # Keep any screenshots and assertion details recorded before an infrastructure failure.
-            if "error" in evidence:
-                evidence["case_error"] = evidence["error"]
-            error = results.get("browser_error", {})
-            evidence["error"] = error.get("message", "Incomplete Playwright run. See playwright.log")
+        if (returncode != 0 or result is None) and (result is None or result["status"] != "fail"):
+            # An interrupted run cannot produce a pass. Keep any recorded assertion failures.
+            evidence["error"] = runtime_error.get("message", "Incomplete Playwright run. See playwright.log")
             cases[case] = dict(status="blocked", evidence=evidence,
-                               failure_kind=error.get("kind", "browser_runtime"))
+                               failure_kind=runtime_error.get("kind", "browser_runtime"))
             continue
         if result["status"] == "pass" and case == WEB[0]:
             verify_download_case(cases, case, scratch, fixture, spec, evidence)

@@ -11,6 +11,13 @@ const compareURL = documentURL + '/compare';
 const compareQuery = { base: original.id, target: saved.id, branch: saved.branch_name };
 const firstRow = '.paper-row[data-page-number="1"]';
 const cases = {};
+const resultPath = path.join(scratch, 'browser-results.json');
+
+function saveResults() {
+  const pending = resultPath + '.tmp';
+  fs.writeFileSync(pending, JSON.stringify(cases));
+  fs.renameSync(pending, resultPath);
+}
 
 function matchesURL(url, expected, query) {
   return url.origin + url.pathname === expected &&
@@ -261,12 +268,14 @@ async function record(page, id, action) {
     const screenshot = id + '-failure.png';
     try {
       await page.screenshot({ path: path.join(output, screenshot), timeout: 5000 });
-      evidence = { ...evidence, failure_screenshot: screenshot };
+      evidence.failure_screenshot = screenshot;
     } catch (captureError) {
-      evidence = { ...evidence, screenshot_error: captureError.message };
+      evidence.screenshot_error = captureError.message;
     }
-    cases[id] = { status: 'fail', evidence: { ...evidence, error: error.message } };
+    evidence.error = error.message;
+    cases[id] = { status: 'fail', evidence };
   }
+  saveResults();
   return cases[id].status === 'pass';
 }
 
@@ -344,4 +353,4 @@ main().catch(error => {
   cases.browser_error = { kind: 'browser_teardown', message: error.message };
   console.error(error.stack);
   process.exitCode = 1;
-}).finally(() => fs.writeFileSync(path.join(scratch, 'browser-results.json'), JSON.stringify(cases)));
+}).finally(saveResults);
