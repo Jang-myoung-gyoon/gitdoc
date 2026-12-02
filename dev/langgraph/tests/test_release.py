@@ -85,6 +85,7 @@ class MergeFixture(ReleaseFixture):
         self.feature_heads = {4: "4" * 40, 5: "5" * 40}
         self.feature_bases = {4: "main", 5: "codex/first"}
         self.checked_bases = dict(self.feature_bases)
+        self.prepared_bases = {4: MERGE, 5: MERGE}
         self.feature_merges = set()
         self.feature_main_ci = {}
         self.writes = []
@@ -104,8 +105,14 @@ class MergeFixture(ReleaseFixture):
             return {"head": {"sha": self.feature_heads[number], "ref": "codex/first" if number == 4 else "codex/second",
                              "repo": repo},
                     "base": {"ref": self.feature_bases[number], "sha": MERGE, "repo": repo},
-                    "draft": False, "merged": number in self.feature_merges,
+                    "draft": False, "merged": number in self.feature_merges, "mergeable": True,
                     "mergeable_state": "clean", "state": "open", "merge_commit_sha": self.feature_heads[number]}
+        if path == "/git/ref/heads/main":
+            return {"object": {"sha": MERGE}}
+        if path.startswith("/git/commits/"):
+            sha = path.rsplit("/", 1)[-1]
+            number = next(number for number, head in self.feature_heads.items() if head == sha)
+            return {"parents": [{"sha": self.prepared_bases[number]}, {"sha": sha}]}
         if path.startswith("/actions/runs?"):
             for number, head in self.feature_heads.items():
                 if f"head_sha={head}" in path:
@@ -186,6 +193,29 @@ class MergeQueueTests(unittest.TestCase):
         result = gh.inspect_queue(client, queue)
         self.assertEqual((result["phase"], result["pull_request"]), ("merge_feature", 5))
         self.assertEqual([row["pull_request"] for row in result["blockers"]], [4])
+
+    def test_stale_prepared_merge_parks_only_that_pr_and_advances_the_next(self):
+        client = MergeFixture()
+        client.feature_bases[5] = client.checked_bases[5] = "main"
+        client.prepared_bases[4] = "3" * 40
+        queue = [QUEUE[0], QUEUE[1] | {"parent_pr": None}]
+        receipt = gh.inspect_queue(client, queue)
+        self.assertEqual((receipt["phase"], receipt["pull_request"]), ("merge_feature", 5))
+        self.assertEqual([row["pull_request"] for row in receipt["blockers"]], [4])
+        self.assertIn("waiting for GitHub to prepare a merge", receipt["blockers"][0]["detail"])
+        with patch.object(gh, "owner_client", return_value=client):
+            gh.advance_queue(Path("."), queue, receipt, enabled=True)
+        self.assertEqual([(path, method) for path, method, _ in client.writes], [("/pulls/5/merge", "PUT")])
+
+    def test_advance_does_not_write_when_prepared_merge_becomes_stale(self):
+        client = MergeFixture()
+        receipt = gh.inspect_queue(client, QUEUE)
+        self.assertEqual(receipt["phase"], "merge_feature")
+        client.prepared_bases[4] = "3" * 40
+        with patch.object(gh, "owner_client", return_value=client):
+            result = gh.advance_queue(Path("."), QUEUE, receipt, enabled=True)
+        self.assertEqual((result["phase"], result["pull_request"]), ("wait", 4))
+        self.assertEqual(client.writes, [])
 
     def test_previous_merge_requires_its_exact_main_checks_before_next_action(self):
         client = MergeFixture()

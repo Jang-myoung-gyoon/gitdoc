@@ -378,8 +378,15 @@ def inspect_feature(client, item, merged):
     if status != "passed" or pull.get("mergeable_state") != "clean":
         return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {pull.get('mergeable_state')}.",
                         **details, **recovery("pr_ci", sha, status, runs))
+    main = client.call("/git/ref/heads/main")["object"]["sha"]
+    candidate = pull.get("merge_commit_sha") if pull.get("mergeable") else None
+    commit = client.call(f"/git/commits/{candidate}", missing=True) if candidate else None
+    parents = [parent["sha"] for parent in (commit or {}).get("parents", [])]
+    if parents != [main, sha]:
+        return progress("wait", f"PR #{number} is waiting for GitHub to prepare a merge against main {main[:12]}.",
+                        base=base, base_sha=main, **details)
     return progress("merge_feature", f"PR #{number} passed checks and can merge into GitDoc main.",
-                    base=base, base_sha=pull["base"]["sha"], **details)
+                    base=base, base_sha=main, **details)
 
 
 def inspect_queue(client, queue):
