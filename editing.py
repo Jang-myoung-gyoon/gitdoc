@@ -73,21 +73,21 @@ def parse_part(package, name):
     return root
 
 
-def rewrite_package(package, parts, *, additions=None):
+def rewrite_package(package, parts, *, additions=None, add_parts=False):
+    def payload(part):
+        return part if isinstance(part, bytes) else etree.tostring(part, encoding="UTF-8", xml_declaration=True)
+
     output = io.BytesIO()
     with ZipFile(output, "w") as updated:
         updated.comment = package.comment
         for entry in package.infolist():
-            if entry.filename in parts:
-                part = parts[entry.filename]
-                data = part if isinstance(part, bytes) else etree.tostring(
-                    part, encoding="UTF-8", xml_declaration=True)
-            else:
-                data = package.read(entry)
+            data = payload(parts[entry.filename]) if entry.filename in parts else package.read(entry)
             updated.writestr(copy(entry), data)
-        if additions:
-            for name, data in additions.items():
-                updated.writestr(name, data, ZIP_DEFLATED)
+        if add_parts:
+            for name in sorted(parts.keys() - set(package.namelist())):
+                updated.writestr(name, payload(parts[name]), compress_type=ZIP_DEFLATED)
+        for name, part in (additions or {}).items():
+            updated.writestr(name, payload(part), compress_type=ZIP_DEFLATED)
     return output.getvalue()
 
 
@@ -105,15 +105,19 @@ def open_package(data):
 def text_groups(paragraph, namespace, *, native_docm=False):
     tag = f"{{{namespace}}}"
     separators = {tag + name for name in ("tab", "br", "cr", "fldChar", "instrText")}
+    if namespace == WORD:
+        separators.update(tag + name for name in ("fldSimple", "footnoteReference", "endnoteReference"))
     if native_docm:
         separators.update(tag + name for name in (
-            "drawing", "pict", "object", "footnoteReference", "endnoteReference",
+            "drawing", "pict", "object",
             "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "commentReference",
         ))
     runs = []
     link = None
     for node in paragraph.iterdescendants():
         if next(node.iterancestors(tag=tag + "p"), None) is not paragraph:
+            continue
+        if namespace == WORD and next(node.iterancestors(tag=tag + "fldSimple"), None) is not None:
             continue
         if node.tag in separators:
             if runs:
@@ -327,7 +331,7 @@ def office_parts(archive, extension, *, reviewing=False):
     raise ValueError("본문 편집을 지원하는 DOCX 또는 PPTX 문서를 선택하세요.")
 
 
-def tracked_docx_body(archive, extension):
+def tracked_docx_body(archive, extension="docx"):
     office_parts(archive, extension, reviewing=True)
     root = parse_part(archive, "word/document.xml")
     body = root.find(f"{{{WORD}}}body")
@@ -831,8 +835,18 @@ def split_selected_word_runs(tag, runs, selection):
     return all_runs, selected
 
 
+def word_mark_active(operation, runs):
+    tag = f"{{{WORD}}}"
+    mark = {"bold": "b", "italic": "i", "underline": "u"}[operation]
+    return all(
+        (prop := run.getparent().find(f"{tag}rPr/{tag}{mark}")) is not None
+        and prop.get(tag + "val", "1") not in ("0", "false", "off", "none")
+        for run in runs
+    )
+
+
 def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, include_empty=False,
-                          font_selection=None, character_sizes=()):
+                          font_selection=None, character_sizes=(), toggle_word_mark=None):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 1000:
         raise ValueError("한 번에 변경할 텍스트 단락은 1~1,000개까지 선택하세요.")
     edits = {}
@@ -899,10 +913,12 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
             if "paragraph" in style and WORD_FLOW.keys() & style["paragraph"].keys() and (
                     path != WORD_PART or paragraph.getparent().tag != tag + "body"):
                 raise ValueError("페이지 흐름은 DOCM의 최상위 본문 문단에서 설정하세요.")
-            if style:
+            if style or toggle_word_mark:
                 targets = runs
                 if font_selection is not None:
                     runs, targets = split_selected_word_runs(tag, runs, font_selection)
+                if toggle_word_mark:
+                    style = {**style, toggle_word_mark: not word_mark_active(toggle_word_mark, targets)}
                 format_block(tag, paragraph, targets, style)
             for first, last, size in character_sizes:
                 runs, targets = split_selected_word_runs(tag, runs, (first, last))

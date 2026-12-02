@@ -19,6 +19,7 @@ from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
 )
+from desktop.docx_commands import SHAPE as DOCX_SHAPE_COMMANDS, TABLE as DOCX_TABLE_COMMANDS, apply_docx_command
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
@@ -46,6 +47,7 @@ from desktop.shape_editor import (
 from editing import (
     DOCM_STRUCTURE, WORD, WORD_HIGHLIGHTS, editable_office_blocks, multiline_insertions, office_blocks,
     office_parts, open_package, parse_part, record_docx_block_edit, replace_office_blocks, valid_text,
+    word_mark_active,
 )
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, rhwp_command, run_converter
@@ -1063,6 +1065,28 @@ class PagedEditor:
             if text_edit or not isinstance(value, dict) or value.get("digest") != self.current_key:
                 raise ValueError(legacy_word_tables.UNSAFE)
             return legacy_word_tables.apply(source, operation, value)
+        if operation == "docx_command":
+            if (self.extension != "docx" or not isinstance(value, dict)
+                    or value.get("digest") != self.current_key):
+                raise ValueError("현재 DOCX 페이지에서 편집 명령을 다시 실행하세요.")
+            if text_edit:
+                raise ValueError("입력 중인 본문을 먼저 반영하세요.")
+            identity = (target or {}).get("id")
+            if identity is not None and (type(identity) is not int or not any(
+                    item["id"] == identity for item in self.page_objects)):
+                raise ValueError("편집할 DOCX 본문을 다시 선택하세요.")
+            if self.track_changes:
+                raise ValueError("이 명령을 실행하려면 먼저 변경 추적을 끄세요.")
+            command = value.get("command")
+            if not isinstance(command, str):
+                raise ValueError("DOCX 편집 명령을 확인하세요.")
+            if command in DOCX_SHAPE_COMMANDS and not any(
+                    shape["address"] == value.get("address") for shape in self.page_shapes):
+                raise ValueError("편집할 DOCX 도형을 다시 선택하세요.")
+            if command in DOCX_TABLE_COMMANDS and not any(
+                    table["address"] == value.get("address") for table in self.tables):
+                raise ValueError("편집할 DOCX 표를 다시 선택하세요.")
+            return apply_docx_command(source, value, identity, selection, blank_word_block)
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS:
             identity = (target or {}).get("id")
             selected = next((item for item in self.page_objects if item["id"] == identity), None)
@@ -1294,6 +1318,8 @@ class PagedEditor:
                 toggle.update({"strike": "strike", "superscript": "vertAlign", "subscript": "vertAlign"})
                 character_operations.update(toggle)
                 character_operations.update(("color", "highlight"))
+            elif self.extension == "docx":
+                character_operations.update(("bold", "italic", "underline", "color"))
             content = original if edited is None else edited
             character_selection = None
             if operation in character_operations and selection is not None:
@@ -1303,7 +1329,13 @@ class PagedEditor:
                     raise ValueError("서식을 적용할 글자 범위를 다시 선택하세요.")
                 if selection[0] != selection[1]:
                     character_selection = selection
-            if operation in toggle:
+            toggle_word_mark = None
+            if operation in toggle and self.source_extension != "docm":
+                if character_selection is None:
+                    style[operation] = not word_mark_active(operation, runs)
+                else:
+                    toggle_word_mark = operation
+            elif operation in toggle:
                 properties = []
                 offset = 0
                 for run in runs:
@@ -1319,9 +1351,7 @@ class PagedEditor:
                     active = all(
                         prop is not None and prop.get(tag + "val", "1") not in ("0", "false", "off", "none")
                         for prop in properties)
-                    if self.source_extension == "docm" and not properties:
-                        active = False
-                    style[operation] = not active
+                    style[operation] = not properties or not active
             elif operation in ("font", "size", "color", "align"):
                 style[operation] = value
             elif operation == "highlight" and self.source_extension == "docm":
@@ -1331,10 +1361,10 @@ class PagedEditor:
             elif operation == "word_paragraph" and self.source_extension == "docm":
                 style["paragraph"] = value
         sizes = valid_size_runs(text_edit.get("sizes", ()), content) if text_edit else ()
-        if not style and not sizes and content == original:
+        if not style and not toggle_word_mark and not sizes and content == original:
             return source
         return replace_office_blocks(
             self.source_extension, source, [{"id": identity, "text": content, "style": style}],
             allow_line_breaks=True, include_empty=include_empty, font_selection=character_selection,
-            character_sizes=sizes,
+            character_sizes=sizes, toggle_word_mark=toggle_word_mark,
         )
