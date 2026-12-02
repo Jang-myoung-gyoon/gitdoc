@@ -71,6 +71,8 @@ def receipt_dependency(receipt, values):
 def waiting_for(values, node_names, kind):
     status = values.get("status")
     if kind == "candidate":
+        if not values.get("handoff_ready"):
+            return [dependency("이전 후보의 변경 범위를 최신 main 및 열린 PR과 대조한 뒤 인계")]
         return [dependency("배포 워커가 검증된 후보를 받아 GitHub PR 생성 또는 갱신")]
     if kind == "queued":
         return [dependency("이 서버의 실행 슬롯 배정")]

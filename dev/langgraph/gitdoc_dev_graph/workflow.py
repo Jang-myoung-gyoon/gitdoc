@@ -245,8 +245,15 @@ def implement(job, worker):
     path = worktree(state, role, state["base"])
     answer = {"status": "ready"}
     if state["backend"] == "codex":
+        if state.get("repair_base"):
+            from gitdoc_dev_graph.pr_followups import prepare_repair
+
+            prepare_repair(path, state)
         evidence = state.get("evidence", {})
         feedback = state["feedback"]
+        if state.get("repair_base"):
+            feedback += ("\nThe graph has already prepared the exact merge index. "
+                         "Do not start or commit a merge. Resolve only the conflicted file contents.")
         plan = state.get("model_notes", {}).get("design", {})
         if plan.get("passed"):
             feedback += "\nAdvisory design notes within the assigned scope: " + plan["detail"]
@@ -254,6 +261,10 @@ def implement(job, worker):
             feedback += "\nOwner's decision for this assignment: " + decision
         answer = worker(path, item, state["task"], feedback,
                         evidence.get("design", [])[-3:] + evidence.get(role, [])[-3:])
+        if answer.get("status") == "ready" and state.get("repair_base"):
+            git(path, "add", "-A")
+            if git(path, "diff", "--cached", "--check", check=False).returncode:
+                answer = {"status": "blocked"}
         if answer.get("status") == "ready":
             commit_worker(path, role)
     sha = rev(path)

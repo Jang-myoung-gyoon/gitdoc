@@ -45,3 +45,30 @@ class FollowupTests(unittest.TestCase):
         nested = {"next": ["github_merge_gate"], "values": {"release_batch": {"tag": "v1.0.0"}}}
         state = {"tasks":[{"name":"Release Preparation", "state":nested}]}
         self.assertEqual(list(pr_followups.blocked_operations(None, "delivery", Mock(), "delivery", state)), [])
+
+    def test_graph_prepares_conflict_index_before_sandboxed_worker(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from gitdoc_dev_graph.worktree import git, rev
+        with TemporaryDirectory() as raw:
+            path = Path(raw)
+            git(path,"init","-b","main")
+            file = path / "conflict"
+            def commit(value):
+                file.write_text(value + "\n")
+                git(path,"add","conflict")
+                git(path,"-c","user.name=Fixture","-c","user.email=qa@example.invalid","commit","-m",value)
+                return rev(path)
+            base = commit("base")
+            git(path,"switch","-c","pr")
+            head = commit("pr")
+            git(path,"switch","main")
+            main = commit("main")
+            state = {"handoff_pr":{"head_sha":head}, "repair_paths":["conflict"]}
+            pr_followups.prepare_repair(path,state)
+            self.assertEqual(rev(path),main)
+            self.assertEqual(git(path,"rev-parse","MERGE_HEAD").stdout.strip(),head)
+            self.assertIn("|||||||",file.read_text())
+            file.write_text("resolved\n")
+            pr_followups.prepare_repair(path,state)
+            self.assertEqual(file.read_text(),"resolved\n")
