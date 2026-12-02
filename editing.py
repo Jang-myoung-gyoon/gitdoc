@@ -23,7 +23,9 @@ from pypdf.errors import PyPdfError
 
 from delimited import TABLE_NAME, address as cell_address, update_fields
 from desktop.exporting import convert_for_edit
-from desktop.legacy_word import OPERATION as LEGACY_WORD_OPERATION, edit_doc
+from desktop.legacy_word import (
+    OPERATION as LEGACY_WORD_OPERATION, edit_doc, open_doc, preserve_review, tracking_enabled, verified_roundtrip,
+)
 from extract import ZIP_MARKERS, ordered_parts
 from formats import (
     DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS,
@@ -1174,6 +1176,9 @@ def modify_document(extension, data, fields, max_file):
                 raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")
             return edit_doc(data, fields.get("edits"))
         if fields.get("operation") == "resolve_docx_tracked_change":
+            if extension == "doc":
+                updated = resolve_docx_tracked_change(open_doc(data), fields.get("change_id"), fields.get("action"))
+                return verified_roundtrip(updated, structure=False, verify_review=True)[0]
             if extension not in WORD_OOXML_EXTENSIONS:
                 raise ValueError("변경 추적을 처리하려면 DOCX 또는 DOCM 문서를 선택하세요.")
             return resolve_docx_tracked_change(data, fields.get("change_id"), fields.get("action"),
@@ -1183,7 +1188,11 @@ def modify_document(extension, data, fields, max_file):
         if kind not in ("replace", "cell"):
             raise ValueError("이 형식의 내장 편집을 지원하지 않습니다.")
         target = OFFICE_EDIT_FORMATS.get(extension, extension)
-        if target != extension:
+        if extension == "doc":
+            data = open_doc(data)
+            if tracking_enabled(data):
+                raise ValueError("변경 추적이 켜진 DOC의 텍스트는 캔버스에서 편집하세요.")
+        elif target != extension:
             data = convert_for_edit(extension, target, data)
         if kind == "replace":
             if fields.get("operation") == "edit_blocks":
@@ -1220,6 +1229,9 @@ def modify_document(extension, data, fields, max_file):
                     for _, kind, value, row, col in validated
                 ))
             updated = update_cells(data, sheet, validated)
+        if extension == "doc":
+            preserve_review(data, updated)
+            return verified_roundtrip(updated, structure=False)[0]
         if target != extension:
             return convert_for_edit(target, extension, updated)
         return updated

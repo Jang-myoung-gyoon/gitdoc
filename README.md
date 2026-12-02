@@ -200,6 +200,8 @@ Click editable text and open **글꼴** to search available fonts. In HWP and HW
 
 In the legacy DOC editor, select text to apply character formatting, change case, or copy its direct formatting. **서식 포함 클립보드** copies text within the current editing session and offers **원본 런 서식 유지**, **대상 서식과 병합**, and **텍스트만 붙여넣기**. **편집** also provides paragraph styles, single-level lists, spacing, indents, borders, shading, page-flow controls, and the default paragraph font. Use **찾기·바꾸기** to replace a selected match and **보기 → 제목 탐색** to navigate to an outlined heading. Saving keeps the original version and writes the revision as a Word 97–2003 DOC through LibreOffice.
 
+In DOC, use **검토 → 변경 추적** to record plain inline insertions and deletions in the body, including table cells. The tracking setting is stored in the DOC. Save the edit, then use **변경 추적 검토** on the branch head to accept or reject one supported change at a time. With tracking off, you can edit the visible value of a simple unprotected legacy text form field. GitDoc reopens the binary to check the tracking setting, supported change marks, and legacy form fields before saving. DOCs with enforced form protection or write restrictions remain available for viewing. See [DOC review and compatibility coverage](docs/doc-review-compatibility.ko.md).
+
 | Format | In-app edits |
 | --- | --- |
 | HWP, HWPX | Type in body paragraphs, insert tables and shapes, or find and replace text in the body and tables |

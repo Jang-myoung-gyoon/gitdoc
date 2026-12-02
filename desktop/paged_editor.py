@@ -24,7 +24,10 @@ from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
 from desktop.find_replace import find_next, replace_all
-from desktop.legacy_word import OPERATION as LEGACY_WORD_OPERATION, apply_edits, validate_doc, verified_roundtrip
+from desktop.legacy_word import (
+    OPERATION as LEGACY_WORD_OPERATION, apply_edits, open_doc, preserve_review, set_tracking, tracking_enabled,
+    verified_roundtrip,
+)
 from desktop.hangul_cell_appearance import (
     PAINT_MISMATCH, paint_references, paint_request, plan_cell_paint, verify_cell_paint,
 )
@@ -451,14 +454,12 @@ class PagedEditor:
                         raise ValueError(DOCM_STRUCTURE)
             except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError, NotImplementedError) as error:
                 raise ValueError(DOCM_STRUCTURE) from error
-        if extension == "doc":
-            validate_doc(data)
-        self.data = convert_format("doc", "docx", data) if extension == "doc" else data
+        self.data = open_doc(data) if extension == "doc" else data
         self.structured_word_states = set()
         self.structured_word_export = None
         self.states = [self.data]
         self.position = 0
-        self.track_changes = False
+        self.track_changes = extension == "doc" and tracking_enabled(self.data)
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-document-")
         self.current_key = None
         self.current_page = None
@@ -507,7 +508,7 @@ class PagedEditor:
             return self.structured_word_export[1]
         if digest in self.structured_word_states:
             return verified_roundtrip(self.data)[0]
-        return convert_format("docx", "doc", self.data)
+        return verified_roundtrip(self.data, structure=False)[0]
 
     def close(self):
         self.directory.cleanup()
@@ -679,14 +680,22 @@ class PagedEditor:
                 text_anchor = self.texts.get((identity >> 32, (identity & 0xffffffff) - 1))
         track_changes = self.track_changes
         structured_export = None
+        if self.extension == "doc" and track_changes and operation not in (
+                None, "page", "find", "track_changes", "undo", "redo", "word_heading",
+                "word_copy_format", "word_copy_text"):
+            raise ValueError("일반 텍스트 입력 이외의 편집은 DOC 변경 추적을 끈 뒤 사용하세요.")
         if operation == LEGACY_WORD_OPERATION:
             if self.extension != "doc" or text_edit is not None:
                 raise ValueError("DOC 구조를 편집하려면 DOC의 본문 입력을 먼저 완료하세요.")
-            structured_export, updated = verified_roundtrip(apply_edits(source, value))
+            candidate = apply_edits(source, value)
+            preserve_review(source, candidate)
+            structured_export, updated = verified_roundtrip(candidate)
         elif operation == "track_changes":
-            if self.extension != "docx" or type(value) is not bool:
-                raise ValueError("DOCX의 변경 추적 설정을 확인하세요.")
+            if self.extension not in ("doc", "docx") or type(value) is not bool:
+                raise ValueError("Word의 변경 추적 설정을 확인하세요.")
             updated = self.apply(source, None, text_edit, target, None) if text_edit else source
+            if self.extension == "doc" and value != track_changes:
+                updated = set_tracking(updated, value)
             track_changes = value
         elif operation == "undo":
             index = max(0, index-1)
@@ -769,6 +778,9 @@ class PagedEditor:
         previous_object_check = self.doc_object_check() if self.extension == "doc" else None
         if new_doc_object_edit and updated != source:
             updated = prepare_legacy_shapes(updated, preserve_rgb=True)
+        if (self.extension == "doc" and not self.track_changes and updated != source
+                and operation not in ("undo", "redo", LEGACY_WORD_OPERATION)):
+            preserve_review(source, updated)
         if len(updated) > MAX_FILE:
             raise ValueError("문서가 최대 파일 크기를 초과했습니다.")
         history_selection = None
@@ -830,7 +842,8 @@ class PagedEditor:
             live = {hashlib.sha256(state.source if isinstance(state, TextCheckpoint) else state).digest()
                     for state in self.states}
             self.doc_object_checks = {key: check for key, check in self.doc_object_checks.items() if key in live}
-        self.track_changes = track_changes
+        self.track_changes = (tracking_enabled(updated) if self.extension == "doc"
+                              and operation in ("undo", "redo") else track_changes)
         self.word_format_copied = copied
         self.word_text_copied = copied_text
         if self.extension == "doc":
