@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 from lxml import etree
 
-from blank_documents import blank_bytes
+from blank_documents import blank_builtin_bytes, blank_bytes
 from delimited import TABLE_NAME, decode, table_rows
-from desktop.bridge import detail, edit, register, view
-from editing import open_package, parse_part, rewrite_package
+from desktop.bridge import detail, edit, edit_contents, register, view
+from editing import SLIDE, WORD, format_block, office_blocks, open_package, parse_part, rewrite_package
 import store
 
 
@@ -110,3 +110,64 @@ class WorkbookTextPreservationTests(unittest.TestCase):
         self.assertEqual(sheet["cells"]["A1"][:2], [value, None])
         self.assertEqual(sheet["cells"]["B1"][0], "보호 A12 / B34")
         self.assertEqual(sheet["cells"]["C1"][:2], ["6", "3*2"])
+
+
+class BlockFormTextPreservationTests(unittest.TestCase):
+    def test_documents_and_slides_keep_the_other_block_and_run_styles(self):
+        formats = (
+            ("docx", "word/document.xml", WORD),
+            ("docm", "word/document.xml", WORD),
+            ("pptx", "ppt/slides/slide1.xml", SLIDE),
+            ("pptm", "ppt/slides/slide1.xml", SLIDE),
+        )
+        for extension, part, namespace in formats:
+            with self.subTest(extension=extension), tempfile.TemporaryDirectory() as folder:
+                directory = Path(folder)
+                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
+                    store.initialize()
+                    self.check_round_trip(directory, extension, part, namespace)
+
+    def check_round_trip(self, directory, extension, part, namespace):
+        tag = f"{{{namespace}}}"
+        template = (blank_builtin_bytes(extension, editable_slide=True)
+                    if extension == "pptx" else blank_bytes(extension))
+        with open_package(template) as package:
+            root = parse_part(package, part)
+            reference = next(root.iter(tag + "p"))
+            target = etree.Element(tag + "p")
+            reference.addnext(target)
+            for paragraph, texts in ((reference, ("기준 A12 / ", "영문 D78")),
+                                     (target, ("대상 B34 / ", "유지 C56"))):
+                for text, style in zip(texts, (
+                    {"font": "Arial", "size": 14, "color": "225CA0"},
+                    {"font": "Courier New", "size": 19, "color": "452A61", "bold": True},
+                ), strict=True):
+                    run = etree.Element(tag + "r")
+                    end = paragraph.find(tag + "endParaRPr")
+                    paragraph.insert(paragraph.index(end) if end is not None else len(paragraph), run)
+                    node = etree.SubElement(run, tag + "t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"})
+                    node.text = text
+                    format_block(tag, paragraph, [node], style)
+            source = rewrite_package(package, {part: root})
+
+        path = directory / f"mixed.{extension}"
+        path.write_bytes(source)
+        doc = register(str(path), "Synthetic mixed-style blocks")
+        base = detail(doc, "main")["branch"]["head_id"]
+        original_blocks = edit_contents(doc, base)
+        target_block = next(block for block in original_blocks if block["text"] == "대상 B34 / 유지 C56")
+        replacement = "대상 X90 / 유지 C56"
+        saved = edit(doc, "main", base, {
+            "operation": "edit_blocks", "changes": [{"id": target_block["id"], "text": replacement}],
+        }, "Replace one synthetic text fragment")["id"]
+        self.assertEqual(edit_contents(doc, saved), [
+            block | {"text": replacement} if block == target_block else block for block in original_blocks
+        ])
+        with store.database(readonly=True) as database:
+            reopened = store.find_version(database, doc, saved, "extension, filename, content")
+        self.assertEqual((reopened["extension"], reopened["filename"]), (extension, path.name))
+        with open_package(reopened["content"]) as package:
+            changed = next(block for block in office_blocks(package, extension) if block[0] == target_block["id"])
+            self.assertEqual([node.text for node in changed[-1]], ["대상 X90 / ", "유지 C56"])
+            target.find(f"{tag}r/{tag}t").text = "대상 X90 / "
+            self.assertEqual(etree.tostring(changed[3], method="c14n"), etree.tostring(root, method="c14n"))

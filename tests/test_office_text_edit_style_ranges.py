@@ -23,13 +23,24 @@ class WordRangePreservationTests(unittest.TestCase):
     def test_size_on_other_line(self):
         self.check_range(same_line=False)
 
-    def check_range(self, *, same_line):
+    def test_size_ranges_in_table_cell(self):
+        for same_line in (False, True):
+            with self.subTest(same_line=same_line):
+                self.check_range(same_line=same_line, in_table=True)
+
+    def check_range(self, *, same_line, in_table=False):
         part = "word/document.xml"
         tag = f"{{{WORD}}}"
         with open_package(blank_bytes("docx")) as package:
             document = parse_part(package, part)
             body = document.find(tag + "body")
             reference = body.find(tag + "p")
+            if in_table:
+                table = etree.Element(tag + "tbl")
+                reference.addprevious(table)
+                row = etree.SubElement(table, tag + "tr")
+                cell = etree.SubElement(row, tag + "tc")
+                cell.append(reference)
             if same_line:
                 target = reference
             else:
@@ -77,10 +88,25 @@ class WordRangePreservationTests(unittest.TestCase):
 
 class SlideRangePreservationTests(unittest.TestCase):
     def test_centered_line_end_enter_preserves_alignment_and_original_runs(self):
+        for unit in ("frame", "grouped-frame", "table-cell"):
+            with self.subTest(unit=unit):
+                self.check_centered_enter(unit)
+
+    def check_centered_enter(self, unit):
         presentation = Presentation()
         slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-        box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(8), Inches(3))
-        paragraph = box.text_frame.paragraphs[0]
+        bounds = (Inches(1), Inches(1), Inches(8), Inches(3))
+        if unit == "table-cell":
+            shape = slide.shapes.add_table(2, 1, *bounds)
+            address = {"id": shape.shape_id, "cell": [1, 0]}
+            shape.table.cell(0, 0).text = "이웃 K89"
+        else:
+            shapes = slide.shapes
+            if unit == "grouped-frame":
+                shapes = shapes.add_group_shape().shapes
+            shape = shapes.add_textbox(*bounds)
+            address = {"id": shape.shape_id}
+        paragraph = frame_at(shape, address).paragraphs[0]
         paragraph.alignment = PP_ALIGN.CENTER
         for value, family, size, color in (
             ("기준 A12 ", "Arial", 14, "225CA0"),
@@ -93,7 +119,8 @@ class SlideRangePreservationTests(unittest.TestCase):
             run.font.color.rgb = RGBColor.from_string(color)
 
         def reopen(data):
-            return Presentation(io.BytesIO(data)).slides[0].shapes[0]
+            shapes = Presentation(io.BytesIO(data)).slides[0].shapes
+            return find_shape(shapes, address["id"])
 
         def geometry(shape):
             return (shape.left, shape.top, shape.width, shape.height)
@@ -103,20 +130,23 @@ class SlideRangePreservationTests(unittest.TestCase):
 
         initial = save(presentation)
         original = reopen(initial)
-        original_runs = runs(original.text_frame.paragraphs[0])
-        original_text = original.text_frame.text
+        original_frame = frame_at(original, address)
+        original_runs = runs(original_frame.paragraphs[0])
+        original_text = original_frame.text
         with closing(Deck(initial)) as working:
             for suffix in ("\n", "\n다음 C56"):
                 with self.subTest(suffix=suffix):
                     candidate = Presentation(io.BytesIO(initial))
-                    working.edit_text(candidate, 0, {"id": box.shape_id}, original_text + suffix)
+                    working.edit_text(candidate, 0, address, original_text + suffix)
                     after = reopen(save(candidate))
-                    first, second = after.text_frame.paragraphs
+                    first, second = frame_at(after, address).paragraphs
                     self.assertEqual(geometry(after), geometry(original))
                     self.assertEqual(first.alignment, PP_ALIGN.CENTER)
                     self.assertEqual(second.alignment, PP_ALIGN.CENTER)
                     self.assertEqual(runs(first), original_runs)
                     self.assertEqual(second.text, suffix[1:])
+                    if unit == "table-cell":
+                        self.assertEqual(after.table.cell(0, 0).text, "이웃 K89")
 
     def test_size_on_later_part_of_same_line(self):
         self.check_range("size", same_line=True)

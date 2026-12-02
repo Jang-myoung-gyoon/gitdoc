@@ -2246,6 +2246,178 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn other_line_size_preserves_protected_widget_rgb() {
+        check_partial_widget_size(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "known regression: resizing a trailing selection moves protected glyphs on the same line"]
+    fn same_line_size_preserves_protected_widget_rgb() {
+        check_partial_widget_size(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_partial_widget_size(same_line: bool) {
+        use crate::text_pixel_qa::Checkpoint;
+
+        fn draft_shape<'a>(output: &'a FullOutput, value: &str) -> &'a epaint::TextShape {
+            output
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(shape) if shape.galley.job.text == value => Some(shape),
+                    _ => None,
+                })
+                .expect("editable text shape")
+        }
+
+        let directory = std::env::var_os("DOCVERS_QA_ARTIFACTS")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        let size = vec2(1200.0, 960.0);
+        let reference = "기준 A12";
+        let (separator, operation) = if same_line {
+            ("     ", "same-line-size")
+        } else {
+            ("\n", "other-line-size")
+        };
+        let mut passed = true;
+        for (format, label) in [
+            (Format::Hangul, "hangul-widget"),
+            (Format::Word, "word-widget"),
+            (Format::Slides, "slides-widget"),
+        ] {
+            let value = format!("{reference}{separator}대상 B34");
+            let end = value.chars().count();
+            let start = end - 3;
+            let ctx = Context::default();
+            crate::configure(&ctx);
+            super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+            // The fixture has a white page and the draft paints black text.
+            ctx.style_mut(|style| {
+                style.visuals.selection.bg_fill = Color32::TRANSPARENT;
+                style.visuals.selection.stroke.color = Color32::BLACK;
+            });
+            let mut editor = fixture(format, &ctx);
+            editor.objects[0].text = Some(String::new());
+            editor.start_text(editor.objects[0].target, Some(0));
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            raster.render(&ctx, output);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Text(value.clone())]);
+            raster.render(&ctx, output);
+            let left = Event::Key {
+                key: Key::ArrowLeft,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::SHIFT,
+            };
+            let (output, _) = frame(&ctx, &mut editor, size, vec![left; 3]);
+            assert_eq!(editor.selection(&ctx), Some([start, end]));
+
+            let ink =
+                |output: &FullOutput, row_index: usize, glyph_range: std::ops::Range<usize>| {
+                    let text = draft_shape(output, &value);
+                    let row = &text.galley.rows[row_index];
+                    let bounds = row.visuals.mesh_bounds;
+                    let first = &row.glyphs[glyph_range.start];
+                    let last = &row.glyphs[glyph_range.end - 1];
+                    Rect::from_min_max(
+                        pos2(first.pos.x - 1.0, bounds.top()),
+                        pos2(last.pos.x + last.advance_width + 1.0, bounds.bottom()),
+                    )
+                    .translate(text.pos.to_vec2() + row.pos.to_vec2())
+                };
+            let row = usize::from(!same_line);
+            let row_len = if row == 0 {
+                end
+            } else {
+                "대상 B34".chars().count()
+            };
+            let protected_end = if row == 0 {
+                start - 1
+            } else {
+                reference.chars().count()
+            };
+            let protected = pixel_region(ink(&output, 0, 0..protected_end));
+            let target = pixel_region(ink(&output, row, row_len - 3..row_len));
+            let displayed_sizes = |output: &FullOutput| {
+                let sections = &draft_shape(output, &value).galley.job.sections;
+                value
+                    .char_indices()
+                    .enumerate()
+                    .filter(|(_, (_, ch))| *ch != '\n')
+                    .map(|(index, (byte, _))| {
+                        let section = sections
+                            .iter()
+                            .find(|part| part.byte_range.contains(&byte))
+                            .unwrap();
+                        (index, section.format.font_id.size)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let original_sizes = displayed_sizes(&output);
+            let before = raster.render(&ctx, output);
+            editor.apply_text_size(&ctx, 28);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.selection(&ctx), Some([start, end]));
+            let draft = editor.text_edit().unwrap();
+            assert_eq!(draft["text"], value);
+            assert_eq!(draft["sizes"], json!([[start, end, 28]]));
+            for ((index, original), (_, edited)) in
+                original_sizes.into_iter().zip(displayed_sizes(&output))
+            {
+                if (start..end).contains(&index) {
+                    assert!(
+                        edited > original,
+                        "{label}: selected glyph {index} did not grow"
+                    );
+                } else {
+                    assert_eq!(edited, original, "{label}: glyph {index} changed size");
+                }
+            }
+            let after = raster.render(&ctx, output);
+            let check = Checkpoint {
+                directory: &directory,
+                format: label,
+                operation,
+                stage: "immediate",
+                protected,
+                target,
+            };
+            passed &= check.check(&before, &after, true);
+
+            for (redo, stage, expected) in [(false, "undo", &before), (true, "redo", &after)] {
+                assert!(editor.can_step_history(redo));
+                assert!(editor.step_history(&ctx, redo).is_none());
+                let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+                let size_runs = editor.text_edit().unwrap()["sizes"].clone();
+                if redo {
+                    assert_eq!(size_runs, json!([[start, end, 28]]));
+                } else {
+                    assert_eq!(size_runs, json!([]));
+                }
+                let image = raster.render(&ctx, output);
+                passed &= Checkpoint { stage, ..check }.check(expected, &image, false);
+                if redo {
+                    passed &= Checkpoint {
+                        stage: "redo-vs-before",
+                        ..check
+                    }
+                    .check(&before, &image, true);
+                }
+            }
+        }
+        assert!(
+            passed,
+            "partial size widget RGB regression. Evidence in {}",
+            directory.display()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
     fn check_enter_history(
         ctx: &Context,
         editor: &mut Editor,

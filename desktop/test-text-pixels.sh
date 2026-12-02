@@ -4,8 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 suite=${1:-all}
 case "$suite" in
-    all|engine-hangul|engine-office|engine-pdf|native|widget-rgb|hwp|hwpx|doc|docx|pptx) ;;
-    *) printf '%s\n' "Usage: $0 [all|engine-hangul|engine-office|engine-pdf|native|widget-rgb|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
+    all|engine-hangul|engine-office|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx) ;;
+    *) printf '%s\n' "Usage: $0 [all|engine-hangul|engine-office|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
 esac
 if [ "$#" -gt 1 ]; then
     printf '%s\n' 'Specify one suite per invocation.' >&2
@@ -83,6 +83,16 @@ case "$suite" in
             run widget-rgb native line_end_enter_preserves_protected_widget_rgb -- --nocapture
         else
             printf '%s\n' 'Widget RGB cases require macOS CGL.' | tee "$qa/widget-rgb.log"
+            failed=1
+        fi ;;
+esac
+case "$suite" in
+    all|widget-size)
+        if [ "$(uname -s)" = Darwin ]; then
+            run widget-other-line-size native other_line_size_preserves_protected_widget_rgb -- --nocapture
+            run widget-same-line-size native same_line_size_preserves_protected_widget_rgb -- --include-ignored --nocapture
+        else
+            printf '%s\n' 'Widget RGB cases require macOS CGL.' | tee "$qa/widget-size.log"
             failed=1
         fi ;;
 esac
