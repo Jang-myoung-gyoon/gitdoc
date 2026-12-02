@@ -14,6 +14,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare document pixel evidence
+        run: |
+          evidence="$RUNNER_TEMP/gitdoc-document-pixels"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/commit.txt"
+          uname -sm > "$evidence/platform.txt"
+          echo "DOCVERS_QA_ARTIFACTS=$evidence" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -50,6 +57,14 @@ jobs:
           python -m unittest discover -s tests -p test_agent_setup.py -v
           python -m unittest discover -s tests -p test_bug_report.py -v
           python -m unittest discover -s tests -p 'test_branch_*.py' -v
+
+      - name: Upload document pixel evidence
+        if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: document-text-pixels-${{ matrix.suite || 'combined' }}-${{ github.sha }}
+          path: ${{ env.DOCVERS_QA_ARTIFACTS }}
+          if-no-files-found: error
 
   desktop-toolbar:
     runs-on: macos-15

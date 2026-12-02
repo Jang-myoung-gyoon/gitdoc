@@ -2,8 +2,6 @@
 
 from contextlib import closing
 import io
-import math
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,6 +16,7 @@ from desktop.bridge import detail, edit, edit_pdf_contents, pdf_objects, registe
 from pdf_objects import text_form
 from pdf_text_edit import render
 import store
+from text_pixel_checkpoint import pixel_checkpoint, region
 
 
 def sample(*, paragraph=False):
@@ -63,44 +62,6 @@ def mixed_language_sample():
         output = io.BytesIO()
         writer.write(output)
     return output.getvalue()
-
-
-def region(boxes, size):
-    width, height = size
-    return (math.floor(min(box[0] for box in boxes) * width),
-            math.floor(min(box[1] for box in boxes) * height),
-            math.ceil(max(box[2] for box in boxes) * width),
-            math.ceil(max(box[3] for box in boxes) * height))
-
-
-def pixel_checkpoint(before, after, protected, target, stage, *, target_changed=True):
-    if before.mode != "RGB" or after.mode != "RGB" or before.size != after.size:
-        raise AssertionError("PDF checkpoint requires matching RGB rasters")
-    delta = ImageChops.difference(before, after)
-    protected_roi = region(protected, before.size)
-    target_roi = region(target, before.size)
-
-    def changed_pixels(roi):
-        left, top, right, bottom = roi
-        if not (0 <= left < right <= before.width and 0 <= top < bottom <= before.height):
-            raise AssertionError(f"ROI outside reference frame: {roi}")
-        return sum(pixel != (0, 0, 0) for pixel in delta.crop(roi).get_flattened_data())
-
-    protected_count = changed_pixels(protected_roi)
-    target_count = changed_pixels(target_roi)
-    label = f"pdf-{stage}"
-    report = (f"{label} protected={protected_roi} changed={protected_count} "
-              f"target={target_roi} changed={target_count} expected_target_change={target_changed}")
-    print(report)
-    if protected_count != 0 or (target_count > 0) != target_changed:
-        configured = os.environ.get("DOCVERS_QA_ARTIFACTS")
-        artifacts = Path(configured) if configured else Path(tempfile.mkdtemp(prefix="gitdoc-pixel-failure-"))
-        artifacts.mkdir(parents=True, exist_ok=True)
-        for kind, image in (("before", before), ("after", after), ("diff", delta)):
-            image.save(artifacts / f"{label}-{kind}.png")
-        (artifacts / f"{label}.txt").write_text(report, encoding="utf-8")
-        print(f"Pixel failure evidence: {artifacts}")
-    return protected_count, target_count, report
 
 
 class PdfColorPreservationTests(unittest.TestCase):
@@ -149,7 +110,7 @@ class PdfColorPreservationTests(unittest.TestCase):
             selected = target["char_boxes"][start:end]
             operation = "same-line-color" if same_line else "other-line-color"
             protected_count, target_count, report = pixel_checkpoint(
-                before, after, protected, selected, f"{operation}-reopened",
+                "pdf", before, after, protected, selected, f"{operation}-reopened",
             )
             self.assertEqual(protected_count, 0, report)
             self.assertGreater(target_count, 0, report)
@@ -163,7 +124,7 @@ class PdfColorPreservationTests(unittest.TestCase):
                     mutated = store.find_version(database, doc, injected["id"], "content")
                 changed = raster(mutated["content"])
                 protected_count, injected_target_count, report = pixel_checkpoint(
-                    before, changed, protected, selected, f"{operation}-injected-reopened",
+                    "pdf", before, changed, protected, selected, f"{operation}-injected-reopened",
                 )
                 self.assertGreater(protected_count, 0, report)
                 self.assertEqual(injected_target_count, target_count, report)
@@ -205,7 +166,7 @@ class PdfTextReplacementPreservationTests(unittest.TestCase):
                 if neighbor is target:
                     continue
                 protected_count, target_count, report = pixel_checkpoint(
-                    before, after, [neighbor["box"]], [target["box"]],
+                    "pdf", before, after, [neighbor["box"]], [target["box"]],
                     f"mixed-language-replacement-neighbor-{neighbor['index']}-reopened",
                 )
                 self.assertEqual(protected_count, 0, report)
@@ -250,7 +211,7 @@ class PdfTextReplacementPreservationTests(unittest.TestCase):
             before, after = raster(original), raster(version["content"])
             for index, protected in enumerate([reference, *neighbors]):
                 protected_count, target_count, report = pixel_checkpoint(
-                    before, after, [protected["box"]], [target["box"]],
+                    "pdf", before, after, [protected["box"]], [target["box"]],
                     f"{operation}-neighbor-{index}-reopened",
                 )
                 self.assertEqual(protected_count, 0, report)
@@ -291,14 +252,14 @@ class PdfTextBoxPreservationTests(unittest.TestCase):
                 with Image.open(result["image"]) as image:
                     for index, row in enumerate(rows, 1):
                         outside, visible, report = pixel_checkpoint(
-                            before, image, protected, [row], f"textbox-line-{index}-{stage}",
+                            "pdf", before, image, protected, [row], f"textbox-line-{index}-{stage}",
                             target_changed=active,
                         )
                         self.assertEqual(outside, 0, report)
                         self.assertEqual(visible > 0, active, report)
                         if expected is not None:
                             outside, different, report = pixel_checkpoint(
-                                expected, image, protected, [row], f"textbox-line-{index}-{stage}-match",
+                                "pdf", expected, image, protected, [row], f"textbox-line-{index}-{stage}-match",
                                 target_changed=False,
                             )
                             self.assertEqual((outside, different), (0, 0), report)
