@@ -66,7 +66,7 @@ py -3.12 -m venv .venv
 
 ### 릴리스 만들기
 
-[릴리스 워크플로](.github/workflows/release.yml)는 `packaging/macos.sh`와 `packaging/windows.ps1`로 두 패키지를 빌드하고, 깨끗한 러너에 각각 설치한 뒤 `packaging/smoke.py`로 확인합니다. 앱이나 패키징을 바꾸는 풀 리퀘스트, 수동 실행, 버전 태그에서 실행됩니다.
+[릴리스 워크플로](.github/workflows/release.yml)는 `packaging/macos.sh`와 `packaging/windows.ps1`로 두 패키지를 빌드하고, 깨끗한 러너에 각각 설치한 뒤 `packaging/smoke.py`로 확인합니다. 패키징이나 릴리스 설정을 바꾸는 풀 리퀘스트, 수동 실행, 버전 태그에서 실행됩니다. 일반 풀 리퀘스트와 main 푸시는 변경 파일에 해당하는 회귀 검사만 실행합니다. 데스크톱 업데이터 회귀 검사는 버전 태그를 푸시할 때 릴리스 워크플로 안에서 실행합니다.
 
 1. `desktop/native/Cargo.toml`의 `version`을 새 버전으로 바꾸고 `cargo update --manifest-path desktop/native/Cargo.toml --package gitdoc-desktop`으로 `Cargo.lock`을 갱신한 뒤 병합합니다. 패키지 버전은 이 파일에서 가져옵니다.
 2. 그 커밋에 `vX.Y.Z` 태그를 붙여 푸시합니다. `git tag v0.2.0 && git push origin v0.2.0`
@@ -319,7 +319,7 @@ CLI 인쇄는 macOS와 Linux에서 CUPS의 `lp`를 사용하고, Windows에서 �
 
 ## 개발 워크플로
 
-[GitDoc 개발 그래프](dev/langgraph/README.md)는 설계, 기능별 워크트리 병렬 구현, 독립 검증, GitHub 묶음 출시를 연결합니다. LangSmith Studio의 네 단계와 진행 화면에서 작업 브랜치, 검색·REA 결과, 재작업을 확인할 수 있습니다. GitHub 병합 대기열에서 선택한 기능 PR의 GitHub 검증을 통과하면 main에 자동 병합하고, 별도로 승인한 묶음은 공개 출시와 업데이트 피드까지 확인합니다.
+[GitDoc 개발 그래프](dev/langgraph/README.md)는 설계, 기능별 워크트리 병렬 구현, 독립 검증, GitHub 묶음 출시를 연결합니다. LangSmith Studio의 네 단계와 진행 화면에서 작업 브랜치, 검색·REA 결과, 재작업을 확인할 수 있습니다. GitHub 병합 대기열에서 선택한 기능 PR의 GitHub 검증을 통과하면 main에 자동 병합하고, 별도로 승인한 묶음은 공개 출시와 업데이트 피드까지 확인합니다. 로컬 검증을 마친 후보는 설정된 GitHub 배포 워커에 자동으로 인계할 수 있습니다.
 
 ## 라이선스
 

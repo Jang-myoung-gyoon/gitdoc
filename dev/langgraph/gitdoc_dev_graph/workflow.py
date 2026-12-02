@@ -1,5 +1,6 @@
 """GitDoc design, parallel implementation, independent verification and release rehearsal."""
 
+from datetime import datetime, timezone
 import os
 import sys
 from functools import partial
@@ -38,6 +39,9 @@ class Request(TypedDict, total=False):
     merge_queue: list[FeaturePR]
     discover_merge_queue: bool
     release_batch: ReleaseBatch
+    handoff_pr: FeaturePR
+    instruction_at: str
+    candidate_handoff: dict
 
 
 class State(Request, total=False):
@@ -79,6 +83,10 @@ class State(Request, total=False):
     github_merge: dict
     cleanup_heads: list[str]
     cleanup: dict
+    handoff_ready: bool
+    handoff_receipt: dict
+    deployment_reports: Annotated[dict[str, dict], or_]
+    open_reports: list[str]
 
 
 DEFAULT_MAX_RETRIES = 12
@@ -110,6 +118,12 @@ def gitdoc_root():
 
 
 def design(state: Request):
+    if stamp := state.get("instruction_at"):
+        if not isinstance(stamp, str):
+            raise ValueError("instruction_at must be a timestamp with a time zone.")
+        stamp = datetime.fromisoformat(stamp)
+        if not stamp.tzinfo or stamp > datetime.now(timezone.utc):
+            raise ValueError("instruction_at must be a recorded past timestamp with a time zone.")
     task = state.get("task", "").strip()
     items = state.get("work_items") or [{"role": "logic", "scope": task, "profile": "docs"}]
     roles = [item.get("role") for item in items]

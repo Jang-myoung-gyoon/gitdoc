@@ -12,6 +12,7 @@ from time import time
 from langgraph.graph import END, START, StateGraph
 
 from gitdoc_dev_graph import github_release as github
+from gitdoc_dev_graph import handoff
 from gitdoc_dev_graph import workflow as steps
 from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, process_directories, rev
 
@@ -35,12 +36,15 @@ def stage_graph(name, nodes):
 def delivery_reader(release_client, root):
     if release_client is not None:
         return release_client()
-    if os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1":
+    if (os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"
+            or os.environ.get("GITDOC_DEV_GITHUB_OWNER_READ") == "1"):
         return github.owner_client(root)
     return github.GitHub()
 
 
 def plan(state, release_client=None):
+    if state.get("candidate_handoff"):
+        return {"status": "candidate_handoff", "work_items": [], "research_queue": []}
     queue, batch = state.get("merge_queue"), state.get("release_batch")
     if queue is not None:
         github.validated_queue(queue)
@@ -147,13 +151,33 @@ def release_result(state):
     result = steps.release_gate(state)
     if result["status"] in {"ready_for_release_handoff", "cancelled"}:
         result["finished_at"] = time()
+    if result["status"] == handoff.READY:
+        result["handoff_ready"] = True
     return result
+
+
+def report_receipt(receipt):
+    reports = {}
+    for item in [receipt, *receipt.get("blockers", [])]:
+        if report := item.get("decision"):
+            key = f"{report['code']}:{item.get('pull_request', '')}:{item.get('sha', '')}"
+            reports[key] = report | {"recorded_at": time(), "links": item.get("urls", [])}
+    return {"deployment_reports": reports, "open_reports": list(reports)}
+
+
+def github_error(error):
+    if not error.owner_decision:
+        return github.progress("wait", str(error))
+    return github.needs_decision(
+        str(error), "release_scope", "정식 출시 범위 확인",
+        [str(error), "현재 PR과 태그 조합으로는 지정된 묶음을 안전하게 출시할 수 없습니다."],
+        "다른 PR이나 새 버전으로 출시 범위를 바꿀지, 이번 출시를 보류할지 결정해 주세요.")
 
 
 def github_receipt(receipt):
     if receipt["phase"] == "released":
-        return {"github_release": receipt, "status": "released", "finished_at": time()}
-    return {"github_release": receipt, "status": "github_waiting"}
+        return {"github_release": receipt, "status": "released", "finished_at": time()} | report_receipt(receipt)
+    return {"github_release": receipt, "status": "github_waiting"} | report_receipt(receipt)
 
 
 def recover_runner(state, receipt):
@@ -171,7 +195,7 @@ def github_check(state, release_client):
             result |= steps.advise(state, "deployment", "Summarize the verified release failure and repair path.", receipt)
         return result
     except github.ReleaseError as error:
-        return github_receipt(github.progress("wait", str(error)))
+        return github_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError, ParseError):
         return github_receipt(github.progress("wait", "Could not verify the GitHub batch state."))
 
@@ -182,7 +206,7 @@ def github_batch_advance(state, release_advance):
         return github_receipt(release_advance(Path(state["root"]), state["release_batch"], receipt,
                                              enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"))
     except github.ReleaseError as error:
-        return github_receipt(github.progress("wait", str(error)))
+        return github_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError, ParseError, BadZipFile):
         return github_receipt(github.progress("wait", "GitHub operation could not be verified. Refresh its state."))
 
@@ -206,12 +230,23 @@ def github_gate(state, release_advance):
 
 def merge_receipt(receipt):
     return {"github_merge": receipt, "status": (
-        "features_merged" if receipt["phase"] == "features_merged" else "github_merge_waiting")}
+        "features_merged" if receipt["phase"] == "features_merged" else "github_merge_waiting")} | report_receipt(receipt)
 
 
 def merge_check(state, release_client):
     try:
-        receipt = github.inspect_queue(delivery_reader(release_client, Path(state["root"])), state["merge_queue"])
+        client = delivery_reader(release_client, Path(state["root"]))
+        receipt = github.inspect_queue(client, state["merge_queue"])
+        if state.get("candidate_handoff") and receipt["phase"] == "merge_feature":
+            main = client.call("/branches/main")["commit"]["sha"]
+            status, runs = github.required_runs(client, main, "push", github.REQUIRED, branch="main")
+            if status != "passed":
+                receipt = github.progress("wait_main", f"Current main CI for {main[:12]} is {status}.",
+                                          merge_sha=main, urls=[r["html_url"] for r in runs.values()],
+                                          **github.recovery("main_ci", main, status, runs))
+            elif main != receipt["base_sha"]:
+                return merge_receipt(github.progress("wait_main", "GitHub is updating the PR base.",
+                                                    merge_sha=main))
         receipt = recover_runner(state, receipt)
         result = merge_receipt(receipt)
         recovery = receipt.get("recovery")
@@ -219,7 +254,7 @@ def merge_check(state, release_client):
             result |= steps.advise(state, "deployment", "Summarize the verified CI failure and repair path.", receipt)
         return result
     except github.ReleaseError as error:
-        return merge_receipt(github.progress("wait", str(error)))
+        return merge_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError):
         return merge_receipt(github.progress("wait", "Could not verify the GitHub merge queue."))
 
@@ -229,7 +264,7 @@ def merge_feature(state, merge_advance):
     try:
         result = merge_advance(Path(state["root"]), state["merge_queue"], receipt, enabled=True)
     except github.ReleaseError as error:
-        result = github.progress("wait", str(error))
+        result = github_error(error)
     except (URLError, OSError, ValueError, KeyError, TypeError):
         result = github.progress("wait", "GitHub merge could not be verified. Refresh its state.")
     if (result["phase"] == receipt["phase"] and result.get("pull_request") == receipt["pull_request"]):
@@ -278,9 +313,11 @@ def cleanup_worktrees(state):
                                                    sha, main, check=False).returncode for sha in context):
             return output | {"cleanup": {"detail": "Verified merge heads are unavailable in fetched GitDoc main."}}
         client = github.owner_client(root)
-        result = cleanup_merged_worktrees(root, main, active_paths=active_paths)
+        release_heads, release_branches = github.release_retention(client)
+        retention = {"release_heads": release_heads, "release_branches": release_branches}
+        result = cleanup_merged_worktrees(root, main, active_paths=active_paths, **retention)
         try:
-            result["remote_branches"] = github.cleanup_remote_branches(root, client, main)
+            result["remote_branches"] = github.cleanup_remote_branches(root, client, main, **retention)
         except (github.ReleaseError, OSError, ValueError, TimeoutExpired, URLError, KeyError, TypeError):
             result["detail"] = "Remote branch cleanup could not be verified."
         return output | {"cleanup": result}
@@ -323,8 +360,18 @@ def batch_route(state, *, check_merge=False):
     return "github_gate"
 
 
+def deliver_candidate(state):
+    result = handoff.deliver(state, steps.gitdoc_root(), steps.refresh_main)
+    receipt = result["handoff_receipt"]
+    if result["status"] == "handoff_pr_ready":
+        result |= {"root": str(steps.gitdoc_root()), "merge_queue": [
+            {key: receipt[key] for key in ("pull_request", "head_sha")}]}
+    return result
+
+
 def release_stage(package_runner, release_client, release_advance, merge_advance):
     stage = stage_graph("deployment", {
+        "candidate_handoff": deliver_candidate,
         "merge_local": steps.merger, "package": partial(steps.deployment, package_runner=package_runner),
         "package_result": lambda _: {}, "advance_package": advance_package,
         "package_wait": package_wait, "release_gate": release_result,
@@ -338,9 +385,12 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "github_gate": partial(github_gate, release_advance=release_advance),
     })
     stage.add_conditional_edges("enter_stage", lambda s: (
+        "candidate_handoff" if s["status"] == "candidate_handoff" else
         "github_merge" if s.get("merge_queue") else
         "github_release" if s.get("release_batch") else ["merge_local", "package"]),
-        ["github_merge", "github_release", "merge_local", "package"])
+        ["candidate_handoff", "github_merge", "github_release", "merge_local", "package"])
+    stage.add_conditional_edges("candidate_handoff", lambda s: (
+        "github_merge" if s["status"] == "handoff_pr_ready" else END), ["github_merge", END])
     for node in ("github_merge", "github_merge_gate", "merge_feature", "cleanup_after_feature"):
         stage.add_conditional_edges(node, merge_route, [
             "github_merge", "github_merge_gate", "merge_feature", "github_release", "finish_merge",
@@ -374,7 +424,7 @@ def build_graph(checkpointer=None, *, worker=steps.codex_worker, package_runner=
     graph.add_node("Release Preparation", release_stage(package_runner, release_client, release_advance, merge_advance))
     graph.add_edge(START, "Design")
     graph.add_conditional_edges("Design", lambda s: (
-        END if s["status"] in {"cancelled", "queue_empty"} else "Release Preparation" if s["status"] == "github_delivery" else "Implementation"),
+        END if s["status"] in {"cancelled", "queue_empty"} else "Release Preparation" if s["status"] in {"github_delivery", "candidate_handoff"} else "Implementation"),
         ["Implementation", "Release Preparation", END])
     graph.add_conditional_edges("Implementation", lambda s: (
         END if s["status"] == "cancelled" else "Implementation" if s["status"] in {"rework", "blocked"}

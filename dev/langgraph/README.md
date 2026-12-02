@@ -2,6 +2,8 @@
 
 Submit product changes and editor capability studies to `gitdoc_workflow` using the latest `origin/main`. The project conversation is used to improve or supervise the graph and answer project questions. Record the thread link and base SHA before implementation. Pass existing patches and research receipts into the graph so its assigned worktrees can continue them.
 
+For graph changes, verify the exact candidate commit locally against current `origin/main` and roll it out to the operating workers before the GitHub merge. Switch idle workers or workers at a compatible checkpoint. Keep their checkpoint storage, ports, and permissions, record the previous and launched commit, and verify the resumed server can read the existing runs. Restore the previous worker revision if startup or checkpoint validation fails. The remote merge follows the usual required GitHub checks, and subsequent graph work starts from the latest `origin/main`.
+
 Run the local graph in LangSmith Studio or the terminal. Each new run refreshes GitDoc's official `origin/main` and pins the fetched commit and uses a dedicated branch and worktree per feature. A refresh failure blocks the new run. Existing runs keep their original base. The GitDoc checkout used to start the graph stays available for other work.
 
 | Stage | What runs |
@@ -11,7 +13,7 @@ Run the local graph in LangSmith Studio or the terminal. Each new run refreshes 
 | Verification | Check committed feature heads in separate snapshots. Integrate verified commits on a candidate branch, then check the combined commit with the selected profiles in parallel. Failed checks return the relevant assignments to implementation. Integration conflicts return the affected plan to implementation with the conflicting paths. |
 | Release preparation | Feature runs produce a verified candidate and can rehearse macOS packaging. A merge queue verifies and merges the selected feature PRs on GitHub. Batch runs then review an integration PR, merge it after its checks pass, check the merged SHA, build signed release artifacts, then publish and verify the release. |
 
-Feature implementation runs produce review candidates. Queue the reviewed PRs as they are ready, then release accumulated changes in a separate batch or continue into an approved batch from the same queue run. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
+Feature implementation runs produce review candidates. The configured delivery worker can queue verified candidates as they are ready, then release accumulated changes in a separate batch or continue into an approved batch from the same queue run. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
 
 ## Start locally
 
@@ -24,6 +26,8 @@ cp .env.example .env
 ```
 
 Select `gitdoc_workflow` in Studio Graph mode to see the four collapsed stages. Expand a stage for its agents and checks. View a thread at `http://127.0.0.1:2024/gitdoc-progress?thread=<Studio-thread-ID>` for a status strip, elapsed clock, completed role count and failure details. `gitdoc_development` remains available for older threads. Studio access may require a LangSmith session. A restart leaves Git worktrees and commits on disk. Close any open editors before removing completed worktrees with `git worktree remove`.
+
+Open `/gitdoc-progress` without a thread ID to see runs from all configured local worker servers. The dashboard groups delivery and implementation, shows the current stage and implementation roles, and links to each run. It refreshes the overview every 10 seconds while it is visible. The default pools use ports 2029 and 2030 plus the current Agent Server. Set `GITDOC_DEV_PROGRESS_PORTS` to a comma-separated list of local Agent Server ports for a different setup (for example `2024` for a single server). Select a worker heading to see its role and running, assignment-waiting, or resumable runs. Set `GITDOC_DEV_GARBAGE_COLLECTOR_URL` and include its port to show garbage collection alongside delivery and implementation. When active delivery and implementation ports differ from the defaults, the old ports are shown under history.
 
 Set `GITDOC_DEV_ROOT` to the GitDoc checkout with the official GitDoc repository configured as `origin`. The graph fetches `main` before planning each new task. Set `GITDOC_DEV_PYTHON` to the interpreter containing GitDoc’s dependencies. `GITDOC_DEV_WORKERS=codex` enables independently running, workspace-write Codex CLI workers using the operator’s configured CLI login. Only opt in on a trusted local checkout. The default is an implementation interrupt; commit the changes in the paths under `work_paths`, then resume with `{"action":"ready"}`. A role must include actual committed changes. Candidate and review paths are in the thread state.
 
@@ -57,11 +61,15 @@ Start a `gitdoc_workflow` thread with a list of GitDoc PRs in merge order. Pin e
 }
 ```
 
-The queue confirms that each merged PR is present in `main` and waits for the regressions on its exact merge commit before any next merge. Before a PR is merged, an independent PR can advance while a different PR is blocked by its own checks. It requires current GitHub mergeability and both regression workflows on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Studio shows PR and CI links while external GitHub checks run. Resume with `{"action":"refresh"}` to pick up their results. A changed HEAD requires a new queue input. A merge-only queue finishes at `features_merged`.
+The regression workflow always classifies the PR merge-base diff or the main push range. Missing history and unknown source paths run the full matrix. Office/Hangul and PDF regressions run independently, and the required gate checks every selected job. The graph recognizes this gate from the exact workflow attempt and keeps requiring the legacy updater run for commits before the transition.
+
+The Linux Office job builds a pinned image from the Ubuntu snapshot in `.github/ci/office.Dockerfile`. The cache key includes the image recipe, package setup and Python requirements. A passing `main` job seeds the exact cached image for later PRs. On cache misses the job rebuilds the image. Package list and install failures retain separate logs. The job records Word, slides, spreadsheet and shared regression durations while retaining cross-format coverage.
+
+The queue confirms that each merged PR is present in `main` and waits for the regressions on its exact merge commit before any next merge. Before a PR is merged, an independent PR can advance while a different PR is blocked by its own checks. It requires current GitHub mergeability and the change-scoped regression workflow on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Studio shows PR and CI links while external GitHub checks run. Resume with `{"action":"refresh"}` to pick up their results. A changed HEAD requires a new queue input. A merge-only queue finishes at `features_merged`.
 
 Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live execution. Given the explicit queue and an exact passing HEAD, the graph retargets and merges automatically using the verified repository owner credential. On a read-only server, the same queue displays readiness and blockers.
 
-Live delivery uses that same verified owner credential while discovering and inspecting the queue. This keeps large queues and completion-triggered refreshes off GitHub's anonymous API quota. Read-only servers continue to use the public API.
+Live delivery uses that same verified owner credential while discovering and inspecting the queue. This keeps large queues and completion-triggered refreshes off GitHub's anonymous API quota. Read-only servers use the public API by default. A trusted loopback preview can set `GITDOC_DEV_GITHUB_OWNER_READ=1` to read with the verified owner identity while writes remain disabled.
 
 Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its automatic merge. If preparing the batch PR requires those merge commits, run the merge-only queue first, then prepare the batch PR.
 
@@ -73,17 +81,31 @@ Keep the graph server on loopback. Forward only `POST /gitdoc-actions-completed`
 
 The GitDoc progress page's Agent Instructions tab describes the four stages and delivery rules.
 
+## Give delivery the first worker slot
+
+Reserve one Agent Server worker for GitHub merges, release batches and Actions completion. Run implementation on a separate Agent Server. New requests go through the submission command so delivery never waits for an implementation slot.
+
+```sh
+.venv/bin/python -m gitdoc_dev_graph submit task.json
+```
+
+By default the command sends merge queues, queue discovery and release batches to the delivery server on port 2029. It sends feature work, including local packaging rehearsals, to the implementation server on port 2030. It prints the assigned server and GitDoc progress link. Set `GITDOC_DEV_DELIVERY_URL` or `GITDOC_DEV_IMPLEMENTATION_URL` in the submission process if the local ports differ. When submitting directly in Studio, select the corresponding server. The Actions completion relay must point to the delivery server, and the server keeps the existing review and check requirements. GitHub schedules hosted Actions jobs independently.
+
 ## Recover failed delivery checks
 
 When GitHub reports that its hosted runner never acquired a required main job, the write-enabled delivery server automatically reruns the affected workflow's failed jobs on the same SHA. It confirms that every unsuccessful job in that workflow has the runner-assignment annotation and that the attempt is still current. It allows three automatic retries and then leaves the failure visible. Code failures and cancellations without that annotation follow the ordinary recovery path. The delivery run yields its worker until the next completion signal.
 
 Process every ready PR in the delivery queue. After a merge, verify the exact main commit before continuing. Record the PR, SHA, failed jobs, and log URLs on a failure. For a code or configuration problem, send an implementation request through the workflow and verify the fix. Refresh the queue with the tested replacement PR head. Recover a failed main check before resuming the rest of the queue. If a repair PR fixes a failed main commit, start the refreshed queue with that item’s `main_recovery_sha` set to the tested repair commit. The graph requires it to be the current GitHub main tip, descend from the original merge, and have passing main checks. Retry the failed jobs on the same SHA only for an identified transient failure. Keep working through recoverable failures until the required checks pass. A release source fix uses a new validated batch and keeps existing tags immutable. The progress page shows failure receipts and the recovery action. Send Studio decision reports only when the owner must resolve permissions, signing, or release scope.
 
+## Read a deployment decision report
+
+Open the **판단 보고서** tab on a thread's GitDoc progress page for decisions only the repository owner can make. This includes changing a selected PR or target and choosing a different release version when an existing tag conflicts. Each report records the observed evidence, the links examined, and the remaining decision. Routine merges and publications, CI waits, and technical failures that the agent can investigate, retry or fix stay on the progress tab. Earlier reports are retained in the thread state for audit.
+
 ## Clean up after verified merges
 
 A live merge run cleans completed Codex worktrees and branches once GitHub confirms the merge and its exact `main` regressions pass. Local cleanup uses Git's regular worktree removal and keeps the local branch ref. It skips worktrees with tracked changes, untracked or ignored files, locks, an active process, or ambiguous history. A read-only preview has no cleanup side effects.
 
-GitHub cleanup considers `codex/` branches whose merged PR targets this repository's `main` and whose remote HEAD still matches the merged PR. Protected branches, branches used by open PRs or retained local worktrees, and release branches are kept. Mark a PR with the `keep-branch` label or list exact branch names in the server's comma-separated `GITDOC_DEV_KEEP_BRANCHES` setting. The progress page records removal counts and the reasons remote branches were retained.
+GitHub cleanup considers `codex/` branches whose merged PR targets this repository's `main` and whose remote HEAD still matches the merged PR. Protected branches and branches used by open PRs or retained local worktrees are kept. The graph preserves release branches and their local worktrees, including branches explicitly targeted by a GitHub release and branches whose HEAD matches a release tag. It skips cleanup if it cannot verify release retention. Mark a PR with the `keep-branch` label or list exact branch names in the server's comma-separated `GITDOC_DEV_KEEP_BRANCHES` setting. The progress page records removal counts and the reasons remote branches were retained.
 
 ## Release an accumulated batch
 
@@ -101,7 +123,7 @@ Prepare a reviewed integration PR targeting GitDoc `main`. It must contain the m
 }
 ```
 
-The graph reads GitHub on each refresh. It waits for the reviewed PR and its required checks, then verifies the exact merge SHA on `main` and its regression checks. It uses the existing tag-triggered signing, notarization and package workflows. Publication verifies artifact and uploaded asset digests before opening the public release and its Sparkle feed. A failed or pending GitHub check stays visible at its URL and never changes the approved SHA.
+The graph reads GitHub on each refresh. It waits for the reviewed PR and its required checks, then verifies the exact merge SHA on `main` and its regression checks. On a version tag, the packaging workflow also runs the updater suite and gates publication on both installers and that suite. Publication verifies artifact and uploaded asset digests before opening the public release and its Sparkle feed. A failed or pending GitHub check stays visible at its URL and never changes the approved SHA.
 
 For live GitHub writes, set `GITDOC_DEV_GITHUB_WRITES=1` and set `GITDOC_DEV_APPROVED_BATCH_SHA256` to the output of `.venv/bin/python -m gitdoc_dev_graph batch-fingerprint approved-batch.json`. The local approval binds the PR list, commit, tag, and release notes to that one batch. Keep the server on loopback. The tested integration PR merges automatically within the selected batch. The annotated tag and publication each require `{"action":"approve","phase":"tag","sha":"<the displayed SHA>"}` with the corresponding phase and SHA. Use `{"action":"refresh"}` after CI progresses. All writes verify the repository and owner account from the repository-scoped Git credential. An existing release or tag for a different revision stops the run.
 
@@ -134,3 +156,67 @@ During manual implementation, use `{"action":"research","role":"ui","request":{"
 Run focused regression tests with `.venv/bin/python -m unittest discover -s tests -v`. The terminal demo creates and removes a separate synthetic repository. It models the worktree, verification and approval path without changing your GitDoc branches.
 
 [LangGraph parallel workers](https://docs.langchain.com/oss/python/langgraph/graph-api#send) · [LangSmith Studio](https://docs.langchain.com/langsmith/studio) · [REA JavaScript applications](https://github.com/morluto/rea)
+
+### Verified candidate handoff
+
+On the delivery Agent Server set `GITDOC_DEV_GITHUB_WRITES=1`, its
+`GITDOC_DEV_DELIVERY_URL`, and `GITDOC_DEV_HANDOFF_SOURCES` to the comma-separated
+loopback URLs of trusted implementation servers. All workers must share the Git
+objects for the local GitDoc checkout. The delivery server scans completed
+verified candidates every 30 seconds and creates one delivery thread per source
+thread and candidate SHA. The delivery thread uses the configured repository owner
+to publish a feature PR and enters the usual GitHub check and merge gate. It does
+not create a release batch, version tag, or release.
+
+For a request to update an existing PR, set `handoff_pr` to the PR number
+(`pull_request`) and verified `head_sha`. Record the original instruction's
+timestamp as `instruction_at` (ISO 8601 with time zone) when known. Git commit
+and PR update dates alone do not establish when an instruction was given.
+Conflict reconciliation runs in a detached worktree, compares the relevant
+instructions and changes, and repeats the candidate's local verification
+profiles before pushing. Unresolved conflicts and stale existing PR heads are
+recorded on the individual delivery card.
+
+Use `python -m gitdoc_dev_graph handoff-pending --legacy --preview` to inventory
+finished candidates from older servers. After reviewing the candidates for
+duplicate or superseded work, submit the relevant sources without `--preview`.
+For normal intake, omit `--legacy`. Existing PR and branch receipts allow safe
+retry after a lost response.
+
+### On-demand workers
+
+Keep the delivery server online. Configure the implementation and collector
+LangGraph directories on delivery using the commented
+`GITDOC_DEV_ON_DEMAND_*_DIR` settings in `.env.example`. Shared worker URLs
+must point to distinct loopback ports. CLI operators submitting new feature
+work through the configured delivery server enable `GITDOC_DEV_ON_DEMAND_SUBMIT=1`.
+The collector's change detector calls `on_demand.wake(delivery_url, "garbage_collector", collector_url)`
+only after finding a new plan, before submitting its graph run.
+
+On-demand processes keep their existing checkpoint directories. They stop
+after 90 seconds of inactivity once their server reports no busy run.
+The overview remains available from delivery and identifies parked workers.
+Disable legacy always-on launch jobs for these ports when switching ownership.
+
+### Recover previous runs
+
+The delivery server periodically checks configured handoff sources and its own
+checkpoints. It retries known transport failures at verified read/check nodes,
+or refreshes a delivery checkpoint when the exact main CI receipt passed.
+Cancellation, product decisions, and ambiguous checkpoints stay untouched.
+Recovery uses the existing thread and records a bounded retry receipt.
+Before parking implementation, delivery confirms that finished verified
+candidates were offered to handoff.
+
+Run `python -m gitdoc_dev_graph recover --legacy --preview` to locate old
+candidate commits. An old candidate can be handed off only if its scope is
+disjoint from changes on current main, open PRs, and peer candidates. Overlapping
+work remains available for integration review. After inspecting the preview,
+`recover --legacy` applies the same checks and submits eligible candidates.
+
+
+The **Agent graph** tab shows live implementation, verification, delivery,
+design, REA, and maintenance stages. Waiting runs remain at the stage
+entrance, running runs move around the stage, and an observed stage change
+moves along a connection. Select a task point for its current status and
+run details. The graph follows reduced-motion preferences.

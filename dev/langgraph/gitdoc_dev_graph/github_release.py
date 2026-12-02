@@ -17,14 +17,16 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
-from gitdoc_dev_graph.worktree import git
+from gitdoc_dev_graph.worktree import git, release_branch
 
 
 OWNER = "Jang-myoung-gyoon"
 REPO = f"{OWNER}/gitdoc"
 API = "https://api.github.com"
 WEB = f"https://github.com/{REPO}"
-REQUIRED = ("Document editor regression", "Desktop updater regression")
+REGRESSION = "Document editor regression"
+LEGACY_UPDATER = "Desktop updater regression"
+REQUIRED = (REGRESSION, LEGACY_UPDATER)
 PACKAGING = "Release packages"
 VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -49,7 +51,9 @@ class ReleaseBatch(TypedDict):
 
 
 class ReleaseError(Exception):
-    pass
+    def __init__(self, message, *, owner_decision=False):
+        super().__init__(message)
+        self.owner_decision = owner_decision
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -218,12 +222,35 @@ def required_runs(client, sha, event, required, branch=None, pull_request=None, 
             continue
         if row["head_sha"] == sha and row["event"] == event and row["name"] in required:
             selected.setdefault(row["name"], row)
+    document = selected.get(REGRESSION)
+    if (LEGACY_UPDATER in required and document and document["status"] == "completed"
+            and document["conclusion"] == "success"):
+        gate = workflow_gate(client, document, ".github/workflows/document-objects.yml", "required-regression")
+        if gate is not None:
+            required = tuple(name for name in required if name != LEGACY_UPDATER)
+            selected.pop(LEGACY_UPDATER, None)
+            if gate != "success":
+                return "failed", selected
     failed = [n for n, r in selected.items() if r["status"] == "completed" and r["conclusion"] != "success"]
     if failed:
         return "failed", selected
     if any(n not in selected or selected[n]["status"] != "completed" for n in required):
         return "waiting", selected
     return "passed", selected
+
+
+def workflow_gate(client, run, path, gate):
+    """Read the gate job from the exact workflow attempt, never from an older rerun."""
+    if run.get("path") != path:
+        return None
+    run_id, attempt = run["id"], run["run_attempt"]
+    jobs = client.call(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+    matches = [job for job in jobs if job["name"] == gate]
+    if not matches:
+        return None
+    if len(matches) != 1 or matches[0]["status"] != "completed":
+        return "unverified"
+    return matches[0]["conclusion"] or "unverified"
 
 
 def compare(client, old, new):
@@ -329,13 +356,42 @@ def base_change_time(client, number):
     raise ReleaseError("Could not verify the latest PR retarget event.")
 
 
+def needs_decision(detail, code, title, facts, question, **meta):
+    return progress("wait", detail, **meta, decision={
+        "code": code, "title": title, "facts": facts, "question": question,
+    })
+
+
+def inspect_mergeability(client, head, number, state, **meta):
+    meta.setdefault("sha", head)
+    checks = client.call(f"/commits/{head}/check-runs?per_page=100")["check_runs"]
+    if any(check["status"] != "completed" for check in checks):
+        return progress("wait", f"PR #{number} has additional GitHub checks in progress.", **meta)
+    blocking = []
+    for check in checks:
+        if check["conclusion"] in ("success", "neutral", "skipped"):
+            continue
+        blocking.append(f"{check['name']}: {check['conclusion']}")
+        if link := check.get("details_url"):
+            meta["urls"].append(link)
+    detail = f"PR #{number} passed required CI. GitHub mergeability: {state}."
+    if blocking:
+        detail += " Additional checks: " + ", ".join(blocking[:8]) + "."
+    return progress("wait", detail, **meta)
+
+
 def inspect_feature(client, item, merged):
     number, sha = item["pull_request"], item["head_sha"]
     pull = client.call(f"/pulls/{number}")
     details = {"pull_request": number, "sha": sha, "urls": [f"{WEB}/pull/{number}"]}
     if (pull["base"]["repo"]["full_name"] != REPO or (pull["head"]["repo"] or {}).get("full_name") != REPO
             or pull["head"]["sha"] != sha):
-        return progress("wait", f"PR #{number} does not match the approved GitDoc repository and head.", **details)
+        return needs_decision(
+            f"PR #{number} does not match the queued GitDoc repository and head.",
+            "head_mismatch", f"PR #{number} 대상 커밋 확인",
+            [f"대기열 HEAD: {sha}", f"GitHub HEAD: {pull['head']['sha']}",
+             f"GitHub 대상: {pull['base']['repo']['full_name']} / {pull['base']['ref']}"],
+            "현재 커밋을 검토해 대기열을 갱신할지, 이 PR을 보류할지 결정해 주세요.", **details)
     base = pull["base"]["ref"]
     if pull["merged"]:
         commit = pull.get("merge_commit_sha")
@@ -358,8 +414,12 @@ def inspect_feature(client, item, merged):
                             merge_sha=commit, **details, **recovery("main_ci", commit, status, runs))
         return progress("merged", f"PR #{number} is in GitDoc main and its CI passed.",
                         branch=pull["head"]["ref"], merge_sha=commit, **details)
-    if pull["state"] != "open" or pull.get("draft"):
-        return progress("wait", f"PR #{number} must be open and ready for review.", **details)
+    if pull["state"] != "open":
+        return needs_decision(f"PR #{number} was closed without merging.", "pr_closed",
+                              f"PR #{number} 병합 범위 확인", ["대기열에 든 PR이 병합 없이 닫혔습니다."],
+                              "이 PR을 다시 열어 병합 범위에 유지할지, 이번 작업에서 제외할지 결정해 주세요.", **details)
+    if pull.get("draft"):
+        return progress("wait", f"PR #{number} is still a draft.", **details)
     parent = item.get("parent_pr")
     if parent is not None and parent not in merged:
         return progress("wait", f"PR #{number} is waiting for parent PR #{parent} in main.", **details)
@@ -370,13 +430,22 @@ def inspect_feature(client, item, merged):
         if not release_base and SHA.fullmatch(base_sha) and (known_parent or parent is None) and compare(client, base_sha, "main"):
             return progress("retarget_feature", f"PR #{number} can be retargeted from merged base {base} to main.",
                             base=base, base_sha=base_sha, **details)
+        if release_base or (parent is not None and not known_parent):
+            return needs_decision(f"PR #{number} has an unrecognized base branch ({base}).",
+                                  "base_mismatch", f"PR #{number} 대상 브랜치 확인", [f"현재 대상: {base}", f"대상 HEAD: {base_sha}",
+                                  "릴리스 브랜치이거나 대기열에 지정된 선행 PR의 브랜치와 다릅니다."],
+                                  "대기열의 선행 PR 또는 대상 브랜치를 수정할지, 이 PR을 보류할지 결정해 주세요.",
+                                  **details)
         return progress("wait", f"PR #{number} targets {base}, whose current head is not eligible for retargeting.",
                         **details)
     after = base_change_time(client, number) if pull.get("updated_at") else ""
     status, runs = required_runs(client, sha, "pull_request", REQUIRED, pull_request=number, after=after)
     details["urls"].extend(run["html_url"] for run in runs.values())
-    if status != "passed" or pull.get("mergeable_state") != "clean":
-        return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {pull.get('mergeable_state')}.",
+    mergeable = pull.get("mergeable_state")
+    if status == "passed" and mergeable in ("unstable", "blocked"):
+        return inspect_mergeability(client, sha, number, mergeable, **details)
+    if status != "passed" or mergeable != "clean":
+        return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {mergeable}.",
                         **details, **recovery("pr_ci", sha, status, runs))
     return progress("merge_feature", f"PR #{number} passed checks and can merge into GitDoc main.",
                     base=base, base_sha=pull["base"]["sha"], **details)
@@ -428,13 +497,37 @@ def advance_queue(root, queue, expected, *, enabled):
     return inspect_queue(client, queue)
 
 
-def pull_requests(client, **query):
+def github_pages(client, endpoint, **query):
     for page in range(1, 21):
-        rows = client.call("/pulls?" + urlencode({**query, "per_page": 100, "page": page}))
+        rows = client.call(endpoint + "?" + urlencode({**query, "per_page": 100, "page": page}))
         yield from rows
         if len(rows) < 100:
             return
-    raise ReleaseError("Could not verify the complete GitHub PR inventory for branch cleanup.")
+    raise ReleaseError("Could not verify the complete GitHub inventory for branch cleanup.")
+
+
+def release_retention(client):
+    heads, branches = set(), set()
+    for release in github_pages(client, "/releases"):
+        if target := release.get("target_commitish"):
+            if SHA.fullmatch(target):
+                heads.add(target)
+            elif target != "main":
+                branches.add(target.removeprefix("refs/heads/"))
+        tag = release.get("tag_name")
+        if not tag:
+            continue
+        commit = tag_commit(client, quote(tag, safe=""))
+        if commit is None:
+            if not release.get("draft"):
+                raise ReleaseError("An existing release tag could not be verified.")
+            continue
+        heads.add(commit)
+    return heads, branches
+
+
+def pull_requests(client, **query):
+    return github_pages(client, "/pulls", **query)
 
 
 def discover_queue(client, features=None):
@@ -446,7 +539,7 @@ def discover_queue(client, features=None):
             and all((pull[side].get("repo") or {}).get("full_name") == REPO for side in ("base", "head"))][:30]
 
 
-def cleanup_remote_branches(root, client, main, *, dry_run=False):
+def cleanup_remote_branches(root, client, main, *, release_heads=(), release_branches=(), dry_run=False):
     open_refs = {side["ref"] for pull in pull_requests(client, state="open")
                  for side in (pull["base"], pull["head"]) if (side["repo"] or {}).get("full_name") == REPO}
     protected_refs = {
@@ -478,7 +571,10 @@ def cleanup_remote_branches(root, client, main, *, dry_run=False):
         if branch["commit"]["sha"] != sha or branch.get("protected"):
             retained[name] = "branch moved or is protected"
             continue
-        if name in keep or name.startswith("codex/release-") or any(
+        if release_branch(name) or name in release_branches or sha in release_heads:
+            retained[name] = "linked to an existing release"
+            continue
+        if name in keep or any(
                 label["name"].casefold() == "keep-branch" for label in pull.get("labels", [])):
             retained[name] = "marked to keep"
             continue
@@ -544,18 +640,25 @@ def inspect(client, batch):
                     or not compare(client, merged, head) or (previous and compare(client, merged, previous))):
                 raise ReleaseError(f"Feature PR #{number} is missing from the batch or already released.")
     if not pull["merged"]:
-        if pull["state"] != "open" or tag_commit(client, tag):
-            raise ReleaseError("The unmerged batch cannot reuse an existing release tag.")
-        status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING))
-        if status != "passed" or pull.get("mergeable_state") != "clean":
+        if pull["state"] != "open":
+            raise ReleaseError("The requested release PR was closed without merging.", owner_decision=True)
+        if tag_commit(client, tag):
+            raise ReleaseError("The requested tag already exists before the batch merge.", owner_decision=True)
+        status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING), pull_request=pr,
+                                     after=base_change_time(client, pr) if pull.get("updated_at") else "")
+        mergeable = pull.get("mergeable_state")
+        urls = [f"{WEB}/pull/{pr}", *(r["html_url"] for r in runs.values())]
+        if status == "passed" and mergeable in ("unstable", "blocked"):
+            return inspect_mergeability(client, head, pr, mergeable, pull_request=pr, urls=urls)
+        if status != "passed" or mergeable != "clean":
             return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).",
-                            sha=head, urls=[r["html_url"] for r in runs.values()], **recovery("pr_ci", head, status, runs))
+                            sha=head, urls=urls, **recovery("pr_ci", head, status, runs))
         return progress("merge", "The tested GitHub batch PR can merge into main.", sha=head)
     commit = pull["merge_commit_sha"]
     main = client.call("/branches/main")["commit"]["sha"]
     existing = tag_commit(client, tag)
     if existing and existing != commit:
-        raise ReleaseError("The existing release tag points to another commit.")
+        raise ReleaseError("The existing release tag points to another commit.", owner_decision=True)
     if not compare(client, commit, main):
         raise ReleaseError("The integration commit is absent from GitHub main.")
     status, checks = required_runs(client, commit, "push", REQUIRED, branch="main")
@@ -570,6 +673,9 @@ def inspect(client, batch):
     if status != "passed":
         return progress("wait", f"Signed release packaging is {status}.",
                         sha=commit, urls=[r["html_url"] for r in build.values()], **recovery("release_package", commit, status, build))
+    if workflow_gate(client, build[PACKAGING], ".github/workflows/release.yml", "release-assets-ready") != "success":
+        return progress("wait", "The tag run does not prove that both packages and updater regression passed.",
+                        sha=commit, urls=[build[PACKAGING]["html_url"]])
     release = client.call(f"/releases/tags/{tag}", missing=True)
     if release and not release.get("draft"):
         if previous != tag:

@@ -1,0 +1,125 @@
+"""Select the required GitDoc checks for a pull request or a main push."""
+
+import fnmatch
+import json
+import os
+import re
+import subprocess
+
+
+SUITES = ("core", "office", "hangul", "pdf")
+CHECKS = (*SUITES, "desktop", "native_pdf", "browser", "graph")
+OFFICE_GROUPS = ("word", "slides", "spreadsheet", "shared")
+OFFICE_EXCLUSIVE_PATHS = {
+    "word": ("tests/test_docx_*.py", "tests/test_office_blocks.py"),
+    "slides": ("desktop/presentation.py", "tests/test_presentation_edit.py"),
+    "spreadsheet": ("workbook.py", "delimited.py"),
+}
+SHA = re.compile(r"[0-9a-f]{40}")
+RELEASE_ONLY = (
+    ".github/workflows/desktop-updates.yml",
+    "desktop/native/src/updates.rs", "desktop/update_windows.py", "desktop/windows-update.ps1",
+    "packaging/check-windows-update.ps1", "packaging/test-windows-update.ps1",
+    "packaging/test-sparkle.sh", "tests/test_desktop_updates.py",
+)
+AREA_PATHS = {
+    "graph": ("dev/langgraph/*",),
+    "browser": ("app.py", "browser_viewer.py", "static/*", "templates/*",
+                "tests/test_browser_*", "tests/browser_scroll_fixtures.py", "delimited.py", "workbook.py"),
+    "desktop": ("desktop/native/*", "desktop/GitDoc.swift", "desktop/OCR.swift",
+                "desktop/Info.plist", "desktop/icons/*"),
+    "native_pdf": ("desktop/native/Cargo.*", "desktop/native/build.rs",
+                   "desktop/native/src/bin/gitdoc-pdf.rs", "desktop/native/src/pdf*.rs",
+                   "pdf_*.py", "tests/test_mcp_document_tools.py"),
+    "pdf": ("pdf_*.py", "tests/test_pdf_*.py", "tests/test_page_*.py",
+            "tests/test_recorded_insertions.py", "tests/test_mcp_document_tools.py"),
+    "hangul": ("desktop/document_objects.py", "desktop/exporting.py", "desktop/hangul_*.py",
+               "tests/test_document_objects.py", "tests/test_hangul_*.py", "tests/test_blank_documents.py"),
+    "office": ("desktop/document_objects.py", "desktop/exporting.py",
+               "desktop/presentation.py", "delimited.py", "workbook.py",
+               "tests/test_document_objects.py", "tests/test_blank_documents.py",
+               "tests/test_additional_formats.py", "tests/test_docx_*.py", "tests/test_office_*.py",
+               "tests/test_presentation_edit.py"),
+    "core": ("desktop/agent_setup.py", "desktop/bug_report.py", "tests/test_branch_*.py",
+             "tests/test_agent_setup.py", "tests/test_bug_report.py", "tests/test_desktop_review.py",
+             "tests/test_font_policy.py", ".agents/skills/*"),
+}
+
+
+def matches(path, patterns):
+    return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+
+
+def select(paths):
+    selected = dict.fromkeys(CHECKS, False)
+    if paths is None:
+        return dict.fromkeys(CHECKS, True)
+    for path in paths:
+        if path in RELEASE_ONLY or path.endswith((".md", ".rst")) or path in {"LICENSE", ".gitignore"}:
+            continue
+        affected = {area for area, patterns in AREA_PATHS.items() if matches(path, patterns)}
+        if not affected:
+            # New top-level, shared storage/preview/bridge, packaging and dependency paths
+            # must retain coverage until their narrower dependencies are established.
+            return dict.fromkeys(CHECKS, True)
+        for area in affected:
+            selected[area] = True
+    return selected
+
+
+def office_groups(paths):
+    if paths is None:
+        return OFFICE_GROUPS
+    groups = set()
+    for path in paths:
+        if not select([path])["office"]:
+            continue
+        area = next((name for name, patterns in OFFICE_EXCLUSIVE_PATHS.items() if matches(path, patterns)), None)
+        if area is None:
+            return OFFICE_GROUPS
+        groups.add(area)
+        if area == "spreadsheet":
+            # Shared fixtures cover round trips through CSV, XLS, XLSX and ODS.
+            groups.add("shared")
+    return tuple(group for group in OFFICE_GROUPS if group in groups)
+
+
+def changed_paths(event, payload):
+    try:
+        if event == "pull_request":
+            pull = payload["pull_request"]
+            base, head = pull["base"]["sha"], pull["head"]["sha"]
+            revisions = [f"{base}...{head}"]
+        elif event == "push":
+            base, head = payload["before"], payload["after"]
+            revisions = [base, head]
+        else:
+            return None
+        if any(not isinstance(sha, str) or not SHA.fullmatch(sha) or sha == "0" * 40
+               for sha in (base, head)):
+            return None
+        paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", *revisions, "--"],
+            stderr=subprocess.PIPE,
+        )
+    except (KeyError, TypeError, OSError, subprocess.CalledProcessError):
+        return None
+    return [os.fsdecode(path) for path in paths.split(b"\0") if path]
+
+
+def main():
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+        paths = changed_paths(os.environ["GITHUB_EVENT_NAME"], json.load(event_file))
+    selected = select(paths)
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        suites = [suite for suite in SUITES if selected[suite]]
+        print(f"engine={str(bool(suites)).lower()}", file=output)
+        print(f"suites={json.dumps(suites)}", file=output)
+        print(f"office_groups={' '.join(office_groups(paths))}", file=output)
+        for area in CHECKS[len(SUITES):]:
+            print(f"{area}={str(selected[area]).lower()}", file=output)
+    print(json.dumps({"checks": selected, "fallback": paths is None}, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

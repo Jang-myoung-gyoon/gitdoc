@@ -10,20 +10,129 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      engine: ${{ steps.scope.outputs.engine }}
+      suites: ${{ steps.scope.outputs.suites }}
+      office_groups: ${{ steps.scope.outputs.office_groups }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+      native_pdf: ${{ steps.scope.outputs.native_pdf }}
+      browser: ${{ steps.scope.outputs.browser }}
+      graph: ${{ steps.scope.outputs.graph }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        run: python3 .github/scripts/ci_scope.py
+
   document-objects:
+    needs: scope
+    if: needs.scope.outputs.engine == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.scope.outputs.suites) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
+        if: matrix.suite != 'office'
         with:
           python-version: "3.12"
-      - name: Install the document converters
+      - name: Restore pinned Office test image
+        id: office-cache
+        if: matrix.suite == 'office'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/gitdoc-office-image.tar.zst
+          key: gitdoc-office-v1-${{ runner.arch }}-${{ hashFiles('.github/ci/office.Dockerfile', '.github/ci/office.Dockerfile.dockerignore', '.github/scripts/install_converter_packages.sh', 'requirements.txt', 'requirements-mcp.txt') }}
+      - name: Load cached Office image
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libreoffice-writer libreoffice-impress libreoffice-calc poppler-utils fonts-nanum
-      - &install-rhwp
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/gitdoc-office-image.tar.zst" | docker load
+          docker image inspect gitdoc-office-ci:ci --format '{{.Id}}'
+      - name: Refresh Office image converter package lists
+        id: office-lists
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 7
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/gitdoc-converters"
+          docker build --platform linux/amd64 --progress plain --target package-lists -f .github/ci/office.Dockerfile . \
+            2>&1 | tee "$RUNNER_TEMP/gitdoc-converters/office-image-update.log"
+      - name: Install Office image packages
+        id: office-install
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 16
+        run: |
+          set -o pipefail
+          docker build --platform linux/amd64 --progress plain -t gitdoc-office-ci:ci -f .github/ci/office.Dockerfile . \
+            2>&1 | tee "$RUNNER_TEMP/gitdoc-converters/office-image-install.log"
+          docker image inspect gitdoc-office-ci:ci --format '{{.Id}}'
+      - name: Save Office image build logs
+        if: ${{ failure() && (steps.office-lists.outcome == 'failure' || steps.office-install.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: converter-install-office
+          path: ${{ runner.temp }}/gitdoc-converters/*.log
+          if-no-files-found: error
+      - name: Run selected Office regressions and record group durations
+        if: matrix.suite == 'office'
+        env:
+          OFFICE_GROUPS: ${{ needs.scope.outputs.office_groups }}
+        run: |
+          test -n "$OFFICE_GROUPS"
+          read -ra suites <<< "$OFFICE_GROUPS"
+          for suite in "${suites[@]}"; do
+            echo "::group::Office regression $suite"
+            start=$SECONDS
+            code=0
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-office.sqlite3 -e DOCVERS_SOFFICE=/usr/bin/soffice \
+              -v "$PWD:/workspace:ro" gitdoc-office-ci:ci bash .github/ci/run_office_tests.sh "$suite" || code=$?
+            printf '%s: %ss (exit %s)\n' "$suite" "$((SECONDS-start))" "$code" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::endgroup::"
+            if (( code != 0 )); then exit "$code"; fi
+          done
+      - name: Serialize the validated Office image
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -o pipefail
+          docker save gitdoc-office-ci:ci | zstd -T0 -3 -o "$RUNNER_TEMP/gitdoc-office-image.tar.zst"
+      - name: Cache the validated Office image on main
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/gitdoc-office-image.tar.zst
+          key: ${{ steps.office-cache.outputs.cache-primary-key }}
+      - name: Refresh converter package lists
+        id: converter-lists
+        if: matrix.suite == 'pdf' || matrix.suite == 'hangul'
+        env:
+          PROFILE: reader
+        run: .github/scripts/install_converter_packages.sh update "$PROFILE"
+      - name: Install converter packages
+        id: converter-install
+        if: matrix.suite == 'pdf' || matrix.suite == 'hangul'
+        env:
+          PROFILE: reader
+        run: .github/scripts/install_converter_packages.sh install "$PROFILE"
+      - name: Save converter installation logs
+        if: ${{ failure() && (steps.converter-lists.outcome == 'failure' || steps.converter-install.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: converter-install-${{ matrix.suite }}
+          path: ${{ runner.temp }}/gitdoc-converters/*.log
+          if-no-files-found: error
+      - if: matrix.suite == 'hangul'
         name: Install rhwp 0.9.0 for native Hangul tests
-        run: |
+        run: &install-rhwp |
           archive="$RUNNER_TEMP/rhwp.tar.gz"
           curl --fail --location --retry 3 -o "$archive" "https://github.com/edwardkim/rhwp/releases/download/v0.9.0/rhwp-v0.9.0-linux-x86_64.tar.gz"
           echo "837910d858162537f3f04b35ae8f5ad65fb42cc8e3582b1e174ce605b6ac7952  $archive" | sha256sum --check
@@ -33,25 +142,30 @@ jobs:
           "$rhwp" --version
           echo "DOCVERS_RHWP=$rhwp" >> "$GITHUB_ENV"
       - name: Install Python dependencies
+        if: matrix.suite != 'office'
         run: python -m pip install -r requirements.txt -r requirements-mcp.txt
       - name: Run editor regressions
+        if: matrix.suite != 'office'
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
-          python -m unittest discover -s tests -p test_document_objects.py -v
-          python -m unittest discover -s tests -p test_presentation_edit.py -v
-          python -m unittest discover -s tests -p test_page_alignment.py -v
-          python -m unittest discover -s tests -p test_browser_workspace.py -v
-          python -m unittest discover -s tests -p test_blank_documents.py -v
-          python -m unittest discover -s tests -p test_additional_formats.py -v
-          python -m unittest discover -s tests -p test_hangul_format.py -v
-          python -m unittest discover -s tests -p test_hangul_table_cells.py -v
-          python -m unittest discover -s tests -p test_pdf_text_edit.py -v
-          python -m unittest discover -s tests -p test_pdf_objects.py -v
-          python -m unittest discover -s tests -p test_pdf_visual_changes.py -v
-          python -m unittest discover -s tests -p test_agent_setup.py -v
-          python -m unittest discover -s tests -p test_bug_report.py -v
-          python -m unittest discover -s tests -p 'test_branch_*.py' -v
+          case "$SUITE" in
+            core) patterns=(test_agent_setup.py test_bug_report.py 'test_branch_*.py' test_desktop_review.py test_font_policy.py) ;;
+            hangul)
+              python -m unittest discover -s tests -p test_document_objects.py -k HangulDocumentObjectTests -v || exit
+              python -m unittest discover -s tests -p test_blank_documents.py -k hangul -v || exit
+              patterns=('test_hangul_*.py')
+              ;;
+            pdf) patterns=('test_page_*.py' 'test_pdf_*.py' test_recorded_insertions.py test_mcp_document_tools.py) ;;
+            *) printf '%s\n' "Unknown regression suite: $SUITE" >&2; exit 1 ;;
+          esac
+          for pattern in "${patterns[@]}"; do
+            python -m unittest discover -s tests -p "$pattern" -v || exit
+          done
 
   desktop-toolbar:
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true' || needs.scope.outputs.native_pdf == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -59,11 +173,14 @@ jobs:
         with:
           workspaces: desktop/native
       - name: Test the desktop editor controls
-        run: cargo test --locked --manifest-path desktop/native/Cargo.toml
+        if: needs.scope.outputs.desktop == 'true'
+        run: cargo test --locked --manifest-path desktop/native/Cargo.toml -- --skip updates::tests
       - uses: actions/setup-python@v5
+        if: needs.scope.outputs.native_pdf == 'true'
         with:
           python-version: "3.12"
       - name: Verify native PDF page operations and MCP
+        if: needs.scope.outputs.native_pdf == 'true'
         run: |
           python -m pip install -r requirements.txt -r requirements-mcp.txt
           cargo build --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-pdf
@@ -71,6 +188,8 @@ jobs:
           python -m unittest discover -s tests -p test_mcp_document_tools.py -k move_via_mcp -v
 
   browser-reader:
+    needs: scope
+    if: needs.scope.outputs.browser == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -82,13 +201,74 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Refresh browser converter package lists
+        id: converter-lists
+        run: .github/scripts/install_converter_packages.sh update reader
+      - name: Install browser converter packages
+        id: converter-install
+        run: .github/scripts/install_converter_packages.sh install reader
+      - name: Save browser converter installation logs
+        if: ${{ failure() && (steps.converter-lists.outcome == 'failure' || steps.converter-install.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: converter-install-browser
+          path: ${{ runner.temp }}/gitdoc-converters/*.log
+          if-no-files-found: error
       - name: Install browser test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y poppler-utils fonts-nanum
           python -m pip install -r requirements.txt -r requirements-mcp.txt openpyxl==3.1.5
           npm install --prefix "$RUNNER_TEMP/gitdoc-browser" --no-save --no-package-lock playwright@1.63.0
           node "$RUNNER_TEMP/gitdoc-browser/node_modules/playwright/cli.js" install --with-deps chromium
-      - *install-rhwp
+      - name: Install rhwp 0.9.0 for browser Hangul tests
+        run: *install-rhwp
+      - name: Test local web routes
+        run: python -m unittest discover -s tests -p test_browser_workspace.py -v
       - name: Test scroll ownership in the real document viewer
         run: NODE_PATH="$RUNNER_TEMP/gitdoc-browser/node_modules" node tests/test_browser_scroll.cjs
+
+  development-graph:
+    needs: scope
+    if: needs.scope.outputs.graph == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run workflow and change-selection tests
+        run: |
+          python -m pip install -e 'dev/langgraph[studio]'
+          python -m unittest discover -s dev/langgraph/tests -v
+          python -m unittest discover -s tests -p test_ci_scope.py -v
+
+  required-regression:
+    if: ${{ always() }}
+    needs: [scope, document-objects, desktop-toolbar, browser-reader, development-graph]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify every selected regression
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          ENGINE: ${{ needs.scope.outputs.engine }}
+          ENGINE_RESULT: ${{ needs.document-objects.result }}
+          DESKTOP: ${{ needs.scope.outputs.desktop == 'true' || needs.scope.outputs.native_pdf == 'true' }}
+          DESKTOP_RESULT: ${{ needs.desktop-toolbar.result }}
+          BROWSER: ${{ needs.scope.outputs.browser }}
+          BROWSER_RESULT: ${{ needs.browser-reader.result }}
+          GRAPH: ${{ needs.scope.outputs.graph }}
+          GRAPH_RESULT: ${{ needs.development-graph.result }}
+        run: |
+          set -eu
+          test "$SCOPE_RESULT" = success
+          verify() {
+            case "$1:$2" in
+              true:success|false:skipped) ;;
+              *) printf '%s expected=%s result=%s\n' "$3" "$1" "$2" >&2; return 1 ;;
+            esac
+          }
+          verify "$ENGINE" "$ENGINE_RESULT" document-objects
+          verify "$DESKTOP" "$DESKTOP_RESULT" desktop-toolbar
+          verify "$BROWSER" "$BROWSER_RESULT" browser-reader
+          verify "$GRAPH" "$GRAPH_RESULT" development-graph
