@@ -63,6 +63,8 @@ Start a `gitdoc_workflow` thread with a list of GitDoc PRs in merge order. Pin e
 
 The regression workflow always classifies the PR merge-base diff or the main push range. Missing history and unknown source paths run the full matrix. Office/Hangul and PDF regressions run independently, and the required gate checks every selected job. The graph recognizes this gate from the exact workflow attempt and keeps requiring the legacy updater run for commits before the transition.
 
+The Linux Office job builds a pinned image from the Ubuntu snapshot in `.github/ci/office.Dockerfile`. The cache key includes the image recipe, package setup and Python requirements. A passing `main` job seeds the exact cached image for later PRs. On cache misses the job rebuilds the image. Package list and install failures retain separate logs. The job records Word, slides, spreadsheet and shared regression durations while retaining cross-format coverage.
+
 The queue confirms that each merged PR is present in `main` and waits for the regressions on its exact merge commit before any next merge. Before a PR is merged, an independent PR can advance while a different PR is blocked by its own checks. It requires current GitHub mergeability and the change-scoped regression workflow on the exact PR HEAD targeting `main`. A stacked PR can be retargeted to `main` after its approved parent merges. Its branch-target checks run again. Studio shows PR and CI links while external GitHub checks run. Resume with `{"action":"refresh"}` to pick up their results. A changed HEAD requires a new queue input. A merge-only queue finishes at `features_merged`.
 
 Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live execution. Given the explicit queue and an exact passing HEAD, the graph retargets and merges automatically using the verified repository owner credential. On a read-only server, the same queue displays readiness and blockers.
@@ -211,3 +213,10 @@ candidate commits. An old candidate can be handed off only if its scope is
 disjoint from changes on current main, open PRs, and peer candidates. Overlapping
 work remains available for integration review. After inspecting the preview,
 `recover --legacy` applies the same checks and submits eligible candidates.
+
+
+The **Agent graph** tab shows live implementation, verification, delivery,
+design, REA, and maintenance stages. Waiting runs remain at the stage
+entrance, running runs move around the stage, and an observed stage change
+moves along a connection. Select a task point for its current status and
+run details. The graph follows reduced-motion preferences.
