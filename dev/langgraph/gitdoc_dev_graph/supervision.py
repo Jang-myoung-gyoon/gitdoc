@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -77,6 +78,11 @@ def main():
     for name in ("thread", "role", "value"):
         answer_command.add_argument(name)
     args = parser.parse_args()
+    implementation = os.environ.get("GITDOC_DEV_IMPLEMENTATION_URL", "http://127.0.0.1:2030").rstrip("/")
+    if os.environ.get("GITDOC_DEV_ON_DEMAND_SUBMIT") == "1" and args.url.rstrip("/") == implementation:
+        from gitdoc_dev_graph.on_demand import wake
+
+        wake(os.environ.get("GITDOC_DEV_DELIVERY_URL", "http://127.0.0.1:2029"), "implementation", implementation)
     client = connect(args.url)
     if args.mode == "submit":
         for receipt in submit(client, json.loads(args.file.read_text(encoding="utf-8"))):

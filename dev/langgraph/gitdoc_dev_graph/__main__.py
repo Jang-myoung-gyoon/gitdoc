@@ -13,6 +13,7 @@ from langgraph_sdk import get_sync_client
 
 from .github_release import batch_fingerprint
 from .handoff import source_urls, sweep
+from .on_demand import wake
 from .stages import build_graph, graph
 
 
@@ -64,6 +65,8 @@ def submit(task):
     if delivery_url == implementation_url:
         raise ValueError("Delivery and implementation must use separate worker servers.")
     queue, url = ("delivery", delivery_url) if delivery else ("implementation", implementation_url)
+    if not delivery and os.environ.get("GITDOC_DEV_ON_DEMAND_SUBMIT") == "1":
+        wake(delivery_url, "implementation", implementation_url)
     with get_sync_client(url=url) as client:
         thread = client.threads.create(metadata={"gitdoc_queue": queue})
         thread_id = thread["thread_id"]

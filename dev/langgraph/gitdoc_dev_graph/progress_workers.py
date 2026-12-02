@@ -3,6 +3,7 @@
 import asyncio
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -12,11 +13,12 @@ from starlette.routing import Route
 
 
 DEFAULT_POOLS = {"2029": "배포", "2030": "구현"}
-GRAPHS = {"gitdoc_workflow", "gitdoc_development"}
+GRAPHS = {"gitdoc_workflow", "gitdoc_development", "gitdoc_garbage_collector"}
 STAGES = {"design": "설계", "implementation": "구현", "verification": "검증", "deployment": "배포 준비"}
 FINISHED = {"released": "공개 출시 완료", "features_merged": "GitHub 병합 완료",
-            "queue_empty": "처리할 PR 없음", "cancelled": "취소",
-            "handoff_already_integrated": "이미 반영된 후보"}
+            "queue_empty": "처리할 PR 없음",
+            "handoff_already_integrated": "이미 반영된 후보", "preview": "정리 후보 점검 완료",
+            "collected": "정리 완료"}
 NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -39,6 +41,29 @@ def worker_ports(request):
     return list(result)
 
 
+WORKER_ROLES = {
+    "DELIVERY": ("배포", "PR 확인·병합과 CI 완료 후 재개를 처리합니다.", "2029"),
+    "IMPLEMENTATION": ("구현", "역할별 워크트리에서 기능을 구현하고 검증합니다.", "2030"),
+    "GARBAGE_COLLECTOR": ("가비지 컬렉터", "워크트리와 브랜치의 정리 후보를 독립적으로 점검합니다.", None),
+}
+
+
+def worker_profile(port):
+    result = {"label": f"포트 {port}", "description": "", "historical": False}
+    for key, (label, description, default) in WORKER_ROLES.items():
+        try:
+            url = urlsplit(os.environ.get(f"GITDOC_DEV_{key}_URL", ""))
+            current = url.port if url.scheme == "http" and url.hostname == "127.0.0.1" else None
+        except ValueError:
+            current = None
+        actual = str(current) if current else default
+        if port == actual:
+            return result | {"label": label, "description": description}
+        if port == default:
+            result |= {"label": label, "description": "이전 서버의 실행 기록입니다.", "historical": True}
+    return result
+
+
 def snapshot_path(thread_id):
     return f"/threads/{thread_id}/state?subgraphs=true"
 
@@ -59,17 +84,34 @@ def summarize(thread, snapshot, run):
     if state == "error":
         kind, detail = "blocked", "실행 오류"
     elif state == "busy":
-        kind, detail = ("queued", "워커 배정 대기") if run.get("status") == "pending" else ("running", "")
+        kind, detail = {
+            "pending": ("queued", "워커 배정 대기"),
+            "running": ("running", ""),
+        }.get(run.get("status"), ("unavailable", "현재 실행을 확인할 수 없습니다."))
     elif state == "interrupted":
         detail = receipt.get("detail") or {
             "release_gate": "로컬 후보 인계 대기", "design_review": "설계 조사 확인 대기",
         }.get(next((name for name in ("release_gate", "design_review") if name in node_names), ""),
               "재개 조건 확인 대기")
         kind = "waiting"
+    elif status == "cancelled":
+        kind, detail = "cancelled", "취소된 실행"
     elif status in FINISHED:
         kind, detail = "complete", FINISHED[status]
+        collection = values.get("plan", {}).get("targets", {})
+        result = values.get("result", {})
+        if status in {"preview", "collected"}:
+            items = (("worktrees", "워크트리"), ("local_branches", "로컬 브랜치"),
+                     ("remote_branches", "원격 브랜치"))
+            counts = ((label, len(collection.get(key, {})) if status == "preview"
+                       else len(result.get(key, {}).get("removed", []))) for key, label in items)
+            detail += " · " + " / ".join(f"{label} {count}개" for label, count in counts)
+            if status == "preview":
+                detail += " · 미리보기, 실제 제거 0개"
     elif status in {"handoff_needs_review", "handoff_retryable"}:
         kind, detail = "blocked", (values.get("handoff_receipt") or {}).get("detail", "후보 인계 중단")
+    elif status == "maintenance_waiting_for_main_checks":
+        kind, detail = "waiting", "main 검사 통과 후 정리 점검"
     elif status == "ready_for_release_handoff":
         kind, detail = "candidate", "로컬 검증 완료 · GitHub 검토 후보"
     else:
@@ -77,7 +119,7 @@ def summarize(thread, snapshot, run):
     implementation = values.get("implementation") or {}
     active_roles = {task["name"].removeprefix("implement_") for task in tasks
                     if task["name"].startswith("implement_") and not task.get("interrupts")}
-    if state != "busy":
+    if kind != "running":
         active_roles.clear()
     metadata = thread.get("metadata") or {}
     return {
@@ -93,7 +135,7 @@ def summarize(thread, snapshot, run):
 
 async def load_pool(client, port, slots):
     base = f"http://127.0.0.1:{port}"
-    pool = {"label": DEFAULT_POOLS.get(port, f"워커 {port}"), "port": port, "runs": []}
+    pool = worker_profile(port) | {"port": port, "runs": []}
 
     async def get(path):
         async with slots:
@@ -132,6 +174,14 @@ async def load_pool(client, port, slots):
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         pool["partial" if threads else "unavailable"] = True
     pool["runs"] = [row for row in await asyncio.gather(*(run_status(thread) for thread in threads)) if row]
+    counts = {kind: sum(row["kind"] == kind for row in pool["runs"])
+              for kind in ("running", "queued", "waiting", "unavailable")}
+    pool["activity"] = {
+        "status": "offline" if pool.get("unavailable") else
+                  "running" if counts["running"] else
+                  "unknown" if pool.get("partial") or counts["unavailable"] else "idle",
+        **counts,
+    }
     return pool
 
 
@@ -139,6 +189,16 @@ async def workers(request):
     slots = asyncio.Semaphore(12)
     async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
         pools = await asyncio.gather(*(load_pool(client, port, slots) for port in worker_ports(request)))
+    managed = {worker.port: worker for worker in getattr(request.app.state, "on_demand", {}).values()}
+    for pool in pools:
+        if worker := managed.get(pool["port"]):
+            pool["slots"] = worker.slots
+            if not pool.get("unavailable"):
+                worker.last_pool = pool.copy()
+            elif worker.process is None:
+                pool["activity"]["status"] = "parked"
+                if worker.last_pool:
+                    pool["runs"] = [run for run in worker.last_pool["runs"] if run["kind"] not in {"running", "queued"}]
     handoffs = {row["source_thread"]: row for pool in pools for row in pool["runs"]
                 if row.get("source_thread")}
     for pool in pools:

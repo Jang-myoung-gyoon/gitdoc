@@ -22,8 +22,14 @@ small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden
 .worker-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:baseline; gap:.15rem .8rem; }
 .worker-row a { overflow-wrap:anywhere; }
 .worker-row small { grid-column:1 / -1; }
+.worker-row[data-kind=running] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, Canvas); }
+.worker-row[data-kind=complete] { border-color:color-mix(in srgb, #4d67a8 58%, Canvas); background:color-mix(in srgb, #4d67a8 13%, Canvas); }
 .worker-state { font-size:.82rem; font-weight:650; }
-.worker-pool h2 { margin-bottom:.25rem; font-size:1.1rem; }
+.worker-pool { padding:.7rem 1rem; border:1px solid var(--line); border-radius:10px; margin:.65rem 0; }
+.worker-pool > summary { padding:.15rem 0; }
+.worker-pool[data-status=running] { border-color:var(--accent); }
+.worker-activity, .worker-description { margin:.35rem 0; font-size:.92rem; }
+.worker-history { margin-top:1.4rem; }
 @media (max-width:420px) { .worker-row { grid-template-columns:minmax(0,1fr); } }
 </style>
 </head>
@@ -76,35 +82,58 @@ if (hasThread) {
   navigation[1].hidden = false;
   navigation[1].click();
 }
-const workerStatus = {running:"실행 중", queued:"워커 대기", waiting:"재개 조건 대기",
-  candidate:"로컬 후보 준비", complete:"완료", blocked:"실행 오류", unavailable:"확인 불가"};
-const workerRank = ["running","queued","waiting","blocked","unavailable","candidate","complete"];
+const workerStatus = {running:"실행 중", queued:"배정 대기", waiting:"재개 조건 대기",
+  candidate:"로컬 후보 준비", complete:"완료", blocked:"실행 오류", cancelled:"취소", unavailable:"확인 불가"};
+const workerRank = ["running","queued","waiting","blocked","unavailable","candidate","complete","cancelled"];
+const poolStatus = {running:"작업 실행 중", idle:"온라인 · 유휴", offline:"연결 끊김", parked:"필요 시 실행", unknown:"실행 상태 확인 불가"};
 const roleLabels = {ui:"UI", logic:"기능 로직", web:"웹", mcp_skill:"MCP·스킬", llm:"LLM 연동"};
 const roleStates = {running:"실행 중", waiting:"대기", complete:"완료"};
 const workersView = document.querySelector("#workers-view");
 const workerSummary = document.querySelector("#worker-summary");
 const workerPools = document.querySelector("#worker-pools");
 let workerSnapshot = "";
+const openWorkers = new Set();
+let historyOpen = false;
 function renderWorkers(pools) {
   const fingerprint = JSON.stringify(pools);
   if (fingerprint === workerSnapshot) return;
   workerSnapshot = fingerprint;
-  const all = pools.flatMap(pool => pool.runs);
-  const overview = Object.entries(workerStatus).map(([key,label]) => {
-    const count = all.filter(run => run.kind === key).length;
-    return count ? `${label} ${count}` : "";
-  }).filter(Boolean);
-  if (pools.some(pool => pool.unavailable || pool.partial)) overview.push("일부 워커 확인 불가");
-  write(workerSummary, [`워커 그룹 ${pools.length}개 · 실행 ${all.length}건`, ...overview].join(" · "));
-  workerPools.replaceChildren(...pools.map(pool => {
-    const section = document.createElement("section");
+  const operating = pools.filter(pool => !pool.historical);
+  const history = pools.filter(pool => pool.historical);
+  const online = operating.filter(pool => !pool.unavailable).length;
+  const all = operating.flatMap(pool => pool.runs);
+  const running = all.filter(run => run.kind === "running").length;
+  const queued = all.filter(run => run.kind === "queued").length;
+  const overview = [`운영 워커 ${operating.length}개 · 온라인 ${online}개 · 실행 중 ${running}건 · 배정 대기 ${queued}건`];
+  if (operating.some(pool => pool.activity.status === "unknown")) overview.push("일부 실행 상태 확인 불가");
+  write(workerSummary, overview.join(" · "));
+  function renderPool(pool) {
+    const section = document.createElement("details");
     section.className = "worker-pool";
-    const heading = document.createElement("h2");
-    heading.textContent = `${pool.label} 워커 · ${pool.runs.length}건`;
+    section.dataset.status = pool.activity.status;
+    section.open = openWorkers.has(pool.port);
+    section.addEventListener("toggle", () => {
+      if (section.open) openWorkers.add(pool.port);
+      else openWorkers.delete(pool.port);
+    });
+    const heading = document.createElement("summary");
+    heading.textContent = `${pool.label} 워커 · ${pool.port} · ${poolStatus[pool.activity.status]}`;
+    const activity = document.createElement("p");
+    activity.className = "worker-activity";
+    const {status, running, queued, waiting} = pool.activity;
+    if (status !== "offline" && status !== "parked") {
+      activity.textContent = `실행 중 ${running}건 · 배정 대기 ${queued}건 · 재개 대기 ${waiting}건`;
+    }
+    const description = document.createElement("p");
+    description.className = "worker-description";
+    description.textContent = [pool.description, pool.slots ? `동시 실행 최대 ${pool.slots}건` : ""].filter(Boolean).join(" · ");
     section.append(heading);
+    if (description.textContent) section.append(description);
+    if (activity.textContent) section.append(activity);
     if (pool.unavailable || pool.partial || !pool.runs.length) {
       const info = document.createElement("p");
-      info.textContent = pool.unavailable ? "워커 서버에 연결할 수 없습니다."
+      info.textContent = status === "parked" ? "작업 요청이 들어오면 시작합니다."
+        : pool.unavailable ? "워커 서버에 연결할 수 없습니다."
         : pool.partial ? "일부 실행만 불러왔습니다." : "등록된 실행이 없습니다.";
       section.append(info);
     }
@@ -115,6 +144,7 @@ function renderWorkers(pools) {
     for (const run of sorted) {
       const row = document.createElement("li");
       row.className = "worker-row";
+      row.dataset.kind = run.kind;
       const link = document.createElement("a"), state = document.createElement("span");
       link.href = run.url;
       link.textContent = run.title;
@@ -138,7 +168,19 @@ function renderWorkers(pools) {
     }
     section.append(list);
     return section;
-  }));
+  }
+  const panels = operating.map(renderPool);
+  if (history.length) {
+    const historyPanel = document.createElement("details");
+    historyPanel.className = "worker-history";
+    historyPanel.open = historyOpen;
+    historyPanel.addEventListener("toggle", () => { historyOpen = historyPanel.open; });
+    const title = document.createElement("summary");
+    title.textContent = `이전 워커 실행 기록 · ${history.length}개 서버`;
+    historyPanel.append(title, ...history.map(renderPool));
+    panels.push(historyPanel);
+  }
+  workerPools.replaceChildren(...panels);
 }
 let loadingWorkers = false;
 async function monitorWorkers() {
