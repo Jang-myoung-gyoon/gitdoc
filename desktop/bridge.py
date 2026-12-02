@@ -20,6 +20,7 @@ from document_render import use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
 from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
+from desktop.legacy_word import read_structure
 from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
 from editing import docx_tracked_changes, editable_office_blocks, read_pdf_notes
 from extract import comparison_text
@@ -356,6 +357,14 @@ def edit_contents(doc, version):
     return editable_office_blocks(record["extension"], record["content"])
 
 
+def legacy_word_structure(doc, version):
+    with database(readonly=True) as db:
+        record = item(db, doc, version, "extension, content")
+    if record["extension"] != "doc":
+        raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")
+    return read_structure(record["content"])
+
+
 def docx_revision_targets(doc, version):
     with database(readonly=True) as db:
         record = item(db, doc, version, "extension, content")
@@ -427,7 +436,10 @@ class CanvasSession:
         if working.position == 0:
             raise ValueError("저장할 변경이 없습니다.")
         slide = self.extension == "pptx"
-        upload = prepare_upload(self.filename, working.data if slide else working.final_data())
+        content = working.data if slide else working.final_data()
+        if self.extension == "doc":
+            working.verify_saved_objects(content)
+        upload = prepare_upload(self.filename, content)
         if slide:
             try:
                 working.prime_preview(upload[3])
@@ -462,6 +474,7 @@ OPERATIONS = {
     "pdf_image_targets": pdf_image_targets, "save_pdf_image": save_pdf_image,
     "save_pdf_annotations": save_pdf_annotations,
     "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects, "docx_revision_targets": docx_revision_targets,
+    "legacy_word_structure": legacy_word_structure,
     "browser": open_browser_view, "font_raster": font_raster,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,

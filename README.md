@@ -190,6 +190,8 @@ PPTX opens with slide navigation and slide and object tools. DOC and DOCX open w
 
 Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Under **보기**, change zoom, toggle the navigator, page outline or paragraph marks, and enter full screen. **도구 접기** hides the current tab’s tools while keeping the quick actions available. Switching tabs and dismissing toolbar menus returns input to the current caret or selection. Change the point size with text selected to resize that range. With only a caret, the size applies to subsequent typing, including after Enter.
 
+In the DOC canvas, use Command on macOS and Ctrl on Windows for formatting and saving. See [DOC keyboard shortcuts](docs/doc-keyboard-shortcuts.md) for search, paragraph movement, and table-cell navigation.
+
 You can keep typing while formatting refreshes the current paragraph or text box. When moving between editable blocks on the same page, GitDoc also continues input while applying the previous block when the change keeps the document structure intact. Saving and page changes wait for the preceding edit to finish.
 
 Click whitespace beside a body line in a Word or Hangul document, or inside a PowerPoint text box, to place the caret after the closest character to the left. Clicking to the left of the line puts the caret at its start. The caret blinks while the editor keeps keyboard focus.
@@ -219,6 +221,10 @@ Open **본문 편집** in DOC, DOCX, HWP, or HWPX. Use **표** to select 1–12 
 In **본문 편집** or **슬라이드 편집**, open **찾기·바꾸기**. Press **Ctrl+F** or **⌘F** to find text, and **Ctrl+H** or **⌘⇧H** to replace it. **다음 찾기** selects the next match in editable canvas text, including on a later page or slide. **모두 바꾸기** updates matching text in the document and can be undone before saving.
 
 In HWP and HWPX, click a table or select it from **기존 표**. GitDoc outlines the selection. In DOC and DOCX, use **문서 표** to select a top-level body table by its order, dimensions, and text. **표 전체 삭제** removes the selected table and its contents. Undo is available before saving.
+
+In DOC, open **문서 표** and choose a cell by its row and column. Edit its text, paste a tab-separated range, or use the row, column, merge, and split controls. **DOC 표 속성** fits column widths to the current content, distributes columns, repeats header rows, controls page splitting, shades a cell, sorts rows, or splits the table.
+
+To embed a PNG or JPEG in DOC, select a body paragraph and use **그림 삽입**. Use **도형 선택** to pick the picture for replacement, proportional resizing, cropping, deletion, or inline and floating placement. **도형 색** sets the fill and outline of a supported standalone shape. GitDoc checks supported objects after converting the revision to Word 97–2003 DOC, before saving it.
 
 For existing standalone inline shapes, open **도형 선택** under **도형 서식** in Word documents or **도형 도구** in Hangul documents. Pick the shape by paragraph and size. Move it one paragraph up or down where available, enter its width and height in millimeters, or delete it. Undo is available before saving. Floating and grouped shapes require additional support. Rotation and resizing rotated shapes are outside these controls.
 
@@ -257,6 +263,10 @@ For PDFs, **본문 수정** opens an editor for supported existing text objects 
 In MCP, call `list_pdf_text_targets` for the source version and page. For a target with paragraph information, pass its `paragraph_index` as `index` and `paragraph_text` as `original` to `edit_revision` with `operation: replace_text_paragraph`. Separate the replacement lines with line breaks.
 
 Open **개체 편집** on the current PDF page to insert a text box, rectangle, ellipse, triangle, or arrow. Click opposite corners of its box. Select an object created in this editor to move or delete it, or use **실행 취소** and **다시 실행** before saving. Text boxes support Korean and English when an installed font allows PDF embedding. Saving creates a PDF version with extractable text and vector paths and preserves the source version.
+
+### Legacy DOC page setup, references, and fields
+
+Run `docvers word DOCUMENT_ID VERSION_ID` to inspect a Word 97–2003 document. Supply `--edits FILE.json` to apply a batch and save a new DOC version under the desktop review policy. GitDoc uses LibreOffice to save and reopen the binary, then checks that the supported structures survived. See the [operation examples and verification record](docs/legacy-doc-structure-lane.ko.md).
 
 ## Exporting versions
 

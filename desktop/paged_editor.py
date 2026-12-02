@@ -12,6 +12,7 @@ from pathlib import Path
 
 import olefile
 
+from desktop import legacy_word_pictures, legacy_word_tables
 from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
@@ -20,6 +21,7 @@ from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
 from desktop.find_replace import find_next, replace_all
+from desktop.legacy_word import OPERATION as LEGACY_WORD_OPERATION, apply_edits, validate_doc, verified_roundtrip
 from desktop.hangul_cell_appearance import (
     PAINT_MISMATCH, paint_references, paint_request, plan_cell_paint, verify_cell_paint,
 )
@@ -36,7 +38,8 @@ from desktop.hangul_format import (
 )
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
-    HWP_UNITS_PER_MM, apply_shape, prepare_legacy_shapes, shape_catalog, verify_inline_hwp,
+    HWP_UNITS_PER_MM, apply_shape, edit_legacy_shape_color, prepare_legacy_shapes, shape_catalog,
+    verify_inline_hwp, verify_word_shapes,
 )
 from editing import (WORD, editable_office_blocks, multiline_insertions, office_blocks,
                      open_package, parse_part, record_docx_block_edit, replace_office_blocks, valid_text)
@@ -70,9 +73,39 @@ def blank_word_block(archive):
         return first
 
 
-def word_locations(data, pdf, count):
+def doc_navigation_blocks(data):
+    """Annotate unambiguous top-level paragraphs and single-block table cells."""
+    blocks = []
+    by_paragraph = defaultdict(list)
+    with open_package(data) as archive:
+        for number, section, path, _, _, paragraph, runs in office_blocks(archive, "docx"):
+            block = {"id": number, "section": section, "text": "".join(run.text for run in runs)}
+            blocks.append(block)
+            if path == "word/document.xml":
+                by_paragraph[paragraph].append(block)
+        tag = f"{{{WORD}}}"
+        if by_paragraph:
+            anchor = next(iter(by_paragraph))
+            body = next(anchor.iterancestors(tag + "body"), None)
+            if body is not None:
+                for index, node in enumerate(body):
+                    if node.tag == tag + "p" and len(by_paragraph[node]) == 1:
+                        by_paragraph[node][0]["word_paragraph"] = index
+                    elif node.tag == tag + "tbl":
+                        cells = node.findall(f"{tag}tr/{tag}tc")
+                        for ordinal, cell in enumerate(cells):
+                            paragraphs = cell.findall(tag + "p")
+                            if (len(paragraphs) == 1 and len(by_paragraph[paragraphs[0]]) == 1
+                                    and all(child.tag in (tag + "tcPr", tag + "p") for child in cell)
+                                    and cell.find(f"{tag}tcPr/{tag}vMerge") is None):
+                                by_paragraph[paragraphs[0]][0]["word_cell"] = [index, ordinal]
+    return blocks
+
+
+def word_locations(data, pdf, count, *, binary_word=False):
     groups = defaultdict(list)
-    for block in editable_office_blocks("docx", data):
+    blocks = doc_navigation_blocks(data) if binary_word else editable_office_blocks("docx", data)
+    for block in blocks:
         if needle := normalized(block["text"]):
             groups[needle].append(block)
     locations = [[] for _ in range(count)]
@@ -401,13 +434,10 @@ class PagedEditor:
     def __init__(self, extension, data):
         self.extension = extension
         if extension == "doc":
-            with olefile.OleFileIO(io.BytesIO(data)) as legacy:
-                if legacy.exists("EncryptionInfo") or any(
-                    part.lower() in ("vba", "macros", "_vba_project_cur")
-                    for path in legacy.listdir() for part in path
-                ):
-                    raise ValueError("암호가 걸렸거나 매크로가 포함된 DOC입니다.")
+            validate_doc(data)
         self.data = convert_format("doc", "docx", data) if extension == "doc" else data
+        self.structured_word_states = set()
+        self.structured_word_export = None
         self.states = [self.data]
         self.position = 0
         self.track_changes = False
@@ -419,6 +449,7 @@ class PagedEditor:
         self.page_objects = []
         self.page_count = 0
         self.tables = []
+        self.doc_object_checks = {}
         self.cell_catalog = None
         self.shapes = []
         self.page_shapes = []
@@ -432,8 +463,28 @@ class PagedEditor:
                 header = document.openstream("FileHeader").read(40)
                 self.hwp_shapes_allowed = len(header) == 40 and not int.from_bytes(header[36:40], "little") & HWP_READ_ONLY
 
+    def doc_object_check(self):
+        state = self.states[self.position]
+        source = state.source if isinstance(state, TextCheckpoint) else state
+        return self.doc_object_checks.get(hashlib.sha256(source).digest())
+
+    def verify_saved_objects(self, binary):
+        check = self.doc_object_check()
+        if check is not None:
+            reopened = convert_format("doc", "docx", binary)
+            legacy_word_tables.verify(self.data, reopened, widths=check)
+            legacy_word_pictures.verify(self.data, reopened)
+            verify_word_shapes(self.data, reopened)
+
     def final_data(self):
-        return convert_format("docx", "doc", self.data) if self.extension == "doc" else self.data
+        if self.extension != "doc":
+            return self.data
+        digest = hashlib.sha256(self.data).digest()
+        if self.structured_word_export is not None and self.structured_word_export[0] == digest:
+            return self.structured_word_export[1]
+        if digest in self.structured_word_states:
+            return verified_roundtrip(self.data)[0]
+        return convert_format("docx", "doc", self.data)
 
     def close(self):
         self.directory.cleanup()
@@ -538,8 +589,10 @@ class PagedEditor:
                     item["hangul_paragraph_format"] = address in paragraph_formats
             else:
                 if changed:
-                    locations = word_locations(data, pdf, count)
+                    locations = word_locations(data, pdf, count, binary_word=self.extension == "doc")
                     tables = word_tables(data)
+                    if self.extension == "doc":
+                        tables = legacy_word_tables.catalog(data, tables)
                     shapes = shape_catalog(data, hangul=False, binary_word=self.extension == "doc")
                 else:
                     tables = self.tables
@@ -550,6 +603,8 @@ class PagedEditor:
             for shape in shapes
             if len(shape["address"]) == 2 or tuple(shape["address"][:2]) in inline_limits
         ]
+        if self.extension == "doc":
+            page_shapes.extend(legacy_word_pictures.catalog(data))
         if keep_inline_shape is not None and not any(
                 shape["address"] == keep_inline_shape for shape in page_shapes):
             raise ValueError("도형을 현재 쪽의 같은 문단 안에 배치할 수 없어 변경을 적용하지 않았습니다.")
@@ -587,7 +642,12 @@ class PagedEditor:
             if type(identity) is int:
                 text_anchor = self.texts.get((identity >> 32, (identity & 0xffffffff) - 1))
         track_changes = self.track_changes
-        if operation == "track_changes":
+        structured_export = None
+        if operation == LEGACY_WORD_OPERATION:
+            if self.extension != "doc" or text_edit is not None:
+                raise ValueError("DOC 구조를 편집하려면 DOC의 본문 입력을 먼저 완료하세요.")
+            structured_export, updated = verified_roundtrip(apply_edits(source, value))
+        elif operation == "track_changes":
             if self.extension != "docx" or type(value) is not bool:
                 raise ValueError("DOCX의 변경 추적 설정을 확인하세요.")
             updated = self.apply(source, None, text_edit, target, None) if text_edit else source
@@ -628,6 +688,12 @@ class PagedEditor:
                                                    updated.sizes)
             else:
                 updated = self.apply(updated.source, None, draft, None, None)
+        new_doc_object_edit = self.extension == "doc" and (
+            operation in legacy_word_tables.COMMANDS or operation in ("doc_picture", "doc_shape_color")
+        )
+        previous_object_check = self.doc_object_check() if self.extension == "doc" else None
+        if new_doc_object_edit and updated != source:
+            updated = prepare_legacy_shapes(updated, preserve_rgb=True)
         if len(updated) > MAX_FILE:
             raise ValueError("문서가 최대 파일 크기를 초과했습니다.")
         selected_shape = None
@@ -646,12 +712,27 @@ class PagedEditor:
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
         result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout)
         result.update(found)
-        if index == self.position and updated != source:
+        changed = index == self.position and updated != source
+        if changed:
             history_input = None if self.track_changes else text_edit
             index = append_edit(self.states, index, source, updated, history_input, anchor=text_anchor,
                                 separate_operation=operation not in (None, "page", "find"))
+            if structured_export is not None:
+                digest = hashlib.sha256(updated).digest()
+                self.structured_word_export = digest, structured_export
+                self.structured_word_states.add(digest)
+            elif self.structured_word_states and hashlib.sha256(source).digest() in self.structured_word_states:
+                self.structured_word_states.add(hashlib.sha256(updated).digest())
         self.position = index
         self.data = updated
+        if changed and (new_doc_object_edit or previous_object_check is not None):
+            widths = bool(previous_object_check) or (
+                operation == "doc_table" and value.get("change") in ("fit_contents", "distribute")
+            )
+            self.doc_object_checks[hashlib.sha256(updated).digest()] = widths
+            live = {hashlib.sha256(state.source if isinstance(state, TextCheckpoint) else state).digest()
+                    for state in self.states}
+            self.doc_object_checks = {key: check for key, check in self.doc_object_checks.items() if key in live}
         self.track_changes = track_changes
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS and selection:
             result["hangul_selection"] = selection
@@ -663,6 +744,16 @@ class PagedEditor:
                 result["hangul_selection"] = [offset, offset]
         if selected_shape is not None:
             result["shape_selection"] = selected_shape
+        if self.extension == "doc" and operation == "doc_shape_color":
+            result["shape_selection"] = value["address"]
+        if self.extension == "doc" and operation == "doc_picture" and "address" in value:
+            if value["change"] != "delete":
+                result["shape_selection"] = value["address"]
+        if self.extension == "doc" and operation in legacy_word_tables.COMMANDS:
+            address, coordinate = value["address"], value["coordinate"]
+            if operation == "edit_table_span" and value["change"] == "merge":
+                coordinate = list(map(min, zip(coordinate, value["end"])))
+            result["table_selection"] = {"address": address, "coordinate": coordinate}
         if layout is not None:
             result["table_selection"] = {key: value[key] for key in ("address", "coordinate", "end") if key in value}
         return dict(result, undo=index > 0, redo=index+1 < len(self.states), dirty=index > 0,
@@ -943,6 +1034,22 @@ class PagedEditor:
             return output.read_bytes()
 
     def apply(self, source, operation, text_edit, target, value, selection=None):
+        if self.extension == "doc" and operation == "doc_shape_color":
+            if text_edit or not isinstance(value, dict) or value.get("digest") != self.current_key:
+                raise ValueError("편집할 도형을 다시 선택하세요.")
+            return edit_legacy_shape_color(source, value.get("address"), value.get("colors"))
+        if self.extension == "doc" and operation == "doc_picture":
+            identity = (target or {}).get("id")
+            selected = next((item for item in self.page_objects if item["id"] == identity), None)
+            if (text_edit or not isinstance(value, dict) or value.get("digest") != self.current_key
+                    or (value.get("change") == "insert" and selected is None)):
+                raise ValueError(legacy_word_pictures.UNSAFE)
+            return legacy_word_pictures.apply(source, value, identity,
+                                              blank=bool(selected and selected.get("blank_caret")))
+        if self.extension == "doc" and operation in legacy_word_tables.COMMANDS:
+            if text_edit or not isinstance(value, dict) or value.get("digest") != self.current_key:
+                raise ValueError(legacy_word_tables.UNSAFE)
+            return legacy_word_tables.apply(source, operation, value)
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS:
             identity = (target or {}).get("id")
             selected = next((item for item in self.page_objects if item["id"] == identity), None)
@@ -984,7 +1091,8 @@ class PagedEditor:
             return convert_format("hwpx", "hwp", changed) if self.extension == "hwp" else changed
         if operation in SHAPE_EDITS:
             address = value.get("address") if isinstance(value, dict) else None
-            chosen = next((shape for shape in self.page_shapes if shape["address"] == address), None)
+            chosen = next((shape for shape in self.page_shapes
+                           if shape["address"] == address and shape["kind"] != "picture"), None)
             if (text_edit or not isinstance(address, list) or any(type(i) is not int for i in address)
                     or value.get("digest") != self.current_key or chosen is None):
                 raise ValueError("편집할 도형을 다시 선택하세요.")
