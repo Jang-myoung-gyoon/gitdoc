@@ -1,4 +1,4 @@
-"""Verify supported PDF color ranges after the real desktop save route."""
+"""Verify supported PDF text edits through the desktop save route."""
 
 from contextlib import closing
 import io
@@ -15,6 +15,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from pypdfium2 import PdfDocument
 
 from desktop.bridge import detail, edit, edit_pdf_contents, pdf_objects, register
+from pdf_objects import text_form
 from pdf_text_edit import render
 import store
 
@@ -50,6 +51,20 @@ def raster(data):
         return render(page)
 
 
+def mixed_language_sample():
+    # Use top-level text rather than a GitDoc form object so the same body
+    # selection path used for imported documents can address these lines.
+    with PdfWriter() as writer:
+        page = writer.add_blank_page(width=440, height=270)
+        form = text_form("기준 English A12\n대상 English B34", 440, 270, writer)
+        page[NameObject("/Resources")] = form["/Resources"]
+        page.replace_contents(form)
+        page.merge_page(PdfReader(io.BytesIO(sample())).pages[0])
+        output = io.BytesIO()
+        writer.write(output)
+    return output.getvalue()
+
+
 def region(boxes, size):
     width, height = size
     return (math.floor(min(box[0] for box in boxes) * width),
@@ -77,11 +92,14 @@ def pixel_checkpoint(before, after, protected, target, stage, *, target_changed=
     report = (f"{label} protected={protected_roi} changed={protected_count} "
               f"target={target_roi} changed={target_count} expected_target_change={target_changed}")
     print(report)
-    artifacts = os.environ.get("DOCVERS_QA_ARTIFACTS")
-    if artifacts and (protected_count != 0 or (target_count > 0) != target_changed):
+    if protected_count != 0 or (target_count > 0) != target_changed:
+        configured = os.environ.get("DOCVERS_QA_ARTIFACTS")
+        artifacts = Path(configured) if configured else Path(tempfile.mkdtemp(prefix="gitdoc-pixel-failure-"))
+        artifacts.mkdir(parents=True, exist_ok=True)
         for kind, image in (("before", before), ("after", after), ("diff", delta)):
-            image.save(Path(artifacts) / f"{label}-{kind}.png")
-        (Path(artifacts) / f"{label}.txt").write_text(report, encoding="utf-8")
+            image.save(artifacts / f"{label}-{kind}.png")
+        (artifacts / f"{label}.txt").write_text(report, encoding="utf-8")
+        print(f"Pixel failure evidence: {artifacts}")
     return protected_count, target_count, report
 
 
@@ -154,6 +172,45 @@ class PdfColorPreservationTests(unittest.TestCase):
 
 
 class PdfTextReplacementPreservationTests(unittest.TestCase):
+    def test_replaces_embedded_korean_body_text_and_keeps_mixed_style_neighbors(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            store, "DATABASE", Path(folder) / "synthetic.sqlite3"
+        ):
+            store.initialize()
+            original = mixed_language_sample()
+            path = Path(folder) / "mixed-language.pdf"
+            path.write_bytes(original)
+            doc = register(str(path), "Synthetic mixed-language PDF")
+            base = detail(doc, "main")["branch"]["head_id"]
+            targets = edit_pdf_contents(doc, base, 1)
+            self.assertEqual([item["text"] for item in targets], [
+                "기준 English A12", "대상 English B34", "Reference A12", "Keep A12 Target B34 End C56",
+            ])
+            target = targets[1]
+            replacement = "대기 English A12"
+            self.assertNotIn("char_boxes", target, "CID text has no Latin-only range color control")
+            saved = edit(doc, "main", base, {
+                "operation": "replace_text_object", "page": 1, "index": target["index"],
+                "original": target["text"], "replacement": replacement,
+            }, "Replace part of a synthetic embedded-font text line")["id"]
+            with store.database(readonly=True) as database:
+                version = store.find_version(database, doc, saved, "content, extension")
+            self.assertEqual(version["extension"], "pdf")
+            reopened = edit_pdf_contents(doc, saved, 1)
+            self.assertEqual([item["text"] for item in reopened], [
+                replacement if item is target else item["text"] for item in targets
+            ])
+            before, after = raster(original), raster(version["content"])
+            for neighbor in targets:
+                if neighbor is target:
+                    continue
+                protected_count, target_count, report = pixel_checkpoint(
+                    before, after, [neighbor["box"]], [target["box"]],
+                    f"mixed-language-replacement-neighbor-{neighbor['index']}-reopened",
+                )
+                self.assertEqual(protected_count, 0, report)
+                self.assertGreater(target_count, 0, report)
+
     def test_replaces_one_existing_line(self):
         self.check_replacement(paragraph=False)
 
