@@ -40,17 +40,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install the document converters
+      - name: Refresh converter package lists
+        id: converter-lists
         if: matrix.suite != 'core'
         env:
-          SUITE: ${{ matrix.suite }}
-        run: |
-          sudo apt-get update
-          packages=(poppler-utils fonts-nanum)
-          if [ "$SUITE" = office ]; then
-            packages+=(libreoffice-writer libreoffice-impress libreoffice-calc)
-          fi
-          sudo apt-get install -y "${packages[@]}"
+          PROFILE: ${{ matrix.suite == 'office' && 'office' || 'reader' }}
+        run: .github/scripts/install_converter_packages.sh update "$PROFILE"
+      - name: Install converter packages
+        id: converter-install
+        if: matrix.suite != 'core'
+        env:
+          PROFILE: ${{ matrix.suite == 'office' && 'office' || 'reader' }}
+        run: .github/scripts/install_converter_packages.sh install "$PROFILE"
+      - name: Save converter installation logs
+        if: ${{ failure() && (steps.converter-lists.outcome == 'failure' || steps.converter-install.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: converter-install-${{ matrix.suite }}
+          path: ${{ runner.temp }}/gitdoc-converters/*.log
+          if-no-files-found: error
       - if: matrix.suite == 'hangul'
         name: Install rhwp 0.9.0 for native Hangul tests
         run: &install-rhwp |
@@ -124,10 +132,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Refresh browser converter package lists
+        id: converter-lists
+        run: .github/scripts/install_converter_packages.sh update reader
+      - name: Install browser converter packages
+        id: converter-install
+        run: .github/scripts/install_converter_packages.sh install reader
+      - name: Save browser converter installation logs
+        if: ${{ failure() && (steps.converter-lists.outcome == 'failure' || steps.converter-install.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: converter-install-browser
+          path: ${{ runner.temp }}/gitdoc-converters/*.log
+          if-no-files-found: error
       - name: Install browser test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y poppler-utils fonts-nanum
           python -m pip install -r requirements.txt -r requirements-mcp.txt openpyxl==3.1.5
           npm install --prefix "$RUNNER_TEMP/gitdoc-browser" --no-save --no-package-lock playwright@1.63.0
           node "$RUNNER_TEMP/gitdoc-browser/node_modules/playwright/cli.js" install --with-deps chromium
