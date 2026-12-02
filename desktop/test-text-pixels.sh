@@ -97,7 +97,10 @@ case "$suite" in
         fi ;;
 esac
 case "$suite" in
-    all|engine-hangul) python_test test_hangul_text_edit_preservation ;;
+    all|engine-hangul)
+        python_test test_hangul_text_edit_preservation
+        run hangul-table-cell-pixels "$DOCVERS_PYTHON" -m unittest discover -s tests \
+            -p test_hangul_table_cells.py -k test_edit_exact_cell_save_and_reopen_both_formats -v ;;
 esac
 case "$suite" in
     all|engine-office)

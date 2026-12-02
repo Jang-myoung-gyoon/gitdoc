@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import io
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ from pypdfium2 import PdfDocument
 
 from desktop.bridge import detail, edit, edit_pdf_contents, pdf_objects, register
 from pdf_objects import text_form
-from pdf_text_edit import render
+from pdf_text_edit import pdf_text_targets, render
 import store
 from text_pixel_checkpoint import pixel_checkpoint, region
 
@@ -70,6 +71,29 @@ class PdfColorPreservationTests(unittest.TestCase):
 
     def test_same_line_color_keeps_text_before_selection(self):
         self.check_range(same_line=True)
+
+    def test_rejects_stale_raster_and_saves_failure_evidence(self):
+        data = sample()
+        original = raster(data)
+        reference, target = pdf_text_targets(data, 1)
+        start = target["text"].index("Target")
+        protected = [reference["box"]]
+        selected = target["char_boxes"][start:start + len("Target B34")]
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(os.environ.get("DOCVERS_QA_ARTIFACTS") or temporary)
+            stage = "other-line-color-stale"
+            with patch.dict(os.environ, {"DOCVERS_QA_ARTIFACTS": str(folder)}):
+                unchanged, invisible, report = pixel_checkpoint(
+                    "pdf", original, original.copy(), protected, selected, stage,
+                )
+            self.assertEqual((unchanged, invisible), (0, 0), report)
+            self.assertIn("expected_target_change=True", report)
+            label = f"pdf-{stage}"
+            self.assertEqual((folder / f"{label}.txt").read_text(encoding="utf-8"), report)
+            for kind in ("before", "after", "diff"):
+                with Image.open(folder / f"{label}-{kind}.png") as image:
+                    self.assertEqual(image.size, original.size)
+                    self.assertEqual(image.mode, "RGB")
 
     def check_range(self, *, same_line):
         with tempfile.TemporaryDirectory() as folder, patch.object(

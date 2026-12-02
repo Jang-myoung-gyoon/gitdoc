@@ -23,6 +23,11 @@ import store
 
 class WordRangePreservationTests(unittest.TestCase):
     def test_line_end_enter_through_canvas_history_and_same_format_save(self):
+        for unit in ("body", "table-cell"):
+            with self.subTest(unit=unit):
+                self.check_line_end_enter(unit)
+
+    def check_line_end_enter(self, unit):
         part = "word/document.xml"
         tag = f"{{{WORD}}}"
         preserve_space = {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}
@@ -31,7 +36,24 @@ class WordRangePreservationTests(unittest.TestCase):
         added = "다음 C56"
         with open_package(blank_bytes("docx")) as package:
             source = parse_part(package, part)
-            paragraph = source.find(f"{tag}body/{tag}p")
+            body = source.find(tag + "body")
+            paragraph = body.find(tag + "p")
+            identity = 1
+            if unit == "table-cell":
+                table = etree.Element(tag + "tbl")
+                paragraph.addprevious(table)
+                etree.SubElement(table, tag + "tblPr")
+                grid = etree.SubElement(table, tag + "tblGrid")
+                for _ in range(2):
+                    etree.SubElement(grid, tag + "gridCol", {tag + "w": "4200"})
+                row = etree.SubElement(table, tag + "tr")
+                neighbor = etree.SubElement(etree.SubElement(row, tag + "tc"), tag + "p")
+                neighbor_run = etree.SubElement(neighbor, tag + "r")
+                neighbor_style = etree.SubElement(neighbor_run, tag + "rPr")
+                etree.SubElement(neighbor_style, tag + "i")
+                etree.SubElement(neighbor_run, tag + "t").text = "인접 English D78"
+                etree.SubElement(row, tag + "tc").append(paragraph)
+                identity = 2
             for value, family, size, color in (
                 (reference, "Arial", "28", "225CA0"),
                 (target, "Courier New", "38", "452A61"),
@@ -72,14 +94,19 @@ class WordRangePreservationTests(unittest.TestCase):
             doc = register(str(path), "Synthetic Word line end")
             base = detail(doc, "main")["branch"]["head_id"]
             canvas.open(doc, "main", base, 1)
+            entered_text = f"{reference}{target}\n"
+            canvas.page(number=1, text_edit={"target": {"id": identity}, "text": entered_text})
+            self.assertEqual(at_render[-1], entered)
+            canvas.page(number=1, operation="undo")
+            # Typing while the cursor remains in the draft sends one checkpoint,
+            # with the Enter-only draft included in the editor's local history.
             canvas.page(number=1, text_edit={
-                "target": {"id": 1}, "text": f"{reference}{target}\n{added}",
-                "undo": [f"{reference}{target}\n"],
+                "target": {"id": identity}, "text": entered_text + added, "undo": [entered_text],
             })
             for operation in ("undo", "undo", "redo", "redo"):
                 canvas.page(number=1, operation=operation)
             original = canonical_document(initial)
-            self.assertEqual(at_render, [original, typed, entered, original, entered, typed])
+            self.assertEqual(at_render, [original, entered, original, typed, entered, original, entered, typed])
 
             saved = canvas.save("Preserve the original Word runs after Enter", 1)
             canvas.open(doc, "main", saved["id"], 1)
