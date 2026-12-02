@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+from gitdoc_dev_graph.waiting import waiting_for
 from starlette.applications import Starlette
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
@@ -123,6 +124,7 @@ def summarize(thread, snapshot, run):
         active_roles.clear()
     metadata = thread.get("metadata") or {}
     return {
+        "waiting_for": waiting_for(values, node_names, kind),
         "source_thread": (values.get("candidate_handoff") or {}).get("thread"),
         "title": str(metadata.get("title") or values.get("task") or "제목 없는 실행")[:220],
         "stage": STAGES.get(values.get("stage"), ""),
@@ -206,6 +208,7 @@ async def workers(request):
             if row["kind"] == "candidate" and (delivery := handoffs.get(row["thread"])):
                 row["handoff_url"] = delivery["url"]
                 row["detail"] = "로컬 검증 완료 · 배포 인계됨"
+                row["waiting_for"] = []
     return JSONResponse({"pools": pools, "recovery": getattr(request.app.state, "recovery_summary", {})}, headers=NO_STORE)
 
 
@@ -219,15 +222,21 @@ async def worker_run(request):
         return JSONResponse({"error": "Invalid worker or run."}, status_code=400, headers=NO_STORE)
     try:
         async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
-            response = await client.get(f"http://127.0.0.1:{port}" + snapshot_path(thread_id))
-            response.raise_for_status()
-            data = response.json()
-            if (data.get("metadata") or {}).get("graph_id") not in GRAPHS:
-                thread = await client.get(f"http://127.0.0.1:{port}/threads/{thread_id}")
-                thread.raise_for_status()
-                if (thread.json().get("metadata") or {}).get("graph_id") not in GRAPHS:
-                    return JSONResponse({"error": "GitDoc run not found."}, status_code=404, headers=NO_STORE)
-        return JSONResponse(data, headers=NO_STORE)
+            base = f"http://127.0.0.1:{port}"
+            snapshot, thread = await asyncio.gather(
+                client.get(base + snapshot_path(thread_id)), client.get(f"{base}/threads/{thread_id}"))
+            snapshot.raise_for_status()
+            thread.raise_for_status()
+            data, row = snapshot.json(), thread.json()
+            if (row.get("metadata") or {}).get("graph_id") not in GRAPHS:
+                return JSONResponse({"error": "GitDoc run not found."}, status_code=404, headers=NO_STORE)
+            runs = []
+            if row.get("status") == "busy":
+                response = await client.get(f"{base}/threads/{thread_id}/runs?limit=1")
+                response.raise_for_status()
+                runs = response.json()
+        summary = summarize(row, data, runs[0] if runs else {})
+        return JSONResponse(data | {"gitdoc_waiting_for": summary["waiting_for"]}, headers=NO_STORE)
     except (httpx.HTTPError, ValueError, TypeError):
         return JSONResponse({"error": "Worker run unavailable."}, status_code=502, headers=NO_STORE)
 

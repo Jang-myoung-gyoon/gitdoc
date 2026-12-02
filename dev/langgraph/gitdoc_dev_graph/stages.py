@@ -223,7 +223,8 @@ def merge_check(state, release_client):
             status, runs = github.required_runs(client, main, "push", github.REQUIRED, branch="main")
             if status != "passed":
                 receipt = github.progress("wait_main", f"Current main CI for {main[:12]} is {status}.",
-                                          merge_sha=main, urls=[r["html_url"] for r in runs.values()],
+                                          merge_sha=main, waiting_checks=github.waiting_checks(runs),
+                                          urls=[r["html_url"] for r in runs.values()],
                                           **github.recovery("main_ci", main, status, runs))
             elif main != receipt["base_sha"]:
                 return merge_receipt(github.progress("wait_main", "GitHub is updating the PR base.",

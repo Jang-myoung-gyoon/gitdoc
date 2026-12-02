@@ -247,6 +247,10 @@ def asset_digest(path):
         return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def waiting_checks(runs, required=REQUIRED):
+    return [name for name in required if runs.get(name, {}).get("conclusion") != "success"]
+
+
 def progress(phase, detail, **meta):
     return {"phase": phase, "detail": detail, **meta}
 
@@ -335,6 +339,8 @@ def inspect_feature(client, item, merged):
     details = {"pull_request": number, "sha": sha, "urls": [f"{WEB}/pull/{number}"]}
     if (pull["base"]["repo"]["full_name"] != REPO or (pull["head"]["repo"] or {}).get("full_name") != REPO
             or pull["head"]["sha"] != sha):
+        if (pull["head"]["repo"] or {}).get("full_name") == REPO:
+            details["actual_sha"] = pull["head"]["sha"]
         return progress("wait", f"PR #{number} does not match the approved GitDoc repository and head.", **details)
     base = pull["base"]["ref"]
     if pull["merged"]:
@@ -355,14 +361,14 @@ def inspect_feature(client, item, merged):
                                 main_recovery_sha=replacement, **details)
         if status != "passed":
             return progress("wait_main", f"PR #{number} merged. Main CI for {commit[:12]} is {status}.",
-                            merge_sha=commit, **details, **recovery("main_ci", commit, status, runs))
+                            merge_sha=commit, waiting_checks=waiting_checks(runs), **details, **recovery("main_ci", commit, status, runs))
         return progress("merged", f"PR #{number} is in GitDoc main and its CI passed.",
                         branch=pull["head"]["ref"], merge_sha=commit, **details)
     if pull["state"] != "open" or pull.get("draft"):
         return progress("wait", f"PR #{number} must be open and ready for review.", **details)
     parent = item.get("parent_pr")
     if parent is not None and parent not in merged:
-        return progress("wait", f"PR #{number} is waiting for parent PR #{parent} in main.", **details)
+        return progress("wait", f"PR #{number} is waiting for parent PR #{parent} in main.", parent_pr=parent, **details)
     if base != "main":
         base_sha = pull["base"]["sha"]
         release_base = base.startswith(("release/", "release-", "codex/release-"))
@@ -377,7 +383,8 @@ def inspect_feature(client, item, merged):
     details["urls"].extend(run["html_url"] for run in runs.values())
     if status != "passed" or pull.get("mergeable_state") != "clean":
         return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {pull.get('mergeable_state')}.",
-                        **details, **recovery("pr_ci", sha, status, runs))
+                        ci_status=status, mergeable_state=pull.get("mergeable_state"),
+                        waiting_checks=waiting_checks(runs), **details, **recovery("pr_ci", sha, status, runs))
     return progress("merge_feature", f"PR #{number} passed checks and can merge into GitDoc main.",
                     base=base, base_sha=pull["base"]["sha"], **details)
 
@@ -569,7 +576,8 @@ def inspect(client, batch):
     status, build = required_runs(client, commit, "push", (PACKAGING,), branch=tag)
     if status != "passed":
         return progress("wait", f"Signed release packaging is {status}.",
-                        sha=commit, urls=[r["html_url"] for r in build.values()], **recovery("release_package", commit, status, build))
+                        sha=commit, waiting_checks=waiting_checks(build, (PACKAGING,)),
+                        urls=[r["html_url"] for r in build.values()], **recovery("release_package", commit, status, build))
     release = client.call(f"/releases/tags/{tag}", missing=True)
     if release and not release.get("draft"):
         if previous != tag:

@@ -21,7 +21,9 @@ small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden
 .worker-list { display:grid; grid-template-columns:1fr; gap:.45rem; }
 .worker-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:baseline; gap:.15rem .8rem; }
 .worker-row a { overflow-wrap:anywhere; }
-.worker-row small { grid-column:1 / -1; }
+.worker-row small, .worker-dependencies { grid-column:1 / -1; }
+.worker-dependencies { margin:.2rem 0; font-size:.92rem; }
+.worker-dependencies li { border:0; padding:0; }
 .worker-row[data-kind=running] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, Canvas); }
 .worker-row[data-kind=complete] { border-color:color-mix(in srgb, #4d67a8 58%, Canvas); background:color-mix(in srgb, #4d67a8 13%, Canvas); }
 .worker-state { font-size:.82rem; font-weight:650; }
@@ -47,6 +49,7 @@ small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden
 </div>
 <div id="run-view" hidden>
 <p id="summary" role="status">실행 상태를 불러오는 중…</p>
+<section id="run-dependency" hidden><h2>재개에 필요한 작업</h2><div id="run-dependencies"></div></section>
 <ol id="stages"></ol>
 <p id="models" hidden></p>
 <section id="decision" hidden><h2>사용자 판단 필요</h2><pre id="decision-text"></pre></section>
@@ -158,8 +161,14 @@ function renderWorkers(pools, recovery = {}) {
         handoff.textContent = "배포 인계 보기";
         row.append(handoff);
       }
+      if (run.waiting_for?.length) {
+        const dependencies = document.createElement("div");
+        dependencies.className = "worker-dependencies";
+        renderDependencies(dependencies, run.waiting_for);
+        row.append(dependencies);
+      }
       const roles = run.roles.map(({role,state}) => `${roleLabels[role] || role} ${roleStates[state]}`);
-      const description = [run.stage, run.detail, ...roles].filter(Boolean).join(" · ");
+      const description = [run.waiting_for?.length ? "" : run.detail, run.stage, ...roles].filter(Boolean).join(" · ");
       if (description) {
         const detail = document.createElement("small");
         detail.textContent = description;
@@ -257,10 +266,26 @@ function showGithubLinks(element, urls) {
     return link;
   }));
 }
+function renderDependencies(container, entries) {
+  const fingerprint = JSON.stringify(entries);
+  if (container.dataset.dependencies === fingerprint) return;
+  container.dataset.dependencies = fingerprint;
+  container.replaceChildren();
+  if (!entries.length) return;
+  const list = document.createElement("ul");
+  for (const entry of entries) {
+    const item = document.createElement("li");
+    item.textContent = entry.text;
+    const links = document.createElement("div");
+    showGithubLinks(links, entry.urls || []);
+    if (links.childElementCount) item.append(links);
+    list.append(item);
+  }
+  container.append(list);
+}
 async function monitor() {
   try {
-    const path = worker ? `/gitdoc-progress/run?${new URLSearchParams({worker,thread:id})}`
-      : `/threads/${id}/state?subgraphs=true`;
+    const path = `/gitdoc-progress/run?${new URLSearchParams({worker:worker || location.port,thread:id})}`;
     const response = await fetch(path, {cache:"no-store"});
     if (!response.ok) throw Error();
     const root = await response.json(), {values:v,nodes,snapshot} = deepest(root);
@@ -290,7 +315,10 @@ async function monitor() {
       : v.status === "queue_empty" ? "정리할 PR 없음"
       : v.status === "ready_for_release_handoff" ? "기능 검토 준비 · 공개 출시 대기"
       : v.status === "cancelled" ? "실행 취소" : "";
-    const message = finished || (paused ? taskLabel || "승인 또는 입력 대기"
+    const dependencies = root.gitdoc_waiting_for || [];
+    document.querySelector("#run-dependency").hidden = !dependencies.length;
+    renderDependencies(document.querySelector("#run-dependencies"), dependencies);
+    const message = dependencies[0]?.text || finished || (paused ? taskLabel || "승인 또는 입력 대기"
       : (taskLabel?.includes("대기") ? null : taskLabel) || `${stages[index]?.[1] || "실행"} 진행 중`);
     write(statusBar,[total ? `구현 ${Math.min(total,done+reported)}/${total} 완료` : "",
                      message,duration ? `${duration} 경과` : ""].filter(Boolean).join(" · "));
