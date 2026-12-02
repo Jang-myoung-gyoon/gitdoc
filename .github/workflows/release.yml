@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      installed_qa_rehearsal:
+        description: Run installed QA with disposable, unpublished rehearsal packages
+        type: boolean
+        default: false
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]
     paths:
@@ -25,6 +30,9 @@ jobs:
     uses: ./.github/workflows/desktop-updates.yml
 
   macos:
+    outputs:
+      artifact_id: ${{ steps.package.outputs.artifact-id }}
+      build: ${{ steps.identity.outputs.build }}
     runs-on: macos-15
     timeout-minutes: 65
     env:
@@ -133,14 +141,32 @@ jobs:
           "$installed/Contents/Resources/python/bin/python3" -E -s -B packaging/desktop-migration.py verify \
             "$installed/Contents/Resources/app" "$RUNNER_TEMP/gitdoc-upgrade"
       - uses: actions/upload-artifact@v4
+        id: package
         with:
           name: gitdoc-macos-arm64
+          overwrite: true
           path: |
             dist/GitDoc-*-macos-arm64.dmg
             dist/gitdoc-macos-arm64-appcast.xml
           if-no-files-found: error
+      - uses: actions/setup-python@v5
+        if: env.GITDOC_DISTRIBUTION == 'true' || inputs.installed_qa_rehearsal
+        with:
+          python-version: "3.12"
+      - name: Record the exact uploaded package identity
+        id: identity
+        if: env.GITDOC_DISTRIBUTION == 'true' || inputs.installed_qa_rehearsal
+        env:
+          QA_MODE: ${{ env.GITDOC_DISTRIBUTION == 'true' && 'candidate' || 'rehearsal' }}
+          PACKAGE_ID: ${{ steps.package.outputs.artifact-id }}
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
+          python qa/release/installed.py build --target macos --mode $QA_MODE --version "$version" --packages dist --artifact-id $PACKAGE_ID
 
   windows:
+    outputs:
+      artifact_id: ${{ steps.package.outputs.artifact-id }}
+      build: ${{ steps.identity.outputs.build }}
     runs-on: windows-latest
     env:
       GITDOC_DISTRIBUTION: ${{ github.repository == 'Jang-myoung-gyoon/gitdoc' && github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
@@ -209,20 +235,145 @@ jobs:
           if (Test-Path $key) { throw "the gitdoc:// handler survived the uninstall" }
           if (Test-Path "$install\gitdoc-desktop.exe") { throw "the uninstall left the app behind" }
       - uses: actions/upload-artifact@v4
+        id: package
         with:
           name: gitdoc-windows-x64
+          overwrite: true
           path: dist/GitDoc-*-windows-x64-setup.exe
+          if-no-files-found: error
+      - uses: actions/setup-python@v5
+        if: env.GITDOC_DISTRIBUTION == 'true' || inputs.installed_qa_rehearsal
+        with:
+          python-version: "3.12"
+      - name: Record the exact uploaded package identity
+        id: identity
+        if: env.GITDOC_DISTRIBUTION == 'true' || inputs.installed_qa_rehearsal
+        env:
+          QA_MODE: ${{ env.GITDOC_DISTRIBUTION == 'true' && 'candidate' || 'rehearsal' }}
+          PACKAGE_ID: ${{ steps.package.outputs.artifact-id }}
+        run: |
+          $version = python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])'
+          python qa/release/installed.py build --target windows --mode $env:QA_MODE --version "$version" --packages dist --artifact-id $env:PACKAGE_ID
+
+  installed-qa:
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || inputs.installed_qa_rehearsal
+    needs: [macos, windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos
+            runner: macos-15
+          - target: windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      QA_MODE: ${{ github.event_name == 'push' && 'candidate' || 'rehearsal' }}
+      PACKAGE_ID: ${{ needs[matrix.target].outputs.artifact_id }}
+      QA_BUILD: ${{ needs[matrix.target].outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ env.PACKAGE_ID }}
+          merge-multiple: true
+          path: qa-package
+      - name: Prepare the DOCX rendering dependency on the disposable runner
+        id: office
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          set -eu
+          if [ "$RUNNER_OS" = macOS ]; then
+            test -x /Applications/LibreOffice.app/Contents/MacOS/soffice || brew install --cask libreoffice
+          else
+            office="$(cygpath -u "$ProgramFiles")/LibreOffice/program/soffice.exe"
+            test -f "$office" || choco install libreoffice-fresh --no-progress -y
+          fi
+      - name: Execute installed QA against the uploaded package
+        env:
+          QA_TARGET: ${{ matrix.target }}
+          QA_OFFICE_SETUP: ${{ steps.office.outcome }}
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
+          python qa/release/installed.py run --target "$QA_TARGET" --mode "$QA_MODE" --version "$version" \
+            --packages qa-package --artifact-id "$PACKAGE_ID" --output qa-result
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: gitdoc-installed-qa-${{ matrix.target }}-${{ github.run_attempt }}
+          path: qa-result/
           if-no-files-found: error
 
   release-assets-ready:
-    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' }}
-    needs: [macos, windows, desktop-updates]
+    if: ${{ always() && ((github.event_name == 'push' && github.ref_type == 'tag') || inputs.installed_qa_rehearsal) }}
+    needs: [macos, windows, desktop-updates, installed-qa]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      QA_MODE: ${{ github.event_name == 'push' && 'candidate' || 'rehearsal' }}
+      MACOS_ID: ${{ needs.macos.outputs.artifact_id }}
+      WINDOWS_ID: ${{ needs.windows.outputs.artifact_id }}
     steps:
-      - name: Require both installer checks and updater regression
+      - name: Require both package builds, both QA jobs and the candidate updater regression
         env:
           MACOS_RESULT: ${{ needs.macos.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
           UPDATER_RESULT: ${{ needs.desktop-updates.result }}
+          QA_RESULT: ${{ needs.installed-qa.result }}
         run: |
-          test "$MACOS_RESULT:$WINDOWS_RESULT:$UPDATER_RESULT" = success:success:success
+          set -eu
+          test "$MACOS_RESULT:$WINDOWS_RESULT:$QA_RESULT" = success:success:success
+          if [ "$QA_MODE" = candidate ]; then
+            test "$UPDATER_RESULT" = success
+          fi
+          test -n "$MACOS_ID"
+          test -n "$WINDOWS_ID"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ env.MACOS_ID }}
+          merge-multiple: true
+          path: qa-packages/macos
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ env.WINDOWS_ID }}
+          merge-multiple: true
+          path: qa-packages/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: gitdoc-installed-qa-macos-${{ github.run_attempt }}
+          path: qa-results/macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: gitdoc-installed-qa-windows-${{ github.run_attempt }}
+          path: qa-results/windows
+      - name: Verify result identity and required case evidence
+        env:
+          MACOS_BUILD: ${{ needs.macos.outputs.build }}
+          WINDOWS_BUILD: ${{ needs.windows.outputs.build }}
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
+          printf '%s\n' "$MACOS_BUILD" > macos-build.json
+          printf '%s\n' "$WINDOWS_BUILD" > windows-build.json
+          python qa/release/verify.py --mode "$QA_MODE" --version "$version" \
+            --macos-artifact-id "$MACOS_ID" --macos-build macos-build.json \
+            --macos-package "qa-packages/macos/GitDoc-$version-macos-arm64.dmg" \
+            --macos-report qa-results/macos/report.json \
+            --windows-artifact-id "$WINDOWS_ID" --windows-build windows-build.json \
+            --windows-package "qa-packages/windows/GitDoc-$version-windows-x64-setup.exe" \
+            --windows-report qa-results/windows/report.json
