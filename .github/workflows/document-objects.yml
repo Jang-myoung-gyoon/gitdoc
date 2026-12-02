@@ -15,6 +15,7 @@ jobs:
     outputs:
       engine: ${{ steps.scope.outputs.engine }}
       suites: ${{ steps.scope.outputs.suites }}
+      office_groups: ${{ steps.scope.outputs.office_groups }}
       desktop: ${{ steps.scope.outputs.desktop }}
       native_pdf: ${{ steps.scope.outputs.native_pdf }}
       browser: ${{ steps.scope.outputs.browser }}
@@ -81,10 +82,14 @@ jobs:
           name: converter-install-office
           path: ${{ runner.temp }}/gitdoc-converters/*.log
           if-no-files-found: error
-      - name: Run Office regressions and record group durations
+      - name: Run selected Office regressions and record group durations
         if: matrix.suite == 'office'
+        env:
+          OFFICE_GROUPS: ${{ needs.scope.outputs.office_groups }}
         run: |
-          for suite in word slides spreadsheet shared; do
+          test -n "$OFFICE_GROUPS"
+          read -ra suites <<< "$OFFICE_GROUPS"
+          for suite in "${suites[@]}"; do
             echo "::group::Office regression $suite"
             start=$SECONDS
             code=0
