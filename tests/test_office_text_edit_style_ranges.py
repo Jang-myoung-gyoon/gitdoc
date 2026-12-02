@@ -66,6 +66,7 @@ class WordRangePreservationTests(unittest.TestCase):
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
         ), patch.object(PagedEditor, "render", side_effect=capture), closing(CanvasSession()) as canvas:
             store.initialize()
+            store.set_desktop_review(False)
             path = Path(directory) / "line-end.docx"
             path.write_bytes(initial)
             doc = register(str(path), "Synthetic Word line end")
@@ -81,10 +82,9 @@ class WordRangePreservationTests(unittest.TestCase):
             self.assertEqual(at_render, [original, typed, entered, original, entered, typed])
 
             saved = canvas.save("Preserve the original Word runs after Enter", 1)
-            with store.database(readonly=True) as database:
-                reopened = store.find_version(database, doc, saved["id"], "extension, content")
-            self.assertEqual(reopened["extension"], "docx")
-            self.assertEqual(canonical_document(reopened["content"]), typed)
+            canvas.open(doc, "main", saved["id"], 1)
+            self.assertEqual(canvas.extension, "docx")
+            self.assertEqual(at_render[-1], typed)
             self.assertEqual(path.read_bytes(), initial)
 
     def test_size_on_later_part_of_same_line(self):
@@ -157,6 +157,46 @@ class WordRangePreservationTests(unittest.TestCase):
 
 
 class SlideRangePreservationTests(unittest.TestCase):
+    def edit_and_reopen(self, original, *operations):
+        """Check the file submitted to the renderer at each bridge checkpoint."""
+        rendered = []
+
+        def capture(_deck, presentation, index, data=None):
+            self.assertEqual(index, 0)
+            rendered.append(etree.tostring(presentation.slides[index]._element, method="c14n"))
+            return {"page": index + 1}
+
+        with TemporaryDirectory() as directory, patch.object(
+            store, "DATABASE", Path(directory) / "synthetic.sqlite3"
+        ), patch.object(Deck, "render", autospec=True, side_effect=capture), patch.object(
+            Deck, "prime_preview", autospec=True
+        ), closing(CanvasSession()) as canvas:
+            store.initialize()
+            store.set_desktop_review(False)
+            path = Path(directory) / "mixed-runs.pptx"
+            path.write_bytes(original)
+            doc = register(str(path), "Synthetic slide edit")
+            base = detail(doc, "main")["branch"]["head_id"]
+            canvas.open(doc, "main", base, 1)
+            for operation in operations:
+                canvas.page(number=1, **operation)
+            through_edits = rendered[:]
+            for step in ("undo", "redo"):
+                for _ in operations:
+                    canvas.page(number=1, operation=step)
+            saved = canvas.save("Synthetic slide preservation", 1)
+            canvas.open(doc, "main", saved["id"], 1)
+            self.assertEqual(canvas.extension, "pptx")
+            self.assertEqual(path.read_bytes(), original)
+            saved_data = canvas.active().data
+
+        for before, after in zip(through_edits, through_edits[1:]):
+            self.assertNotEqual(after, before)
+        self.assertEqual(rendered[len(through_edits):], [
+            *reversed(through_edits[:-1]), *through_edits[1:], through_edits[-1],
+        ])
+        return Presentation(io.BytesIO(saved_data))
+
     def test_centered_line_end_enter_preserves_alignment_and_original_runs(self):
         for unit in ("frame", "grouped-frame", "table-cell"):
             with self.subTest(unit=unit):
@@ -203,20 +243,20 @@ class SlideRangePreservationTests(unittest.TestCase):
         original_frame = frame_at(original, address)
         original_runs = runs(original_frame.paragraphs[0])
         original_text = original_frame.text
-        with closing(Deck(initial)) as working:
-            for suffix in ("\n", "\n다음 C56"):
-                with self.subTest(suffix=suffix):
-                    candidate = Presentation(io.BytesIO(initial))
-                    working.edit_text(candidate, 0, address, original_text + suffix)
-                    after = reopen(save(candidate))
-                    first, second = frame_at(after, address).paragraphs
-                    self.assertEqual(geometry(after), geometry(original))
-                    self.assertEqual(first.alignment, PP_ALIGN.CENTER)
-                    self.assertEqual(second.alignment, PP_ALIGN.CENTER)
-                    self.assertEqual(runs(first), original_runs)
-                    self.assertEqual(second.text, suffix[1:])
-                    if unit == "table-cell":
-                        self.assertEqual(after.table.cell(0, 0).text, "이웃 K89")
+        entered = {"text_edit": {"target": address, "text": original_text + "\n"}}
+        typed = {"text_edit": {"target": address, "text": original_text + "\n다음 C56"}}
+        for operations, expected in (((entered,), ""), ((entered, typed), "다음 C56")):
+            with self.subTest(new_line=expected):
+                reopened = self.edit_and_reopen(initial, *operations)
+                after = find_shape(reopened.slides[0].shapes, address["id"])
+                first, second = frame_at(after, address).paragraphs
+                self.assertEqual(geometry(after), geometry(original))
+                self.assertEqual(first.alignment, PP_ALIGN.CENTER)
+                self.assertEqual(second.alignment, PP_ALIGN.CENTER)
+                self.assertEqual(runs(first), original_runs)
+                self.assertEqual(second.text, expected)
+                if unit == "table-cell":
+                    self.assertEqual(after.table.cell(0, 0).text, "이웃 K89")
 
     def test_size_on_later_part_of_same_line(self):
         self.check_range("size", same_line=True)
@@ -271,16 +311,17 @@ class SlideRangePreservationTests(unittest.TestCase):
             run.font.bold = bold
 
         initial = save(presentation)
-        working = Deck(initial)
-        self.addCleanup(working.close)
         start = frame.text.index("B34")
         end = start + len("B34")
         if operation == "size":
-            working.edit_text(presentation, 0, address, frame.text, [(start, end, 27)])
+            reopened = self.edit_and_reopen(initial, {"text_edit": {
+                "target": address, "text": frame.text, "sizes": [[start, end, 27]],
+            }})
         else:
-            working.apply(presentation, 0, "color", target=address,
-                          value="C53140", selection=[start, end])
-        reopened = Presentation(io.BytesIO(save(presentation)))
+            reopened = self.edit_and_reopen(initial, {
+                "operation": "color", "target": address, "value": "C53140",
+                "selection": [start, end],
+            })
         original = Presentation(io.BytesIO(initial))
 
         def frame_in(deck, target):
