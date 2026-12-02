@@ -106,6 +106,8 @@ async def check(args, scratch):
         environment = isolated_env(runner, database)
         async with mcp_session(python, engine, environment, runner, log) as (session, _):
             fixture = await read_web_fixture(session, spec)
+            if args.desktop_fixture:
+                await check_rejected_versions(session, spec)
     query = dict(base=spec["original_version_id"], target=spec["saved_version_id"],
                  branch=fixture["saved"]["branch_name"])
     subprocess.run(
@@ -126,6 +128,21 @@ def check_rejected(loader, source, identity, runner, message):
         require(message in str(error) and not destination.exists(), str(error))
     else:
         raise AssertionError("Invalid handoff was accepted")
+
+
+async def check_rejected_versions(session, spec):
+    bad_digest = ("0" if spec["saved_sha256"][0] != "0" else "1") + spec["saved_sha256"][1:]
+    wrong_version = dict(spec, saved_version_id=spec["original_version_id"])
+    for invalid, message in (
+        (dict(spec, saved_sha256=bad_digest), "Saved version differs from the desktop digest"),
+        (wrong_version, "Desktop handoff IDs do not describe an original and its saved DOCX revision"),
+    ):
+        try:
+            await read_web_fixture(session, invalid)
+        except ValueError as error:
+            require(str(error) == message, str(error))
+        else:
+            raise AssertionError(f"Invalid handoff accepted: {message}")
 
 
 async def seed_desktop_handoff(session, source, database):

@@ -124,13 +124,14 @@ async function waitForPairedImages(page) {
     if (message) return { error: message };
     if (images.length === 2 && images.every(image =>
       image.complete && image.naturalWidth > 0 && image.naturalHeight > 0)) {
-      return { dimensions: images.map(image => [image.naturalWidth, image.naturalHeight]) };
+      return { dimensions: images.map(image => [image.naturalWidth, image.naturalHeight]),
+        bounds: images.map(image => image.getBoundingClientRect().toJSON()) };
     }
   }, firstRow, { timeout: 100000 });
   try {
     const result = await rendered.jsonValue();
     assert.ok(!result.error, result.error);
-    return result.dimensions;
+    return result;
   } finally {
     await rendered.dispose();
   }
@@ -156,7 +157,7 @@ async function pairedPreview(page, capture) {
   page.on('response', recordResponse);
   try {
     await loadComparison(page);
-    const dimensions = await waitForPairedImages(page);
+    const { dimensions, bounds } = await waitForPairedImages(page);
     const previews = page.locator(firstRow).locator('.viewer-sheet img');
     assert.deepEqual(await previews.evaluateAll(images => images.map(image => image.alt)),
       ['기준 버전 1쪽', '비교 버전 1쪽']);
@@ -165,10 +166,34 @@ async function pairedPreview(page, capture) {
       assert.equal(response?.status, 200, endpoint);
       assert.equal(response.content_type, 'image/png', endpoint);
     }
+    assert.deepEqual(dimensions[0], dimensions[1], 'The single-page fixtures must have matching page sizes');
+    assert.ok(bounds[0].width > 0 && bounds[1].width > 0 && bounds[0].right <= bounds[1].left + 1,
+      'The Desktop comparison must show the original to the left of the save');
+    const differingPixels = await previews.evaluateAll(([left, right]) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = left.naturalWidth;
+      canvas.height = left.naturalHeight;
+      const context = canvas.getContext('2d');
+      const pixels = image => {
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, canvas.width, canvas.height).data;
+      };
+      const original = pixels(left);
+      const saved = pixels(right);
+      let count = 0;
+      for (let i = 0; i < original.length; i += 4) {
+        if (original[i] !== saved[i] || original[i + 1] !== saved[i + 1] ||
+            original[i + 2] !== saved[i + 2] || original[i + 3] !== saved[i + 3]) count++;
+      }
+      return count;
+    });
+    assert.ok(differingPixels > 0, 'The saved edit must appear in the rendered comparison');
     await visible(previews.first());
     await visible(previews.last());
     await capture('compare-preview.png');
-    return { rendered_pages: pageURLs.map((url, i) => ({ ...pngResponses.get(url), pixels: dimensions[i] })) };
+    return { differing_pixels: differingPixels,
+      rendered_pages: pageURLs.map((url, i) => ({ ...pngResponses.get(url), pixels: dimensions[i] })) };
   } catch (error) {
     error.previewResponses = Object.fromEntries(pngResponses);
     throw error;
@@ -187,13 +212,13 @@ async function responsive(page, capture) {
         '[data-previous]', '[data-page]', '[data-next]', '[data-previous-change]', '[data-next-change]'];
       return {
         overflow: document.documentElement.scrollWidth > innerWidth + 1,
-        controlsFit: controls.every(selector => {
-          const box = header.querySelector(selector).getBoundingClientRect();
-          return box.width > 0 && box.left >= -1 && box.right <= innerWidth + 1;
+        clipped: controls.filter(selector => {
+          const box = header.querySelector(selector)?.getBoundingClientRect();
+          return !box || box.width <= 0 || box.left < -1 || box.right > innerWidth + 1;
         }),
       };
     });
-    assert.deepEqual(layout, { overflow: false, controlsFit: true }, `${width}px toolbar`);
+    assert.deepEqual(layout, { overflow: false, clipped: [] }, `${width}px toolbar`);
     await page.getByRole('button', { name: '버전 이력' }).click();
     await visible(page.locator('#history-dialog'));
     await page.locator('#history-dialog').getByRole('button', { name: '닫기' }).click();
@@ -204,6 +229,7 @@ async function responsive(page, capture) {
     assert.equal((await menu.locator('.reader-details strong').textContent()).trim(), title);
     const bounds = await menu.boundingBox();
     assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, `${width}px overflow menu`);
+    await capture(`compare-menu-${width}.png`);
     const highlight = menu.getByRole('checkbox', { name: '시각적 차이 표시' });
     const overlays = page.locator(firstRow).locator('canvas.viewer-overlay');
     assert.equal(await overlays.count(), 2);
@@ -295,8 +321,11 @@ async function main() {
           evidence: { error: 'Paired preview did not render. See web.docx.preview.' } };
       }
     } finally {
-      await context.tracing.stop({ path: path.join(output, 'browser-trace.zip') });
-      await context.close();
+      try {
+        await context.tracing.stop({ path: path.join(output, 'browser-trace.zip') });
+      } finally {
+        await context.close();
+      }
     }
     if (issues.length) {
       cases.browser_assertions = { browser_issues: issues };

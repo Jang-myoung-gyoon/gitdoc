@@ -434,6 +434,22 @@ def web_server(python, engine, env, output, workspace):
 
 
 def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, cases):
+    shared = dict(document_id=fixture["document_id"], original_version_id=spec["original_version_id"],
+                  saved_version_id=spec["saved_version_id"], workspace_id=fixture["workspace"],
+                  original_sha256=fixture["original"]["sha256"], saved_sha256=fixture["saved"]["sha256"])
+    try:
+        collect_browser(args, python, engine, env, scratch, output, fixture, spec, cases)
+    except BrowserBlocked as error:
+        block(cases, WEB, error.kind, str(error))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        block(cases, WEB, "browser_runtime", str(error))
+    finally:
+        for case in WEB:
+            if case in cases:
+                cases[case]["evidence"].update(shared)
+
+
+def collect_browser(args, python, engine, env, scratch, output, fixture, spec, cases):
     node = Path(args.node).resolve(strict=True) if args.node else which("node")
     if not node:
         raise BrowserBlocked("node_missing", "Node.js was not found")
@@ -468,11 +484,9 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
                             process.wait(timeout=5)
     result_file = scratch / "browser-results.json"
     results = read_json(result_file) if result_file.is_file() else {}
-    shared = dict(document_id=fixture["document_id"], original_version_id=spec["original_version_id"],
-                  saved_version_id=spec["saved_version_id"], workspace_id=fixture["workspace"])
     for case in WEB:
         result = results.get(case)
-        evidence = dict(shared, **(result["evidence"] if result else {}))
+        evidence = dict(result["evidence"]) if result else {}
         if "browser_assertions" in results:
             cases[case] = dict(status="fail", failure_kind="browser_assertion",
                                evidence=dict(evidence, **results["browser_assertions"]))
@@ -487,7 +501,6 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
                                failure_kind=error.get("kind", "browser_runtime"))
             continue
         if result["status"] == "pass" and case == WEB[0]:
-            evidence.update(original_sha256=fixture["original"]["sha256"], saved_sha256=fixture["saved"]["sha256"])
             verify_download_case(cases, case, scratch, fixture, spec, evidence)
         else:
             cases[case] = dict(status=result["status"], evidence=evidence,
@@ -511,8 +524,10 @@ def preview_env(args, env):
 
 
 def preview_arguments(parser):
-    parser.add_argument("--soffice", type=Path, help="Optional local LibreOffice executable")
-    parser.add_argument("--pdftoppm", type=Path, help="Optional local Poppler executable for previews that require it")
+    parser.add_argument("--soffice", type=Path, default=os.environ.get("DOCVERS_SOFFICE"),
+                        help="Optional local LibreOffice executable (DOCVERS_SOFFICE)")
+    parser.add_argument("--pdftoppm", type=Path, default=os.environ.get("DOCVERS_PDFTOPPM"),
+                        help="Optional local Poppler executable (DOCVERS_PDFTOPPM)")
 
 
 def browser_arguments(parser):
@@ -557,12 +572,7 @@ def run_checks(args, load_fixture, *, csv_fixture=False):
             result = asyncio.run(exercise_mcp(python, engine, env, scratch, output, spec, cases,
                                               rehearsal=args.rehearsal, csv_fixture=csv_fixture))
             if result is not None and not any(case in cases for case in WEB):
-                try:
-                    exercise_browser(args, python, engine, env, scratch, output, *result, cases)
-                except BrowserBlocked as error:
-                    block(cases, WEB, error.kind, str(error))
-                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                    block(cases, WEB, "browser_runtime", str(error))
+                exercise_browser(args, python, engine, env, scratch, output, *result, cases)
     except (OSError, ValueError) as error:
         block(cases, case_ids, "package_preflight", str(error))
     block(cases, case_ids, "dependency", "A prerequisite QA case did not complete")

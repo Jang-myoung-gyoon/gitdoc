@@ -19,7 +19,7 @@ The controller invokes `run.py --context <context.json> --result <web.json>`. Th
 
 In controller mode, use the desktop GUI handoff with `document_id`, `base_version_id`, `target_version_id`, `base_sha256`, `target_sha256`, `branch` and `expected_text`. The controller supplies the synthetic database path. If the handoff includes a database filename, it must point to that same database. The desktop fixture begins with a blank DOCX and saves `left new right` with only `new` bold. The viewer checks both downloaded contents and their desktop digests. The independent stdio case edits one cell in a two-row CSV and checks the unchanged cells, both versions after a fresh session and rejection without any version or branch change. A missing or invalid handoff blocks the comparison and leaves the MCP checks runnable.
 
-Provision Playwright and Chromium on the controller's disposable host before invoking the driver. Set `NODE_PATH` if Playwright is outside the project and `PLAYWRIGHT_BROWSERS_PATH` if Chromium is outside the test profile. A missing browser or converter requires another run on a provisioned host.
+Provision Playwright and Chromium on the controller's disposable host before invoking the driver. Set `NODE_PATH` if Playwright is outside the project and `PLAYWRIGHT_BROWSERS_PATH` if Chromium is outside the test profile. Set `DOCVERS_SOFFICE` or `DOCVERS_PDFTOPPM` for converter paths on that host. A missing browser or converter requires another run on a provisioned host.
 
 ## Standalone desktop handoff
 
@@ -52,13 +52,13 @@ Read `report.json` in the newly created output directory. Each case has `case_id
 | Case | Verified behavior |
 | --- | --- |
 | `web.docx.compare` | Library search, version-history comparison, exact workspace and version IDs, reader header, version-specific links, downloads and DOCX integrity |
-| `web.docx.preview` | Version-specific first-page PNG responses and both decoded images, with URLs and pixel dimensions in the report |
-| `web.docx.responsive` | Reader toolbar fit at 390 and 320 px, history dialog, visibility changes in both highlight overlays and return to the library |
+| `web.docx.preview` | Version-specific PNG responses, equal-size pages displayed side by side and a rendered pixel difference from the saved edit |
+| `web.docx.responsive` | Reader toolbar fit at 390 and 320 px, history dialog, overflow menu screenshots, visibility changes in both highlight overlays and return to the library |
 | `mcp.stdio.tools` | Installed JSON-RPC handshake and paginated tool inventory against `mcp-tools.json` |
 | `mcp.docx.roundtrip` | Synthetic DOCX registration, read, edit, fresh stdio session, version list and reopening both versions |
 | `mcp.docx.reject` | Invalid edit operation returns an error and leaves history and branch state intact |
 
-Keep the screenshots, trace and logs with the JSON report. The report lists files as they are captured and records observed preview response statuses on rendering failure. A viewer startup or Chromium launch failure blocks browser verification while preserving independent MCP results. A failed paired preview blocks the responsive overlay checks. To verify the browser slice, the QA host must allow the packaged viewer to bind a loopback port and Playwright to launch Chromium.
+Keep the screenshots, trace and logs with the JSON report. The report lists files as they are captured and records observed preview response statuses on rendering failure. A viewer startup or Chromium launch failure blocks browser verification and preserves the resolved fixture IDs, both version digests and the independent MCP results. A failed paired preview blocks the responsive overlay checks. To verify the browser slice, the QA host must allow the packaged viewer to bind a loopback port and Playwright to launch Chromium.
 
 If the host blocks loopback or browser startup, use the socket-free route check for diagnosis. It seeds the handoff through real MCP stdio, takes the same read-only SQLite backup and exercises the viewer's library, history, comparison and download routes through its Flask test client. It also checks that a handoff with the wrong installer digest is rejected.
 
