@@ -36,7 +36,8 @@ def stage_graph(name, nodes):
 def delivery_reader(release_client, root):
     if release_client is not None:
         return release_client()
-    if os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1":
+    if (os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"
+            or os.environ.get("GITDOC_DEV_GITHUB_OWNER_READ") == "1"):
         return github.owner_client(root)
     return github.GitHub()
 
@@ -155,10 +156,28 @@ def release_result(state):
     return result
 
 
+def report_receipt(receipt):
+    reports = {}
+    for item in [receipt, *receipt.get("blockers", [])]:
+        if report := item.get("decision"):
+            key = f"{report['code']}:{item.get('pull_request', '')}:{item.get('sha', '')}"
+            reports[key] = report | {"recorded_at": time(), "links": item.get("urls", [])}
+    return {"deployment_reports": reports, "open_reports": list(reports)}
+
+
+def github_error(error):
+    if not error.owner_decision:
+        return github.progress("wait", str(error))
+    return github.needs_decision(
+        str(error), "release_scope", "정식 출시 범위 확인",
+        [str(error), "현재 PR과 태그 조합으로는 지정된 묶음을 안전하게 출시할 수 없습니다."],
+        "다른 PR이나 새 버전으로 출시 범위를 바꿀지, 이번 출시를 보류할지 결정해 주세요.")
+
+
 def github_receipt(receipt):
     if receipt["phase"] == "released":
-        return {"github_release": receipt, "status": "released", "finished_at": time()}
-    return {"github_release": receipt, "status": "github_waiting"}
+        return {"github_release": receipt, "status": "released", "finished_at": time()} | report_receipt(receipt)
+    return {"github_release": receipt, "status": "github_waiting"} | report_receipt(receipt)
 
 
 def recover_runner(state, receipt):
@@ -176,7 +195,7 @@ def github_check(state, release_client):
             result |= steps.advise(state, "deployment", "Summarize the verified release failure and repair path.", receipt)
         return result
     except github.ReleaseError as error:
-        return github_receipt(github.progress("wait", str(error)))
+        return github_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError, ParseError):
         return github_receipt(github.progress("wait", "Could not verify the GitHub batch state."))
 
@@ -187,7 +206,7 @@ def github_batch_advance(state, release_advance):
         return github_receipt(release_advance(Path(state["root"]), state["release_batch"], receipt,
                                              enabled=os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1"))
     except github.ReleaseError as error:
-        return github_receipt(github.progress("wait", str(error)))
+        return github_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError, ParseError, BadZipFile):
         return github_receipt(github.progress("wait", "GitHub operation could not be verified. Refresh its state."))
 
@@ -211,7 +230,7 @@ def github_gate(state, release_advance):
 
 def merge_receipt(receipt):
     return {"github_merge": receipt, "status": (
-        "features_merged" if receipt["phase"] == "features_merged" else "github_merge_waiting")}
+        "features_merged" if receipt["phase"] == "features_merged" else "github_merge_waiting")} | report_receipt(receipt)
 
 
 def merge_check(state, release_client):
@@ -235,7 +254,7 @@ def merge_check(state, release_client):
             result |= steps.advise(state, "deployment", "Summarize the verified CI failure and repair path.", receipt)
         return result
     except github.ReleaseError as error:
-        return merge_receipt(github.progress("wait", str(error)))
+        return merge_receipt(github_error(error))
     except (URLError, OSError, ValueError, KeyError, TypeError):
         return merge_receipt(github.progress("wait", "Could not verify the GitHub merge queue."))
 
@@ -245,7 +264,7 @@ def merge_feature(state, merge_advance):
     try:
         result = merge_advance(Path(state["root"]), state["merge_queue"], receipt, enabled=True)
     except github.ReleaseError as error:
-        result = github.progress("wait", str(error))
+        result = github_error(error)
     except (URLError, OSError, ValueError, KeyError, TypeError):
         result = github.progress("wait", "GitHub merge could not be verified. Refresh its state.")
     if (result["phase"] == receipt["phase"] and result.get("pull_request") == receipt["pull_request"]):
@@ -294,9 +313,11 @@ def cleanup_worktrees(state):
                                                    sha, main, check=False).returncode for sha in context):
             return output | {"cleanup": {"detail": "Verified merge heads are unavailable in fetched GitDoc main."}}
         client = github.owner_client(root)
-        result = cleanup_merged_worktrees(root, main, active_paths=active_paths)
+        release_heads, release_branches = github.release_retention(client)
+        retention = {"release_heads": release_heads, "release_branches": release_branches}
+        result = cleanup_merged_worktrees(root, main, active_paths=active_paths, **retention)
         try:
-            result["remote_branches"] = github.cleanup_remote_branches(root, client, main)
+            result["remote_branches"] = github.cleanup_remote_branches(root, client, main, **retention)
         except (github.ReleaseError, OSError, ValueError, TimeoutExpired, URLError, KeyError, TypeError):
             result["detail"] = "Remote branch cleanup could not be verified."
         return output | {"cleanup": result}

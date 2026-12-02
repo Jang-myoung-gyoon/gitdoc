@@ -85,6 +85,8 @@ class State(Request, total=False):
     cleanup: dict
     handoff_ready: bool
     handoff_receipt: dict
+    deployment_reports: Annotated[dict[str, dict], or_]
+    open_reports: list[str]
 
 
 DEFAULT_MAX_RETRIES = 12
