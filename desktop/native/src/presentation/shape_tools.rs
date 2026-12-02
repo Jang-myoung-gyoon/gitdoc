@@ -11,6 +11,10 @@ pub(super) struct PageShape {
     pub(super) move_up: bool,
     pub(super) move_down: bool,
     pub(super) resize: bool,
+    #[serde(default)]
+    pub(super) crop: [u32; 4],
+    #[serde(default)]
+    pub(super) xy: [u32; 2],
 }
 
 impl PageShape {
@@ -20,6 +24,7 @@ impl PageShape {
             "ellipse" => "타원",
             "triangle" => "삼각형",
             "arrow" => "화살표",
+            "picture" => "그림",
             _ => "다각형",
         }
     }
@@ -42,6 +47,7 @@ impl PageShape {
             [section, paragraph] if format == Format::Hangul => {
                 format!("구역 {} · 문단 {}", section + 1, paragraph + 1)
             }
+            [1, paragraph, index] => format!("본문 문단 {} · 개체 {}", paragraph + 1, index + 1),
             [_, paragraph] => format!("본문 문단 {}", paragraph + 1),
             _ => "위치 확인 필요".into(),
         }
@@ -78,6 +84,8 @@ impl Editor {
                             self.toolbar_more = false;
                             self.selected_table = None;
                             self.shape_size = shape.size;
+                            self.doc_picture_xy = shape.xy;
+                            self.doc_picture_crop = shape.crop;
                             if self.text_edit().is_none() {
                                 self.text = None;
                                 self.selected = None;
@@ -96,6 +104,11 @@ impl Editor {
             else {
                 return;
             };
+            if shape.kind == "picture" {
+                let address = shape.address.clone();
+                self.doc_picture_tools(ui, action, &address);
+                return;
+            }
             let shape_value = json!({"address": shape.address, "digest": self.edit_digest});
             let ready = self.text_edit().is_none();
             ui.label(format!(
@@ -162,6 +175,24 @@ impl Editor {
                 size_tools(ui, action);
                 move_tools(ui, action);
             }
+            if self.extension == "doc" {
+                ui.add_enabled_ui(ready, |ui| {
+                    ui.menu_button("도형 색", |ui| {
+                        for (label, fill, outline) in [
+                            ("파란색", "DCE8F8", "23456A"),
+                            ("녹색", "D6EDDB", "1B633D"),
+                            ("주황색", "FCE0C6", "8A3D18"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                let mut value = shape_value.clone();
+                                value["colors"] = json!({"fill": fill, "outline": outline});
+                                *action = Some(("doc_shape_color", value));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
             ui.separator();
             button(
                 ui,
@@ -172,6 +203,101 @@ impl Editor {
                     *action = Some(("delete_shape", shape_value));
                 },
             );
+        });
+    }
+}
+
+impl Editor {
+    fn doc_picture_tools(
+        &mut self,
+        ui: &mut Ui,
+        action: &mut Option<(&str, Value)>,
+        address: &[u32],
+    ) {
+        let ready = self.text_edit().is_none();
+        let mut request = |change: &str, fields: Value| {
+            let mut payload =
+                json!({"address": address, "digest": self.edit_digest, "change": change});
+            if let Some(fields) = fields.as_object() {
+                for (key, value) in fields {
+                    payload[key] = value.clone();
+                }
+            }
+            *action = Some(("doc_picture", payload));
+        };
+        ui.add_enabled_ui(ready, |ui| {
+            ui.menu_button("그림 편집", |ui| {
+                if ui.button("교체").clicked()
+                    && let Some(file) = rfd::FileDialog::new()
+                        .add_filter("PNG / JPEG", &["png", "jpg", "jpeg"])
+                        .pick_file()
+                {
+                    request("replace", json!({"file": file}));
+                    ui.close();
+                }
+                if ui.button("삭제").clicked() {
+                    request("delete", Value::Null);
+                    ui.close();
+                }
+                ui.horizontal(|ui| {
+                    let label = ui.label("비율 유지 너비");
+                    ui.add(
+                        DragValue::new(&mut self.shape_size[0])
+                            .range(2..=180)
+                            .suffix(" mm"),
+                    )
+                    .labelled_by(label.id);
+                    if ui.button("크기 적용").clicked() {
+                        request("size", json!({"width": self.shape_size[0]}));
+                        ui.close();
+                    }
+                });
+            });
+            ui.menu_button("그림 자르기", |ui| {
+                for (index, label) in ["왼쪽", "위", "오른쪽", "아래"].into_iter().enumerate()
+                {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(label);
+                        ui.add(
+                            DragValue::new(&mut self.doc_picture_crop[index])
+                                .range(0..=40)
+                                .suffix(" %"),
+                        )
+                        .labelled_by(label.id);
+                    });
+                }
+                if ui.button("자르기 적용").clicked() {
+                    request("crop", json!({"crop": self.doc_picture_crop}));
+                    ui.close();
+                }
+            });
+            ui.menu_button("그림 배치", |ui| {
+                for (index, label) in ["페이지 왼쪽에서", "페이지 위쪽에서"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(label);
+                        ui.add(
+                            DragValue::new(&mut self.doc_picture_xy[index])
+                                .range(0..=if index == 0 { 150 } else { 220 })
+                                .suffix(" mm"),
+                        )
+                        .labelled_by(label.id);
+                    });
+                }
+                for (label, mode) in [
+                    ("글자처럼", "inline"),
+                    ("사각형 줄 바꿈", "square"),
+                    ("본문 뒤", "behind"),
+                    ("본문 앞", "front"),
+                ] {
+                    if ui.button(label).clicked() {
+                        request("position", json!({"mode": mode, "xy": self.doc_picture_xy}));
+                        ui.close();
+                    }
+                }
+            });
         });
     }
 }

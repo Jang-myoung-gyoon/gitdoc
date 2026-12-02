@@ -427,7 +427,10 @@ class CanvasSession:
         if working.position == 0:
             raise ValueError("저장할 변경이 없습니다.")
         slide = self.extension == "pptx"
-        upload = prepare_upload(self.filename, working.data if slide else working.final_data())
+        content = working.data if slide else working.final_data()
+        if self.extension == "doc":
+            working.verify_saved_objects(content)
+        upload = prepare_upload(self.filename, content)
         if slide:
             try:
                 working.prime_preview(upload[3])

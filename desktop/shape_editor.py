@@ -392,7 +392,83 @@ def apply_shape(data, address, operation, size, *, hangul, binary_word=False):
         return rewrite_package(archive, {part: root})
 
 
-def prepare_legacy_shapes(data):
+def edit_legacy_shape_color(data, address, colors):
+    if (not isinstance(address, list) or len(address) != 2 or address[0] != 0
+            or type(address[1]) is not int or not isinstance(colors, dict) or not colors
+            or any(key not in ("fill", "outline") or not isinstance(color, str)
+                   or not re.fullmatch("[0-9A-Fa-f]{6}", color) for key, color in colors.items())):
+        raise ValueError("편집할 도형과 RGB 색상을 확인하세요.")
+    with open_package(data) as archive:
+        office_parts(archive, "docx")
+        root = parse_part(archive, WORD_PART)
+        shape = next((item for index, item in shapes_in(root, False, True) if index == (address[1],)), None)
+        if shape is None:
+            raise ValueError("편집할 인라인 도형을 다시 선택하세요.")
+        for key, color in colors.items():
+            color = color.upper()
+            if shape.drawing:
+                transforms = shape.drawing[1].getparent()
+                props = transforms.getparent()
+                if key == "outline":
+                    line = props.find(A + "ln")
+                    if line is None:
+                        line = etree.SubElement(props, A + "ln")
+                    props = line
+                alternatives = ("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
+                for node in list(props):
+                    if node.tag in {A + kind for kind in alternatives}:
+                        props.remove(node)
+                fill = etree.Element(A + "solidFill")
+                etree.SubElement(fill, A + "srgbClr", val=color)
+                if key == "fill":
+                    geometry = props.find(A + "prstGeom")
+                    geometry.addnext(fill)
+                else:
+                    props.insert(0, fill)
+            if shape.vml is not None:
+                attribute, child, visible = (("fillcolor", "fill", "filled") if key == "fill"
+                                             else ("strokecolor", "stroke", "stroked"))
+                shape.vml.set(attribute, "#" + color)
+                shape.vml.set(visible, "t")
+                if (style := shape.vml.find(V + child)) is not None:
+                    style.set("color", "#" + color)
+        return rewrite_package(archive, {WORD_PART: root})
+
+
+def direct_shape_rgb(shape, path, attribute):
+    color = None
+    if shape.drawing:
+        props = shape.drawing[1].getparent().getparent()
+        node = props.find("/".join(A + name for name in path.split("/")))
+        color = node.get("val") if node is not None else None
+    if color is None and shape.vml is not None:
+        color = shape.vml.get(attribute, "").lstrip("#")
+    return color.upper() if color and re.fullmatch("[0-9A-Fa-f]{6}", color) else None
+
+
+def word_shape_colors(data):
+    """Collect direct RGB values that the converter can verify."""
+    with open_package(data) as archive:
+        result = []
+        for address, shape in shapes_in(parse_part(archive, WORD_PART), False, True):
+            colors = [direct_shape_rgb(shape, "solidFill/srgbClr", "fillcolor"),
+                      direct_shape_rgb(shape, "ln/solidFill/srgbClr", "strokecolor")]
+            result.append((address, shape.kind, shape.width, shape.height, colors))
+        return result
+
+
+def verify_word_shapes(expected, reopened):
+    before, after = map(word_shape_colors, (expected, reopened))
+    if len(before) == len(after) and all(
+        address == new_address and kind == other and abs(w - x) <= .05 and abs(h - y) <= .05
+        and all(a is None or a == b for a, b in zip(colors, reopened_colors))
+        for (address, kind, w, h, colors), (new_address, other, x, y, reopened_colors) in zip(before, after)
+    ):
+        return
+    raise ValueError("DOC로 다시 열었을 때 네이티브 도형이 달라져 저장하지 않았습니다.")
+
+
+def prepare_legacy_shapes(data, *, preserve_rgb=False):
     """Keep the classic shape geometry when LibreOffice writes the binary DOC."""
     with open_package(data) as archive:
         root = parse_part(archive, WORD_PART)
@@ -405,6 +481,13 @@ def prepare_legacy_shapes(data):
             alternate = fallback.getparent()
             picture = deepcopy(parent)
             legacy = next(node for node in picture if node.tag != V + "shapetype")
+            if preserve_rgb:
+                for path, attribute, child in (("solidFill/srgbClr", "fillcolor", "fill"),
+                                               ("ln/solidFill/srgbClr", "strokecolor", "stroke")):
+                    if (color := direct_shape_rgb(shape, path, attribute)) is not None:
+                        legacy.set(attribute, "#" + color)
+                        if (style_node := legacy.find(V + child)) is not None:
+                            style_node.set("color", "#" + color)
             style = legacy.get("style")
             if absolute_vml(style):
                 # Older LibreOffice uses a floating VML fallback even when DrawingML is inline.
