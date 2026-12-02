@@ -19,7 +19,7 @@ The controller invokes `run.py --context <context.json> --result <web.json>`. Th
 
 In controller mode, use the desktop GUI handoff with `document_id`, `base_version_id`, `target_version_id`, `base_sha256`, `target_sha256`, `branch` and `expected_text`. The controller supplies the synthetic database path. If the handoff includes a database filename, it must point to that same database. The desktop fixture begins with a blank DOCX and saves `left new right` with only `new` bold. The viewer checks both downloaded contents and their desktop digests. The independent stdio case edits one cell in a two-row CSV and checks the unchanged cells, both versions after a fresh session and rejection without any version or branch change. A missing or invalid handoff blocks the comparison and leaves the MCP checks runnable.
 
-A browser pass requires nonempty screenshots of the desktop comparison, version links, the original and saved readers with their download menus, rendered preview, both narrow viewports and both overflow menus, plus the browser trace. The controller records missing evidence as a browser block and still emits the MCP result. Failed preview responses include the viewer's per-endpoint error when available.
+A browser pass requires PNG screenshots of the desktop comparison, version links, the original and saved readers with their download menus and history dialogs, rendered preview, both narrow viewports and both overflow menus, plus the Playwright trace ZIP. The recorded screenshots must match the viewports used during the run, and the ZIP must contain browser events. The controller records missing or invalid evidence as a browser block and still emits the MCP result. Failed preview responses include the viewer's per-endpoint error when available.
 
 Provision Playwright and Chromium on the controller's disposable host before invoking the driver. Set `NODE_PATH` if Playwright is outside the project and `PLAYWRIGHT_BROWSERS_PATH` if Chromium is outside the test profile. Set `DOCVERS_SOFFICE` or `DOCVERS_PDFTOPPM` for converter paths on that host. When LibreOffice is unavailable or macOS rejects the installed engine's converter sandbox, the runner attaches `preview-preflight.log` and records the preview as blocked. It still runs browser navigation, downloads and responsive controls if the viewer can bind loopback. A missing browser or converter requires another run on a provisioned host.
 
@@ -55,7 +55,7 @@ Read `report.json` in the newly created output directory. Each case has `case_id
 
 | Case | Verified behavior |
 | --- | --- |
-| `web.docx.compare` | Library search, version-history comparison, exact workspace and version IDs, comparison and individual reader headers, version-specific links, downloads and DOCX integrity |
+| `web.docx.compare` | Library search, version-history comparison, exact workspace and version IDs, comparison and individual reader headers, version-specific links, active history entry for each opened version, downloads and DOCX integrity |
 | `web.docx.preview` | Exact version metadata, one-to-one page alignment, version-specific PNG responses, equal-size pages displayed side by side and a rendered pixel difference from the saved edit |
 | `web.docx.responsive` | Reader toolbar fit at 390 and 320 px, history dialog, overflow menu screenshots, highlight toggling, zoom within the reader and return to the library |
 | `mcp.stdio.tools` | Installed JSON-RPC handshake and paginated tool inventory against `mcp-tools.json` |

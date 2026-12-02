@@ -127,6 +127,9 @@ async function openAndDownload(page, version, side, observed, capture) {
   const link = panel.getByRole('link', { name: /원본 다운로드/ });
   const downloadURL = new URL(await link.getAttribute('href'), page.url());
   assert.equal(downloadURL.href, versionURL(version, 'file'));
+  const versionTitle = panel.locator('.viewer-side-title strong');
+  const expectedTitle = [version.branch_name, version.version_label, version.filename].join(' · ');
+  assert.equal((await versionTitle.innerText()).trim(), expectedTitle);
   await visible(link);
   await capture(`reader-${side}.png`);
   const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), link.click()]);
@@ -135,6 +138,17 @@ async function openAndDownload(page, version, side, observed, capture) {
   await download.saveAs(path.join(scratch, `${side}.docx`));
   observed.download_url = downloadURL.href;
   observed.filename = download.suggestedFilename();
+  await page.getByRole('button', { name: '버전 이력', exact: true }).click();
+  const history = page.getByRole('dialog', { name: '버전 이력', exact: true });
+  await visible(history);
+  const opened = history.locator('.version[aria-current="true"]');
+  assert.equal((await opened.locator('.version-heading strong').innerText()).trim(), version.version_label);
+  const historyDownload = opened.getByRole('link', { name: /^원본 다운로드/ });
+  assert.equal(new URL(await historyDownload.getAttribute('href'), page.url()).href, downloadURL.href);
+  observed.history_version = version.version_label;
+  await capture(`reader-history-${side}.png`);
+  await history.getByRole('button', { name: '닫기' }).click();
+  await history.waitFor({ state: 'hidden' });
   await page.goBack();
   await comparison(page);
 }

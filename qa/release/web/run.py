@@ -23,7 +23,8 @@ from zipfile import BadZipFile, ZipFile
 HERE = Path(__file__).resolve().parent
 WEB = ("web.docx.compare", "web.docx.preview", "web.docx.responsive")
 BROWSER_EVIDENCE = {
-    WEB[0]: {"compare-desktop.png", "compare-version-links.png", "reader-original.png", "reader-saved.png"},
+    WEB[0]: {"compare-desktop.png", "compare-version-links.png", "reader-original.png", "reader-saved.png",
+             "reader-history-original.png", "reader-history-saved.png"},
     WEB[1]: {"compare-preview.png"},
     WEB[2]: {"compare-390.png", "compare-320.png", "compare-menu-390.png", "compare-menu-320.png"},
 }
@@ -534,6 +535,29 @@ def attach_browser_logs(cases, output):
 
 
 def check_browser_evidence(cases, output):
+    def inspect_trace():
+        with ZipFile(output / "browser-trace.zip") as archive:
+            files = [item for item in archive.infolist() if item.file_size > 0]
+            require(any(item.filename.endswith(".trace") for item in files), "Missing browser events")
+            require(archive.testzip() is None, "Corrupt browser trace")
+
+    def inspect_screenshot(name):
+        from PIL import Image
+
+        # Match the viewport used by Playwright, including the narrow layout screenshots.
+        narrow = re.search(r"-(390|320)\.png$", name)
+        expected = (int(narrow[1]), 720) if narrow else (1440, 900)
+        with Image.open(output / name, formats=["PNG"]) as image:
+            require(image.size == expected, f"Expected screenshot size {expected}, got {image.size}")
+            image.verify()
+
+    trace_error = None
+    if any(cases[case]["status"] == "pass" for case in BROWSER_EVIDENCE):
+        try:
+            inspect_trace()
+        except (BadZipFile, OSError, ValueError) as error:
+            trace_error = str(error)
+
     for case, screenshots in BROWSER_EVIDENCE.items():
         result = cases[case]
         if result["status"] != "pass":
@@ -543,11 +567,21 @@ def check_browser_evidence(cases, output):
         expected = screenshots | {"browser-trace.zip"}
         if "trace" in evidence:
             reported.add(evidence["trace"])
-        missing = sorted(name for name in expected
-                         if name not in reported or not (output / name).is_file() or not (output / name).stat().st_size)
-        if missing:
+        errors = []
+        for name in sorted(expected):
+            if name not in reported or not (output / name).is_file():
+                errors.append(f"{name} is missing")
+            elif name == "browser-trace.zip":
+                if trace_error:
+                    errors.append(f"{name}: {trace_error}")
+            else:
+                try:
+                    inspect_screenshot(name)
+                except (OSError, SyntaxError, ValueError) as error:
+                    errors.append(f"{name}: {error}")
+        if errors:
             result.update(status="blocked", failure_kind="browser_evidence")
-            evidence["error"] = "Missing or empty Playwright evidence: " + ", ".join(missing)
+            evidence["error"] = "Invalid Playwright evidence: " + ", ".join(errors)
 
 
 PREVIEW_HOST_CHECK = """

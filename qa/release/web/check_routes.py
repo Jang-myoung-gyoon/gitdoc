@@ -21,6 +21,7 @@ from pathlib import Path
 import sys
 
 from io import BytesIO
+from lxml import html
 from PIL import Image, ImageChops
 
 from app import app
@@ -50,7 +51,14 @@ for side in ("original", "saved"):
     assert f'href="{document}?version={identifier}"' in markup
     detail = client.get(document, query_string={"version": identifier})
     assert detail.status_code == 200
-    assert f'href="{endpoint}/file"' in detail.get_data(as_text=True)
+    reader = html.fromstring(detail.get_data(as_text=True))
+    assert reader.xpath('//article[@data-preview and @data-version-id=$id]//strong/text()',
+                        id=str(identifier)) == [" · ".join(version[key] for key in
+                                                           ("branch_name", "version_label", "filename"))]
+    opened = reader.xpath('//dialog[@id="history-dialog"]//article[@aria-current="true"]')
+    assert len(opened) == 1
+    assert opened[0].xpath('.//strong/text()') == [version["version_label"]]
+    assert opened[0].xpath('.//a[@href=$href]/@href', href=endpoint + "/file") == [endpoint + "/file"]
     download = client.get(endpoint + "/file")
     assert download.status_code == 200 and download.headers["Content-Disposition"].startswith("attachment;")
     (downloads / f"{side}.docx").write_bytes(download.data)
