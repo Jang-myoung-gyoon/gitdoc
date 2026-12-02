@@ -225,7 +225,7 @@ impl Editor {
         });
     }
 
-    fn has_selected_text(&self) -> bool {
+    pub(super) fn has_selected_text(&self) -> bool {
         self.selected.is_some_and(|target| {
             self.objects
                 .iter()

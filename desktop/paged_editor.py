@@ -71,9 +71,39 @@ def blank_word_block(archive):
         return first
 
 
-def word_locations(data, pdf, count):
+def doc_navigation_blocks(data):
+    """Annotate unambiguous top-level paragraphs and single-block table cells."""
+    blocks = []
+    by_paragraph = defaultdict(list)
+    with open_package(data) as archive:
+        for number, section, path, _, _, paragraph, runs in office_blocks(archive, "docx"):
+            block = {"id": number, "section": section, "text": "".join(run.text for run in runs)}
+            blocks.append(block)
+            if path == "word/document.xml":
+                by_paragraph[paragraph].append(block)
+        tag = f"{{{WORD}}}"
+        if by_paragraph:
+            anchor = next(iter(by_paragraph))
+            body = next(anchor.iterancestors(tag + "body"), None)
+            if body is not None:
+                for index, node in enumerate(body):
+                    if node.tag == tag + "p" and len(by_paragraph[node]) == 1:
+                        by_paragraph[node][0]["word_paragraph"] = index
+                    elif node.tag == tag + "tbl":
+                        cells = node.findall(f"{tag}tr/{tag}tc")
+                        for ordinal, cell in enumerate(cells):
+                            paragraphs = cell.findall(tag + "p")
+                            if (len(paragraphs) == 1 and len(by_paragraph[paragraphs[0]]) == 1
+                                    and all(child.tag in (tag + "tcPr", tag + "p") for child in cell)
+                                    and cell.find(f"{tag}tcPr/{tag}vMerge") is None):
+                                by_paragraph[paragraphs[0]][0]["word_cell"] = [index, ordinal]
+    return blocks
+
+
+def word_locations(data, pdf, count, *, binary_word=False):
     groups = defaultdict(list)
-    for block in editable_office_blocks("docx", data):
+    blocks = doc_navigation_blocks(data) if binary_word else editable_office_blocks("docx", data)
+    for block in blocks:
         if needle := normalized(block["text"]):
             groups[needle].append(block)
     locations = [[] for _ in range(count)]
@@ -543,7 +573,7 @@ class PagedEditor:
                     item["hangul_paragraph_format"] = address in paragraph_formats
             else:
                 if changed:
-                    locations = word_locations(data, pdf, count)
+                    locations = word_locations(data, pdf, count, binary_word=self.extension == "doc")
                     tables = word_tables(data)
                     shapes = shape_catalog(data, hangul=False, binary_word=self.extension == "doc")
                 else:
