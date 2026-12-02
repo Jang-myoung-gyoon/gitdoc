@@ -19,6 +19,7 @@ from gitdoc_dev_graph.worktree import clean, codex_worker, git, rev, validate
 
 READY = "ready_for_release_handoff"
 DELIVERY = "gitdoc_workflow"
+INTEGRATION_IDENTITY = ("-c", "user.name=GitDoc Integration", "-c", "user.email=gitdoc-qa@example.invalid")
 
 
 def candidate(state):
@@ -154,7 +155,8 @@ def merge_candidate(root, local, parent, main, profiles, conflict_worker, pull):
         path = Path(folder) / "candidate"
         git(root, "worktree", "add", "--detach", str(path), parent)
         try:
-            result = git(path, "-c", "merge.conflictStyle=diff3", "merge", "--no-ff", "--no-commit", sha, check=False)
+            result = git(path, *INTEGRATION_IDENTITY, "-c", "merge.conflictStyle=diff3",
+                         "merge", "--no-ff", "--no-commit", sha, check=False)
             if result.returncode:
                 conflicts = conflict_paths(path)
                 if not conflicts:
@@ -180,8 +182,7 @@ def merge_candidate(root, local, parent, main, profiles, conflict_worker, pull):
                 recorded = datetime.fromisoformat(stamp)
                 if recorded.tzinfo and recorded <= datetime.now(timezone.utc):
                     marker += f"\nGitDoc-Instruction-At: {recorded.isoformat()}"
-            git(path, "-c", "user.name=GitDoc Integration", "-c", "user.email=gitdoc-qa@example.invalid",
-                "commit", "-m", "Integrate verified GitDoc candidate", "-m", marker)
+            git(path, *INTEGRATION_IDENTITY, "commit", "-m", "Integrate verified GitDoc candidate", "-m", marker)
             head = rev(path)
             if not all(check["passed"] for profile in sorted(profiles)
                        for check in validate(path, parent, profile, local["python"])) or not clean(path) or rev(path) != head:
