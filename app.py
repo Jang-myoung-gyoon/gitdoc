@@ -24,6 +24,7 @@ from store import (
     search_documents, set_desktop_review, text_diff, view_branch,
 )
 from workflow import MissingEntity, review_revision, save_document_edit
+from version_objects import CorruptVersion
 
 app = Flask(__name__)
 app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS, workspace=workspace_info())
@@ -424,6 +425,11 @@ def preview_text(document_id, version_id, page):
 @app.errorhandler(SecurityError)
 def untrusted_host(error):
     return "허용되지 않는 주소입니다.", error.code
+
+
+@app.errorhandler(CorruptVersion)
+def damaged_version(error):
+    return render_template("error.html", message=str(error)), 500
 
 
 @app.errorhandler(400)
