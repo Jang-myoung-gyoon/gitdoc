@@ -77,3 +77,20 @@ class RunnerRecoveryTests(unittest.TestCase):
         self.run["run_attempt"] = gh.MAX_RUNNER_ATTEMPTS
         self.assertEqual(self.retry(), self.receipt)
         self.client.rerun_failed_jobs.assert_not_called()
+
+    def test_scoped_regression_gate_may_fail_as_a_consequence_of_runner_abandonment(self):
+        self.run["path"] = self.live_run["path"] = ".github/workflows/document-objects.yml"
+        self.job["name"] = "desktop-toolbar"
+        self.jobs.append(self.job | {
+            "id": 25, "name": "required-regression", "conclusion": "failure", "runner_id": 7,
+            "steps": [{"name": "Verify every selected regression", "conclusion": "failure"}],
+        })
+        self.client.download.return_value = b"2026-12-02T04:55:08.3203302Z desktop-toolbar expected=true result=abandoned\n"
+        self.retry()
+        self.client.rerun_failed_jobs.assert_called_once_with(12)
+        self.client.download.assert_called_once_with("/actions/jobs/25/logs")
+
+        self.client.rerun_failed_jobs.reset_mock()
+        self.client.download.return_value = b"2026-12-02T04:55:08.3203302Z browser-reader expected=true result=failure\n"
+        self.assertEqual(self.retry(), self.receipt)
+        self.client.rerun_failed_jobs.assert_not_called()

@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ from langgraph.types import Command
 from gitdoc_dev_graph.research import collect
 from gitdoc_dev_graph.stages import build_graph
 from gitdoc_dev_graph.workflow import merger, refresh_main
+from gitdoc_dev_graph.worktree import git as worktree_git
 
 
 class DevelopmentWorkflowTests(unittest.TestCase):
@@ -110,8 +112,21 @@ class DevelopmentWorkflowTests(unittest.TestCase):
             (path / f"{role}.txt").write_text("fixture\n")
             return {"status": "ready"}
 
+        registration = threading.Lock()
+
+        def checked_git(root, *args, **kwargs):
+            if args[:2] != ("worktree", "add"):
+                return worktree_git(root, *args, **kwargs)
+            self.assertTrue(registration.acquire(blocking=False), "worktrees were registered concurrently")
+            try:
+                time.sleep(.03)
+                return worktree_git(root, *args, **kwargs)
+            finally:
+                registration.release()
+
         self.graph = build_graph(InMemorySaver(), worker=worker)
-        state = self.start()
+        with patch("gitdoc_dev_graph.worktree.git", side_effect=checked_git):
+            state = self.start()
         self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(len(set(visited.values())), 2)
         self.assertEqual(state["merge"]["sha"], state["candidate"])
