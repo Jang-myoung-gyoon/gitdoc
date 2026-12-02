@@ -16,4 +16,4 @@ studio = ["langgraph-cli[inmem]>=0.4,<1"]
 include = ["gitdoc_dev_graph*"]
 
 [tool.setuptools.package-data]
-gitdoc_dev_graph = ["progress.html"]
+gitdoc_dev_graph = ["progress.html", "progress_graph.js", "progress_graph.css"]
