@@ -128,6 +128,13 @@ impl Editor {
                 Tab::View => self.view_tools(ui),
                 Tab::Review => {
                     if ui
+                        .selectable_label(self.track_changes, "변경 추적")
+                        .on_hover_text("이 편집 세션에서 본문에 입력하거나 삭제한 텍스트를 DOCX 변경으로 기록합니다.")
+                        .clicked()
+                    {
+                        action = Some(("track_changes", json!(!self.track_changes)));
+                    }
+                    if ui
                         .add_enabled(!self.changed(), Button::new("변경 추적 검토"))
                         .on_disabled_hover_text("수정안을 먼저 저장하세요.")
                         .clicked()

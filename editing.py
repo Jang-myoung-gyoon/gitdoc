@@ -8,6 +8,7 @@ import re
 import tempfile
 from bisect import bisect_left, bisect_right
 from copy import copy, deepcopy
+from datetime import datetime, timezone
 from itertools import islice
 from math import isfinite
 from pathlib import Path
@@ -261,6 +262,119 @@ def resolve_docx_tracked_change(data, change_id, action):
             change.getparent().remove(change)
             return rewrite_package(archive, {"word/document.xml": root})
     raise ValueError("이 버전에서 처리할 수 있는 변경 번호가 없습니다.")
+
+
+def record_docx_block_edit(archive, block, replacement):
+    """Record one inline text change while preserving the source runs."""
+    _, _, path, root, tag, paragraph, nodes = block
+    unsupported = "변경 추적은 본문의 일반 텍스트 범위를 지원합니다. 필드나 기존 변경 표시를 가로지르는 범위는 편집할 수 없습니다."
+    if path != "word/document.xml" or not all(
+        parent.tag in {tag + name for name in ("body", "tbl", "tr", "tc", "document")}
+        for parent in paragraph.iterancestors()
+    ):
+        raise ValueError(unsupported)
+    original = "".join(node.text for node in nodes)
+    valid_text(replacement, 20000)
+    runs = []
+    for node in paragraph:
+        if node.tag == tag + "pPr":
+            continue
+        marked = node.tag in (tag + "ins", tag + "del")
+        children = list(node) if marked else [node]
+        text_tag = tag + ("delText" if node.tag == tag + "del" else "t")
+        text = []
+        for run in children:
+            texts = run.findall(text_tag)
+            if (run.tag != tag + "r" or len(texts) > 1
+                    or any(child.tag not in (tag + "rPr", text_tag) for child in run)
+                    or any(run.iter(tag + "rPrChange"))):
+                raise ValueError(unsupported)
+            text.extend(item.text or "" for item in texts)
+        if not children:
+            raise ValueError(unsupported)
+        runs.append((node, "" if node.tag == tag + "del" else "".join(text),
+                     children[0], children[-1]))
+    if "".join(text for _, text, _, _ in runs) != original:
+        raise ValueError(unsupported)
+
+    start = next((i for i, (a, b) in enumerate(zip(original, replacement)) if a != b),
+                 min(len(original), len(replacement)))
+    suffix = 0
+    while (suffix < min(len(original), len(replacement)) - start
+           and original[-1-suffix] == replacement[-1-suffix]):
+        suffix += 1
+    end = len(original) - suffix
+    inserted_text = replacement[start:len(replacement)-suffix]
+
+    used = set()
+    for name in archive.namelist():
+        if re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml", name):
+            part = root if name == path else parse_part(archive, name)
+            used.update(int(value) for item in part.iter()
+                        if (value := item.get(tag + "id")) and re.fullmatch(r"[0-9]{1,18}", value))
+    revision_id = 0
+    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    def revision(kind):
+        nonlocal revision_id
+        while revision_id in used:
+            revision_id += 1
+        used.add(revision_id)
+        return etree.Element(tag + kind, {tag + "id": str(revision_id),
+                                         tag + "author": "GitDoc", tag + "date": timestamp})
+
+    def text_run(template, value, *, deleted=False):
+        result = deepcopy(template) if template is not None else etree.Element(tag + "r")
+        for child in result.findall(tag + "t"):
+            result.remove(child)
+        child = etree.SubElement(result, tag + ("delText" if deleted else "t"))
+        child.set(XML_SPACE, "preserve")
+        child.text = value
+        return result
+
+    deletion = revision("del") if end > start else None
+    before, after = [], []
+    offset = 0
+    inherited, replaced = None, None
+    for node, text, first_run, last_run in runs:
+        limit = offset + len(text)
+        if limit <= start:
+            before.append(node)
+            if node.tag != tag + "del" and (text or inherited is None):
+                inherited = last_run
+        elif offset >= end:
+            after.append(node)
+            if node.tag != tag + "del" and inherited is None:
+                inherited = first_run
+        else:
+            if node.tag != tag + "r":
+                raise ValueError(unsupported)
+            local_start = max(0, start - offset)
+            local_end = min(len(text), end - offset)
+            if not text:
+                before.append(node)
+            if local_start:
+                before.append(text_run(node, text[:local_start]))
+            if local_end > local_start:
+                deletion.append(text_run(node, text[local_start:local_end], deleted=True))
+                if replaced is None:
+                    replaced = node
+            if local_end < len(text):
+                after.append(text_run(node, text[local_end:]))
+            if local_start or inherited is None:
+                inherited = node
+        offset = limit
+    for node, _, _, _ in runs:
+        paragraph.remove(node)
+    paragraph.extend(before)
+    if deletion is not None:
+        paragraph.append(deletion)
+    if inserted_text:
+        insertion = revision("ins")
+        insertion.append(text_run(replaced if replaced is not None else inherited, inserted_text))
+        paragraph.append(insertion)
+    paragraph.extend(after)
+    return rewrite_package(archive, {path: root})
 
 
 def office_replace(extension, data, find, replacement):

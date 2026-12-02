@@ -20,12 +20,22 @@ HANGUL_SHAPES = {"rectangle": "rectangle", "ellipse": "ellipse", "triangle": "po
 SHAPE_SIZE = (9200, 4200)
 
 
-def insertion_value(operation, value):
+def insertion_value(operation, value, *, word_layout=False):
     if operation == "shape" and isinstance(value, str) and value in WORD_SHAPES:
         return value
-    if (operation == "table" and isinstance(value, list) and len(value) == 2
-            and all(type(number) is int and 1 <= number <= 12 for number in value)):
-        return value
+    if operation == "table":
+        dimensions = value
+        if word_layout and isinstance(value, dict):
+            dimensions = value.get("dimensions")
+            fit = value.get("fit")
+            width = value.get("width_mm")
+            if (fit not in ("window", "contents", "fixed")
+                    or (fit == "fixed" and (type(width) is not int or not 1 <= width <= 100))
+                    or (fit != "fixed" and width is not None)):
+                raise ValueError("표 너비 방식과 고정 열 너비(1~100mm)를 확인하세요.")
+        if (isinstance(dimensions, list) and len(dimensions) == 2
+                and all(type(number) is int and 1 <= number <= 12 for number in dimensions)):
+            return value
     raise ValueError("도형 종류 또는 표의 행과 열(1~12)을 확인하세요.")
 
 
@@ -33,15 +43,28 @@ def word(parent, tag, **attributes):
     return etree.SubElement(parent, WORD_TAG + tag, {WORD_TAG + key: str(value) for key, value in attributes.items()})
 
 
-def word_table(rows, columns):
+def word_table(rows, columns, *, fit="window", width_mm=None):
     table = etree.Element(WORD_TAG + "tbl")
     properties = word(table, "tblPr")
-    word(properties, "tblW", w=5000, type="pct")
+    if fit == "fixed":
+        width = round(width_mm * 1440 / 25.4)
+    elif fit == "contents":
+        # Give Word a usable initial width for empty cells; the auto layout can grow it.
+        width = 360
+    else:
+        width = 9000 // columns
+    if fit == "fixed":
+        word(properties, "tblW", w=width * columns, type="dxa")
+    elif fit == "contents":
+        word(properties, "tblW", w=0, type="auto")
+    else:
+        word(properties, "tblW", w=5000, type="pct")
     borders = word(properties, "tblBorders")
     for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
         word(borders, side, val="single", sz=6, color="auto")
+    if fit != "window":
+        word(properties, "tblLayout", type="fixed" if fit == "fixed" else "autofit")
     grid = word(table, "tblGrid")
-    width = 9000 // columns
     for _ in range(columns):
         word(grid, "gridCol", w=width)
     for _ in range(rows):
@@ -110,7 +133,10 @@ def insert_word_object(data, operation, value, candidates, single_page, *, legac
         if body is None:
             raise ValueError("Word 본문을 찾을 수 없습니다.")
         if operation == "table":
-            node = word_table(*value)
+            if isinstance(value, dict):
+                node = word_table(*value["dimensions"], fit=value["fit"], width_mm=value.get("width_mm"))
+            else:
+                node = word_table(*value)
         else:
             used = {
                 int(item.get("id"))

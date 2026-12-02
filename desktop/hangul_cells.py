@@ -95,6 +95,29 @@ def section_part(section):
     return f"Contents/section{section}.xml"
 
 
+def repeated_header(native, table):
+    position = native.find(HANGUL + "pos")
+    flag = native.get("repeatHeader")
+    rows = native.findall(HANGUL + "tr")
+    if (flag not in ("0", "1") or native.get("pageBreak") not in ("CELL", "TABLE")
+            or position is None or position.get("treatAsChar") != "0" or len(rows) < 2
+            or not ordinary_table(native, table)
+            or not len(rows[0]) or not all(ordinary_cell(cell) and cell.get("header") == "1" for cell in rows[0])):
+        return None
+    return flag == "1"
+
+
+def set_repeated_header(data, table, enabled):
+    part = section_part(table["section"])
+    with open_package(data) as archive:
+        root = parse_part(archive, part)
+        native = source_table(root, table)
+        if native is None or repeated_header(native, table) is None:
+            raise ValueError("쪽을 나눌 수 있고 제목 셀이 지정된 표를 선택하세요.")
+        native.set("repeatHeader", "1" if enabled else "0")
+        return rewrite_package(archive, {part: root})
+
+
 def cell_catalog(data, tables):
     catalog = {}
     with open_package(data) as archive:
@@ -117,7 +140,7 @@ def cell_catalog(data, tables):
                 grid = editable_grid(native, table, supported)
                 catalog[(*address, table["control"])] = (
                     supported, grid, splittable_cells(native, table), layout_cells(native, table),
-                    grid and native.get("cellSpacing", "0") == "0",
+                    grid and native.get("cellSpacing", "0") == "0", repeated_header(native, table),
                 )
     return catalog
 
