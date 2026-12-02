@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,7 +17,8 @@ from desktop.paged_editor import PagedEditor, exported_tables, hangul_xml, rhwp
 from editing import open_package, parse_part, rewrite_package
 from extract import matches_format
 from mcp_server import get_preview_info, register_document, render_document_page
-from preview import PreviewError, rhwp_command
+from page_text import embedded_text
+from preview import PreviewError, page_dimensions, preview_path, rhwp_command
 from text_pixel_checkpoint import pixel_checkpoint
 from workflow import review_revision
 
@@ -44,6 +46,64 @@ def table_layout_state(path, index):
 
 
 class HangulTableCellTests(unittest.TestCase):
+    def test_repeated_header_toggles_second_page_in_both_formats(self):
+        try:
+            rhwp_command()
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            rhwp(["gen-table"], folder)
+            rhwp(["edit", "delete-table", "output/gen_table.hwp", "--table", "0", "-o", "blank.hwp"], folder)
+            rhwp(["edit", "insert-table", "blank.hwp", "--para", "0", "--rows", "90", "--cols", "2",
+                  "-o", "long.hwp"], folder)
+            rhwp(["edit", "set-cell", "long.hwp", "--table", "0", "--row", "0", "--col", "0",
+                  "--text", "HEADER_UNIQUE", "-o", "heading.hwp"], folder)
+            rhwp(["export-hwpx", "heading.hwp", "heading.hwpx"], folder)
+            with patch.object(store, "DATABASE", folder / "heading.sqlite3"):
+                store.initialize()
+                store.set_desktop_review(True)
+                for extension in ("hwp", "hwpx"):
+                    with self.subTest(extension=extension):
+                        source = folder / f"heading.{extension}"
+                        original = source.read_bytes()
+                        version = register_document(str(source), f"Repeated header {extension}")["version"]
+                        document_id, base = version["document_id"], version["id"]
+                        session = CanvasSession()
+                        self.addCleanup(session.close)
+                        initial = session.open(document_id, "main", base, 1)
+                        table, = initial["tables"]
+                        self.assertTrue(table["repeat_header"])
+                        self.assertGreaterEqual(initial["count"], 2)
+
+                        def has_header(data, number):
+                            pdf = preview_path(extension, sha256(data).hexdigest(), lambda: data, hangul_editor=True)
+                            self.assertGreaterEqual(len(page_dimensions(pdf)), 2)
+                            return any("HEADER_UNIQUE" in "".join(text for text, _ in line)
+                                       for line in embedded_text(pdf, number))
+
+                        self.assertTrue(has_header(original, 2))
+                        value = {"address": table["address"], "digest": initial["edit_digest"], "enabled": False}
+                        disabled = session.page(number=1, operation="repeat_table_header", value=value)
+                        self.assertFalse(disabled["tables"][0]["repeat_header"])
+                        self.assertFalse(has_header(session.working.data, 2))
+                        self.assertTrue(session.page(number=1, operation="undo")["tables"][0]["repeat_header"])
+                        self.assertFalse(session.page(number=1, operation="redo")["tables"][0]["repeat_header"])
+                        saved = session.save("Turn off repeating heading", 1)
+                        with store.database(readonly=True) as db:
+                            self.assertEqual(store.find_version(db, document_id, base, "content")["content"], original)
+                            row = store.find_version(db, document_id, saved["id"], "content, extension")
+                            self.assertEqual(row["extension"], extension)
+                            self.assertTrue(has_header(row["content"], 1))
+                            self.assertFalse(has_header(row["content"], 2))
+                        review_revision(document_id, saved["id"], "approve", base)
+                        reopened = session.open(document_id, "main", saved["id"], 1)
+                        self.assertFalse(reopened["tables"][0]["repeat_header"])
+                        session.page(number=1, operation="repeat_table_header", value={
+                            **value, "digest": reopened["edit_digest"], "enabled": True,
+                        })
+                        self.assertTrue(has_header(session.working.data, 2))
+
     def test_edit_exact_cell_save_and_reopen_both_formats(self):
         try:
             rhwp_command()

@@ -103,6 +103,21 @@ Open the **판단 보고서** tab on a thread's GitDoc progress page for decisio
 
 ## Clean up after verified merges
 
+After a verified live merge queue or public release finishes, the delivery graph wakes the
+configured collector and submits one preview per completion. The collector checks its own
+inventory and permissions. A collector connection failure is recorded with the completed
+delivery so it can be investigated without repeating the merge or release.
+
+When the operating graph commit changes, record both revisions and page through every
+worker's tasks. Match active, queued, interrupted, failed, and unhanded candidates to
+their checkpoints, worktrees, commit SHAs, dependencies, and GitHub status. Retain
+completed and cancelled records as history. Back up checkpoints and switch active
+workers at a safe boundary. Migrate only tasks that need the new routing, using the
+existing IDs and commits where possible. A necessary replacement must link to the
+original and carry forward its candidate without starting a duplicate. Reconcile the
+inventory again on the new runtime and confirm routing, CI wakeups, and handoffs.
+Record pending external conditions and ask the owner only for required decisions.
+
 A live merge run cleans completed Codex worktrees and branches once GitHub confirms the merge and its exact `main` regressions pass. Local cleanup uses Git's regular worktree removal and keeps the local branch ref. It skips worktrees with tracked changes, untracked or ignored files, locks, an active process, or ambiguous history. A read-only preview has no cleanup side effects.
 
 GitHub cleanup considers `codex/` branches whose merged PR targets this repository's `main` and whose remote HEAD still matches the merged PR. Protected branches and branches used by open PRs or retained local worktrees are kept. The graph preserves release branches and their local worktrees, including branches explicitly targeted by a GitHub release and branches whose HEAD matches a release tag. It skips cleanup if it cannot verify release retention. Mark a PR with the `keep-branch` label or list exact branch names in the server's comma-separated `GITDOC_DEV_KEEP_BRANCHES` setting. The progress page records removal counts and the reasons remote branches were retained.

@@ -83,6 +83,7 @@ class State(Request, total=False):
     github_merge: dict
     cleanup_heads: list[str]
     cleanup: dict
+    collector_handoff: dict
     handoff_ready: bool
     handoff_receipt: dict
     deployment_reports: Annotated[dict[str, dict], or_]

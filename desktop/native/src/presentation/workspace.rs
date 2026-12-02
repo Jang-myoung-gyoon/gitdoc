@@ -804,6 +804,32 @@ mod tests {
     }
 
     #[test]
+    fn word_review_toggle_and_table_autofit_use_canvas_commands() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 820.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        editor.extension = "DOCX".into();
+        frame(&ctx, &mut editor, size, vec![]);
+        let (ui, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(click(&ctx, &mut editor, size, find_text(&ui.shapes, "검토")).is_none());
+        let (review, _) = frame(&ctx, &mut editor, size, vec![]);
+        let tracking = find_text(&review.shapes, "변경 추적");
+        assert!(matches!(click(&ctx, &mut editor, size, tracking),
+            Some(Command::Page(params)) if params["operation"] == "track_changes" && params["value"] == true));
+        editor.waiting = false;
+        open_insert_tab(&ctx, &mut editor, size);
+        let (insert, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(click(&ctx, &mut editor, size, find_text(&insert.shapes, "▦ 표")).is_none());
+        let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(click(&ctx, &mut editor, size, find_text(&menu.shapes, "내용에 맞춤")).is_none());
+        let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(matches!(click(&ctx, &mut editor, size, find_text(&menu.shapes, "표 삽입")),
+            Some(Command::Page(params)) if params["operation"] == "table"
+                && params["value"]["dimensions"] == json!([2, 2])
+                && params["value"]["fit"] == "contents"));
+    }
+
+    #[test]
     fn all_canvas_formats_send_table_and_shape_from_the_toolbar() {
         for (format, extension) in [
             (Format::Slides, "PPTX"),
@@ -1469,6 +1495,8 @@ mod tests {
                     editable_grid: false,
                     layout_grid: false,
                     subdivision: false,
+                    repeat_header: None,
+                    fragment: false,
                 },
                 PageTable {
                     address: address.clone(),
@@ -1480,6 +1508,8 @@ mod tests {
                     editable_grid: false,
                     layout_grid: false,
                     subdivision: false,
+                    repeat_header: None,
+                    fragment: false,
                 },
             ];
             frame(&ctx, &mut editor, size, vec![]);
@@ -1498,6 +1528,27 @@ mod tests {
                              Some(Command::Page(params)) if params["operation"] == "delete_table"
                                  && params["value"] == json!({"address": address, "digest": "snapshot"})));
         }
+    }
+
+    #[test]
+    fn hangul_table_fragment_can_toggle_repeating_header() {
+        let ctx = Context::default();
+        let size = vec2(560.0, 720.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.edit_digest = "snapshot".into();
+        editor.page_tables = serde_json::from_value(json!([{
+            "address": [0, 1, 2], "rows": 90, "columns": 2,
+            "fragment": true, "repeat_header": true
+        }])).unwrap();
+        editor.selected_table = Some(0);
+        frame(&ctx, &mut editor, size, vec![]);
+        let (ui, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(click(&ctx, &mut editor, size, find_text(&ui.shapes, "표 레이아웃")).is_none());
+        let (ui, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(click(&ctx, &mut editor, size, find_text(&ui.shapes, "표 전체 삭제")).is_none());
+        assert!(matches!(click(&ctx, &mut editor, size, find_text(&ui.shapes, "제목 줄 반복 끄기")),
+            Some(Command::Page(params)) if params["operation"] == "repeat_table_header"
+                && params["value"] == json!({"address": [0, 1, 2], "digest": "snapshot", "enabled": false})));
     }
 
     #[test]
