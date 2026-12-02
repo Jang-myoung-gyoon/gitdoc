@@ -70,7 +70,7 @@ def run_converter(args, cwd, env=None):
         raise PreviewError("문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.") from error
 
 
-def office_profile(folder, replacements=None, *, recalculate_xlsx=False):
+def office_profile(folder, replacements=None, *, recalculate_xlsx=False, disable_active_content=False):
     profile = folder / "profile"
     user = profile / "user"
     user.mkdir(parents=True)
@@ -82,6 +82,9 @@ def office_profile(folder, replacements=None, *, recalculate_xlsx=False):
 
     security = ET.SubElement(items, "item", {"oor:path": "/org.openoffice.Office.Common/Security/Scripting"})
     prop(security, "MacroSecurityLevel", "3")
+    if disable_active_content:
+        prop(security, "DisableMacrosExecution", "true")
+        prop(security, "DisableActiveContent", "true")
     if recalculate_xlsx:
         load = ET.SubElement(items, "item", {"oor:path": "/org.openoffice.Office.Calc/Formula/Load"})
         prop(load, "OOXMLRecalcMode", "0")
@@ -166,7 +169,7 @@ def convert(source, destination, extension, *, page_range=None, hidden_slides=Fa
                     args.extend([f"--fallback-{kind}", family])
     else:
         command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        profile = office_profile(folder, office_replacements(source))
+        profile = office_profile(folder, office_replacements(source), disable_active_content=extension == "docm")
         options = OFFICE_FILTERS[extension]
         properties = {}
         if extension in WORKBOOK_EXTENSIONS and extension not in DELIMITED_EXTENSIONS:

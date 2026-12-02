@@ -18,7 +18,9 @@ from desktop_link import checked_document_path, desktop_url, document_path
 from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
 from editing import MAX_PASTE_TEXT, MODES, cell_position, read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import (
+    DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS,
+)
 from preview import PreviewError, page_dimensions
 from store import (
     VERSION_FIELDS, branch_history, branch_list, create_document, database, find_branch, find_document, initialize, new_branch,
@@ -159,7 +161,7 @@ def get_document_capabilities() -> dict[str, object]:
     return {**workspace_info(), "blank_formats": BLANK_FORMATS, "formats": {
         extension: {"direct_edits": edits.get(MODES.get(extension), []) + (
                         ["edit_blocks"] if extension in OFFICE_TEXT_EXTENSIONS else []) + (
-                        ["resolve_docx_tracked_change"] if extension == "docx" else []),
+                        ["resolve_docx_tracked_change"] if extension in WORD_OOXML_EXTENSIONS else []),
                     "export_formats": export_formats(extension)}
         for extension in EXTENSIONS}}
 
@@ -459,7 +461,7 @@ def list_pdf_text_targets(document_id: int, version_id: int, page: Page,
 @server.tool(annotations=read_only, structured_output=True)
 def list_docx_tracked_changes(document_id: int, version_id: int, offset: Offset = 0,
                               limit: Limit = 50) -> dict[str, object]:
-    """List editable tracked text insertions and deletions in a DOCX body. IDs belong to this exact version."""
+    """List editable tracked text insertions and deletions in a DOCX or DOCM body. IDs belong to this exact version."""
     changes = docx_revision_targets(document_id, version_id)
     return {"changes": changes[offset:offset + limit], "total": len(changes),
             "next_offset": offset + limit if offset + limit < len(changes) else None}

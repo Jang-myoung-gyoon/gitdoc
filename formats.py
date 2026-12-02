@@ -12,6 +12,7 @@ MACRO_CONTENT_TYPES = {
 }
 DELIMITED_EXTENSIONS = ("csv", "tsv")
 OFFICE_EDIT_FORMATS = {"ppt": "pptx", "odt": "docx", "odp": "pptx", "xls": "xlsx", "ods": "xlsx"}
+WORD_OOXML_EXTENSIONS = ("docx", "docm")
 OFFICE_TEXT_EXTENSIONS = ("docx", "pptx", "docm", "pptm", "ppt", "odt", "odp")
 WORKBOOK_EXTENSIONS = ("xls", "xlsx", "xlsm", "ods", *DELIMITED_EXTENSIONS)
 EXTENSIONS = ("hwp", "hwpx", "doc", "docx", "pdf", "ppt", "pptx", *WORKBOOK_EXTENSIONS,
