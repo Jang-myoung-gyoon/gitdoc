@@ -15,6 +15,14 @@ OFFICE_EXCLUSIVE_PATHS = {
     "slides": ("desktop/presentation.py", "tests/test_presentation_edit.py"),
     "spreadsheet": ("workbook.py", "delimited.py"),
 }
+BROWSER_IMAGE_ONLY_FILES = (
+    ".github/ci/browser-reader.Dockerfile", ".github/ci/browser-reader.Dockerfile.dockerignore",
+    ".github/ci/browser-reader.sh",
+)
+BROWSER_IMAGE_FILES = (
+    *BROWSER_IMAGE_ONLY_FILES, ".github/scripts/install_converter_packages.sh",
+    "requirements.txt", "requirements-mcp.txt",
+)
 SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_ONLY = (
     ".github/workflows/desktop-updates.yml",
@@ -25,7 +33,8 @@ RELEASE_ONLY = (
 AREA_PATHS = {
     "graph": ("dev/langgraph/*",),
     "browser": ("app.py", "browser_viewer.py", "static/*", "templates/*",
-                "tests/test_browser_*", "tests/browser_scroll_fixtures.py", "delimited.py", "workbook.py"),
+                "tests/test_browser_*", "tests/browser_scroll_fixtures.py", "delimited.py", "workbook.py",
+                *BROWSER_IMAGE_ONLY_FILES),
     "desktop": ("desktop/native/*", "desktop/GitDoc.swift", "desktop/OCR.swift",
                 "desktop/Info.plist", "desktop/icons/*"),
     "native_pdf": ("desktop/native/Cargo.*", "desktop/native/build.rs",
@@ -115,6 +124,8 @@ def main():
         suites = [suite for suite in SUITES if selected[suite]]
         print(f"engine={str(bool(suites)).lower()}", file=output)
         print(f"suites={json.dumps(suites)}", file=output)
+        image_changed = paths is None or any(path in BROWSER_IMAGE_FILES for path in paths)
+        print(f"browser_image_changed={str(image_changed).lower()}", file=output)
         print(f"office_groups={' '.join(office_groups(paths))}", file=output)
         for area in CHECKS[len(SUITES):]:
             print(f"{area}={str(selected[area]).lower()}", file=output)

@@ -17,6 +17,7 @@ class CIScopeTests(unittest.TestCase):
             ({"README.md", "docs/browser-viewport.md"}, set()),
             ({"templates/viewer.html", "static/app.css"}, {"browser"}),
             ({"app.py"}, {"browser"}),
+            (set(scope.BROWSER_IMAGE_ONLY_FILES), {"browser"}),
             ({"desktop/native/src/screen.rs"}, {"desktop"}),
             ({"desktop/native/src/bin/gitdoc-pdf.rs"}, {"desktop", "native_pdf"}),
             ({"desktop/bug_report.py"}, {"core"}),
