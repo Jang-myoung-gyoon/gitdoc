@@ -25,7 +25,7 @@
     ["design","implementation"], ["implementation","verification"], ["verification","deployment"],
     ["design","research","secondary"], ["research","implementation","secondary"],
     ["verification","implementation","return"], ["deployment","implementation","return"],
-    ["design","deployment","secondary"]
+    ["design","deployment","secondary"], ["deployment","maintenance","secondary"]
   ];
   const records = new Map(), dots = new Map(), routes = new Map(), labels = new Map(), observedRoutes = new Map();
   const colors = {running:"#11786d", waiting:"#ad570b", blocked:"#9f3458", transit:"#3a67b7",
