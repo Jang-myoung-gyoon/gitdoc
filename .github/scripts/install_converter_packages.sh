@@ -2,11 +2,12 @@
 set -euo pipefail
 
 action=${1:?expected update or install}
-profile=${2:?expected office or reader}
+profile=${2:?expected office, office-image or reader}
 log_dir=${RUNNER_TEMP:?RUNNER_TEMP must name an isolated directory}/gitdoc-converters
 mkdir -p "$log_dir"
 packages=(poppler-utils fonts-nanum)
 case "$profile" in
+  office-image) packages+=(libreoffice-writer libreoffice-impress libreoffice-calc python3-venv) ;;
   office) packages+=(libreoffice-writer libreoffice-impress libreoffice-calc) ;;
   reader) ;;
   *) printf 'Unknown converter profile %s\n' "$profile" >&2; exit 2 ;;

@@ -37,20 +37,86 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
+        if: matrix.suite != 'office'
         with:
           python-version: "3.12"
+      - name: Restore pinned Office test image
+        id: office-cache
+        if: matrix.suite == 'office'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/gitdoc-office-image.tar.zst
+          key: gitdoc-office-v1-${{ runner.arch }}-${{ hashFiles('.github/ci/office.Dockerfile', '.github/ci/office.Dockerfile.dockerignore', '.github/scripts/install_converter_packages.sh', 'requirements.txt', 'requirements-mcp.txt') }}
+      - name: Load cached Office image
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit == 'true'
+        run: |
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/gitdoc-office-image.tar.zst" | docker load
+          docker image inspect gitdoc-office-ci:ci --format '{{.Id}}'
+      - name: Refresh Office image converter package lists
+        id: office-lists
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 7
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/gitdoc-converters"
+          docker build --platform linux/amd64 --progress plain --target package-lists -f .github/ci/office.Dockerfile . \
+            2>&1 | tee "$RUNNER_TEMP/gitdoc-converters/office-image-update.log"
+      - name: Install Office image packages
+        id: office-install
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 16
+        run: |
+          set -o pipefail
+          docker build --platform linux/amd64 --progress plain -t gitdoc-office-ci:ci -f .github/ci/office.Dockerfile . \
+            2>&1 | tee "$RUNNER_TEMP/gitdoc-converters/office-image-install.log"
+          docker image inspect gitdoc-office-ci:ci --format '{{.Id}}'
+      - name: Save Office image build logs
+        if: ${{ failure() && (steps.office-lists.outcome == 'failure' || steps.office-install.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: converter-install-office
+          path: ${{ runner.temp }}/gitdoc-converters/*.log
+          if-no-files-found: error
+      - name: Run Office regressions and record group durations
+        if: matrix.suite == 'office'
+        run: |
+          for suite in word slides spreadsheet shared; do
+            echo "::group::Office regression $suite"
+            start=$SECONDS
+            code=0
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-office.sqlite3 -e DOCVERS_SOFFICE=/usr/bin/soffice \
+              -v "$PWD:/workspace:ro" gitdoc-office-ci:ci bash .github/ci/run_office_tests.sh "$suite" || code=$?
+            printf '%s: %ss (exit %s)\n' "$suite" "$((SECONDS-start))" "$code" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::endgroup::"
+            if (( code != 0 )); then exit "$code"; fi
+          done
+      - name: Serialize the validated Office image
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -o pipefail
+          docker save gitdoc-office-ci:ci | zstd -T0 -3 -o "$RUNNER_TEMP/gitdoc-office-image.tar.zst"
+      - name: Cache the validated Office image on main
+        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/gitdoc-office-image.tar.zst
+          key: ${{ steps.office-cache.outputs.cache-primary-key }}
       - name: Refresh converter package lists
         id: converter-lists
-        if: matrix.suite != 'core'
+        if: matrix.suite == 'pdf' || matrix.suite == 'hangul'
         env:
-          PROFILE: ${{ matrix.suite == 'office' && 'office' || 'reader' }}
+          PROFILE: reader
         run: .github/scripts/install_converter_packages.sh update "$PROFILE"
       - name: Install converter packages
         id: converter-install
-        if: matrix.suite != 'core'
+        if: matrix.suite == 'pdf' || matrix.suite == 'hangul'
         env:
-          PROFILE: ${{ matrix.suite == 'office' && 'office' || 'reader' }}
+          PROFILE: reader
         run: .github/scripts/install_converter_packages.sh install "$PROFILE"
       - name: Save converter installation logs
         if: ${{ failure() && (steps.converter-lists.outcome == 'failure' || steps.converter-install.outcome == 'failure') }}
@@ -71,17 +137,15 @@ jobs:
           "$rhwp" --version
           echo "DOCVERS_RHWP=$rhwp" >> "$GITHUB_ENV"
       - name: Install Python dependencies
+        if: matrix.suite != 'office'
         run: python -m pip install -r requirements.txt -r requirements-mcp.txt
       - name: Run editor regressions
+        if: matrix.suite != 'office'
         env:
           SUITE: ${{ matrix.suite }}
         run: |
           case "$SUITE" in
             core) patterns=(test_agent_setup.py test_bug_report.py 'test_branch_*.py' test_desktop_review.py test_font_policy.py) ;;
-            office)
-              python -m unittest discover -s tests -p test_document_objects.py -k WordDocumentObjectTests -v || exit
-              patterns=(test_presentation_edit.py test_blank_documents.py test_additional_formats.py 'test_docx_*.py' 'test_office_*.py')
-              ;;
             hangul)
               python -m unittest discover -s tests -p test_document_objects.py -k HangulDocumentObjectTests -v || exit
               python -m unittest discover -s tests -p test_blank_documents.py -k hangul -v || exit
