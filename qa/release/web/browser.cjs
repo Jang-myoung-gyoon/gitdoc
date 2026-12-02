@@ -98,7 +98,7 @@ async function openMenu(page) {
   if (!await menu.evaluate(node => node.open)) await menu.locator('summary').click();
 }
 
-async function openAndDownload(page, version, file, observed) {
+async function openAndDownload(page, version, side, observed, capture) {
   await openMenu(page);
   const viewLink = page.locator(`[data-preview][data-version-id="${version.id}"] [data-view-link]`);
   const viewURL = new URL(await viewLink.getAttribute('href'), page.url());
@@ -120,15 +120,19 @@ async function openAndDownload(page, version, file, observed) {
   const header = viewer.locator('.reader-controls');
   await visible(header);
   assert.equal((await header.locator('h1').textContent()).trim(), title);
+  assert.equal((await header.locator('.reader-branch').textContent()).trim(), version.branch_name);
   assert.equal((await header.locator('.reader-filename').textContent()).trim(), version.filename);
+  observed.header = { title, branch: version.branch_name, filename: version.filename };
   await openMenu(page);
   const link = panel.getByRole('link', { name: /원본 다운로드/ });
   const downloadURL = new URL(await link.getAttribute('href'), page.url());
   assert.equal(downloadURL.href, versionURL(version, 'file'));
+  await visible(link);
+  await capture(`reader-${side}.png`);
   const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), link.click()]);
   assert.equal(download.url(), downloadURL.href);
   assert.equal(download.suggestedFilename(), version.filename);
-  await download.saveAs(path.join(scratch, file));
+  await download.saveAs(path.join(scratch, `${side}.docx`));
   observed.download_url = downloadURL.href;
   observed.filename = download.suggestedFilename();
   await page.goBack();
@@ -409,14 +413,18 @@ async function main() {
         await visible(links.first());
         await visible(links.last());
         await capture('compare-version-links.png');
-        for (const [version, file] of [[original, 'original.docx'], [saved, 'saved.docx']]) {
+        for (const [version, side] of [[original, 'original'], [saved, 'saved']]) {
           const observed = { version_id: version.id };
           evidence.versions.push(observed);
-          await openAndDownload(page, version, file, observed);
+          await openAndDownload(page, version, side, observed, capture);
         }
       });
-      const previewRendered = await record(page, 'web.docx.preview',
-        (capture, evidence) => pairedPreview(page, capture, evidence));
+      const previewRendered = await record(page, 'web.docx.preview', (capture, evidence) => {
+        if (fixture.preview_blocker) {
+          return { status: 'blocked', failure_kind: 'preview_environment', error: fixture.preview_blocker };
+        }
+        return pairedPreview(page, capture, evidence);
+      });
       await record(page, 'web.docx.responsive',
         (capture, evidence) => responsive(page, capture, evidence, previewRendered));
     } finally {

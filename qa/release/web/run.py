@@ -23,7 +23,7 @@ from zipfile import BadZipFile, ZipFile
 HERE = Path(__file__).resolve().parent
 WEB = ("web.docx.compare", "web.docx.preview", "web.docx.responsive")
 BROWSER_EVIDENCE = {
-    WEB[0]: {"compare-desktop.png", "compare-version-links.png"},
+    WEB[0]: {"compare-desktop.png", "compare-version-links.png", "reader-original.png", "reader-saved.png"},
     WEB[1]: {"compare-preview.png"},
     WEB[2]: {"compare-390.png", "compare-320.png", "compare-menu-390.png", "compare-menu-320.png"},
 }
@@ -467,10 +467,12 @@ def collect_browser(args, python, engine, env, scratch, output, fixture, spec, c
     if not node:
         raise BrowserBlocked("node_missing", "Node.js was not found")
     env = preview_env(args, env)
+    preview_blocker = check_preview_host(python, engine, env, output)
     with web_server(python, engine, env, output, fixture["workspace"]) as origin:
         manifest = scratch / "browser-input.json"
         # SQLite IDs can exceed JavaScript's safe integer range.
-        write_json(manifest, dict(fixture, origin=origin, document_id=str(fixture["document_id"]),
+        write_json(manifest, dict(fixture, origin=origin, preview_blocker=preview_blocker,
+                                  document_id=str(fixture["document_id"]),
                                   original=dict(fixture["original"], id=str(fixture["original"]["id"])),
                                   saved=dict(fixture["saved"], id=str(fixture["saved"]["id"]))))
         node_env = dict(env)
@@ -523,7 +525,8 @@ def collect_browser(args, python, engine, env, scratch, output, fixture, spec, c
 
 
 def attach_browser_logs(cases, output):
-    files = {"viewer_log": "web-server.log", "browser_log": "playwright.log", "trace": "browser-trace.zip"}
+    files = {"viewer_log": "web-server.log", "browser_log": "playwright.log",
+             "preview_log": "preview-preflight.log", "trace": "browser-trace.zip"}
     for key, filename in files.items():
         if (output / filename).is_file():
             for case in WEB:
@@ -547,11 +550,49 @@ def check_browser_evidence(cases, output):
             evidence["error"] = "Missing or empty Playwright evidence: " + ", ".join(missing)
 
 
+PREVIEW_HOST_CHECK = """
+import os
+from pathlib import Path
+import sys
+
+from preview import BUNDLED_BIN, PreviewError, executable, run_converter
+
+try:
+    converter = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+    if not Path(converter).is_file() or not os.access(converter, os.X_OK):
+        raise PreviewError("Configured LibreOffice executable is unavailable")
+    if sys.platform == "darwin":
+        # Use the installed engine's converter launcher with a harmless local command.
+        run_converter(["/usr/bin/true"], Path.home(), dict(os.environ))
+except PreviewError as error:
+    print(error, file=sys.stderr)
+    cause = error.__cause__
+    if cause is not None and getattr(cause, "stderr", None):
+        print(cause.stderr.decode("utf-8", "replace").strip(), file=sys.stderr)
+    sys.exit(3)
+"""
+
+
+def check_preview_host(python, engine, env, output):
+    """Identify known host limitations while keeping navigation checks runnable."""
+    with (output / "preview-preflight.log").open("wb") as log:
+        try:
+            result = subprocess.run([str(python), "-E", "-s", "-B", "-c", PREVIEW_HOST_CHECK],
+                                    cwd=engine, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=log, stderr=subprocess.STDOUT, timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            log.write(b"Preview host preflight timed out\n")
+            return None  # The browser's actual preview request determines the result.
+    if result.returncode == 3:
+        return "LibreOffice or the converter sandbox is unavailable. See preview-preflight.log"
+    return None
+
+
 def preview_env(args, env):
     configured = dict(env)
     for option, key in (("soffice", "DOCVERS_SOFFICE"), ("pdftoppm", "DOCVERS_PDFTOPPM")):
         if executable := getattr(args, option):
-            configured[key] = str(executable.resolve(strict=True))
+            configured[key] = str(executable.resolve())
     return configured
 
 

@@ -59,7 +59,7 @@ def gate_case(case_id, ids, report, output, evidence_dir, build):
         details.append(f'{case["case_id"]}={case["status"]}'
                        + (f' ({evidence["error"]})' if "error" in evidence else ""))
         recorded = set(evidence.get("screenshots", []))
-        for key in ("failure_screenshot", "trace", "viewer_log", "browser_log", "tool_list", "stderr"):
+        for key in ("failure_screenshot", "trace", "viewer_log", "browser_log", "preview_log", "tool_list", "stderr"):
             if key in evidence:
                 recorded.add(evidence[key])
         available = set()
