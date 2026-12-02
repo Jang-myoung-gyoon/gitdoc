@@ -231,11 +231,15 @@
         dots.set(id,dot);
         canvas.append(dot);
       }
-      dot.setAttribute("aria-label", `${item.run.title} · ${names[item.node]} · ${statuses[item.run.kind]}`);
-      dot.setAttribute("aria-pressed", id === selected);
-      dot.setAttribute("data-motion",state);
+      const label = `${item.run.title} · ${names[item.node]} · ${statuses[item.run.kind]}`;
+      const pressed = String(id === selected);
+      if (dot.getAttribute("aria-label") !== label) dot.setAttribute("aria-label", label);
+      if (dot.getAttribute("aria-pressed") !== pressed) dot.setAttribute("aria-pressed", pressed);
+      if (dot.dataset.motion !== state) {
+        dot.dataset.motion = state;
+        dot.style.setProperty("--task",colors[state] || colors.waiting);
+      }
       dot.setAttribute("transform",`translate(${x} ${y})`);
-      dot.style.setProperty("--task",colors[state] || colors.waiting);
     }
     for (const [key,path] of observedRoutes) {
       if (!routeKeys.has(key)) {
@@ -246,7 +250,8 @@
     for (const [node,label] of labels) {
       const active=statusCounts.get(`${node}:running`) || 0;
       const waiting=statusCounts.get(`${node}:waiting`) || 0;
-      label.textContent = active || waiting ? `실행 ${active} · 대기 ${waiting}` : "실행 없음";
+      const text = active || waiting ? `실행 ${active} · 대기 ${waiting}` : "실행 없음";
+      if (label.textContent !== text) label.textContent = text;
     }
   }
 
