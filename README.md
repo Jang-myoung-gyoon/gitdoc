@@ -220,6 +220,10 @@ In **본문 편집** or **슬라이드 편집**, open **찾기·바꾸기**. Pre
 
 In HWP and HWPX, click a table or select it from **기존 표**. GitDoc outlines the selection. In DOC and DOCX, use **문서 표** to select a top-level body table by its order, dimensions, and text. **표 전체 삭제** removes the selected table and its contents. Undo is available before saving.
 
+In DOC, open **문서 표** and choose a cell by its row and column. Edit its text, paste a tab-separated range, or use the row, column, merge, and split controls. **DOC 표 속성** fits column widths to the current content, distributes columns, repeats header rows, controls page splitting, shades a cell, sorts rows, or splits the table.
+
+To embed a PNG or JPEG in DOC, select a body paragraph and use **그림 삽입**. Use **도형 선택** to pick the picture for replacement, proportional resizing, cropping, deletion, or inline and floating placement. **도형 색** sets the fill and outline of a supported standalone shape. GitDoc checks supported objects after converting the revision to Word 97–2003 DOC, before saving it.
+
 For existing standalone inline shapes, open **도형 선택** under **도형 서식** in Word documents or **도형 도구** in Hangul documents. Pick the shape by paragraph and size. Move it one paragraph up or down where available, enter its width and height in millimeters, or delete it. Undo is available before saving. Floating and grouped shapes require additional support. Rotation and resizing rotated shapes are outside these controls.
 
 In HWP and HWPX, **도형 선택** also lists shapes placed between characters on the current page. The menu identifies each by section, paragraph, order and character position. Use **한 글자 앞** or **한 글자 뒤** to move a supported shape within its paragraph, or enter width and height in millimeters and choose **크기 적용**. The shape stays selected after a successful edit. Movement stops at other objects and complex character sequences. GitDoc checks the page layout and saves the edit in the original format.

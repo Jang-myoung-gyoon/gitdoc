@@ -244,6 +244,8 @@ pub struct Editor {
     page_shapes: Vec<PageShape>,
     selected_shape: Option<usize>,
     shape_size: [u32; 2],
+    doc_picture_xy: [u32; 2],
+    doc_picture_crop: [u32; 4],
     toolbar_tab: toolbar::Tab,
     toolbar_more: bool,
     toolbar_collapsed: bool,
@@ -318,6 +320,8 @@ impl Editor {
             page_shapes: Vec::new(),
             selected_shape: None,
             shape_size: [0, 0],
+            doc_picture_xy: [25, 25],
+            doc_picture_crop: [0; 4],
             toolbar_tab: Default::default(),
             toolbar_more: false,
             toolbar_collapsed: false,
@@ -480,6 +484,8 @@ impl Editor {
             });
         if let Some(index) = self.selected_shape {
             self.shape_size = self.page_shapes[index].size;
+            self.doc_picture_xy = self.page_shapes[index].xy;
+            self.doc_picture_crop = self.page_shapes[index].crop;
         }
         self.edit_digest = result["edit_digest"].as_str().unwrap_or_default().into();
         self.selected_table = None;
@@ -677,6 +683,7 @@ impl Editor {
             .response
             .on_hover_text("본문에 기본 도형을 삽입합니다.");
         };
+        let picture_ready = self.selected.is_some() && self.text_edit().is_none();
         let mut tables = |ui: &mut Ui, action: &mut Option<(&str, Value)>| {
             let label = if self.format == Format::Slides {
                 "표"
@@ -727,6 +734,17 @@ impl Editor {
             if self.format == Format::Word {
                 tables(ui, action);
                 shapes(ui, action);
+                if self.extension == "doc" {
+                    button(ui, picture_ready, "그림 삽입",
+                           "선택한 본문 문단에 PNG 또는 JPEG 그림을 포함합니다.", || {
+                        if let Some(file) = rfd::FileDialog::new()
+                            .add_filter("PNG / JPEG", &["png", "jpg", "jpeg"]).pick_file() {
+                            *action = Some(("doc_picture", json!({
+                                "change": "insert", "file": file, "digest": self.edit_digest
+                            })));
+                        }
+                    });
+                }
             } else {
                 shapes(ui, action);
                 tables(ui, action);
@@ -924,6 +942,9 @@ impl Editor {
                     | "slide_later"
                     | "delete_object"
                     | "delete_table"
+                    | "doc_shape_color"
+                    | "doc_picture"
+                    | "doc_table"
                     | "edit_table_cell"
                     | "edit_table_grid"
                     | "edit_table_span"
