@@ -11,7 +11,7 @@ pub(super) struct PageCell {
     #[serde(default)]
     split: bool,
     #[serde(rename = "box")]
-    pub(super) bounds: [f32; 4],
+    pub(super) bounds: Option<[f32; 4]>,
     span: Option<[u32; 2]>,
 }
 
@@ -111,6 +111,7 @@ impl CellPaint {
 pub(super) struct CellDraft {
     text: String,
     focus: bool,
+    paste: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -137,11 +138,14 @@ impl Editor {
     }
 
     pub(super) fn selected_cell_bounds(&self, canvas: Rect) -> Option<Rect> {
-        let first = project(canvas, self.selected_table_cell()?.bounds);
+        let first = project(canvas, self.selected_table_cell()?.bounds?);
         let end = self
             .cell_range_end
             .and_then(|index| self.page_tables.get(self.selected_table?)?.cells.get(index));
-        Some(end.map_or(first, |cell| first.union(project(canvas, cell.bounds))))
+        Some(
+            end.and_then(|cell| cell.bounds)
+                .map_or(first, |bounds| first.union(project(canvas, bounds))),
+        )
     }
 
     pub(super) fn select_table_at(&mut self, canvas: Rect, pointer: Option<Pos2>, extend: bool) {
@@ -164,11 +168,10 @@ impl Editor {
                 self.toolbar_tab = super::toolbar::Tab::Table;
                 self.toolbar_more = false;
             }
-            let mut cells = table
-                .cells
-                .iter()
-                .enumerate()
-                .filter(|(_, cell)| project(canvas, cell.bounds).contains(point));
+            let mut cells = table.cells.iter().enumerate().filter(|(_, cell)| {
+                cell.bounds
+                    .is_some_and(|bounds| project(canvas, bounds).contains(point))
+            });
             if let Some((index, _)) = cells.next()
                 && cells.next().is_none()
             {
@@ -190,14 +193,15 @@ impl Editor {
         ui: &mut Ui,
         action: &mut Option<(&'static str, Value)>,
     ) {
-        if self.format != Format::Hangul {
+        if self.format != Format::Hangul && self.extension != "doc" {
             return;
         }
         let Some(table) = self.selected_table.and_then(|i| self.page_tables.get(i)) else {
             return;
         };
         let coordinate = self.selected_table_cell().map(|cell| cell.coordinate);
-        let enabled = table.editable_grid
+        let doc_rows = self.extension == "doc" && !table.cells.is_empty();
+        let enabled = (table.editable_grid || doc_rows)
             && coordinate.is_some()
             && self.cell_range_end.is_none()
             && self.text_edit().is_none();
@@ -209,7 +213,22 @@ impl Editor {
                     ("왼쪽에 칸 추가", "col_left"),
                     ("오른쪽에 칸 추가", "col_right"),
                 ] {
-                    if ui.button(label).clicked()
+                    let row_boundary = coordinate.and_then(|[row, _]| match change {
+                        "row_above" => Some(row),
+                        "row_below" => Some(row + 1),
+                        _ => None,
+                    });
+                    let safe_row = doc_rows
+                        && row_boundary.is_some_and(|boundary| {
+                            table.cells.iter().all(|cell| {
+                                let row = cell.coordinate[0];
+                                let rows = cell.span.map_or(1, |span| span[0]);
+                                boundary <= row || boundary >= row + rows
+                            })
+                        });
+                    if ui
+                        .add_enabled(table.editable_grid || safe_row, Button::new(label))
+                        .clicked()
                         && let Some(coordinate) = coordinate
                     {
                         *action = Some((
@@ -228,7 +247,10 @@ impl Editor {
                     (GridRemoval::Column, table.columns),
                 ] {
                     if ui
-                        .add_enabled(count > 1, Button::new(removal.action().0))
+                        .add_enabled(
+                            table.editable_grid && count > 1,
+                            Button::new(removal.action().0),
+                        )
                         .on_disabled_hover_text("마지막 줄이나 칸은 지울 수 없습니다.")
                         .clicked()
                     {
@@ -238,7 +260,7 @@ impl Editor {
                 }
             })
             .response
-            .on_disabled_hover_text(if !table.editable_grid {
+            .on_disabled_hover_text(if !table.editable_grid && !doc_rows {
                 "병합·보호 셀 또는 복잡한 표 구조가 있으면 줄과 칸을 편집할 수 없습니다."
             } else {
                 "본문 입력을 먼저 반영하고 표의 셀 하나를 선택하세요."
@@ -283,7 +305,7 @@ impl Editor {
         ui: &mut Ui,
         action: &mut Option<(&'static str, Value)>,
     ) {
-        if self.format != Format::Hangul {
+        if self.format != Format::Hangul && self.extension != "doc" {
             return;
         }
         let Some(table) = self.selected_table.and_then(|i| self.page_tables.get(i)) else {
@@ -393,8 +415,59 @@ impl Editor {
             text.is_some() && self.text_edit().is_none(),
             "셀 내용 편집",
             "선택한 셀의 한 줄 텍스트를 바꿉니다. 입력 중인 본문은 먼저 반영하세요.",
-            || self.cell_draft = text.map(|text| CellDraft { text, focus: true }),
+            || {
+                self.cell_draft = text.map(|text| CellDraft {
+                    text,
+                    focus: true,
+                    paste: false,
+                })
+            },
         );
+        if self.extension == "doc" {
+            if let Some(cell) = selection {
+                button(
+                    ui,
+                    editable && cell.text.is_some(),
+                    "범위 붙여넣기",
+                    "선택한 셀부터 탭으로 구분한 값을 넣습니다.",
+                    || {
+                        self.cell_draft = Some(CellDraft {
+                            text: String::new(),
+                            focus: true,
+                            paste: true,
+                        });
+                    },
+                );
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.menu_button("DOC 표 속성", |ui| {
+                        for (label, change, enabled) in [
+                            ("내용에 맞춰 너비 계산", "fit_contents", true),
+                            ("열 너비 균등 배분", "distribute", true),
+                            ("선택한 행까지 머리글 반복", "repeat_headers", true),
+                            ("선택한 행부터 머리글 반복 해제", "repeat_headers", false),
+                            ("선택한 행을 한 페이지에 유지", "keep_row", true),
+                            ("선택한 행의 페이지 분할 허용", "keep_row", false),
+                            ("선택한 셀에 연한 파랑 음영 적용", "shade", true),
+                            ("선택한 열 기준으로 행 정렬", "sort", true),
+                            ("선택한 행 위에서 표 나누기", "split_table", true),
+                        ] {
+                            if ui.button(label).clicked() {
+                                *action = Some((
+                                    "doc_table",
+                                    json!({
+                                        "address": table.address, "digest": self.edit_digest,
+                                        "coordinate": cell.coordinate, "change": change,
+                                        "enabled": enabled, "color": "DCE8F8"
+                                    }),
+                                ));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
+            return;
+        }
         if let Some(cell) = selection {
             let enabled = editable && table.subdivision;
             ui.add_enabled_ui(enabled, |ui| {
@@ -541,22 +614,34 @@ impl Editor {
         let original = cell.text.clone()?;
         let (address, coordinate) = (table.address.clone(), cell.coordinate);
         let draft = self.cell_draft.as_mut()?;
-        let modal = Modal::new(Id::new("hangul-cell-edit")).show(ctx, |ui| {
-            ui.heading("셀 내용 편집");
+        let modal = Modal::new(Id::new("paged-cell-edit")).show(ctx, |ui| {
+            ui.heading(if draft.paste {
+                "범위 붙여넣기"
+            } else {
+                "셀 내용 편집"
+            });
             ui.label(name);
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            let input = ui.add(
+            let editor = if draft.paste {
+                TextEdit::multiline(&mut draft.text)
+                    .desired_rows(5)
+                    .code_editor()
+            } else {
                 TextEdit::singleline(&mut draft.text)
-                    .desired_width(260.0)
-                    .hint_text("셀에 넣을 텍스트"),
-            );
+            };
+            let input = ui.add(editor.desired_width(260.0).hint_text("셀에 넣을 텍스트"));
             if std::mem::take(&mut draft.focus) {
                 input.request_focus();
             }
-            let changed = draft.text != original;
-            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let changed = if draft.paste {
+                !draft.text.is_empty()
+            } else {
+                draft.text != original
+            };
+            let enter =
+                !draft.paste && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.horizontal(|ui| {
                 let cancel = ui.button("취소").clicked();
                 let apply = ui.add_enabled(changed, Button::new("셀에 적용")).clicked();
@@ -567,9 +652,17 @@ impl Editor {
         if modal.should_close() || modal.inner.0 {
             self.cell_draft = None;
         } else if modal.inner.1 {
-            let value = json!({"address": address, "coordinate": coordinate,
-                               "digest": self.edit_digest, "text": draft.text});
-            return Some(self.request(ctx, "edit_table_cell", value));
+            let operation = if draft.paste {
+                "doc_table"
+            } else {
+                "edit_table_cell"
+            };
+            let mut value = json!({"address": address, "coordinate": coordinate,
+                                   "digest": self.edit_digest, "text": draft.text});
+            if draft.paste {
+                value["change"] = json!("paste");
+            }
+            return Some(self.request(ctx, operation, value));
         }
         None
     }
