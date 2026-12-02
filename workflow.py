@@ -3,7 +3,7 @@
 from editing import MODES, edit_pdf, modify_document
 from store import (
     ANCESTORS, UPLOAD_FIELDS, VERSION_FIELDS, append_version, database, desktop_review_enabled, find_branch, find_version, first_parent_ids,
-    detached_branch_document, merge_state, move_head, new_branch, split_origin,
+    detached_branch_document, merge_state, move_head, new_branch, pack_legacy_version, split_origin,
 )
 from uploads import MAX_FILE, prepare_upload
 from versioning import next_label
@@ -164,6 +164,7 @@ def split_branch(document_id, name, branch_id, expected_head, title, *, confirme
         copies = {}
         label = None
         for number, row in enumerate(history, 1):
+            pack_legacy_version(db, row["id"])
             initial = row["id"] == snapshot_id
             scale = "initial" if initial else row["change_scale"]
             basis = "initial" if initial else row["change_basis"]
@@ -172,9 +173,9 @@ def split_branch(document_id, name, branch_id, expected_head, title, *, confirme
                 INSERT INTO versions (document_id, branch_id, number, version_label, change_scale,
                     change_basis, base_id, merge_parent_id, restored_from, reason, status, created_at,
                     review_note, reviewed_at, filename, extension, size, sha256, extraction_note, extracted,
-                    content, page_base_count, page_insert_before, page_insert_count, page_delete_at)
+                    legacy_content, content_object, page_base_count, page_insert_before, page_insert_count, page_delete_at)
                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, status, created_at, review_note, reviewed_at,
-                    filename, extension, size, sha256, extraction_note, extracted, content,
+                    filename, extension, size, sha256, extraction_note, extracted, X'', content_object,
                     CASE WHEN ? THEN NULL ELSE page_base_count END,
                     CASE WHEN ? THEN NULL ELSE page_insert_before END,
                     CASE WHEN ? THEN NULL ELSE page_insert_count END,
