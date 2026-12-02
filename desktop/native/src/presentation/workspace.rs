@@ -961,6 +961,489 @@ mod tests {
         find_text(&panel.shapes, "모두 바꾸기");
     }
 
+    fn doc_key(key: Key, modifiers: Modifiers) -> Vec<Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| Event::Key {
+                key,
+                modifiers,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn binary_doc_keys_reuse_edit_actions_on_mac_and_windows() {
+        for os in [os::OperatingSystem::Mac, os::OperatingSystem::Windows] {
+            let ctx = Context::default();
+            ctx.set_os(os);
+            let mac = os == os::OperatingSystem::Mac;
+            let primary = super::super::doc_keys::primary(&ctx) | Modifiers::COMMAND;
+            let size = vec2(1100.0, 900.0);
+            let mut editor = fixture(Format::Word, &ctx);
+            editor.extension = "DOC".into();
+            editor.objects[0].word_paragraph = Some(0);
+            for (id, text, paragraph, cell) in [
+                (2, "Next paragraph", Some(1), None),
+                (3, "First cell", None, Some([2, 0])),
+                (4, "Second cell", None, Some([2, 1])),
+            ] {
+                editor.objects.push(
+                    Object::read(&json!({
+                        "id": id, "text": text, "box": [0.2, 0.4, 0.8, 0.5],
+                        "word_paragraph": paragraph, "word_cell": cell,
+                    }))
+                    .unwrap(),
+                );
+            }
+            let start = editor.objects[0].target;
+            editor.start_text(start, Some(4));
+            frame(&ctx, &mut editor, size, vec![]);
+            let other = if mac {
+                Modifiers::CTRL
+            } else {
+                Modifiers::MAC_CMD
+            };
+            assert!(
+                frame(&ctx, &mut editor, size, doc_key(Key::B, other))
+                    .1
+                    .is_none()
+            );
+
+            editor.select(&ctx, Some(start), false, Some(4));
+            frame(&ctx, &mut editor, size, vec![]);
+            let word_modifier = if mac { Modifiers::ALT } else { primary };
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                doc_key(Key::ArrowLeft, word_modifier | Modifiers::SHIFT),
+            );
+            assert_eq!(
+                editor.selection(&ctx),
+                Some([0, 4]),
+                "{os:?} word selection"
+            );
+            frame(&ctx, &mut editor, size, doc_key(Key::CloseBracket, primary));
+            assert!(
+                editor
+                    .text
+                    .as_ref()
+                    .unwrap()
+                    .sizes
+                    .iter()
+                    .all(Option::is_some)
+            );
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, primary));
+            assert!(editor.text.as_ref().unwrap().sizes.is_empty());
+            let redo_key = if mac {
+                doc_key(Key::Z, primary | Modifiers::SHIFT)
+            } else {
+                doc_key(Key::Y, primary)
+            };
+            frame(&ctx, &mut editor, size, redo_key);
+            assert!(!editor.text.as_ref().unwrap().sizes.is_empty());
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, primary));
+
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, primary));
+            frame(&ctx, &mut editor, size, vec![]);
+            if mac {
+                frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, primary));
+                frame(&ctx, &mut editor, size, vec![]);
+            }
+            assert_eq!(editor.selected.map(|t| t.id), Some(2), "{os:?} paragraph");
+            editor.start_text(editor.objects[2].target, Some(0));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::NONE));
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.selected.map(|t| t.id), Some(4));
+            assert_eq!(editor.selection(&ctx), Some([0, 11]));
+            frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::SHIFT));
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.selected.map(|t| t.id), Some(3));
+            assert_eq!(editor.selection(&ctx), Some([0, 10]));
+
+            editor.dirty = true;
+            frame(&ctx, &mut editor, size, doc_key(Key::S, primary));
+            assert!(editor.saving);
+            frame(&ctx, &mut editor, size, vec![]);
+            assert!(
+                frame(&ctx, &mut editor, size, doc_key(Key::B, primary))
+                    .1
+                    .is_none()
+            );
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                doc_key(Key::Escape, Modifiers::NONE),
+            );
+            assert!(!editor.saving);
+
+            let (replace, _) = frame(&ctx, &mut editor, size, doc_key(Key::H, Modifiers::CTRL));
+            find_text(&replace.shapes, "바꿀 문구");
+            frame(&ctx, &mut editor, size, doc_key(Key::F, primary));
+            frame(&ctx, &mut editor, size, vec![Event::Text("Body".into())]);
+            assert!(
+                frame(&ctx, &mut editor, size, doc_key(Key::E, primary))
+                    .1
+                    .is_none()
+            );
+            let next = if mac {
+                doc_key(Key::G, primary)
+            } else {
+                doc_key(Key::F, primary | Modifiers::SHIFT)
+            };
+            assert!(matches!(frame(&ctx, &mut editor, size, next).1,
+                Some(Command::Page(args)) if args["operation"] == "find" && args["value"]["previous"] == false));
+            editor.waiting = false;
+            let previous = if mac {
+                doc_key(Key::G, primary | Modifiers::SHIFT)
+            } else {
+                doc_key(Key::Enter, Modifiers::SHIFT)
+            };
+            assert!(matches!(frame(&ctx, &mut editor, size, previous).1,
+                Some(Command::Page(args)) if args["operation"] == "find" && args["value"]["previous"] == true));
+            editor.waiting = false;
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                doc_key(Key::Escape, Modifiers::NONE),
+            );
+            assert!(
+                frame(
+                    &ctx,
+                    &mut editor,
+                    size,
+                    doc_key(Key::E, primary | Modifiers::ALT)
+                )
+                .1
+                .is_none()
+            );
+            assert!(
+                matches!(frame(&ctx, &mut editor, size, doc_key(Key::E, primary)).1,
+                Some(Command::Page(args)) if args["operation"] == "align" && args["value"] == "center")
+            );
+        }
+    }
+
+    #[test]
+    fn binary_doc_keeps_native_clipboard_events_and_ignores_held_paste() {
+        let ctx = Context::default();
+        let primary = super::super::doc_keys::primary(&ctx) | Modifiers::COMMAND;
+        let size = vec2(1100.0, 900.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        editor.extension = "DOC".into();
+        editor.start_text(editor.objects[0].target, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        let mut input = |events| {
+            let _ = ctx.run(
+                RawInput {
+                    modifiers: primary,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| editor.show(ui, "Sample", "v1"));
+                },
+            );
+            editor.text.as_ref().unwrap().value.clone()
+        };
+        assert_eq!(input(vec![Event::Paste(" 한".into())]), "Body 한");
+        assert_eq!(input(vec![Event::Paste(" 한".into())]), "Body 한");
+        let release = doc_key(Key::V, primary).pop().unwrap();
+        assert_eq!(
+            input(vec![release, Event::Paste(" 글".into())]),
+            "Body 한 글"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires desktop Python, LibreOffice and a new synthetic DOCVERS_DB"]
+    fn binary_doc_keyboard_save_and_reopen() {
+        let db =
+            std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let source = db.with_file_name("shortcut-fixture.doc");
+        let make_fixture = r#"
+from pathlib import Path
+import sys
+from blank_documents import blank_bytes
+from desktop.document_objects import WORD_TAG, word, word_table
+from desktop.exporting import convert_format
+from editing import open_package, parse_part, rewrite_package
+part = 'word/document.xml'
+with open_package(blank_bytes('docx')) as archive:
+    document = parse_part(archive, part)
+    body = document.find(WORD_TAG + 'body')
+    first = body.find(WORD_TAG + 'p')
+    word(word(first, 'r'), 't').text = 'Alpha beta alpha.'
+    second = word(body, 'p')
+    first.addnext(second)
+    word(word(second, 'r'), 't').text = 'Second paragraph.'
+    table = word_table(1, 2)
+    second.addnext(table)
+    table.addnext(word(body, 'p'))
+    for cell, text in zip(table.findall(f'{WORD_TAG}tr/{WORD_TAG}tc'), ['Cell one', 'Cell two']):
+        word(word(cell.find(WORD_TAG + 'p'), 'r'), 't').text = text
+    data = rewrite_package(archive, {part: document})
+Path(sys.argv[1]).write_bytes(convert_format('docx', 'doc', data))
+"#;
+        assert!(
+            std::process::Command::new(&python)
+                .current_dir(&root)
+                .args(["-c", make_fixture])
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let original = std::fs::read(&source).unwrap();
+        let ctx = Context::default();
+        let bridge =
+            crate::bridge::Bridge::start(root.clone(), python.clone(), shared, ctx.clone());
+        let call = |op, params| {
+            bridge
+                .send
+                .send(crate::bridge::Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .unwrap();
+            let reply = bridge
+                .read
+                .recv_timeout(std::time::Duration::from_secs(65))
+                .unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|error| panic!("{op}: {error}"))
+        };
+        for os in [os::OperatingSystem::Mac, os::OperatingSystem::Windows] {
+            let ctx = Context::default();
+            ctx.set_os(os);
+            crate::configure(&ctx);
+            let size = vec2(1150.0, 900.0);
+            let primary = super::super::doc_keys::primary(&ctx) | Modifiers::COMMAND;
+            let doc = call(
+                "register",
+                json!({"file":source, "title":format!("Shortcut QA {os:?}")}),
+            );
+            let detail = || call("detail", json!({"doc":doc, "branch":"main"}));
+            let open = |base| {
+                call(
+                    "deck_open",
+                    json!({"doc":doc, "branch":"main", "base":base, "number":1}),
+                )
+            };
+            let base = detail()["branch"]["head_id"].clone();
+            let mut editor = Editor::new(
+                1,
+                Id::new("binary-doc-shortcuts"),
+                Format::Word,
+                "DOC".into(),
+            );
+            editor.update(&ctx, &open(base.clone())).unwrap();
+            let target = editor
+                .objects
+                .iter()
+                .find(|o| o.text.as_deref() == Some("Alpha beta alpha."))
+                .unwrap()
+                .target;
+            editor.start_text(target, Some(0));
+            frame(&ctx, &mut editor, size, vec![]);
+            let second = editor
+                .objects
+                .iter()
+                .find(|o| o.text.as_deref() == Some("Second paragraph."))
+                .unwrap()
+                .target;
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, primary));
+            frame(&ctx, &mut editor, size, vec![]);
+            if os == os::OperatingSystem::Mac {
+                frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, primary));
+                frame(&ctx, &mut editor, size, vec![]);
+            }
+            assert!(editor.selected == Some(second));
+            if os == os::OperatingSystem::Mac {
+                frame(&ctx, &mut editor, size, doc_key(Key::ArrowUp, primary));
+                frame(&ctx, &mut editor, size, vec![]);
+            }
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowUp, primary));
+            frame(&ctx, &mut editor, size, vec![]);
+            assert!(editor.selected == Some(target));
+
+            let first_cell = editor
+                .objects
+                .iter()
+                .find(|o| o.text.as_deref() == Some("Cell one"))
+                .unwrap()
+                .target;
+            editor.start_text(first_cell, Some(0));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::NONE));
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.text.as_ref().unwrap().value, "Cell two");
+            assert_eq!(editor.selection(&ctx), Some([0, 8]));
+            frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::SHIFT));
+            frame(&ctx, &mut editor, size, vec![]);
+            assert!(editor.selected == Some(first_cell));
+
+            editor.start_text(target, Some(0));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, doc_key(Key::A, primary));
+            assert_eq!(editor.selection(&ctx), Some([0, 17]));
+            let (copy, _) = frame(&ctx, &mut editor, size, vec![Event::Copy]);
+            assert!(copy.platform_output.commands.iter().any(|cmd| matches!(cmd,
+                OutputCommand::CopyText(value) if value == "Alpha beta alpha.")));
+            frame(&ctx, &mut editor, size, vec![Event::Cut]);
+            assert_eq!(editor.text.as_ref().unwrap().value, "");
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, primary));
+            assert_eq!(editor.text.as_ref().unwrap().value, "Alpha beta alpha.");
+            frame(&ctx, &mut editor, size, doc_key(Key::A, primary));
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::Paste("Shortcut alpha alpha.".into())],
+            );
+            let Some(Command::Page(args)) =
+                frame(&ctx, &mut editor, size, doc_key(Key::E, primary)).1
+            else {
+                panic!("missing alignment command")
+            };
+            assert_eq!(args["operation"], "align");
+            editor.update(&ctx, &call("deck_page", args)).unwrap();
+            frame(&ctx, &mut editor, size, vec![]);
+
+            frame(&ctx, &mut editor, size, doc_key(Key::F, primary));
+            frame(&ctx, &mut editor, size, vec![Event::Text("alpha".into())]);
+            for (modifiers, expected) in [(Modifiers::NONE, [9, 14]), (Modifiers::SHIFT, [15, 20])]
+            {
+                let Some(Command::Page(args)) =
+                    frame(&ctx, &mut editor, size, doc_key(Key::Enter, modifiers)).1
+                else {
+                    panic!("missing search command for {os:?}")
+                };
+                editor.update(&ctx, &call("deck_page", args)).unwrap();
+                frame(&ctx, &mut editor, size, vec![]);
+                assert_eq!(editor.selection(&ctx), Some(expected));
+                assert!(ctx.memory(|m| m.has_focus(editor.session.with("find-text"))));
+            }
+            frame(
+                &ctx,
+                &mut editor,
+                size,
+                doc_key(Key::Escape, Modifiers::NONE),
+            );
+            frame(&ctx, &mut editor, size, doc_key(Key::CloseBracket, primary));
+            frame(&ctx, &mut editor, size, doc_key(Key::S, primary));
+            assert!(editor.saving);
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, vec![]);
+            let Some(Command::Save(args)) = frame(
+                &ctx,
+                &mut editor,
+                size,
+                doc_key(Key::Enter, Modifiers::NONE),
+            )
+            .1
+            else {
+                panic!("missing save confirmation")
+            };
+            let saved = call("deck_save", args);
+            assert_eq!(detail()["branch"]["head_id"], saved["id"]);
+            assert!(
+                detail()["versions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["id"] == saved["id"] && v["extension"] == "doc")
+            );
+            let reopened = open(saved["id"].clone());
+            let text: Vec<_> = reopened["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|o| o["text"].as_str())
+                .collect();
+            assert_eq!(text.len(), 4);
+            for expected in [
+                "Shortcut alpha alpha.",
+                "Second paragraph.",
+                "Cell one",
+                "Cell two",
+            ] {
+                assert!(
+                    text.contains(&expected),
+                    "missing {expected:?} after reopening"
+                );
+            }
+            call("deck_close", json!({}));
+            let saved_file = db.with_file_name(format!("shortcut-saved-{os:?}.doc"));
+            call(
+                "save",
+                json!({"doc":doc, "version":saved["id"], "path":saved_file, "format":"doc"}),
+            );
+            let check_format = r#"
+from pathlib import Path
+import sys
+from lxml import etree
+from desktop.exporting import convert_format
+from editing import WORD, open_package
+data = Path(sys.argv[1]).read_bytes()
+assert data[:8] == b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', 'expected OLE binary DOC'
+with open_package(convert_format('doc', 'docx', data)) as archive:
+    doc = etree.fromstring(archive.read('word/document.xml'))
+ns = {'w': WORD}
+paragraphs = doc.xpath('w:body/w:p[w:r/w:t]', namespaces=ns)
+changed, untouched = paragraphs
+assert changed.xpath('w:pPr/w:jc/@w:val', namespaces=ns) == ['center']
+assert untouched.xpath('w:pPr/w:jc/@w:val', namespaces=ns) != ['center']
+runs = changed.xpath('w:r[w:t]', namespaces=ns)
+from collections import defaultdict
+sizes = defaultdict(str)
+for run in runs:
+    size = run.xpath('w:rPr/w:sz/@w:val', namespaces=ns)
+    sizes[tuple(size)] += ''.join(run.xpath('w:t/text()', namespaces=ns))
+assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
+"#;
+            assert!(
+                std::process::Command::new(&python)
+                    .current_dir(&root)
+                    .args(["-c", check_format])
+                    .arg(&saved_file)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            let base_file = db.with_file_name(format!("shortcut-base-{os:?}.doc"));
+            call(
+                "save",
+                json!({"doc":doc, "version":base, "path":base_file, "format":"doc"}),
+            );
+            assert_eq!(std::fs::read(base_file).unwrap(), original);
+            eprintln!(
+                "{os:?}: paragraph and cell navigation, selection, clipboard, undo, alignment, reverse search, scoped font size and binary DOC reopen passed"
+            );
+        }
+        let crate::bridge::Bridge { send, read } = bridge;
+        drop(send);
+        assert!(matches!(
+            read.recv_timeout(std::time::Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
     #[test]
     fn canvas_undo_steps_through_words_paste_and_line_breaks() {
         let ctx = Context::default();

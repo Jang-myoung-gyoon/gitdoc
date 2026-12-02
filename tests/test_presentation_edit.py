@@ -76,6 +76,10 @@ class PresentationEditorTests(unittest.TestCase):
         self.assertEqual((second["page"], second["selected"]), (2, self.target))
         wrapped = self.deck.page(2, "find", value={"find": "second", "after": second["find_hit"]})
         self.assertEqual(wrapped["page"], 1)
+        previous = self.deck.page(1, "find", value={
+            "find": "second", "after": wrapped["find_hit"], "previous": True,
+        })
+        self.assertEqual((previous["page"], previous["selected"]), (2, self.target))
         result = self.deck.page(1, "replace_all", value={"find": "second", "replacement": "셋째"},
                                 text_edit={"target": self.target, "text": "Draft second", "undo": []})
         self.assertTrue(result["replace_applied"])
