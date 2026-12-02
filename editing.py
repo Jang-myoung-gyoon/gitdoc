@@ -21,6 +21,7 @@ from pypdf.errors import PyPdfError
 
 from delimited import TABLE_NAME, address as cell_address, update_fields
 from desktop.exporting import convert_for_edit
+from desktop.legacy_word import OPERATION as LEGACY_WORD_OPERATION, edit_doc
 from extract import ZIP_MARKERS, ordered_parts
 from formats import DELIMITED_EXTENSIONS, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from pdf_edit import edit_pdf_bytes
@@ -862,6 +863,10 @@ def edit_pdf(data, fields, source=None):
 def modify_document(extension, data, fields, max_file):
     kind = MODES.get(extension)
     try:
+        if fields.get("operation") == LEGACY_WORD_OPERATION:
+            if extension != "doc":
+                raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")
+            return edit_doc(data, fields.get("edits"))
         if fields.get("operation") == "resolve_docx_tracked_change":
             if extension != "docx":
                 raise ValueError("변경 추적을 처리하려면 DOCX 문서를 선택하세요.")
