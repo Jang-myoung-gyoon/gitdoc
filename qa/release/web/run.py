@@ -1,0 +1,472 @@
+"""Run the installed GitDoc browser and stdio release QA slice against synthetic data."""
+
+import argparse
+import asyncio
+from contextlib import asynccontextmanager, closing, contextmanager
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import signal
+from shutil import which
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from xml.etree import ElementTree as ET
+from zipfile import BadZipFile, ZipFile
+
+HERE = Path(__file__).resolve().parent
+WEB = ("web.docx.compare", "web.docx.preview", "web.docx.responsive")
+MCP = ("mcp.stdio.tools", "mcp.docx.roundtrip", "mcp.docx.reject")
+PLATFORM = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+GAPS = [
+    "Browser coverage is one DOCX comparison in Chromium at 1440, 390 and 320px.",
+    "MCP covers the full tool profile and one DOCX editing flow. Read-only configuration and other tool behavior remain unverified.",
+    "Hub and external integrations, web writes, other formats, other browsers and real mobile devices are outside this slice.",
+    "The release controller supplies installer-to-install provenance, signature verification and the candidate commit.",
+]
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def shape(path):
+    """Read explicit bold states at character granularity, independent of run splitting."""
+    with ZipFile(path) as package:
+        body = ET.fromstring(package.read("word/document.xml")).find(WORD + "body")
+    require(body is not None, "DOCX body is missing")
+    paragraphs = []
+    for paragraph in body.findall(WORD + "p"):
+        chars = []
+        for run in paragraph.findall(WORD + "r"):
+            bold = run.find(f"{WORD}rPr/{WORD}b")
+            enabled = bold is not None and bold.get(WORD + "val") not in {"0", "false", "off"}
+            for node in run.findall(WORD + "t"):
+                chars.extend((char, enabled) for char in node.text or "")
+        paragraphs.append(chars)
+    parsed = sum(len(paragraph) for paragraph in paragraphs)
+    require(parsed == sum(len(node.text or "") for node in body.iter(WORD + "t")),
+            "The plain-text fixture has text outside body paragraph runs")
+    for kind in ("tab", "br", "cr"):
+        require(next(body.iter(WORD + kind), None) is None, f"Unexpected DOCX {kind} in plain-text fixture")
+    return paragraphs
+
+
+def check_downloads(scratch, fixture, spec):
+    before, after = (scratch / name for name in ("original.docx", "saved.docx"))
+    require(digest(before) == fixture["original"]["sha256"] == spec["original_sha256"],
+            "Browser original differs from the desktop pre-edit digest")
+    require(digest(after) == fixture["saved"]["sha256"], "Browser save differs from the stored version")
+    parts = [spec[key] for key in ("prefix", "selection", "suffix")]
+    text = "".join(parts)
+    original = shape(before)
+    saved = shape(after)
+    require(original == [[(char, False) for char in text]], "Unexpected original text or formatting")
+    require(saved == [[(char, i == 1) for i, part in enumerate(parts) for char in part]],
+            "The saved DOCX changed the text or bold outside the selected range")
+
+
+def snapshot(handoff, provenance, database):
+    spec = read_json(handoff)
+    require(spec["synthetic"] is True, "The desktop handoff must attest that the database is synthetic")
+    for key in ("commit", "version", "package_sha256"):
+        require(spec[key] == provenance[key], f"Desktop handoff {key} differs from candidate")
+    for key in ("document_id", "original_version_id", "saved_version_id"):
+        require(type(spec[key]) is int and spec[key] > 0, f"Invalid desktop handoff {key}")
+    for key in ("title", "prefix", "selection", "suffix"):
+        require(isinstance(spec[key], str) and spec[key], f"Invalid desktop handoff {key}")
+    require(re.fullmatch(r"[0-9a-f]{64}", spec["original_sha256"]), "Invalid pre-edit digest")
+    require(spec["original_version_id"] != spec["saved_version_id"], "Desktop versions must differ")
+    source = (handoff.parent / spec["database"]).resolve(strict=True)
+    require(handoff.parent.resolve() in source.parents and source.is_file(),
+            "Desktop DB must be inside the handoff directory")
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as incoming:
+        with closing(sqlite3.connect(database)) as copy:
+            incoming.backup(copy)
+    return spec
+
+
+def make_docx(path, runs):
+    # A minimal, self-contained Office Open XML fixture.
+    paragraph = ET.Element(WORD + "document")
+    body = ET.SubElement(paragraph, WORD + "body")
+    content = ET.SubElement(body, WORD + "p")
+    for text, bold in runs:
+        run = ET.SubElement(content, WORD + "r")
+        if bold:
+            ET.SubElement(ET.SubElement(run, WORD + "rPr"), WORD + "b")
+        ET.SubElement(run, WORD + "t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}).text = text
+    with ZipFile(path, "w") as document:
+        document.writestr("word/document.xml", ET.tostring(paragraph, encoding="utf-8"))
+        document.writestr("[Content_Types].xml",
+                          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                          '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                          '</Types>')
+        document.writestr("_rels/.rels",
+                          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"'
+                          ' Target="word/document.xml"/></Relationships>')
+
+
+def isolated_env(scratch, database):
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+                                           "ProgramFiles", "ProgramFiles(x86)") if key in os.environ}
+    system = [str(Path(env["SYSTEMROOT"]) / "System32"), env["SYSTEMROOT"]] if os.name == "nt" else [
+        "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    env["PATH"] = os.pathsep.join(system)
+    for key, name in {"HOME": "home", "USERPROFILE": "home", "APPDATA": "roaming",
+                      "LOCALAPPDATA": "local", "XDG_CACHE_HOME": "cache", "XDG_CONFIG_HOME": "config",
+                      "XDG_DATA_HOME": "data", "TMP": "tmp", "TEMP": "tmp", "TMPDIR": "tmp"}.items():
+        folder = scratch / name
+        folder.mkdir(exist_ok=True)
+        env[key] = str(folder)
+    env.update(DOCVERS_DB=str(database), RHWP_WEBFONT_OFFLINE="1", NO_PROXY="127.0.0.1,localhost")
+    return env
+
+
+def package_paths(args):
+    install = args.installed.resolve(strict=True)
+    require(PLATFORM in {"macos", "windows"}, "This runner expects a macOS or Windows install")
+    resources = install / "Contents/Resources" if PLATFORM == "macos" else install
+    python = resources / ("python/bin/python3" if PLATFORM == "macos" else "python/python.exe")
+    engine = resources / "app"
+    require(install in python.resolve(strict=True).parents and install in engine.resolve().parents,
+            "Engine and Python must be inside the installed package")
+    require((engine / "PACKAGED").read_text(encoding="ascii").strip() == args.version,
+            "Installed engine version differs from candidate")
+    require(args.package.suffix.lower() == (".dmg" if PLATFORM == "macos" else ".exe"),
+            "Installer file extension does not match the host platform")
+    require(all((engine / name).is_file() for name in ("app.py", "mcp_server.py")), "Installed engine is incomplete")
+    return python, engine
+
+
+@asynccontextmanager
+async def mcp_session(python, engine, env, scratch, log):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    options = StdioServerParameters(command=str(python), args=["-E", "-s", "-B", str(engine / "mcp_server.py")],
+                                    env=env, cwd=str(scratch))
+    async with stdio_client(options, errlog=log) as (read, write):
+        async with ClientSession(read, write) as session:
+            initialized = await asyncio.wait_for(session.initialize(), 20)
+            require(initialized.serverInfo.name == "document-versions" and initialized.capabilities.tools is not None,
+                    "Unexpected server identity or missing MCP tool capability")
+            yield session, initialized
+
+
+async def request(session, tool, **arguments):
+    return await asyncio.wait_for(session.call_tool(tool, arguments), 30)
+
+
+async def call(session, tool, **arguments):
+    result = await request(session, tool, **arguments)
+    require(not result.isError and isinstance(result.structuredContent, dict),
+            f"{tool} failed: {result.content}")
+    return result.structuredContent
+
+
+async def list_tools(session):
+    names = []
+    cursor = None
+    seen = set()
+    while True:
+        result = await asyncio.wait_for(session.list_tools(cursor=cursor), 20)
+        for tool in result.tools:
+            require(tool.inputSchema.get("type") == "object", f"Invalid input schema for {tool.name}")
+            names.append(tool.name)
+        cursor = result.nextCursor
+        if not cursor:
+            return sorted(names)
+        require(cursor not in seen, "MCP tools/list pagination repeated a cursor")
+        seen.add(cursor)
+
+
+async def seed_web(session, scratch):
+    spec = {"title": "GitDoc QA Range", "prefix": "Before ", "selection": "Selected", "suffix": " after"}
+    runs = [(spec[key], key == "selection") for key in ("prefix", "selection", "suffix")]
+    before, after = scratch / "fixture-base.docx", scratch / "fixture-save.docx"
+    make_docx(before, [(text, False) for text, _ in runs])
+    make_docx(after, runs)
+    original = (await call(session, "register_document", file_path=str(before), title=spec["title"]))["version"]
+    saved = (await call(session, "submit_revision", document_id=original["document_id"],
+                        base_version_id=original["id"], file_path=str(after), reason="Synthetic bold range"))["version"]
+    return dict(spec, document_id=original["document_id"], original_version_id=original["id"],
+                saved_version_id=saved["id"], original_sha256=digest(before))
+
+
+async def read_web_fixture(session, spec):
+    doc = spec["document_id"]
+    original, saved = [(await call(session, "read_version", document_id=doc, version_id=spec[key]))["version"]
+                       for key in ("original_version_id", "saved_version_id")]
+    require((original["id"], saved["id"]) == (spec["original_version_id"], spec["saved_version_id"])
+            and all(v["document_id"] == doc and v["extension"] == "docx" for v in (original, saved))
+            and saved["base_id"] == original["id"], "Desktop handoff IDs do not describe an original and its DOCX save")
+    require(original["sha256"] == spec["original_sha256"], "Desktop original changed after the edit")
+    info = await call(session, "get_document_capabilities")
+    return dict(document_id=doc, title=spec["title"], original=original, saved=saved,
+                workspace=info["workspace_id"])
+
+
+async def edit_mcp(session, scratch):
+    sample = scratch / "mcp-document.docx"
+    make_docx(sample, [("MCP original content", False)])
+    original = (await call(session, "register_document", file_path=str(sample), title="GitDoc QA MCP"))["version"]
+    doc, base = original["document_id"], original["id"]
+    before = await call(session, "read_version", document_id=doc, version_id=base)
+    require(before["version"]["sha256"] == digest(sample) and before["text"] == "MCP original content",
+            "MCP registration did not preserve the originating document")
+    blocks = (await call(session, "list_editable_blocks", document_id=doc, version_id=base))["blocks"]
+    require(len(blocks) == 1 and blocks[0]["text"] == before["text"], "Wrong DOCX block returned")
+    edit = {"operation": "edit_blocks", "changes": [{"id": blocks[0]["id"], "text": "MCP edited content"}]}
+    saved = (await call(session, "edit_revision", document_id=doc, base_version_id=base,
+                        edit=edit, reason="QA roundtrip"))["version"]
+    require(saved["id"] != base and saved["base_id"] == base and saved["status"] == "pending"
+            and saved["sha256"] != original["sha256"], "Unexpected MCP draft identity")
+    return doc, original, saved
+
+
+async def reopen_mcp(session, doc, original, saved):
+    history = await call(session, "list_versions", document_id=doc)
+    require({v["id"]: v for v in history["versions"]} == {v["id"]: v for v in (original, saved)},
+            "MCP history differs after restarting the installed stdio server")
+    for version, expected in ((original, "MCP original content"), (saved, "MCP edited content")):
+        reopened = await call(session, "read_version", document_id=doc, version_id=version["id"])
+        require(reopened["version"] == version and reopened["text"] == expected, "MCP reopen differs")
+    return history
+
+
+async def reject_mcp(session, doc, original, history):
+    branches = await call(session, "list_branches", document_id=doc)
+    result = await request(session, "edit_revision", document_id=doc, base_version_id=original["id"],
+                           edit={"operation": "invalid_qa_operation"}, reason="QA rejection")
+    require(result.isError and any("invalid_qa_operation" in getattr(item, "text", "") for item in result.content),
+            "MCP did not report the invalid operation")
+    require(await call(session, "list_versions", document_id=doc) == history
+            and await call(session, "list_branches", document_id=doc) == branches,
+            "The rejected MCP operation changed versions or branch state")
+
+
+def verify_download_case(cases, case, scratch, fixture, spec, evidence):
+    try:
+        check_downloads(scratch, fixture, spec)
+    except (OSError, ValueError, TypeError, KeyError, ET.ParseError, BadZipFile) as error:
+        cases[case] = dict(status="fail", evidence=dict(evidence, error=str(error)), failure_kind="docx_integrity")
+    else:
+        cases[case] = dict(status="pass", evidence=evidence, failure_kind=None)
+
+
+async def exercise_mcp(python, engine, env, scratch, output, spec, cases, *, rehearsal=False):
+    tool_case, edit_case, reject_case = MCP
+    tool_log = "mcp-stderr.log"
+    stage = tool_case
+    fixture = None
+    with (output / tool_log).open("w", encoding="utf-8") as log:
+        try:
+            async with mcp_session(python, engine, env, scratch, log) as (session, initialized):
+                names = await list_tools(session)
+                expected = read_json(HERE / "mcp-tools.json")
+                evidence = dict(protocol=initialized.protocolVersion, server=initialized.serverInfo.name,
+                                tools=names, missing=sorted(set(expected) - set(names)),
+                                unexpected=sorted(set(names) - set(expected)), stderr=tool_log)
+                write_json(output / "mcp-tools-observed.json", evidence)
+                matches = names == expected
+                cases[tool_case] = dict(status="pass" if matches else "fail",
+                                        evidence={"tool_list": "mcp-tools-observed.json", **evidence},
+                                        failure_kind=None if matches else "tool_inventory")
+                if spec is not None or rehearsal:
+                    try:
+                        web_spec = await seed_web(session, scratch) if rehearsal else spec
+                        fixture = await read_web_fixture(session, web_spec)
+                    except Exception as error:
+                        block(cases, WEB, "fixture", str(error))
+                stage = edit_case
+                doc, original, saved = await edit_mcp(session, scratch)
+            async with mcp_session(python, engine, env, scratch, log) as (session, _):
+                history = await reopen_mcp(session, doc, original, saved)
+                evidence = dict(document_id=doc, original_version_id=original["id"],
+                                saved_version_id=saved["id"], versions=history["versions"], stderr=tool_log)
+                cases[edit_case] = dict(status="pass", failure_kind=None, evidence=evidence)
+                stage = reject_case
+                await reject_mcp(session, doc, original, history)
+                cases[reject_case] = dict(status="pass", failure_kind=None,
+                                          evidence=dict(evidence, rejected_operation="invalid_qa_operation"))
+        except Exception as error:
+            cases[stage] = dict(status="fail", failure_kind="mcp_protocol" if stage == tool_case else "assertion",
+                                evidence=dict(stderr=tool_log, error=str(error)))
+    return (fixture, web_spec) if fixture is not None else None
+
+
+def block(cases, ids, kind, message):
+    for case in ids:
+        cases.setdefault(case, dict(status="blocked", evidence={"error": message}, failure_kind=kind))
+
+
+@contextmanager
+def web_server(python, engine, env, output, workspace):
+    with socket.socket() as port_holder:
+        port_holder.bind(("127.0.0.1", 0))
+        port = port_holder.getsockname()[1]
+    with (output / "web-server.log").open("wb") as log:
+        process = subprocess.Popen([str(python), "-E", "-s", "-B", str(engine / "app.py")],
+                                   env=dict(env, DOCVERS_PORT=str(port)), cwd=env["HOME"],
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                   start_new_session=os.name != "nt")
+        try:
+            deadline = time.monotonic() + 15
+            while process.poll() is None and time.monotonic() < deadline:
+                with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=0.5)) as connection:
+                    try:
+                        connection.request("GET", "/healthz")
+                        response = connection.getresponse()
+                        health = json.loads(response.read(4096))
+                    except (OSError, http.client.HTTPException, ValueError):
+                        time.sleep(0.1)
+                        continue
+                require(response.status == 200 and health["workspace_id"] == workspace
+                        and health["web_review_policy"] is True, "Unexpected loopback workspace health")
+                yield f"http://127.0.0.1:{port}"
+                return
+            raise RuntimeError("Installed loopback viewer did not start")
+        finally:
+            if process.poll() is None:
+                if os.name == "nt":
+                    process.terminate()
+                else:
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    if os.name == "nt":
+                        process.kill()
+                    else:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+
+
+def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, cases):
+    node = Path(args.node).resolve(strict=True) if args.node else which("node")
+    require(node, "Node.js was not found")
+    with web_server(python, engine, env, output, fixture["workspace"]) as origin:
+        manifest = scratch / "browser-input.json"
+        write_json(manifest, dict(fixture, origin=origin))
+        node_env = dict(env)
+        node_env["PLAYWRIGHT_BROWSERS_PATH"] = str(args.browser_cache.resolve())
+        if args.node_path:
+            node_env["NODE_PATH"] = str(args.node_path.resolve(strict=True))
+        with (output / "playwright.log").open("wb") as log:
+            completed = subprocess.run([str(node), str(HERE / "browser.cjs"), str(manifest), str(output), str(scratch)],
+                                       cwd=scratch, env=node_env, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+    result_file = scratch / "browser-results.json"
+    results = read_json(result_file) if result_file.is_file() else {}
+    shared = dict(document_id=fixture["document_id"], original_version_id=spec["original_version_id"],
+                  saved_version_id=spec["saved_version_id"], workspace_id=fixture["workspace"],
+                  viewer_log="web-server.log", browser_log="playwright.log")
+    if (output / "browser-trace.zip").is_file():
+        shared["trace"] = "browser-trace.zip"
+    if completed.returncode:
+        block(cases, WEB, "browser_runtime", results.get("browser_error", "See playwright.log"))
+        for case in WEB:
+            cases[case]["evidence"].update(shared)
+        return
+    for case in WEB:
+        result = results[case]
+        evidence = dict(shared, **result["evidence"])
+        if result["status"] == "pass" and case == WEB[0]:
+            evidence.update(original_sha256=fixture["original"]["sha256"], saved_sha256=fixture["saved"]["sha256"])
+            verify_download_case(cases, case, scratch, fixture, spec, evidence)
+        else:
+            cases[case] = dict(status=result["status"], evidence=evidence,
+                               failure_kind=None if result["status"] == "pass" else "assertion")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("installed", "package", "output"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    for name in ("commit", "version", "package-sha256"):
+        parser.add_argument("--" + name, required=True)
+    fixture = parser.add_mutually_exclusive_group(required=True)
+    fixture.add_argument("--desktop-handoff", type=Path)
+    fixture.add_argument("--rehearsal", action="store_true")
+    parser.add_argument("--node")
+    parser.add_argument("--node-path", type=Path, help="Optional existing Playwright node_modules directory")
+    cache = (Path.home() / "Library/Caches" if PLATFORM == "macos" else
+             Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")))
+    parser.add_argument("--browser-cache", type=Path, default=cache / "ms-playwright",
+                        help="Existing Playwright browser cache, defaults to this platform's standard cache")
+    parser.add_argument("--soffice", type=Path, help="Optional local LibreOffice executable")
+    args = parser.parse_args()
+    for value, pattern in ((args.commit, r"[0-9a-f]{40}"), (args.version, r"[0-9]+\.[0-9]+\.[0-9]+"),
+                           (args.package_sha256, r"[0-9a-f]{64}")):
+        if not re.fullmatch(pattern, value):
+            parser.error("Provide a full lowercase commit SHA, X.Y.Z version and lowercase package SHA-256")
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    identity = dict(commit=args.commit, version=args.version, package_sha256=None, platform=PLATFORM)
+    cases = {}
+    gaps = list(GAPS)
+    if args.rehearsal:
+        gaps.append("The rehearsal seeds its own original and bold save. Desktop capture and release approval are unverified.")
+    try:
+        identity["package_sha256"] = digest(args.package)
+        require(identity["package_sha256"] == args.package_sha256, "Candidate installer SHA-256 differs")
+        python, engine = package_paths(args)
+        with tempfile.TemporaryDirectory(prefix="gitdoc-release-web-") as temp:
+            scratch = Path(temp).resolve()
+            db = scratch / "synthetic.sqlite3"
+            env = isolated_env(scratch, db)
+            if args.soffice:
+                env["DOCVERS_SOFFICE"] = str(args.soffice.resolve(strict=True))
+            try:
+                spec = snapshot(args.desktop_handoff, identity, db) if args.desktop_handoff else None
+            except (KeyError, OSError, ValueError, sqlite3.Error) as error:
+                block(cases, WEB, "fixture", str(error))
+                spec = None
+            # Even an invalid desktop handoff leaves the independent synthetic MCP cases runnable.
+            result = asyncio.run(exercise_mcp(python, engine, env, scratch, output, spec, cases,
+                                              rehearsal=args.rehearsal))
+            if result is not None and not any(case in cases for case in WEB):
+                try:
+                    exercise_browser(args, python, engine, env, scratch, output, *result, cases)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    block(cases, WEB, "browser_runtime", str(error))
+    except (OSError, ValueError) as error:
+        block(cases, WEB + MCP, "package_preflight", str(error))
+    block(cases, WEB + MCP, "dependency", "A prerequisite QA case did not complete")
+    mode = "rehearsal" if args.rehearsal else "desktop-handoff"
+    for case in cases.values():
+        case["evidence"]["mode"] = mode
+    write_json(output / "report.json", {
+        "mode": mode,
+        "gaps": gaps,
+        "cases": [dict(case_id=case, target=case.split(".")[0], **identity, **cases[case]) for case in WEB + MCP],
+    })
+    print(output / "report.json")
+    return int(any(case["status"] != "pass" for case in cases.values()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

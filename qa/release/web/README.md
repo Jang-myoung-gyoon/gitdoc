@@ -1,0 +1,53 @@
+# Installed browser and MCP release QA
+
+Run on an isolated macOS or Windows QA host. Supply the GitDoc installation tree from the candidate's DMG or EXE and the expected installer hash, commit and version from the release controller. The runner checks the actual installer hash and the installed engine's version marker. The controller must verify the installer signature, build provenance and association between the installer and install tree. The runner uses the installed GitDoc Python, viewer entry point and MCP server.
+
+Provision Node.js, Playwright and its Chromium build ahead of the run. Use the standard Playwright cache or pass `--browser-cache`. DOCX preview requires a local LibreOffice installation. Use its standard location or pass `--soffice`. No downloads are performed by the runner. Use an offline QA host. Playwright permits page requests to the isolated loopback viewer only.
+
+```sh
+"$installed/Contents/Resources/python/bin/python3" -E -s -B qa/release/web/run.py \
+  --installed "$installed" --package "$dmg" \
+  --commit "$commit" --version "$version" --package-sha256 "$package_sha256" \
+  --desktop-handoff "$handoff" --output "$new_results_directory"
+```
+
+On Windows, use `<install>\python\python.exe`, the installation root and its candidate EXE. If Playwright was provisioned elsewhere, pass `--node-path <node_modules>`. Use `--rehearsal` in place of the handoff to seed a synthetic comparison through the installed MCP server. A report with mode `rehearsal` is ineligible for release approval.
+
+## Desktop handoff
+
+After saving and reopening the synthetic first-slice DOCX, close the desktop test session. Give the runner a JSON manifest and the isolated synthetic database under the same directory. Include SQLite sidecars if the desktop process left them. The runner opens the DB read-only and uses SQLite backup so the web viewer and MCP share one disposable snapshot with the original document, branch and version IDs intact. All app state, downloads and generated DOCX files are discarded on exit.
+
+```json
+{
+  "synthetic": true,
+  "database": "documents.sqlite3",
+  "commit": "<full candidate commit>",
+  "version": "<X.Y.Z>",
+  "package_sha256": "<candidate installer SHA-256>",
+  "document_id": 1,
+  "original_version_id": 1,
+  "saved_version_id": 2,
+  "original_sha256": "<SHA-256 of original DOCX captured before editing>",
+  "title": "GitDoc QA Range",
+  "prefix": "Before ",
+  "selection": "Selected",
+  "suffix": " after"
+}
+```
+
+Use a single body paragraph of plain text. Save an edit that applies bold only to the selection. The comparison uses the exact supplied IDs and the two version-specific links. The browser downloads are checked for their stored digests, the original pre-edit digest, the full text and explicit bold at every character. It is valid for the saved version to be a pending or approved child of the original.
+
+## Results
+
+Read `report.json` in the newly created output directory. Each case has `case_id`, `target`, `status`, `commit`, `version`, `package_sha256`, `evidence` and `failure_kind`. The runner exits nonzero for failed or blocked cases. Evidence paths are relative to that directory.
+
+| Case | Verified behavior |
+| --- | --- |
+| `web.docx.compare` | Library search, version-history comparison, exact workspace and version IDs, reader header, version-specific links, downloads and DOCX integrity |
+| `web.docx.preview` | Both first-page previews load |
+| `web.docx.responsive` | Reader toolbar fit at 390 and 320 px, history dialog, overflow controls and return to the library |
+| `mcp.stdio.tools` | Installed JSON-RPC handshake and paginated tool inventory against `mcp-tools.json` |
+| `mcp.docx.roundtrip` | Synthetic DOCX registration, read, edit, fresh stdio session, version list and reopening both versions |
+| `mcp.docx.reject` | Invalid edit operation returns an error and leaves history and branch state intact |
+
+Keep the screenshot, trace and logs with the JSON report. Update the tool inventory when MCP tool registration changes. Follow-up coverage includes other formats and MCP operations, web write actions, other browsers and physical mobile devices. Hub and external services require separate QA.
