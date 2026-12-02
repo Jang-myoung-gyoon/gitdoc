@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GitDoc 개발 진행</title>
+<link rel="stylesheet" href="/gitdoc-progress/graph.css">
 <style>
 :root { color-scheme:light dark; font: 16px/1.5 system-ui,sans-serif; --accent:#147d76; --line: color-mix(in srgb, CanvasText 20%, Canvas); }
 body { margin:0; background:Canvas; color:CanvasText; }
@@ -45,6 +46,7 @@ small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden
 <nav aria-label="개발 진행 메뉴">
   <button type="button" aria-controls="workers-view" aria-pressed="true">전체 워커</button>
   <button type="button" aria-controls="run-view" aria-pressed="false" hidden>실행 상세</button>
+  <button type="button" aria-controls="agent-graph" aria-pressed="false">에이전트 그래프</button>
   <button type="button" aria-controls="agent-instructions" aria-pressed="false">에이전트 지침</button>
 </nav>
 <div id="workers-view">
@@ -69,6 +71,18 @@ small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden
   <div id="reports"></div>
 </section>
 </div>
+<section id="agent-graph" hidden aria-label="에이전트 그래프">
+<p id="agent-graph-summary" role="status">실행 상태를 불러오는 중…</p>
+<p class="agent-graph-intro">실행 중인 점은 노드 주위를 돌고, 대기 중인 점은 입구에서 작게 움직입니다. 단계가 바뀌면 연결선을 따라 이동합니다.</p>
+<div class="agent-graph-surface"><svg id="agent-graph-canvas" role="group" aria-labelledby="agent-flow-title"></svg></div>
+<ul class="agent-graph-legend" aria-label="작업 상태">
+  <li style="--legend:#ad570b">대기</li><li style="--legend:#11786d">실행 중</li>
+  <li style="--legend:#3a67b7">단계 이동</li><li style="--legend:#9f3458">중단</li>
+  <li style="--legend:#3c579a">완료</li><li style="--legend:#626b7b">취소</li>
+</ul>
+<div class="agent-graph-selection"><p id="agent-graph-selection">작업 점을 선택하면 실행 정보를 볼 수 있습니다.</p>
+<a id="agent-graph-run" hidden>실행 상세 열기</a></div>
+</section>
 <div id="agent-instructions" hidden>
   <section><h2>설계 에이전트</h2><p>공식 원격 main을 갱신해 시작 커밋을 고정합니다. 요청을 역할별 작업으로 나누고, 필요할 때 공개 문서나 REA 근거를 요청합니다.</p></section>
   <section><h2>구현 에이전트</h2><p>배정된 워크트리 안에서 구현하고 합성 자료로 테스트합니다. UI, 기능 로직, 웹, MCP·스킬, LLM 연동 역할이 독립 작업을 병렬로 처리합니다. 검증 실패의 원인을 전달받으면 해당 변경을 수정합니다.</p></section>
@@ -76,6 +90,7 @@ small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden
   <section><h2>배포 에이전트</h2><p>준비된 PR을 처리합니다. 대상 브랜치의 현재 커밋이 main에 포함됐으면 대상을 변경하고 새 검사를 확인합니다. Actions 신호를 기다리는 동안 다른 PR 검토, 대상 변경, 실패 진단, 독립 구현을 계속합니다. 병합 직후 main 검사 중에는 다음 병합만 보류합니다.</p><p>실패 로그와 대상 커밋을 기록하고 복구한 커밋의 검사를 확인합니다. 검증 후보는 추가 승인 없이 자동 인계합니다. 별도 승인이 필요한 건만 보류합니다. 공개 출시는 검증된 배치와 기존 릴리스 절차에 따릅니다.</p></section>
 </div>
 </main>
+<script src="/gitdoc-progress/graph.js"></script>
 <script>
 "use strict";
 const navigation = [...document.querySelectorAll("main > nav button")];
@@ -106,6 +121,7 @@ const poolStatus = {running:"작업 실행 중", idle:"온라인 · 유휴", off
 const roleLabels = {ui:"UI", logic:"기능 로직", web:"웹", mcp_skill:"MCP·스킬", llm:"LLM 연동"};
 const roleStates = {running:"실행 중", waiting:"대기", complete:"완료"};
 const workersView = document.querySelector("#workers-view");
+const agentGraph = document.querySelector("#agent-graph");
 const workerSummary = document.querySelector("#worker-summary");
 const workerPools = document.querySelector("#worker-pools");
 let workerSnapshot = "";
@@ -202,25 +218,32 @@ function renderWorkers(pools, recovery = {}) {
 }
 let loadingWorkers = false;
 async function monitorWorkers() {
-  if (loadingWorkers || workersView.hidden) return;
+  if (loadingWorkers || (workersView.hidden && agentGraph.hidden)) return;
   loadingWorkers = true;
   try {
-    const response = await fetch("/gitdoc-progress/workers", {cache:"no-store"});
+    const onlyActive = !agentGraph.hidden;
+    const response = await fetch(onlyActive ? "/gitdoc-progress/workers?active=1" : "/gitdoc-progress/workers", {cache:"no-store"});
     if (!response.ok) throw Error();
     const {pools, recovery} = await response.json();
     if (workerSummary.dataset.failed) {
       delete workerSummary.dataset.failed;
       workerSnapshot = "";
     }
-    renderWorkers(pools, recovery);
+    if (!onlyActive) renderWorkers(pools, recovery);
+    window.gitdocAgentGraph?.collect(pools);
   } catch {
     workerSummary.dataset.failed = "true";
     write(workerSummary,"전체 워커 상태를 읽을 수 없습니다. 잠시 후 다시 확인합니다.");
+    if (!agentGraph.hidden) window.gitdocAgentGraph?.unavailable();
   } finally {
     loadingWorkers = false;
   }
 }
-navigation[0].addEventListener("click", monitorWorkers);
+navigation[0].addEventListener("click", pollWorkers);
+document.querySelector('button[aria-controls="agent-graph"]').addEventListener("click", () => {
+  window.gitdocAgentGraph?.start();
+  pollWorkers();
+});
 const reportTab = page.searchParams.get("tab") === "reports";
 const progressLink = document.querySelector("#progress-link");
 const reportLink = document.querySelector("#report-link");
@@ -411,8 +434,18 @@ async function monitor() {
   setTimeout(monitor,2500);
 }
 if (hasThread) monitor();
-monitorWorkers();
-setInterval(monitorWorkers,10000);
+let workerTimer;
+async function pollWorkers() {
+  clearTimeout(workerTimer);
+  await monitorWorkers();
+  clearTimeout(workerTimer);
+  workerTimer = setTimeout(pollWorkers, agentGraph.hidden ? 10000 : 2000);
+}
+if (!hasThread && page.searchParams.get("view") === "graph") {
+  document.querySelector('button[aria-controls="agent-graph"]').click();
+} else {
+  pollWorkers();
+}
 </script>
 </body>
 </html>
