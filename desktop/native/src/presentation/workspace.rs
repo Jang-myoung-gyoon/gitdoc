@@ -946,6 +946,7 @@ mod tests {
             (Format::Slides, "PPTX"),
             (Format::Word, "DOC"),
             (Format::Word, "DOCX"),
+            (Format::Word, "DOCM"),
             (Format::Hangul, "HWP"),
             (Format::Hangul, "HWPX"),
         ] {
@@ -1035,6 +1036,12 @@ mod tests {
         editor.dirty = true;
         assert!(press_control(&ctx, &mut editor, size, "변경 추적 검토").is_none());
         editor.dirty = false;
+        assert!(matches!(press_control(&ctx, &mut editor, size, "변경 추적 검토"),
+            Some(Command::ReviewDocx)));
+        editor.extension = "DOCM".into();
+        let (docm, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(!docm.shapes.iter().any(|entry| matches!(&entry.shape, Shape::Text(text)
+            if text.galley.job.text == "변경 추적")));
         assert!(matches!(press_control(&ctx, &mut editor, size, "변경 추적 검토"),
             Some(Command::ReviewDocx)));
     }
