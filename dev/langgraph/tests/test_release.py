@@ -31,6 +31,7 @@ class ReleaseFixture:
         self.review_ci = "success"
         self.pr_state = "clean"
         self.feature_included = True
+        self.check_runs = []
 
     def call(self, path, **kwargs):
         repo = {"full_name": gh.REPO}
@@ -40,6 +41,8 @@ class ReleaseFixture:
                     "mergeable_state":self.pr_state,"state":"open","merge_commit_sha":MERGE}
         if path in {"/pulls/4","/pulls/5"}:
             return {"merged":True,"merge_commit_sha":"4"*40,"base":base}
+        if path.startswith("/commits/"):
+            return {"check_runs": self.check_runs}
         if path.startswith("/compare/"):
             basehead = path.removeprefix("/compare/")
             return {"status": "diverged" if basehead.endswith("...v0.1.8") or not self.feature_included else "ahead"}
@@ -105,7 +108,7 @@ class MergeFixture(ReleaseFixture):
                              "repo": repo},
                     "base": {"ref": self.feature_bases[number], "sha": MERGE, "repo": repo},
                     "draft": False, "merged": number in self.feature_merges,
-                    "mergeable_state": "clean", "state": "open", "merge_commit_sha": self.feature_heads[number]}
+                    "mergeable_state": self.pr_state, "state": "open", "merge_commit_sha": self.feature_heads[number]}
         if path.startswith("/actions/runs?"):
             for number, head in self.feature_heads.items():
                 if f"head_sha={head}" in path:
@@ -200,6 +203,40 @@ class MergeQueueTests(unittest.TestCase):
         self.assertEqual((ready["phase"], ready["pull_request"], ready["merged_prs"]),
                          ("retarget_feature", 5, [4]))
 
+    def test_only_owner_scope_choices_open_a_report(self):
+        client = MergeFixture()
+        client.pr_state = "unstable"
+        job = {"name": "macos-extra", "status": "in_progress", "conclusion": None,
+               "details_url": f"{gh.WEB}/actions/runs/8/job/9"}
+        client.check_runs = [job]
+        with patch.dict(os.environ, {"GITDOC_DEV_GITHUB_WRITES": "0"}):
+            graph = build_graph(InMemorySaver(), release_client=lambda: client)
+            config = {"configurable": {"thread_id": "decision-fixture"}}
+            graph.invoke({"merge_queue": [QUEUE[0]]}, config)
+
+            def current():
+                return graph.get_state(config, subgraphs=True).tasks[0].state.values
+
+            self.assertEqual(current()["open_reports"], [])
+            job.update(status="completed", conclusion="cancelled")
+            graph.invoke(Command(resume={"action": "refresh"}), config)
+            self.assertEqual(current()["open_reports"], [])
+            self.assertIn("macos-extra: cancelled", current()["github_merge"]["detail"])
+            self.assertIn(job["details_url"], current()["github_merge"]["urls"])
+            client.feature_heads[4] = "9" * 40
+            graph.invoke(Command(resume={"action": "refresh"}), config)
+            active = current()["open_reports"]
+            self.assertEqual(len(active), 1)
+            report = current()["deployment_reports"][active[0]]
+            self.assertEqual(report["code"], "head_mismatch")
+            self.assertIn("GitHub HEAD: " + "9" * 40, report["facts"])
+            self.assertIn(f"{gh.WEB}/pull/4", report["links"])
+            client.feature_heads[4] = QUEUE[0]["head_sha"]
+            client.pr_state = "clean"
+            graph.invoke(Command(resume={"action": "refresh"}), config)
+            self.assertEqual(current()["open_reports"], [])
+            self.assertIn(active[0], current()["deployment_reports"])
+
     def test_stacked_prs_merge_then_continue_to_verified_public_release(self):
         client = MergeFixture()
 
@@ -242,6 +279,7 @@ class MergeQueueTests(unittest.TestCase):
             expect_resume("github_release", "tag")
             expect_resume("github_release", "publish")
         self.assertEqual(result["status"], "released")
+        self.assertEqual(result["open_reports"], [])
         self.assertEqual(result["github_merge"]["merged_prs"], [4, 5])
         self.assertEqual([(p, method) for p, method, _ in client.writes],
                          [("/pulls/4/merge", "PUT"), ("/pulls/5", "PATCH"), ("/pulls/5/merge", "PUT")])
@@ -257,7 +295,7 @@ class CleanupTests(unittest.TestCase):
             git(root, "config", "user.name", "Test")
             git(root, "config", "user.email", "test@example.invalid")
             git(root, "commit", "--allow-empty", "-m", "Root")
-            for name in ("clean", "dirty", "ignored", "active", "locked", "unmerged"):
+            for name in ("clean", "dirty", "ignored", "active", "locked", "unmerged", "release-v1.2.3", "tagged"):
                 path = folder / name
                 git(root, "worktree", "add", "-b", f"codex/{name}", str(path))
                 git(path, "commit", "--allow-empty", "-m", name)
@@ -267,16 +305,33 @@ class CleanupTests(unittest.TestCase):
             (root / ".git" / "info" / "exclude").write_text("private.sqlite3\n")
             (folder / "ignored" / "private.sqlite3").write_text("keep")
             git(root, "worktree", "lock", str(folder / "locked"))
-            result = cleanup_merged_worktrees(root, rev(root), active_paths={folder / "active"})
+            result = cleanup_merged_worktrees(root, rev(root), active_paths={folder / "active"},
+                                              release_heads={rev(root, "codex/tagged")})
             self.assertEqual(result["removed"], [str((folder / "clean").resolve())])
             self.assertFalse((folder / "clean").exists())
-            for name in ("dirty", "ignored", "active", "locked", "unmerged"):
+            for name in ("dirty", "ignored", "active", "locked", "unmerged", "release-v1.2.3", "tagged"):
                 self.assertTrue((folder / name).exists())
             git(root, "show-ref", "--verify", "refs/heads/codex/clean")
 
+    def test_release_inventory_only_protects_tags_and_explicit_targets(self):
+        def api(path, **_):
+            if path.startswith("/releases?"):
+                return [{"tag_name": "v0.1.9", "target_commitish": "codex/version", "draft": False},
+                        {"tag_name": "v0.1.8", "target_commitish": HEAD, "draft": False}]
+            if path == "/git/ref/tags/v0.1.9":
+                return {"object": {"type": "tag", "sha": "3" * 40}}
+            if path == "/git/tags/" + "3" * 40:
+                return {"object": {"type": "commit", "sha": MERGE}}
+            if path == "/git/ref/tags/v0.1.8":
+                return {"object": {"type": "commit", "sha": HEAD}}
+            raise AssertionError(path)
+
+        self.assertEqual(gh.release_retention(SimpleNamespace(call=api)),
+                         ({HEAD, MERGE}, {"codex/version"}))
+
     def test_remote_cleanup_pins_deletions_and_honors_keep_and_open_prs(self):
         repo = {"full_name": gh.REPO}
-        names = ["remove", "label", "local-config", "open-base", "moved", "protected", "checked-out"]
+        names = ["remove", "label", "local-config", "open-base", "moved", "protected", "checked-out", "custom-release"]
 
         def head(name):
             return {"repo": repo, "ref": "codex/" + name, "sha": HEAD}
@@ -301,7 +356,8 @@ class CleanupTests(unittest.TestCase):
         with (patch.object(gh, "git", side_effect=local_git),
               patch.object(gh.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as push,
               patch.dict(os.environ, {"GITDOC_DEV_KEEP_BRANCHES": "codex/local-config"})):
-            result = gh.cleanup_remote_branches(Path("."), SimpleNamespace(call=api), MERGE)
+            result = gh.cleanup_remote_branches(Path("."), SimpleNamespace(call=api), MERGE,
+                                                release_branches={"codex/custom-release"})
         self.assertEqual(result["removed"], ["codex/remove"])
         self.assertEqual(set(result["retained"]), {"codex/" + name for name in names[1:]})
         push.assert_called_once()
