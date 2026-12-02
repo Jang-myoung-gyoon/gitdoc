@@ -14,7 +14,7 @@ from itertools import islice
 from math import isfinite
 from pathlib import Path
 from urllib.parse import unquote
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from lxml import etree
 from office_oxide import EditableDocument, OfficeOxideError
@@ -29,6 +29,7 @@ from formats import (
     DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS,
     WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS,
 )
+from odt_edit import edit_odt, inspect_odt
 from pdf_edit import edit_pdf_bytes
 from pdf_objects import edit_objects
 from pdf_ocr import searchable_pdf, searchable_pdf_pages
@@ -72,7 +73,7 @@ def parse_part(package, name):
     return root
 
 
-def rewrite_package(package, parts):
+def rewrite_package(package, parts, *, additions=None):
     output = io.BytesIO()
     with ZipFile(output, "w") as updated:
         updated.comment = package.comment
@@ -84,6 +85,9 @@ def rewrite_package(package, parts):
             else:
                 data = package.read(entry)
             updated.writestr(copy(entry), data)
+        if additions:
+            for name, data in additions.items():
+                updated.writestr(name, data, ZIP_DEFLATED)
     return output.getvalue()
 
 
@@ -599,7 +603,16 @@ def office_blocks(archive, extension, *, include_empty=False):
                 yield number, group, path, root, tag, paragraph, runs
 
 
+def odt_edit_targets(data):
+    try:
+        return inspect_odt(data, open_package, parse_part)
+    except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError, RecursionError) as error:
+        raise ValueError("ODT 문서 구조를 읽을 수 없습니다.") from error
+
+
 def editable_office_blocks(extension, data):
+    if extension == "odt":
+        return odt_edit_targets(data)["blocks"]
     target = OFFICE_EDIT_FORMATS.get(extension, extension)
     if target != extension:
         data = convert_for_edit(extension, target, data)
@@ -1136,6 +1149,10 @@ def edit_pdf(data, fields, source=None):
 def modify_document(extension, data, fields, max_file):
     kind = MODES.get(extension)
     try:
+        if extension == "odt":
+            return edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file)
+        if fields.get("operation") == "edit_odt":
+            raise ValueError("ODT 문서를 선택하세요.")
         if fields.get("operation") == LEGACY_WORD_OPERATION:
             if extension != "doc":
                 raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")
