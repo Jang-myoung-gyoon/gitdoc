@@ -13,7 +13,7 @@ from lxml import etree
 from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
-from pptx.enum.text import PP_ALIGN
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.util import Inches, Pt
 
 from blank_documents import blank_bytes
@@ -693,10 +693,22 @@ class SlideRangePreservationTests(unittest.TestCase):
             address = {"id": shape.shape_id}
             neighbor = {"id": other.shape_id}
         frame = frame_at(shape, address)
+        fixed_box = render_pixels and unit != "table-cell"
+        if fixed_box:
+            # A no-wrap, auto-growing textbox can be centered on its content by
+            # Impress. Pin this range fixture to a fixed box so changing the
+            # width of B34 cannot recenter either line.
+            frame.auto_size = MSO_AUTO_SIZE.NONE
+            frame.word_wrap = True
+            frame.vertical_anchor = MSO_ANCHOR.TOP
+            frame._txBody.bodyPr.set("anchorCtr", "0")
         neighbor_frame = frame_at(find_shape(slide.shapes, neighbor["id"]), neighbor)
         neighbor_frame.text = "이웃 K89"
         reference = frame.paragraphs[0]
         target = reference if same_line else frame.add_paragraph()
+        if fixed_box:
+            for paragraph in frame.paragraphs:
+                paragraph.alignment = PP_ALIGN.LEFT
         # Keep same-line height governed by an unedited run of the target
         # face, while still forcing the formatter to split the selected run.
         reference_runs = [(reference, "기준 A12   ", "Arial", 14, "225CA0", False)]
@@ -735,6 +747,17 @@ class SlideRangePreservationTests(unittest.TestCase):
         def frame_in(deck, target):
             return frame_at(find_shape(deck.slides[0].shapes, target["id"]), target)
 
+        def layout(deck):
+            slide = deck.slides[0]
+            return (
+                deck.slide_width,
+                deck.slide_height,
+                [etree.tostring(node, method="c14n") for node in slide._element.xpath(
+                    ".//a:xfrm | .//p:xfrm | .//a:bodyPr | .//a:pPr"
+                )],
+            )
+
+        self.assertEqual(layout(reopened), layout(original))
         old_frame = frame_in(original, address)
         new_frame = frame_in(reopened, address)
         self.assertEqual(frame_in(reopened, neighbor).text, "이웃 K89")
