@@ -122,7 +122,15 @@ def summarize(thread, snapshot, run):
     if kind != "running":
         active_roles.clear()
     metadata = thread.get("metadata") or {}
+    node = values.get("stage")
+    if metadata.get("graph_id") == "gitdoc_garbage_collector" or status == "maintenance_waiting_for_main_checks":
+        node = "maintenance"
+    elif "research" in node_names and kind == "running":
+        node = "research"
+    elif kind == "candidate":
+        node = "deployment"
     return {
+        "node": node,
         "source_thread": (values.get("candidate_handoff") or {}).get("thread"),
         "title": str(metadata.get("title") or values.get("task") or "제목 없는 실행")[:220],
         "stage": STAGES.get(values.get("stage"), ""),
@@ -187,8 +195,11 @@ async def load_pool(client, port, slots):
 
 async def workers(request):
     slots = asyncio.Semaphore(12)
+    ports = worker_ports(request)
+    if request.query_params.get("active") == "1":
+        ports = [port for port in ports if not worker_profile(port)["historical"]]
     async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
-        pools = await asyncio.gather(*(load_pool(client, port, slots) for port in worker_ports(request)))
+        pools = await asyncio.gather(*(load_pool(client, port, slots) for port in ports))
     managed = {worker.port: worker for worker in getattr(request.app.state, "on_demand", {}).values()}
     for pool in pools:
         if worker := managed.get(pool["port"]):
@@ -232,9 +243,19 @@ async def worker_run(request):
         return JSONResponse({"error": "Worker run unavailable."}, status_code=502, headers=NO_STORE)
 
 
+async def progress_graph_script(_request):
+    return FileResponse(Path(__file__).with_name("progress_graph.js"), media_type="text/javascript", headers=NO_STORE)
+
+
+async def progress_graph_style(_request):
+    return FileResponse(Path(__file__).with_name("progress_graph.css"), media_type="text/css", headers=NO_STORE)
+
+
 progress_routes = [
     Route("/gitdoc-progress", progress, methods=["GET"]),
     Route("/gitdoc-progress/workers", workers, methods=["GET"]),
+    Route("/gitdoc-progress/graph.js", progress_graph_script, methods=["GET"]),
+    Route("/gitdoc-progress/graph.css", progress_graph_style, methods=["GET"]),
     Route("/gitdoc-progress/run", worker_run, methods=["GET"]),
 ]
 standalone = Starlette(routes=[Route("/", progress, methods=["GET"]), *progress_routes])

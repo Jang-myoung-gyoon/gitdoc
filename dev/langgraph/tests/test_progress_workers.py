@@ -66,3 +66,23 @@ class WorkerProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queued["runs"][0]["roles"], [{"role": "ui", "state": "waiting"}])
         self.assertEqual(idle["activity"]["status"], "idle")
         self.assertEqual(unknown["activity"]["status"], "unknown")
+
+    async def test_agent_graph_uses_live_research_and_maintenance_nodes(self):
+        from gitdoc_dev_graph.progress_workers import summarize
+        state = {"next": ["Research"], "tasks": [{"name": "Research",
+                 "state": {"next": ["research"], "values": {"stage": "design"}}}]}
+        research = summarize({"status": "busy"}, state, {"status": "running"})
+        self.assertEqual((research["stage"], research["node"]), ("설계", "research"))
+        collector = summarize({"status": "idle", "metadata": {"graph_id": "gitdoc_garbage_collector"}},
+                              {"values": {"status": "preview"}}, {})
+        self.assertEqual((collector["kind"], collector["node"]), ("complete", "maintenance"))
+
+    async def test_graph_assets_are_served_by_the_progress_app(self):
+        from starlette.testclient import TestClient
+        from gitdoc_dev_graph.progress_workers import standalone
+        client = TestClient(standalone)
+        for suffix, content_type in (("js", "text/javascript"), ("css", "text/css")):
+            response = client.get(f"/gitdoc-progress/graph.{suffix}")
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.headers["content-type"].startswith(content_type))
+            self.assertIn("agent-graph", response.text)

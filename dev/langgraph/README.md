@@ -213,3 +213,10 @@ candidate commits. An old candidate can be handed off only if its scope is
 disjoint from changes on current main, open PRs, and peer candidates. Overlapping
 work remains available for integration review. After inspecting the preview,
 `recover --legacy` applies the same checks and submits eligible candidates.
+
+
+The **Agent graph** tab shows live implementation, verification, delivery,
+design, REA, and maintenance stages. Waiting runs remain at the stage
+entrance, running runs move around the stage, and an observed stage change
+moves along a connection. Select a task point for its current status and
+run details. The graph follows reduced-motion preferences.
