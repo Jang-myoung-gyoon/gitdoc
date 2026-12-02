@@ -44,7 +44,7 @@ impl Editor {
             ),
             (Tab::Slide, "슬라이드", self.format == Format::Slides),
             (Tab::View, "보기", true),
-            (Tab::Review, "검토", matches!(self.extension.as_str(), "DOCX" | "DOCM")),
+            (Tab::Review, "검토", matches!(self.extension.as_str(), "DOC" | "DOCX" | "DOCM")),
             (Tab::Table, "표 레이아웃", table),
             (Tab::Shape, "개체 배치", shape),
         ];
@@ -127,9 +127,13 @@ impl Editor {
                 }
                 Tab::View => self.view_tools(ui),
                 Tab::Review => {
-                    if self.extension == "DOCX" && ui
+                    if matches!(self.extension.as_str(), "DOC" | "DOCX") && ui
                         .selectable_label(self.track_changes, "변경 추적")
-                        .on_hover_text("이 편집 세션에서 본문에 입력하거나 삭제한 텍스트를 DOCX 변경으로 기록합니다.")
+                        .on_hover_text(if self.extension == "DOC" {
+                            "본문에 입력하거나 삭제한 일반 텍스트를 DOC 변경으로 기록합니다."
+                        } else {
+                            "이 편집 세션에서 본문에 입력하거나 삭제한 텍스트를 DOCX 변경으로 기록합니다."
+                        })
                         .clicked()
                     {
                         action = Some(("track_changes", json!(!self.track_changes)));
