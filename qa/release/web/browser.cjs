@@ -102,14 +102,25 @@ async function openAndDownload(page, version, file, observed) {
   await openMenu(page);
   const viewLink = page.locator(`[data-preview][data-version-id="${version.id}"] [data-view-link]`);
   const viewURL = new URL(await viewLink.getAttribute('href'), page.url());
-  assert.ok(matchesURL(viewURL, documentURL, { version: version.id }), viewURL.href);
+  // The viewer can add the paired page while its preview is loading.
+  const query = { version: version.id };
+  assert.ok(matchesURL(viewURL, documentURL, query), viewURL.href);
   observed.view_url = viewURL.href;
-  await clickAndNavigate(page, viewLink, documentURL, { version: version.id });
+  await clickAndNavigate(page, viewLink, documentURL, query);
+  observed.opened_url = page.url();
   const viewer = page.locator('[data-visual-viewer]');
   assert.equal(await viewer.getAttribute('data-document-id'), String(document_id));
   assert.equal(await viewer.getAttribute('data-workspace-id'), workspace);
   const panel = viewer.locator('[data-preview]');
   assert.equal(await panel.getAttribute('data-version-id'), String(version.id));
+  assert.equal(await panel.getAttribute('data-version-label'), version.version_label);
+  assert.equal(await panel.getAttribute('data-version-branch'), version.branch_name);
+  assert.equal(new URL(await panel.getAttribute('data-preview'), page.url()).href,
+    versionURL(version, 'preview'));
+  const header = viewer.locator('.reader-controls');
+  await visible(header);
+  assert.equal((await header.locator('h1').textContent()).trim(), title);
+  assert.equal((await header.locator('.reader-filename').textContent()).trim(), version.filename);
   await openMenu(page);
   const link = panel.getByRole('link', { name: /원본 다운로드/ });
   const downloadURL = new URL(await link.getAttribute('href'), page.url());
@@ -229,10 +240,37 @@ async function pairedPreview(page, capture, evidence) {
   }
 }
 
+async function checkZoom(page, width, observed) {
+  const zoom = page.getByRole('combobox', { name: '확대', exact: true });
+  const paper = page.locator('[data-paper-scroll]');
+  const geometry = () => paper.evaluate(scroll => ({
+    viewport: scroll.clientWidth,
+    paper: scroll.querySelector('[data-paper-stack]').getBoundingClientRect().width,
+    overflow: scroll.scrollWidth - scroll.clientWidth,
+    outerOverflow: document.documentElement.scrollWidth - innerWidth,
+  }));
+  assert.equal(await zoom.inputValue(), '100');
+  const fitted = await geometry();
+  observed.fitted = fitted;
+  assert.ok(fitted.viewport > 0 && fitted.paper > 0, `${width}px visible page viewport`);
+  assert.ok(fitted.overflow <= 1, `${width}px fit mode must fit horizontally`);
+  await zoom.selectOption('150');
+  const enlarged = await geometry();
+  observed.enlarged = enlarged;
+  assert.ok(enlarged.paper > fitted.paper && enlarged.overflow > 1,
+    `${width}px zoom must enlarge the paper inside its scroll container`);
+  assert.ok(enlarged.outerOverflow <= 1, `${width}px zoom must keep the outer page fitted`);
+  assert.equal(enlarged.viewport, fitted.viewport, `${width}px zoom must keep the reader width`);
+  await zoom.selectOption('100');
+  observed.restored = await geometry();
+  assert.deepEqual(observed.restored, fitted, `${width}px return to fit mode`);
+}
+
 async function responsive(page, capture, evidence, previewRendered) {
   const viewportWidths = [390, 320];
   if (!matchesURL(new URL(page.url()), compareURL, compareQuery)) await loadComparison(page);
   evidence.viewport_widths = [];
+  evidence.zoom = [];
   for (const width of viewportWidths) {
     await page.setViewportSize({ width, height: 720 });
     await comparison(page);
@@ -277,6 +315,11 @@ async function responsive(page, capture, evidence, previewRendered) {
       assert.deepEqual(painted, [true, true], `${width}px restored highlights`);
     }
     await page.locator('.reader-more summary').click();
+    if (previewRendered) {
+      const observed = { width };
+      evidence.zoom.push(observed);
+      await checkZoom(page, width, observed);
+    }
     await capture(`compare-${width}.png`);
     evidence.viewport_widths.push(width);
   }
@@ -285,7 +328,7 @@ async function responsive(page, capture, evidence, previewRendered) {
   await visible(documentRow(page));
   if (!previewRendered) {
     return { status: 'blocked', failure_kind: 'preview_dependency',
-      error: 'Responsive layout and navigation passed. Overlay toggling requires the paired preview.' };
+      error: 'Responsive layout and navigation passed. Overlay toggling and zoom require the paired preview.' };
   }
 }
 
