@@ -17,6 +17,7 @@ from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
 )
+from desktop.docx_commands import SHAPE as DOCX_SHAPE_COMMANDS, TABLE as DOCX_TABLE_COMMANDS, apply_docx_command
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
@@ -42,7 +43,8 @@ from desktop.shape_editor import (
     verify_inline_hwp, verify_word_shapes,
 )
 from editing import (WORD, editable_office_blocks, multiline_insertions, office_blocks,
-                     open_package, parse_part, record_docx_block_edit, replace_office_blocks, valid_text)
+                     open_package, parse_part, record_docx_block_edit, replace_office_blocks, valid_text,
+                     word_mark_active)
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, rhwp_command, run_converter
 from uploads import MAX_FILE
@@ -1050,6 +1052,28 @@ class PagedEditor:
             if text_edit or not isinstance(value, dict) or value.get("digest") != self.current_key:
                 raise ValueError(legacy_word_tables.UNSAFE)
             return legacy_word_tables.apply(source, operation, value)
+        if operation == "docx_command":
+            if (self.extension != "docx" or not isinstance(value, dict)
+                    or value.get("digest") != self.current_key):
+                raise ValueError("현재 DOCX 페이지에서 편집 명령을 다시 실행하세요.")
+            if text_edit:
+                raise ValueError("입력 중인 본문을 먼저 반영하세요.")
+            identity = (target or {}).get("id")
+            if identity is not None and (type(identity) is not int or not any(
+                    item["id"] == identity for item in self.page_objects)):
+                raise ValueError("편집할 DOCX 본문을 다시 선택하세요.")
+            if self.track_changes:
+                raise ValueError("이 명령을 실행하려면 먼저 변경 추적을 끄세요.")
+            command = value.get("command")
+            if not isinstance(command, str):
+                raise ValueError("DOCX 편집 명령을 확인하세요.")
+            if command in DOCX_SHAPE_COMMANDS and not any(
+                    shape["address"] == value.get("address") for shape in self.page_shapes):
+                raise ValueError("편집할 DOCX 도형을 다시 선택하세요.")
+            if command in DOCX_TABLE_COMMANDS and not any(
+                    table["address"] == value.get("address") for table in self.tables):
+                raise ValueError("편집할 DOCX 표를 다시 선택하세요.")
+            return apply_docx_command(source, value, identity, selection, blank_word_block)
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS:
             identity = (target or {}).get("id")
             selected = next((item for item in self.page_objects if item["id"] == identity), None)
@@ -1264,29 +1288,32 @@ class PagedEditor:
                 if operation not in (None, "page") or valid_size_runs(text_edit.get("sizes", ()), edited):
                     raise ValueError("서식을 바꾸기 전에 추적할 텍스트 입력을 먼저 반영하세요.")
                 return record_docx_block_edit(archive, block, edited)
-            style = {}
-            if operation in ("bold", "italic", "underline"):
-                attribute = {"bold": "b", "italic": "i", "underline": "u"}[operation]
-                mark = f"{{{WORD}}}{attribute}"
-                value_name = f"{{{WORD}}}val"
-                enabled = [prop.get(value_name, "1") not in ("0", "false", "off", "none")
-                           if (prop := run.getparent().find(f"{{{WORD}}}rPr/{mark}")) is not None else False
-                           for run in runs]
-                style[operation] = not all(enabled)
-            elif operation in ("font", "size", "color", "align"):
-                style[operation] = value
         content = original if edited is None else edited
         sizes = valid_size_runs(text_edit.get("sizes", ()), content) if text_edit else ()
         character_selection = None
-        if operation in ("font", "size") and selection is not None:
+        selection_formats = (
+            ("font", "size", "bold", "italic", "underline", "color") if self.extension == "docx"
+            else ("font", "size")
+        )
+        if operation in selection_formats and selection is not None:
             if (not isinstance(selection, list) or len(selection) != 2
                     or any(type(index) is not int for index in selection)
                     or not 0 <= selection[0] <= selection[1] <= len(content)):
                 raise ValueError("서식을 적용할 글자 범위를 다시 선택하세요.")
             if selection[0] != selection[1]:
                 character_selection = selection
-        if not style and not sizes and content == original:
+        style = {}
+        toggle_word_mark = None
+        if operation in ("bold", "italic", "underline"):
+            if character_selection is None:
+                style[operation] = not word_mark_active(operation, runs)
+            else:
+                toggle_word_mark = operation
+        elif operation in ("font", "size", "color", "align"):
+            style[operation] = value
+        if not style and not toggle_word_mark and not sizes and content == original:
             return source
         return replace_office_blocks("docx", source, [{"id": identity, "text": content, "style": style}],
                                      allow_line_breaks=True, include_empty=include_empty,
-                                     font_selection=character_selection, character_sizes=sizes)
+                                     font_selection=character_selection, character_sizes=sizes,
+                                     toggle_word_mark=toggle_word_mark)
