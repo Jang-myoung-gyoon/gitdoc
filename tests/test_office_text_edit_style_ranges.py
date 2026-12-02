@@ -65,21 +65,24 @@ def check_range_pixels(test, format_name, frames, unit, operation, same_line):
             target = list(glyphs(lines, "B34"))
             changed = stage != "undo"
             errors = []
-            if len(list(glyphs(lines, prefix))) != len(prefix):
-                errors.append("protected text is missing from the rendered line")
+            rendered_protection = list(glyphs(lines, prefix))
+            if rendered_protection != protection:
+                errors.append(f"protected glyphs changed from {protection!r} to {rendered_protection!r}")
             if len(target) != len(selected):
                 errors.append("selected text is missing from the rendered line")
             for old, new in zip(selected, target):
-                _, size, color = new[2]
-                _, old_size, old_color = old[2]
+                font, size, color = new[2]
+                old_font, old_size, old_color = old[2]
                 if operation == "size" and changed:
-                    if abs(size - 27) > 0.5 or abs(size - old_size) < 1 or color != old_color:
-                        errors.append(f"selected glyph {new[0]!r} has rendered size/color {size}/{color}")
+                    if abs(size - 27) > 0.5 or abs(size - old_size) < 1 or (font, color) != (old_font, old_color):
+                        errors.append(f"selected glyph {new[0]!r} has rendered style {new[2]!r}")
                 elif operation == "color" and changed:
-                    if color != (197, 49, 64) or color == old_color or size != old_size:
-                        errors.append(f"selected glyph {new[0]!r} has rendered size/color {size}/{color}")
-                elif new[2] != old[2]:
-                    errors.append(f"Undo left glyph {new[0]!r} with rendered style {new[2]}")
+                    if color != (197, 49, 64) or color == old_color or (font, size) != (old_font, old_size):
+                        errors.append(f"selected glyph {new[0]!r} has rendered style {new[2]!r}")
+                    if (new[1], new[3]) != (old[1], old[3]):
+                        errors.append(f"selected glyph {new[0]!r} moved after recoloring")
+                elif new != old:
+                    errors.append(f"Undo left glyph {new[0]!r} with rendered geometry or style {new[1:]!r}")
             protected_count, target_count, report = pixel_checkpoint(
                 format_name, before, image, protected_roi, target_roi, f"{name}-{stage}",
                 target_changed=changed, geometry_error=" | ".join(errors),
@@ -254,11 +257,20 @@ class WordRangePreservationTests(unittest.TestCase):
     def check_line_end_pixels(self, frames, unit, original, added):
         def line_for(lines, label):
             label = "".join(label.split())
+            # PDFium can group adjacent table cells into one text line. Use
+            # the fixture text and glyph origins to identify the actual line.
+            visible = [glyph for line in lines for glyph in line if not glyph[0].isspace()]
+            content = "".join(glyph[0] for glyph in visible)
             matches = []
-            for line in lines:
-                visible = [glyph for glyph in line if not glyph[0].isspace()]
-                if "".join(glyph[0] for glyph in visible) == label:
-                    matches.append(visible)
+            for start in range(len(visible) - len(label) + 1):
+                if not content.startswith(label, start):
+                    continue
+                glyphs = visible[start:start + len(label)]
+                origins = [glyph[3] for glyph in glyphs]
+                if None in origins:
+                    continue
+                if all(a[1] == b[1] and a[0] < b[0] for a, b in zip(origins, origins[1:])):
+                    matches.append(glyphs)
             return matches[0] if len(matches) == 1 else []
 
         before, baseline = frames[0]
@@ -281,6 +293,8 @@ class WordRangePreservationTests(unittest.TestCase):
                     error = "typed text must appear below the original line"
                 elif not changed and new_line:
                     error = "untyped text is visible"
+                elif line_for(lines, original) != original_line:
+                    error = "protected line glyph geometry or style changed"
                 protected_count, target_count, report = pixel_checkpoint(
                     "docx", before, image, protected, target, f"{unit}-line-end-{stage}",
                     target_changed=changed, geometry_error=error,
@@ -337,8 +351,17 @@ class WordRangePreservationTests(unittest.TestCase):
             else:
                 target = etree.Element(tag + "p")
                 reference.addnext(target)
+            # Reserve the line's vertical metrics with an unchanged run in
+            # the selected text's face. Otherwise Writer can move the entire
+            # baseline simply because the edit creates the largest run.
+            reference_runs = [(reference, "기준 A12   ", "Arial", "28", "225CA0")]
+            if same_line and render_pixels:
+                reference_runs = [
+                    (reference, "기준 ", "Arial", "28", "225CA0"),
+                    (reference, "A12   ", "Courier New", "72", "225CA0"),
+                ]
             for paragraph, value, family, size, color in (
-                (reference, "기준 A12   ", "Arial", "28", "225CA0"),
+                *reference_runs,
                 (target, "대상 B34 / C56", "Courier New", "38", "452A61"),
             ):
                 run = etree.SubElement(paragraph, tag + "r")
@@ -674,8 +697,16 @@ class SlideRangePreservationTests(unittest.TestCase):
         neighbor_frame.text = "이웃 K89"
         reference = frame.paragraphs[0]
         target = reference if same_line else frame.add_paragraph()
+        # Keep same-line height governed by an unedited run of the target
+        # face, while still forcing the formatter to split the selected run.
+        reference_runs = [(reference, "기준 A12   ", "Arial", 14, "225CA0", False)]
+        if same_line and render_pixels and operation == "size":
+            reference_runs = [
+                (reference, "기준 ", "Arial", 14, "225CA0", False),
+                (reference, "A12   ", "Courier New", 36, "225CA0", True),
+            ]
         seed = (
-            (reference, "기준 A12   ", "Arial", 14, "225CA0", False),
+            *reference_runs,
             (target, "대상 B34 / C56", "Courier New", 19, "452A61", True),
         )
         for paragraph, text, family, size, color, bold in seed:
