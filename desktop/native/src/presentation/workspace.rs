@@ -123,7 +123,7 @@ impl Editor {
             .is_some_and(|ime| toolbar.response.rect.contains(ime.rect.center())));
         let restore_focus = !popup_open && !toolbar_input
             && (toolbar_click || popup_closed || dismiss_menu);
-        let (find_action, closed) = self.find_replace.show(ui, self.session, !self.engine_ready());
+        let (find_action, closed) = self.find_replace.show(ui, self.session, !self.engine_ready(), self.extension == "DOC");
         if closed {
             self.error = None;
             self.focus_text(ui.ctx());
@@ -373,6 +373,12 @@ impl Editor {
                 }
             });
         }
+        if self.show_word_headings {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.show_word_headings, false, "페이지");
+                ui.selectable_value(&mut self.show_word_headings, true, "제목");
+            });
+        }
         ui.separator();
         let inner_width = (width - 15.0).max(20.0);
         ScrollArea::vertical()
@@ -380,7 +386,27 @@ impl Editor {
             .max_height((height - (ui.cursor().top() - rect.top())).max(40.0))
             .auto_shrink([false; 2])
             .show(ui, |ui| {
-                if self.format == Format::Hangul {
+                if self.show_word_headings {
+                    if self.word_headings.is_empty() {
+                        ui.label("이 문서에서 탐색할 제목이 없습니다.");
+                    }
+                    let can_navigate = self.engine_ready() && self.text_edit().is_none();
+                    for heading in &self.word_headings {
+                        ui.horizontal(|ui| {
+                            let indent = f32::from(heading.level.saturating_sub(1)) * 8.0;
+                            ui.add_space(indent);
+                            let current = self.selected.is_some_and(|target| target.id == heading.id);
+                            let row = Button::selectable(current, &heading.text).truncate();
+                            if ui.add_enabled_ui(can_navigate, |ui| {
+                                ui.add_sized([(inner_width - indent).max(20.0), 27.0], row)
+                            }).inner.on_hover_text(&heading.text)
+                                .on_disabled_hover_text("본문 변경을 반영한 뒤 제목을 선택하세요.").clicked()
+                            {
+                                action = Some(("word_heading", json!(heading.id)));
+                            }
+                        });
+                    }
+                } else if self.format == Format::Hangul {
                     let mut blocks = self
                         .objects
                         .iter()
@@ -592,6 +618,91 @@ mod tests {
             frame(&ctx, &mut editor, size, vec![Event::Text("새 글".into())]);
             assert_eq!(editor.text_edit().unwrap()["text"], "새 글");
         }
+    }
+
+    #[test]
+    fn legacy_word_replace_current_keeps_the_matched_range() {
+        let ctx = Context::default();
+        let size = vec2(1200.0, 850.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        editor.extension = "DOC".into();
+        assert!(press_control(&ctx, &mut editor, size, "찾기·바꾸기").is_none());
+        frame(&ctx, &mut editor, size, vec![Event::Text("od".into())]);
+        assert!(matches!(
+            press_control(&ctx, &mut editor, size, "다음 찾기"),
+            Some(Command::Page(params)) if params["operation"] == "find" && params["value"]["find"] == "od"
+        ));
+        let preview = ColorImage::filled([8, 8], Color32::WHITE).into();
+        editor.update_background(&ctx, &json!({
+            "page":1, "count":3, "objects":[{"id":1, "text":"Body", "name":"Body",
+                "box":[0.2,0.3,0.8,0.4]}], "selected":{"id":1},
+            "find_hit":0, "text_selection":[1,3]
+        }), Some(preview)).unwrap();
+        assert_eq!(editor.selection(&ctx), Some([1, 3]));
+        assert!(matches!(
+            press_control(&ctx, &mut editor, size, "현재 일치 바꾸기"),
+            Some(Command::Page(params)) if params["operation"] == "replace_current"
+                && params["selection"] == json!([1, 3]) && params["target"]["id"] == 1
+        ));
+    }
+
+    #[test]
+    fn legacy_word_rich_clipboard_sends_only_the_active_text_range() {
+        let ctx = Context::default();
+        let size = vec2(1280.0, 850.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        editor.extension = "DOC".into();
+        editor.start_text(editor.objects[0].target, Some(1));
+        assert!(press_control(&ctx, &mut editor, size, "전체 선택").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "서식 포함 클립보드").is_none());
+        assert!(matches!(
+            press_control(&ctx, &mut editor, size, "선택한 글자 복사"),
+            Some(Command::Page(params)) if params["operation"] == "word_copy_text"
+                && params["target"]["id"] == 1 && params["selection"] == json!([0, 4])
+        ));
+    }
+
+    #[test]
+    fn legacy_word_case_menu_sends_the_selection_and_resumes_the_returned_range() {
+        let ctx = Context::default();
+        let size = vec2(1280.0, 850.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        editor.extension = "DOC".into();
+        editor.start_text(editor.objects[0].target, Some(1));
+        assert!(press_control(&ctx, &mut editor, size, "전체 선택").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "대소문자 변환").is_none());
+        assert!(matches!(
+            press_control(&ctx, &mut editor, size, "대문자로"),
+            Some(Command::Page(params)) if params["operation"] == "word_case"
+                && params["value"] == "upper" && params["selection"] == json!([0, 4])
+        ));
+        let preview = ColorImage::filled([8, 8], Color32::WHITE).into();
+        editor.update_background(&ctx, &json!({
+            "page":1, "count":3, "objects":[{"id":1, "text":"BODYS", "name":"Body",
+                "box":[0.2,0.3,0.8,0.4]}], "selected":{"id":1}, "dirty":true,
+            "text_selection":[0,5], "text_selection_focus":true
+        }), Some(preview)).unwrap();
+        assert_eq!(editor.selection(&ctx), Some([0, 5]));
+        assert!(editor.text.as_ref().is_some_and(|edit| edit.focus));
+    }
+
+    #[test]
+    fn legacy_word_heading_view_sends_the_heading_without_editing_document_bytes() {
+        let ctx = Context::default();
+        let size = vec2(1060.0, 820.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        editor.extension = "DOC".into();
+        editor.word_headings = serde_json::from_value(json!([
+            {"id":7, "level":2, "text":"Second page heading"}
+        ])).unwrap();
+        assert!(press_control(&ctx, &mut editor, size, "보기").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "제목 탐색").is_none());
+        assert!(!editor.dirty);
+        assert!(matches!(
+            press_control(&ctx, &mut editor, size, "Second page heading"),
+            Some(Command::Page(params)) if params["operation"] == "word_heading"
+                && params["value"] == 7 && params.get("text_edit").is_none()
+        ));
     }
 
     fn choose_size(ctx: &Context, editor: &mut Editor, area: Vec2, size: u16) {

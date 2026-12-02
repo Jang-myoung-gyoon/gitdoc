@@ -194,6 +194,19 @@ pub enum Format {
     Hangul,
 }
 
+#[derive(serde::Deserialize)]
+struct WordStyle {
+    id: String,
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct WordHeading {
+    id: u64,
+    level: u8,
+    text: String,
+}
+
 pub struct Editor {
     pub page: usize,
     format: Format,
@@ -219,6 +232,13 @@ pub struct Editor {
     pending_event: Option<Event>,
     pending_insertion: Option<(&'static str, Value)>,
     find_replace: find_replace::FindReplace,
+    word_styles: Vec<WordStyle>,
+    word_style_name: String,
+    word_default_font: String,
+    word_headings: Vec<WordHeading>,
+    show_word_headings: bool,
+    word_format_copied: bool,
+    word_text_copied: bool,
     object_drag: Option<Vec2>,
     text_drag: Option<(Target, text::CCursor)>,
     resize_drag: Option<Vec2>,
@@ -295,6 +315,13 @@ impl Editor {
             pending_event: None,
             pending_insertion: None,
             find_replace: find_replace::FindReplace::default(),
+            word_styles: Vec::new(),
+            word_style_name: String::new(),
+            word_default_font: String::new(),
+            word_headings: Vec::new(),
+            show_word_headings: false,
+            word_format_copied: false,
+            word_text_copied: false,
             object_drag: None,
             text_drag: None,
             resize_drag: None,
@@ -369,6 +396,14 @@ impl Editor {
     ) -> Result<(), String> {
         self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
         self.find_replace.applied = result["replace_applied"] == true;
+        self.word_styles = serde_json::from_value(result["word_styles"].clone()).unwrap_or_default();
+        self.word_headings = serde_json::from_value(result["word_headings"].clone()).unwrap_or_default();
+        if let Some(copied) = result["word_format_copied"].as_bool() {
+            self.word_format_copied = copied;
+        }
+        if let Some(copied) = result["word_text_copied"].as_bool() {
+            self.word_text_copied = copied;
+        }
         self.undo = result["undo"] == true;
         self.redo = result["redo"] == true;
         self.dirty = result["dirty"] == true;
@@ -575,6 +610,9 @@ impl Editor {
                 edit.font_selection = (font_changed && !range.is_empty()).then_some(range);
                 if find_selection {
                     edit.focus = false;
+                }
+                if let Some(focus) = result["text_selection_focus"].as_bool() {
+                    edit.focus = focus;
                 }
             }
         }
@@ -933,6 +971,10 @@ impl Editor {
                 "page"
                     | "find"
                     | "replace_all"
+                    | "replace_current"
+                    | "word_heading"
+                    | "word_paste_text"
+                    | "word_case"
                     | "undo"
                     | "redo"
                     | "new_slide"
