@@ -31,13 +31,13 @@ HANCOM_FORMATS = {"hwp": {"hwpx": "export-hwpx"}, "hwpx": {"hwp": "convert"}}
 
 def export_formats(extension):
     if extension == "pdf":
-        return [extension]
+        return [extension, "txt"]
     compatible = HANCOM_FORMATS.get(extension, OFFICE_FORMATS.get(extension, {}))
     return [extension, "pdf", *compatible]
 
 
 def convert_format(extension, target, data, *, recalculate_xlsx=False):
-    if target == extension or target == "pdf" or target not in export_formats(extension):
+    if target in (extension, "pdf", "txt") or target not in export_formats(extension):
         raise ValueError("선택한 형식으로 변환할 수 없습니다.")
     with WORKERS, tempfile.TemporaryDirectory() as directory:
         folder = Path(directory)
