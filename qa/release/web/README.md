@@ -50,4 +50,6 @@ Read `report.json` in the newly created output directory. Each case has `case_id
 | `mcp.docx.roundtrip` | Synthetic DOCX registration, read, edit, fresh stdio session, version list and reopening both versions |
 | `mcp.docx.reject` | Invalid edit operation returns an error and leaves history and branch state intact |
 
-Keep the screenshot, trace and logs with the JSON report. Update the tool inventory when MCP tool registration changes. Follow-up coverage includes other formats and MCP operations, web write actions, other browsers and physical mobile devices. Hub and external services require separate QA.
+Keep the screenshots, trace and logs with the JSON report. The report lists files as they are captured. A viewer startup or Chromium launch failure blocks browser verification while preserving independent MCP results. To verify the browser slice, the QA host must allow the packaged viewer to bind a loopback port and Playwright to launch Chromium. The three browser cases together cover the comparison, first-page rendering and responsive interactions.
+
+Update the tool inventory when MCP tool registration changes. Follow-up coverage includes other formats and MCP operations, web write actions, other browsers and physical mobile devices. Hub and external services require separate QA.

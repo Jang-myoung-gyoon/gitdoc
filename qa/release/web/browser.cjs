@@ -9,15 +9,24 @@ const { origin, workspace, document_id, original, saved, title } = fixture;
 const library = origin + '/workspace/' + workspace + '/';
 const documentURL = library + 'documents/' + document_id;
 const compareURL = documentURL + '/compare';
+const compareQuery = { base: original.id, target: saved.id, branch: saved.branch_name };
 const cases = {};
 const pageErrors = [];
 
-function checkURL(page, expected, query = {}) {
-  const url = new URL(page.url());
-  assert.equal(url.origin + url.pathname, expected);
-  for (const [key, value] of Object.entries(query)) {
-    assert.equal(url.searchParams.get(key), String(value), key);
-  }
+function matchesURL(url, expected, query) {
+  return url.origin + url.pathname === expected &&
+    Object.entries(query).every(([key, value]) => url.searchParams.get(key) === String(value));
+}
+
+async function clickAndNavigate(page, link, expected, query = {}) {
+  await Promise.all([
+    page.waitForURL(url => matchesURL(url, expected, query), { timeout: 10000 }),
+    link.click(),
+  ]);
+}
+
+function versionURL(version, endpoint) {
+  return documentURL + '/versions/' + version.id + '/' + endpoint;
 }
 
 async function visible(target) {
@@ -25,34 +34,50 @@ async function visible(target) {
 }
 
 async function comparison(page) {
-  checkURL(page, compareURL, { base: original.id, target: saved.id, branch: saved.branch_name });
+  assert.ok(matchesURL(new URL(page.url()), compareURL, compareQuery), page.url());
   const viewer = page.locator('[data-visual-viewer]');
   assert.equal(await viewer.getAttribute('data-document-id'), String(document_id));
   assert.equal(await viewer.getAttribute('data-workspace-id'), workspace);
-  assert.deepEqual(await page.locator('[data-preview]').evaluateAll(nodes =>
-    nodes.map(node => [Number(node.dataset.versionId), node.dataset.versionLabel])),
-  [original, saved].map(version => [version.id, version.version_label]));
-  const header = page.locator('.reader-controls');
-  assert.equal(await header.locator('h1').innerText(), title);
-  assert.equal(await header.locator('.reader-branch').innerText(), saved.branch_name);
-  assert.equal(await header.locator('.reader-filename').innerText(), saved.filename);
-  assert.equal((await header.locator('.reader-history').innerText()).trim(),
+  assert.deepEqual(await viewer.locator('[data-preview]').evaluateAll(nodes =>
+    nodes.map(node => [node.dataset.versionId, node.dataset.versionLabel, node.dataset.versionBranch,
+      new URL(node.dataset.preview, location.href).href])),
+  [original, saved].map(version => [String(version.id), version.version_label, version.branch_name,
+    versionURL(version, 'preview')]));
+  const header = viewer.locator('.reader-controls');
+  await visible(header);
+  assert.equal((await header.locator('h1').textContent()).trim(), title);
+  assert.equal((await header.locator('.reader-branch').textContent()).trim(), saved.branch_name);
+  assert.equal((await header.locator('.reader-filename').textContent()).trim(), saved.filename);
+  assert.equal((await header.locator('.reader-history').textContent()).trim(),
     original.version_label + '→' + saved.version_label);
+}
+
+function documentRow(page) {
+  return page.locator('.doc-row').filter({ has: page.getByText(title, { exact: true }) });
 }
 
 async function navigateFromLibrary(page) {
   const response = await page.goto(library);
   assert.equal(response.status(), 200);
   await page.getByRole('searchbox').fill(title);
-  await page.getByRole('button', { name: '검색', exact: true }).click();
-  await page.locator('.doc-row').filter({ hasText: title }).click();
-  checkURL(page, documentURL);
+  await clickAndNavigate(page, page.getByRole('button', { name: '검색', exact: true }), library, { q: title });
+  await clickAndNavigate(page, documentRow(page), documentURL);
+  if ((await page.locator('.reader-branch').textContent()).trim() !== saved.branch_name) {
+    await openMenu(page);
+    await page.getByRole('button', { name: /^브랜치 / }).click();
+    const branches = page.locator('#branches-dialog .branch-link');
+    const links = await branches.evaluateAll(nodes => nodes.map(node => node.href));
+    const query = { branch: saved.branch_name };
+    const index = links.findIndex(link => matchesURL(new URL(link), documentURL, query));
+    assert.ok(index >= 0, `Missing branch link for ${saved.branch_name}`);
+    await clickAndNavigate(page, branches.nth(index), documentURL, query);
+  }
   await page.getByRole('button', { name: '버전 이력' }).click();
   const history = page.locator('#history-dialog');
   await visible(history);
   await history.locator('select[name=base]').selectOption(String(original.id));
   await history.locator('select[name=target]').selectOption(String(saved.id));
-  await history.getByRole('button', { name: '두 버전 비교' }).click();
+  await clickAndNavigate(page, history.getByRole('button', { name: '두 버전 비교' }), compareURL, compareQuery);
   await comparison(page);
 }
 
@@ -63,21 +88,35 @@ async function openMenu(page) {
 
 async function openAndDownload(page, version, file) {
   await openMenu(page);
-  await page.locator(`[data-version-id="${version.id}"] [data-view-link]`).click();
-  checkURL(page, documentURL, { version: version.id });
-  const panel = page.locator('[data-preview]');
+  const viewLink = page.locator(`[data-preview][data-version-id="${version.id}"] [data-view-link]`);
+  assert.ok(matchesURL(new URL(await viewLink.getAttribute('href'), page.url()), documentURL,
+    { version: version.id }));
+  await clickAndNavigate(page, viewLink, documentURL, { version: version.id });
+  const viewer = page.locator('[data-visual-viewer]');
+  assert.equal(await viewer.getAttribute('data-document-id'), String(document_id));
+  assert.equal(await viewer.getAttribute('data-workspace-id'), workspace);
+  const panel = viewer.locator('[data-preview]');
   assert.equal(await panel.getAttribute('data-version-id'), String(version.id));
   await openMenu(page);
   const link = panel.getByRole('link', { name: /원본 다운로드/ });
   const downloadURL = new URL(await link.getAttribute('href'), page.url());
-  assert.equal(downloadURL.href, documentURL + '/versions/' + version.id + '/file');
-  const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
+  assert.equal(downloadURL.href, versionURL(version, 'file'));
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), link.click()]);
+  assert.equal(download.url(), downloadURL.href);
+  assert.equal(download.suggestedFilename(), version.filename);
   await download.saveAs(path.join(scratch, file));
   await page.goBack();
   await comparison(page);
 }
 
-async function responsive(page) {
+async function loadComparison(page) {
+  const response = await page.goto(compareURL + '?' + new URLSearchParams(compareQuery));
+  assert.equal(response.status(), 200);
+  await comparison(page);
+}
+
+async function responsive(page, capture) {
+  await loadComparison(page);
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 720 });
     await comparison(page);
@@ -95,19 +134,28 @@ async function responsive(page) {
     await page.getByRole('button', { name: '버전 이력' }).click();
     await visible(page.locator('#history-dialog'));
     await page.locator('#history-dialog').getByRole('button', { name: '닫기' }).click();
-    await page.locator('.reader-more summary').click();
-    await visible(page.locator('.fullscreen-mobile'));
-    await page.screenshot({ path: path.join(output, `compare-${width}.png`) });
+    await page.locator('#history-dialog').waitFor({ state: 'hidden' });
+    await openMenu(page);
+    const menu = page.locator('.reader-popover');
+    await visible(menu.locator('.fullscreen-mobile'));
+    const bounds = await menu.boundingBox();
+    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, `${width}px overflow menu`);
+    await capture(`compare-${width}.png`);
     await page.locator('.reader-more summary').click();
   }
-  await page.getByRole('link', { name: '문서함' }).click();
-  checkURL(page, library);
-  await visible(page.locator('.doc-row').filter({ hasText: title }));
+  await clickAndNavigate(page, page.getByRole('link', { name: '문서함' }), library);
+  assert.equal(new URL(page.url()).search, '');
+  await visible(documentRow(page));
 }
 
-async function record(page, id, action, evidence = {}) {
+async function record(page, id, action) {
+  const evidence = { screenshots: [] };
+  const capture = async filename => {
+    await page.screenshot({ path: path.join(output, filename), timeout: 5000 });
+    evidence.screenshots.push(filename);
+  };
   try {
-    await action();
+    await action(capture);
     cases[id] = { status: 'pass', evidence };
   } catch (error) {
     const screenshot = id + '-failure.png';
@@ -122,7 +170,10 @@ async function record(page, id, action, evidence = {}) {
 }
 
 async function main() {
-  const browser = await chromium.launch({ args: ['--disable-background-networking', '--no-proxy-server'] });
+  const browser = await chromium.launch({
+    args: ['--disable-background-networking', '--no-proxy-server'],
+    timeout: 20000,
+  });
   try {
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
@@ -138,17 +189,17 @@ async function main() {
     await context.tracing.start({ screenshots: true, snapshots: true, sources: true });
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
+    page.setDefaultNavigationTimeout(10000);
     page.on('pageerror', error => pageErrors.push(error.message));
     try {
-      await record(page, 'web.docx.compare', async () => {
+      await record(page, 'web.docx.compare', async capture => {
         await navigateFromLibrary(page);
-        await page.screenshot({ path: path.join(output, 'compare-desktop.png') });
+        await capture('compare-desktop.png');
         await openAndDownload(page, original, 'original.docx');
         await openAndDownload(page, saved, 'saved.docx');
-      }, { screenshot: 'compare-desktop.png' });
-      await record(page, 'web.docx.preview', async () => {
-        await page.goto(compareURL + `?base=${original.id}&target=${saved.id}&branch=${encodeURIComponent(saved.branch_name)}`);
-        await comparison(page);
+      });
+      await record(page, 'web.docx.preview', async capture => {
+        await loadComparison(page);
         const previews = page.locator('.paper-row[data-page-number="1"] .viewer-sheet img');
         try {
           await page.waitForFunction(() => {
@@ -165,16 +216,17 @@ async function main() {
         }
         await visible(previews.first());
         await visible(previews.last());
-        await page.screenshot({ path: path.join(output, 'compare-preview.png') });
-      }, { screenshot: 'compare-preview.png' });
-      await record(page, 'web.docx.responsive', () => responsive(page),
-        { screenshots: ['compare-390.png', 'compare-320.png'] });
+        await capture('compare-preview.png');
+      });
+      await record(page, 'web.docx.responsive', capture => responsive(page, capture));
     } finally {
       await context.tracing.stop({ path: path.join(output, 'browser-trace.zip') });
       await context.close();
     }
-    assert.deepEqual(externalRequests, [], 'unexpected non-loopback browser requests');
-    assert.deepEqual(pageErrors, [], 'uncaught browser errors');
+    if (externalRequests.length || pageErrors.length) {
+      cases.browser_assertions = { external_requests: externalRequests, uncaught_errors: pageErrors };
+      process.exitCode = 1;
+    }
   } finally {
     await browser.close();
   }

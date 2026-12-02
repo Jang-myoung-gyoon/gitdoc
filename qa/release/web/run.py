@@ -326,10 +326,15 @@ def block(cases, ids, kind, message):
 
 @contextmanager
 def web_server(python, engine, env, output, workspace):
-    with socket.socket() as port_holder:
-        port_holder.bind(("127.0.0.1", 0))
-        port = port_holder.getsockname()[1]
     with (output / "web-server.log").open("wb") as log:
+        try:
+            with socket.socket() as port_holder:
+                port_holder.bind(("127.0.0.1", 0))
+                port = port_holder.getsockname()[1]
+        except OSError as error:
+            message = f"Cannot reserve an isolated loopback port for the installed viewer: {error}"
+            log.write((message + "\n").encode("utf-8"))
+            raise RuntimeError(message) from error
         process = subprocess.Popen([str(python), "-E", "-s", "-B", str(engine / "app.py")],
                                    env=dict(env, DOCVERS_PORT=str(port)), cwd=env["HOME"],
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -371,35 +376,49 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
     require(node, "Node.js was not found")
     with web_server(python, engine, env, output, fixture["workspace"]) as origin:
         manifest = scratch / "browser-input.json"
-        write_json(manifest, dict(fixture, origin=origin))
+        # SQLite IDs can exceed JavaScript's safe integer range.
+        write_json(manifest, dict(fixture, origin=origin, document_id=str(fixture["document_id"]),
+                                  original=dict(fixture["original"], id=str(fixture["original"]["id"])),
+                                  saved=dict(fixture["saved"], id=str(fixture["saved"]["id"]))))
         node_env = dict(env)
         node_env["PLAYWRIGHT_BROWSERS_PATH"] = str(args.browser_cache.resolve())
         if args.node_path:
             node_env["NODE_PATH"] = str(args.node_path.resolve(strict=True))
         with (output / "playwright.log").open("wb") as log:
             completed = subprocess.run([str(node), str(HERE / "browser.cjs"), str(manifest), str(output), str(scratch)],
-                                       cwd=scratch, env=node_env, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+                                       cwd=scratch, env=node_env, stdout=log, stderr=subprocess.STDOUT, timeout=240)
     result_file = scratch / "browser-results.json"
     results = read_json(result_file) if result_file.is_file() else {}
     shared = dict(document_id=fixture["document_id"], original_version_id=spec["original_version_id"],
-                  saved_version_id=spec["saved_version_id"], workspace_id=fixture["workspace"],
-                  viewer_log="web-server.log", browser_log="playwright.log")
-    if (output / "browser-trace.zip").is_file():
-        shared["trace"] = "browser-trace.zip"
-    if completed.returncode:
-        block(cases, WEB, "browser_runtime", results.get("browser_error", "See playwright.log"))
-        for case in WEB:
-            cases[case]["evidence"].update(shared)
-        return
+                  saved_version_id=spec["saved_version_id"], workspace_id=fixture["workspace"])
     for case in WEB:
-        result = results[case]
-        evidence = dict(shared, **result["evidence"])
+        result = results.get(case)
+        evidence = dict(shared, **(result["evidence"] if result else {}))
+        if "browser_assertions" in results:
+            cases[case] = dict(status="fail", failure_kind="browser_assertion",
+                               evidence=dict(evidence, **results["browser_assertions"]))
+            continue
+        if completed.returncode or result is None:
+            # Keep any screenshots and assertion details recorded before an infrastructure failure.
+            if "error" in evidence:
+                evidence["case_error"] = evidence["error"]
+            evidence["error"] = results.get("browser_error", "Incomplete Playwright run. See playwright.log")
+            cases[case] = dict(status="blocked", evidence=evidence, failure_kind="browser_runtime")
+            continue
         if result["status"] == "pass" and case == WEB[0]:
             evidence.update(original_sha256=fixture["original"]["sha256"], saved_sha256=fixture["saved"]["sha256"])
             verify_download_case(cases, case, scratch, fixture, spec, evidence)
         else:
             cases[case] = dict(status=result["status"], evidence=evidence,
                                failure_kind=None if result["status"] == "pass" else "assertion")
+
+
+def attach_browser_logs(cases, output):
+    files = {"viewer_log": "web-server.log", "browser_log": "playwright.log", "trace": "browser-trace.zip"}
+    for key, filename in files.items():
+        if (output / filename).is_file():
+            for case in WEB:
+                cases[case]["evidence"][key] = filename
 
 
 def main():
@@ -456,6 +475,7 @@ def main():
     except (OSError, ValueError) as error:
         block(cases, WEB + MCP, "package_preflight", str(error))
     block(cases, WEB + MCP, "dependency", "A prerequisite QA case did not complete")
+    attach_browser_logs(cases, output)
     mode = "rehearsal" if args.rehearsal else "desktop-handoff"
     for case in cases.values():
         case["evidence"]["mode"] = mode
