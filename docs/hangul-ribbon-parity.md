@@ -18,3 +18,22 @@ GitDoc uses labeled compact buttons and wraps groups when the window is narrow. 
 Automated coverage for HWP and HWPX checks adjacent text and styles, native property references, undo/redo, new version storage, reopening, and render. A Rust UI test uses a narrow window, opens the tab, selects a control and checks the target in the bridge command. Direct visual comparison with a live Hancom Windows instance and macOS click-through remain separate checks.
 
 Next in table layout are cell size and alignment controls, followed by batch row/column insertion and custom n×m splitting. These need native round trips through both formats, including grids already containing merged cells. The format tab backlog includes first-line indent and built-in paragraph styles.
+
+## Common editing recovery
+
+The logic worktree started at `0e7ee10734fb8b6c7b130ae488b190d9cfd0f832`, the local `origin/main` ref. The comparison used run `01a23266-d778-777e-8558-1386830d6aba`, from `8bcf6d8e3c471a3e30f0482705b82f1f761c03f2` to `c5c4b0dc74272828c49cbcb2764c25306e75f9ab`.
+
+The six Hangul PRs visible in the public listing (#7–#12) had corresponding local branch tips already reachable from this base. These included the selection and object placement changes in `1e9def5`, cell layout in `f4f3095`, subdivision in `b6557f1`, and cell appearance in `04ac5f2`. The base also contains the title-row repeat logic and its regression from `dc53a51` and the independently integrated shortcuts in `99bbaeb`. The concurrent candidate `f8479d3` adds pixel checks and native export and import coverage for the existing cell-edit test. The new test exercises the recovered commands independently. The public listing was cached and direct network access in the worker could not refresh the remote refs. [GitDoc pull requests](https://github.com/Jang-myoung-gyoon/gitdoc/pulls)
+
+The recovery exposes `script` and `shade` on the canvas page command for a nonempty body text selection. It also exposes `page_mode` on mapped regular tables and accepts `edit_table_pagination` with a table address, current edit digest, and `NONE`, `TABLE`, or `CELL`. Title-row repetition uses its existing command. With rhwp 0.9.0, HWP accepts an RGB shade and HWPX also accepts `none` to clear it.
+
+Reproduce with `DOCVERS_DB` pointing at a disposable SQLite file and `DOCVERS_RHWP` set to rhwp 0.9.0.
+
+```sh
+python -m unittest discover -s tests -p 'test_hangul_table_cells.py'
+python -m unittest discover -s tests -p 'test_hangul_format.py'
+```
+
+`test_range_format_and_table_page_mode_save_and_reopen_in_both_formats` drives the desktop canvas service headlessly. In the synthetic body text `표 주변 본문`, it checks that the existing bold survives at index 0, subscript is limited to index 2, superscript to index 4, and the RGB shade to indices 2–4 (2 and 4 after clearing index 3 in HWPX). It changes only the second table from `CELL` to `NONE` and then `TABLE`, checks undo and redo, and confirms both tables' cell contents and formatting. It exports the revision to a new file in the input format through the desktop save service, checks the file type and original bytes, then reopens both the approved revision and the imported export.
+
+The two suites passed 15 tests with rhwp 0.9.0 on macOS, including the existing exact-cell edit and repeated-header regressions. The recovery test also passed independently after the final table address validation. The managed runner rejected the nested macOS sandbox, so the test runner invoked the converter inside the existing managed sandbox with offline fonts.

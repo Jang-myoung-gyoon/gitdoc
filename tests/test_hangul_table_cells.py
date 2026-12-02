@@ -8,11 +8,12 @@ from unittest.mock import patch
 from PIL import Image, ImageChops
 
 import store
+from desktop import bridge
 from desktop.bridge import CanvasSession
 from desktop.document_objects import HANGUL
 from desktop.hangul_cell_appearance import HC
 from desktop.hangul_cells import HWP_UNITS_PER_MM, grid_cells, source_table, xml_signature
-from desktop.hangul_format import HEADER, HH
+from desktop.hangul_format import HEADER, HH, text_with_breaks
 from desktop.paged_editor import PagedEditor, exported_tables, hangul_xml, rhwp
 from editing import open_package, parse_part, rewrite_package
 from extract import matches_format
@@ -45,6 +46,114 @@ def table_layout_state(path, index):
 
 
 class HangulTableCellTests(unittest.TestCase):
+    def test_range_format_and_table_page_mode_save_and_reopen_in_both_formats(self):
+        try:
+            rhwp_command()
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self.fixture(folder)
+            rhwp(["edit", "apply-char-format", "source.hwp", "--para", "0", "--offset", "0", "--count", "1",
+                  "--props", '{"bold":true}', "-o", "styled.hwp"], folder)
+            rhwp(["export-hwpx", "styled.hwp", "styled.hwpx"], folder)
+            with patch.object(store, "DATABASE", folder / "range.sqlite3"):
+                store.initialize()
+                store.set_desktop_review(True)
+                for extension in ("hwp", "hwpx"):
+                    with self.subTest(extension=extension):
+                        self.check_range_and_page_mode(folder, extension)
+
+    def check_range_and_page_mode(self, folder, extension):
+        path = folder / f"styled.{extension}"
+        original = path.read_bytes()
+        tables = exported_tables(path)
+        address = [tables[1][key] for key in ("section", "paragraph", "control")]
+        before_cells = [table_layout_state(path, index) for index in range(2)]
+        entry = register_document(str(path), f"Range and table QA {extension}")["version"]
+        doc, base = entry["document_id"], entry["id"]
+        canvas = CanvasSession()
+        self.addCleanup(canvas.close)
+        opened = canvas.open(doc, "main", base, 1)
+        body = next(item for item in opened["objects"] if item["text"] == "표 주변 본문")
+        target = {"id": body["id"]}
+        with self.assertRaises(ValueError):
+            canvas.page(number=1, operation="script", value="super", target=target, selection=[2, 2])
+        for operation, value, selection in (
+            ("script", "super", [2, 5]), ("script", "sub", [2, 3]), ("script", "normal", [3, 4]),
+            ("shade", "27A15C", [2, 5]),
+        ):
+            edited = canvas.page(number=1, operation=operation, value=value, target=target, selection=selection)
+            self.assertEqual(edited["hangul_selection"], selection)
+        if extension == "hwpx":
+            edited = canvas.page(number=1, operation="shade", value="none", target=target, selection=[3, 4])
+        else:
+            with self.assertRaisesRegex(ValueError, "음영 해제"):
+                canvas.page(number=1, operation="shade", value="none", target=target, selection=[3, 4])
+            self.assertEqual(canvas.page(number=1)["edit_digest"], edited["edit_digest"])
+
+        def modes(result):
+            return {tuple(table["address"]): table["page_mode"] for table in result["tables"]}
+
+        initial_modes = modes(edited)
+        self.assertEqual(initial_modes[tuple(address)], "CELL")
+        value = {"address": address, "digest": edited["edit_digest"], "mode": "NONE"}
+        unchanged = canvas.page(number=1, operation="edit_table_pagination", value=dict(value, mode="CELL"))
+        self.assertEqual(unchanged["edit_digest"], edited["edit_digest"])
+        for invalid in (dict(value, digest="stale"), dict(value, address=[False, *address[1:]])):
+            with self.assertRaises(ValueError):
+                canvas.page(number=1, operation="edit_table_pagination", value=invalid)
+        no_split = canvas.page(number=1, operation="edit_table_pagination", value=value)
+        self.assertEqual(modes(no_split), dict(initial_modes) | {tuple(address): "NONE"})
+        boundary = canvas.page(number=1, operation="edit_table_pagination",
+                               value=dict(value, digest=no_split["edit_digest"], mode="TABLE"))
+        self.assertEqual(modes(boundary), dict(initial_modes) | {tuple(address): "TABLE"})
+        self.assertEqual(modes(canvas.page(number=1, operation="undo")), modes(no_split))
+        self.assertEqual(modes(canvas.page(number=1, operation="redo")), modes(boundary))
+        restored = canvas.page(number=1, operation="edit_table_pagination",
+                               value=dict(value, digest=boundary["edit_digest"], mode="CELL"))
+        self.assertEqual(modes(restored), initial_modes)
+        self.assertEqual(modes(canvas.page(number=1, operation="undo")), modes(boundary))
+        proposal = canvas.save("Selected text and table page boundary", 1)
+        with store.database(readonly=True) as db:
+            self.assertEqual(store.find_version(db, doc, base, "content")["content"], original)
+            saved = store.find_version(db, doc, proposal["id"], "content, extension")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(saved["extension"], extension)
+        self.assertTrue(matches_format(extension, saved["content"]))
+        revised = folder / f"range-saved-{extension}.{extension}"
+        bridge.save_file(doc, proposal["id"], str(revised), extension, overwrite=False)
+        self.assertEqual(revised.read_bytes(), saved["content"])
+        self.assertEqual(exported_tables(revised), tables)
+        self.assertEqual([table_layout_state(revised, index) for index in range(2)], before_cells)
+        with open_package(hangul_xml(revised)) as archive:
+            header = parse_part(archive, HEADER)
+            root = parse_part(archive, "Contents/section0.xml")
+        chars = {node.get("id"): node for node in header.iter(HH + "charPr")}
+        paragraph = root.find(HANGUL + "p")
+        styles = []
+        for run in paragraph.findall(HANGUL + "run"):
+            prop = chars[run.get("charPrIDRef")]
+            for node in run.findall(HANGUL + "t"):
+                styles.extend((char, prop.find(HH + "bold") is not None,
+                               prop.find(HH + "subscript") is not None,
+                               prop.find(HH + "supscript") is not None, prop.get("shadeColor"))
+                              for char in text_with_breaks(node))
+        self.assertEqual("".join(style[0] for style in styles), body["text"])
+        self.assertEqual([index for index, style in enumerate(styles) if style[1]], [0])
+        self.assertEqual([index for index, style in enumerate(styles) if style[2]], [2])
+        self.assertEqual([index for index, style in enumerate(styles) if style[3]], [4])
+        self.assertEqual([index for index, style in enumerate(styles) if style[4] == "#27A15C"],
+                         [2, 3, 4] if extension == "hwp" else [2, 4])
+        review_revision(doc, proposal["id"], "approve", base)
+        reopened = canvas.open(doc, "main", proposal["id"], 1)
+        self.assertEqual(modes(reopened), modes(boundary))
+        self.assertIn(body["text"], [item["text"] for item in reopened["objects"]])
+        imported = register_document(str(revised), f"Reopened range and table QA {extension}")["version"]
+        reopened_file = canvas.open(imported["document_id"], "main", imported["id"], 1)
+        self.assertEqual(modes(reopened_file), modes(boundary))
+        self.assertIn(body["text"], [item["text"] for item in reopened_file["objects"]])
+
     def test_repeated_header_toggles_second_page_in_both_formats(self):
         try:
             rhwp_command()
