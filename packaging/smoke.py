@@ -7,7 +7,6 @@ import io
 import json
 import os
 import plistlib
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -126,6 +125,14 @@ def main():
     for name in ("gitdoc-desktop", "gitdoc-pdf") + (() if WINDOWS else ("GitDoc", "gitdoc-ocr")):
         check((binaries / (name + suffix)).is_file(), f"{name} is missing")
 
+    # Keep the synthetic profile and its sample files together, even if a check fails.
+    with tempfile.TemporaryDirectory(prefix="gitdoc-smoke-") as directory:
+        home = Path(directory).resolve()
+        print(f"Smoke workspace: {home}", flush=True)
+        check_engine(app, install, binaries / ("gitdoc-desktop" + suffix), python, native, home)
+
+
+def check_engine(app, install, launcher, python, native, home):
     # Only system folders stay on PATH so no other Python can stand in for the bundled one.
     system = [str(Path(os.environ["SystemRoot"]) / "System32"), os.environ["SystemRoot"]] if WINDOWS else [
         "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -133,7 +140,6 @@ def main():
            if not key.upper().startswith(("PYTHON", "DOCVERS_", "CARGO", "VIRTUAL_ENV"))}
     env["PATH"] = os.pathsep.join(system)
     # A throwaway profile keeps the check away from real documents; the broken Python settings must be ignored.
-    home = Path(tempfile.mkdtemp(prefix="gitdoc-smoke-home-")).resolve()
     env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "AppData/Roaming"),
                PYTHONHOME=str(home / "missing"), PYTHONPATH=str(home / "missing"))
     data = home / "AppData/Roaming/GitDoc" if WINDOWS else home / "Library/Application Support/GitDoc"
@@ -141,7 +147,7 @@ def main():
     database = data / "documents.sqlite3"
 
     if native:
-        output = subprocess.run([binaries / ("gitdoc-desktop" + suffix), "--print-paths"], cwd=home, env=env,
+        output = subprocess.run([launcher, "--print-paths"], cwd=home, env=env,
                                 check=True, stdout=subprocess.PIPE, timeout=60).stdout
         paths = json.loads(output)
         check(Path(paths["root"]).resolve() == app, f"the app would start the engine in {paths['root']}")
@@ -168,7 +174,7 @@ def main():
     pdf = io.BytesIO()
     writer.write(pdf)
 
-    with tempfile.TemporaryDirectory(prefix="gitdoc-smoke-") as folder:
+    with tempfile.TemporaryDirectory(prefix="samples-", dir=home) as folder:
         sample = Path(folder) / "smoke.pdf"
         sample.write_bytes(pdf.getvalue())
         bridge = subprocess.Popen([python, *ISOLATED, "-m", "desktop.bridge"], cwd=app, env=env,
@@ -216,7 +222,6 @@ def main():
     changed = sorted(listing(install) ^ before)
     check(not changed, f"the install folder changed: {changed[:10]}")
     print(f"database: {database}")
-    shutil.rmtree(home, ignore_errors=True)
 
 
 if __name__ == "__main__":
