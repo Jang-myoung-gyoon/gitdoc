@@ -1,0 +1,112 @@
+"""Exercise the desktop value-save route using only synthetic delimited files."""
+
+import codecs
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from lxml import etree
+
+from blank_documents import blank_bytes
+from delimited import TABLE_NAME, decode, table_rows
+from desktop.bridge import detail, edit, register, view
+from editing import open_package, parse_part, rewrite_package
+import store
+
+
+class DelimitedTextPreservationTests(unittest.TestCase):
+    def test_multiline_text_keeps_neighbor_fields_and_original_encoding(self):
+        originals = (
+            ("csv", codecs.BOM_UTF16_BE, "utf-16-be", ','),
+            ("tsv", b"", "cp949", '\t'),
+        )
+        for extension, bom, encoding, delimiter in originals:
+            with self.subTest(extension=extension), tempfile.TemporaryDirectory() as folder:
+                directory = Path(folder)
+                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
+                    store.initialize()
+                    self.check_round_trip(directory, extension, bom, encoding, delimiter)
+
+    def check_round_trip(self, directory, extension, bom, encoding, delimiter):
+        first_row = delimiter.join(('보호 A12', '"=literal"', '0007'))
+        second_row = delimiter.join(('"기존 B34"', f'"있음{delimiter}quoted"', ''))
+        source = bom + f"{first_row}\r\n{second_row}\r\n".encode(encoding)
+        path = directory / f"multiline.{extension}"
+        path.write_bytes(source)
+        doc = register(str(path), "Synthetic multiline data")
+        base = detail(doc, "main")["branch"]["head_id"]
+        value = f'새 B34{delimiter}"quoted"\n둘째 C56'
+        saved = edit(doc, "main", base, {
+            "sheet": TABLE_NAME, "cell": "A2", "value_kind": "text", "value": value,
+        }, "Replace only synthetic cell A2")
+
+        with store.database(readonly=True) as database:
+            original = store.find_version(database, doc, base, "content")
+            reopened = store.find_version(database, doc, saved["id"], "filename, extension, content")
+        self.assertEqual(path.read_bytes(), source)
+        self.assertEqual(original["content"], source)
+        self.assertEqual((reopened["filename"], reopened["extension"]), (path.name, extension))
+        self.assertEqual(decode(reopened["content"])[1:], (encoding, bom))
+        expected = table_rows(extension, source)
+        expected[1][0] = value
+        self.assertEqual(table_rows(extension, reopened["content"]), expected)
+        sheet, = view(doc, [saved["id"]])["books"][0]
+        self.assertEqual(sheet["cells"]["A2"][:2], [value, None])
+        self.assertEqual(sheet["cells"]["C1"][:2], ["0007", None])
+        self.assertEqual(sheet["cells"]["B1"][:2], ["=literal", None])
+
+
+class WorkbookTextPreservationTests(unittest.TestCase):
+    def test_multiline_cell_edit_keeps_neighbor_rich_runs(self):
+        for extension in ("xlsx", "xlsm"):
+            with self.subTest(extension=extension), tempfile.TemporaryDirectory() as folder:
+                directory = Path(folder)
+                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
+                    store.initialize()
+                    self.check_round_trip(directory, extension)
+
+    def check_round_trip(self, directory, extension):
+        part = "xl/worksheets/sheet1.xml"
+        rich_cell = (
+            '<c r="B1" t="inlineStr"><is>'
+            '<r><rPr><b/><color rgb="FF24548F"/><sz val="11"/></rPr><t>보호 A12</t></r>'
+            '<r><rPr><i/><color rgb="FF873125"/><sz val="16"/></rPr><t xml:space="preserve"> / B34</t></r>'
+            '</is></c>'
+        )
+        with open_package(blank_bytes(extension)) as package:
+            sheet = parse_part(package, part)
+            namespace = etree.QName(sheet).namespace
+            data = sheet.find("{*}sheetData")
+            row = etree.fromstring((
+                f'<row xmlns="{namespace}" r="1">'
+                '<c r="A1" t="inlineStr"><is><t>기존 C56</t></is></c>'
+                f'{rich_cell}<c r="C1"><f>3*2</f><v>6</v></c></row>'
+            ).encode())
+            data.append(row)
+            source = rewrite_package(package, {part: sheet})
+
+        path = directory / f"multiline.{extension}"
+        path.write_bytes(source)
+        doc = register(str(path), "Synthetic rich-run neighbor")
+        base = detail(doc, "main")["branch"]["head_id"]
+        value = "새 C56\n둘째 D78"
+        saved = edit(doc, "main", base, {
+            "sheet": "Sheet1", "cell": "A1", "value_kind": "text", "value": value,
+        }, "Replace only synthetic cell A1")
+
+        with store.database(readonly=True) as database:
+            reopened = store.find_version(database, doc, saved["id"], "filename, extension, content")
+        self.assertEqual((reopened["filename"], reopened["extension"]), (path.name, extension))
+        with open_package(source) as before, open_package(reopened["content"]) as after:
+            self.assertEqual(before.namelist(), after.namelist())
+            original_sheet = parse_part(before, part)
+            edited_sheet = parse_part(after, part)
+            for address in ("B1", "C1"):
+                selection = f".//{{*}}c[@r='{address}']"
+                self.assertEqual(etree.tostring(original_sheet.find(selection)),
+                                 etree.tostring(edited_sheet.find(selection)))
+        sheet, = view(doc, [saved["id"]])["books"][0]
+        self.assertEqual(sheet["cells"]["A1"][:2], [value, None])
+        self.assertEqual(sheet["cells"]["B1"][0], "보호 A12 / B34")
+        self.assertEqual(sheet["cells"]["C1"][:2], ["6", "3*2"])

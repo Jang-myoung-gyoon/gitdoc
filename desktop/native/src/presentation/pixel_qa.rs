@@ -91,7 +91,14 @@ impl Offscreen {
         }
     }
 
+    /// Disable the caret in the paint style so even overlapping glyph pixels are
+    /// compared. Input focus and the logical caret still work normally.
+    pub fn hide_caret(ctx: &egui::Context) {
+        ctx.style_mut(|style| style.visuals.text_cursor.stroke = egui::Stroke::NONE);
+    }
+
     pub fn render(&mut self, ctx: &egui::Context, output: egui::FullOutput) -> RgbaImage {
+        assert_eq!(output.pixels_per_point, 1.0, "comparison regions are at 1x");
         let [width, height] = self.size;
         let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
         self.painter.clear(self.size, [1.0; 4]);

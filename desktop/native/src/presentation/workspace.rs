@@ -975,6 +975,50 @@ mod tests {
     }
 
     #[test]
+    fn line_end_enter_moves_the_caret_to_an_empty_row_and_round_trips_local_history() {
+        let original = "한글 English 07";
+        let entered = format!("{original}\n");
+        let typed = format!("{entered}다음 B12");
+        let end = original.chars().count();
+        let size = vec2(1200.0, 960.0);
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            crate::configure(&ctx);
+            let mut editor = fixture(format, &ctx);
+            editor.objects[0].text = Some(original.into());
+            editor.start_text(editor.objects[0].target, Some(end));
+            frame(&ctx, &mut editor, size, vec![]);
+
+            let (output, _) = frame(&ctx, &mut editor, size, vec![enter.clone()]);
+            let text = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(shape) if shape.galley.job.text == entered => Some(shape),
+                _ => None,
+            }).expect("new line appears in the same editor frame");
+            assert_eq!(text.galley.rows.len(), 2);
+            assert!(text.galley.rows[1].pos.y > text.galley.rows[0].pos.y);
+            assert_eq!(editor.selection(&ctx), Some([end + 1, end + 1]));
+
+            for (redo, expected, caret) in [(false, original, end), (true, entered.as_str(), end + 1)] {
+                assert!(editor.can_step_history(redo));
+                assert!(editor.step_history(&ctx, redo).is_none());
+                frame(&ctx, &mut editor, size, vec![]);
+                assert_eq!(editor.text.as_ref().unwrap().value, expected);
+                assert_eq!(editor.selection(&ctx), Some([caret, caret]));
+            }
+
+            frame(&ctx, &mut editor, size, vec![Event::Text("다음 B12".into())]);
+            assert_eq!(editor.text_edit().unwrap()["text"], typed);
+        }
+    }
+
+    #[test]
     fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
         let ctx = Context::default();
         let size = vec2(1080.0, 870.0);
@@ -2075,6 +2119,53 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn pixel_region(rect: Rect) -> crate::text_pixel_qa::Region {
+        assert!(rect.is_finite() && rect.left() >= 0.0 && rect.top() >= 0.0);
+        [
+            rect.left().floor() as u32,
+            rect.top().floor() as u32,
+            rect.right().ceil() as u32,
+            rect.bottom().ceil() as u32,
+        ]
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_enter_history(
+        ctx: &Context,
+        editor: &mut Editor,
+        size: Vec2,
+        raster: &mut super::super::pixel_qa::Offscreen,
+        check: crate::text_pixel_qa::Checkpoint<'_>,
+        before: &image::RgbaImage,
+        entered: &image::RgbaImage,
+    ) -> bool {
+        let mut passed = true;
+        for (redo, stage, expected) in [(false, "undo", before), (true, "redo", entered)] {
+            assert!(editor.can_step_history(redo));
+            assert!(editor.step_history(ctx, redo).is_none(), "Enter uses local history");
+            let (output, _) = frame(ctx, editor, size, vec![]);
+            passed &= crate::text_pixel_qa::Checkpoint { stage, ..check }
+                .check(expected, &raster.render(ctx, output), false);
+        }
+        passed
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_rendered_enter(
+        ctx: &Context,
+        editor: &mut Editor,
+        size: Vec2,
+        raster: &mut super::super::pixel_qa::Offscreen,
+        check: crate::text_pixel_qa::Checkpoint<'_>,
+        before: &image::RgbaImage,
+        result: &Value,
+    ) -> bool {
+        editor.update(ctx, result).unwrap();
+        let (output, _) = frame(ctx, editor, size, vec![]);
+        check.check(before, &raster.render(ctx, output), true)
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
     fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
@@ -2087,6 +2178,7 @@ mod tests {
             .unwrap();
         let ctx = Context::default();
         crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
@@ -2281,7 +2373,20 @@ mod tests {
                 break_clip.bottom() >= new_row_ink.bottom(),
                 "{extension}: new row clipped in Enter frame"
             );
+            let target_region = pixel_region(new_row_ink);
+            assert_eq!(editor.selection(&ctx), Some([5, 5]), "{extension}: Enter caret");
             let after_enter = capture(&mut raster, break_frame, "enter");
+            let enter = crate::text_pixel_qa::Checkpoint {
+                directory: artifacts,
+                format: extension,
+                operation: "mid-line-enter",
+                stage: "enter",
+                protected: pixel_region(region),
+                target: target_region,
+            };
+            let history_ok = check_enter_history(
+                &ctx, &mut editor, size, &mut raster, enter, &before, &after_enter,
+            );
             let (typed, _) = frame_at(
                 &ctx,
                 &mut editor,
@@ -2329,41 +2434,29 @@ mod tests {
                 "{extension}: original suffix font"
             );
             let after_typing = capture(&mut raster, typed, "typed");
-            let differences = |after: &image::RgbaImage| {
-                let mut changed = 0;
-                for y in region.top().floor() as u32..region.bottom().ceil() as u32 {
-                    for x in region.left().floor() as u32..region.right().floor() as u32 {
-                        changed += usize::from(before.get_pixel(x, y) != after.get_pixel(x, y));
-                    }
-                }
-                changed
-            };
-            eprintln!(
-                "{extension} pixel changes in {region:?}: Enter={}, typing={}",
-                differences(&after_enter),
-                differences(&after_typing)
-            );
-            assert_eq!(
-                differences(&after_enter),
-                0,
-                "{extension}: existing glyphs after Enter"
-            );
-            assert_eq!(
-                differences(&after_typing),
-                0,
-                "{extension}: existing glyphs after typing"
-            );
+            let enter_ok = enter.check(&before, &after_enter, true);
+            let typed_ok = crate::text_pixel_qa::Checkpoint { stage: "typed", ..enter }
+                .check(&after_enter, &after_typing, true);
+            assert!(enter_ok && typed_ok && history_ok, "{extension}: immediate Enter or history");
             let draft = editor.text_edit().unwrap();
             assert_eq!(draft["text"], "가나다라\n마줄마바", "{extension}");
-            let saved = call(
-                "deck_save",
-                json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
+            let completed = call("deck_page", json!({"number":1, "text_edit":draft}));
+            let render_ok = check_rendered_enter(
+                &ctx, &mut editor, size, &mut raster,
+                crate::text_pixel_qa::Checkpoint { stage: "render-complete", ..enter },
+                &before, &completed,
             );
+            let saved = call("deck_save", json!({"reason":"Font and Enter QA", "number":1}));
             let reopened = open(saved["id"].clone());
             assert_eq!(reopened["objects"][0]["text"], "가나다라\n마줄마바");
             assert_eq!(reopened["objects"][0]["font_names"][1], json!([2, face]));
             assert_eq!(reopened["objects"][0]["font_names"][2][0], 7);
-            editor.update(&ctx, &reopened).unwrap();
+            let reopened_ok = check_rendered_enter(
+                &ctx, &mut editor, size, &mut raster,
+                crate::text_pixel_qa::Checkpoint { stage: "reopened", ..enter },
+                &before, &reopened,
+            );
+            assert!(render_ok && reopened_ok, "{extension}: rendered or reopened Enter");
             let target = editor.objects[0].target;
             let (params, kept) = exercise_actual_toolbar(&ctx, &mut editor, target);
             let styled = call("deck_page", params);
@@ -2392,6 +2485,7 @@ mod tests {
             .unwrap();
         let ctx = Context::default();
         crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         let fixture = db.with_file_name("font-qa.doc");
@@ -2557,11 +2651,24 @@ mod tests {
                 };
                 (
                     clip.bottom() >= ink.bottom(),
+                    ink,
                     (formats(3), formats(5), formats(value.len() - 1)),
                 )
             };
-            let (enter_visible, _) = visible(&initial, "ABCD\nEFGH");
+            let (enter_visible, new_row_ink, _) = visible(&initial, "ABCD\nEFGH");
+            assert_eq!(editor.selection(&ctx), Some([5, 5]), "{extension}: Enter caret");
             let after_enter = capture(&mut raster, initial, "enter");
+            let enter = crate::text_pixel_qa::Checkpoint {
+                directory: db.parent().unwrap(),
+                format: extension,
+                operation: "mid-line-enter",
+                stage: "enter",
+                protected: pixel_region(region),
+                target: pixel_region(new_row_ink),
+            };
+            let history_ok = check_enter_history(
+                &ctx, &mut editor, size, &mut raster, enter, &before, &after_enter,
+            );
             let (typed, _) = frame_at(
                 &ctx,
                 &mut editor,
@@ -2569,29 +2676,14 @@ mod tests {
                 vec![Event::Text("ET".into())],
                 Some(time + 0.55),
             );
-            let (typed_visible, (prefix, inserted, suffix)) = visible(&typed, "ABCD\nETEFGH");
+            let (typed_visible, _, (prefix, inserted, suffix)) = visible(&typed, "ABCD\nETEFGH");
             let after_typing = capture(&mut raster, typed, "typed");
-            let count = |after: &image::RgbaImage| {
-                let mut changed = 0;
-                for y in region.top().floor() as u32..region.bottom().ceil() as u32 {
-                    for x in region.left().floor() as u32..region.right().floor() as u32 {
-                        let old = before.get_pixel(x, y);
-                        let new = after.get_pixel(x, y);
-                        // The screenshots include the moving blue caret. The fixture text is black.
-                        let caret = [0, 83, 125, 255];
-                        changed += usize::from(old != new && old.0 != caret && new.0 != caret);
-                    }
-                }
-                changed
-            };
-            let enter_diff = count(&after_enter);
-            let typing_diff = count(&after_typing);
-            eprintln!(
-                "{extension} region {region:?}: pixel changes {enter_diff}/{typing_diff}, visible {enter_visible}/{typed_visible}, font {:?}/{:?}/{:?}",
-                prefix, inserted, suffix
-            );
-            if enter_diff != 0
-                || typing_diff != 0
+            let enter_ok = enter.check(&before, &after_enter, true);
+            let typed_ok = crate::text_pixel_qa::Checkpoint { stage: "typed", ..enter }
+                .check(&after_enter, &after_typing, true);
+            if !enter_ok
+                || !typed_ok
+                || !history_ok
                 || !enter_visible
                 || !typed_visible
                 || prefix != inserted
@@ -2600,10 +2692,13 @@ mod tests {
                 failures.push(extension);
             }
             let draft = editor.text_edit().unwrap();
-            let saved = call(
-                "deck_save",
-                json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
+            let completed = call("deck_page", json!({"number":1, "text_edit":draft}));
+            let render_ok = check_rendered_enter(
+                &ctx, &mut editor, size, &mut raster,
+                crate::text_pixel_qa::Checkpoint { stage: "render-complete", ..enter },
+                &before, &completed,
             );
+            let saved = call("deck_save", json!({"reason":"Font and Enter QA", "number":1}));
             let reopened = open(saved["id"].clone());
             let items = reopened["objects"].as_array().unwrap();
             let (value, offset) = if format == Format::Slides {
@@ -2624,7 +2719,14 @@ mod tests {
                 "{extension}: saved suffix font boundary"
             );
             assert_ne!(spans[1][1], selected, "{extension}: saved suffix font");
-            editor.update(&ctx, &reopened).unwrap();
+            let reopened_ok = check_rendered_enter(
+                &ctx, &mut editor, size, &mut raster,
+                crate::text_pixel_qa::Checkpoint { stage: "reopened", ..enter },
+                &before, &reopened,
+            );
+            if !render_ok || !reopened_ok {
+                failures.push(extension);
+            }
             let target = editor.objects.iter().find(|object| {
                 object.text.as_deref().is_some_and(|value| value.starts_with("ABCD"))
             }).unwrap().target;
