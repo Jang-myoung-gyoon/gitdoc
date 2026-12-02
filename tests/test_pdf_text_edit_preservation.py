@@ -13,7 +13,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from pypdfium2 import PdfDocument
 
-from desktop.bridge import detail, edit, edit_pdf_contents, pdf_objects, register
+from desktop.bridge import detail, edit, edit_pdf_contents, pdf_objects, register, save_file
 from pdf_objects import text_form
 from pdf_text_edit import pdf_text_targets, render
 import store
@@ -49,6 +49,14 @@ def sample(*, paragraph=False):
 def raster(data):
     with PdfDocument(data) as pdf, closing(pdf[0]) as page:
         return render(page)
+
+
+def reopen_pdf(folder, doc, version):
+    path = Path(folder) / "reopened.pdf"
+    save_file(doc, version, str(path), "pdf", overwrite=False)
+    imported = register(str(path), "Reopened synthetic PDF")
+    head = detail(imported, "main")["branch"]["head_id"]
+    return imported, head, path.read_bytes()
 
 
 def mixed_language_sample():
@@ -123,7 +131,9 @@ class PdfColorPreservationTests(unittest.TestCase):
             with store.database(readonly=True) as database:
                 version = store.find_version(database, doc, saved["id"], "content, extension")
             self.assertEqual(version["extension"], "pdf")
-            reopened = PdfReader(io.BytesIO(version["content"])).pages[0]
+            imported, head, output = reopen_pdf(folder, doc, saved["id"])
+            self.assertEqual(output, version["content"])
+            reopened = PdfReader(io.BytesIO(output)).pages[0]
             original_page = PdfReader(io.BytesIO(original)).pages[0]
             self.assertEqual(reopened.extract_text(), original_page.extract_text())
 
@@ -139,7 +149,7 @@ class PdfColorPreservationTests(unittest.TestCase):
                     target["text"][:start], target["text"][start:end], target["text"][end:],
                 )),
             ])
-            reopened_targets = edit_pdf_contents(doc, saved["id"], 1)
+            reopened_targets = edit_pdf_contents(imported, head, 1)
             self.assertEqual(reopened_targets[:3], [korean_reference, korean_neighbor, reference])
             # PDFium can include an inferred boundary space in a split
             # object's text. The source operands above check exact offsets.
@@ -149,7 +159,7 @@ class PdfColorPreservationTests(unittest.TestCase):
                  (target["text"][start:end], "#C53140"),
                  (target["text"][end:].strip(), target["fill_color"])],
             )
-            before, after = raster(original), raster(version["content"])
+            before, after = raster(original), raster(output)
             protected = target["char_boxes"][:start] if same_line else [reference["box"]]
             selected = target["char_boxes"][start:end]
             operation = "same-line-color" if same_line else "other-line-color"
@@ -209,11 +219,13 @@ class PdfTextReplacementPreservationTests(unittest.TestCase):
             with store.database(readonly=True) as database:
                 version = store.find_version(database, doc, saved, "content, extension")
             self.assertEqual(version["extension"], "pdf")
-            reopened = edit_pdf_contents(doc, saved, 1)
+            imported, head, output = reopen_pdf(folder, doc, saved)
+            self.assertEqual(output, version["content"])
+            reopened = edit_pdf_contents(imported, head, 1)
             self.assertEqual([item["text"] for item in reopened], [
                 replacement if item is target else item["text"] for item in targets
             ])
-            before, after = raster(original), raster(version["content"])
+            before, after = raster(original), raster(output)
             for neighbor in targets:
                 if neighbor is target:
                     continue
@@ -256,11 +268,13 @@ class PdfTextReplacementPreservationTests(unittest.TestCase):
             with store.database(readonly=True) as database:
                 version = store.find_version(database, doc, saved["id"], "content, extension")
             self.assertEqual(version["extension"], "pdf")
-            reopened = edit_pdf_contents(doc, saved["id"], 1)
+            imported, head, output = reopen_pdf(folder, doc, saved["id"])
+            self.assertEqual(output, version["content"])
+            reopened = edit_pdf_contents(imported, head, 1)
             self.assertEqual([item["text"] for item in reopened],
                              [reference["text"], target["text"].replace("Target B34", "New B34"),
                               *(item["text"] for item in neighbors)])
-            before, after = raster(original), raster(version["content"])
+            before, after = raster(original), raster(output)
             for index, protected in enumerate([reference, *neighbors]):
                 protected_count, target_count, report = pixel_checkpoint(
                     "pdf", before, after, [protected["box"]], [target["box"]],
@@ -293,8 +307,8 @@ class PdfTextBoxPreservationTests(unittest.TestCase):
                 [box[0], box[1] + 19 / 270, box[2], box[3]],
             )
 
-            def check(stage, version, *, objects=None, expected=None):
-                result = pdf_objects(doc, version, 1, objects)
+            def check(stage, document, version, *, objects=None, expected=None):
+                result = pdf_objects(document, version, 1, objects)
                 active = stage != "undo"
                 if active:
                     actual, = result["objects"]
@@ -317,17 +331,19 @@ class PdfTextBoxPreservationTests(unittest.TestCase):
                             self.assertEqual((outside, different), (0, 0), report)
                     return image.copy()
 
-            preview = check("preview", base, objects=[changed])
+            preview = check("preview", doc, base, objects=[changed])
             # Match the canvas history requests: open the base on Undo and
             # render the original pending object payload again on Redo.
-            check("undo", base)
-            check("redo", base, objects=[changed], expected=preview)
+            check("undo", doc, base)
+            check("redo", doc, base, objects=[changed], expected=preview)
             saved = edit(doc, "main", base, {
                 "operation": "edit_page_objects", "page": 1, "objects": [changed],
             }, "Insert a synthetic multiline text box")["id"]
             with store.database(readonly=True) as database:
                 stored = store.find_version(database, doc, saved, "extension, content")
             self.assertEqual(stored["extension"], "pdf")
-            self.assertEqual(PdfReader(io.BytesIO(stored["content"])).pages[0].extract_text().splitlines()[-2:],
+            imported, head, output = reopen_pdf(folder, doc, saved)
+            self.assertEqual(output, stored["content"])
+            self.assertEqual(PdfReader(io.BytesIO(output)).pages[0].extract_text().splitlines()[-2:],
                              changed["text"].splitlines())
-            check("reopened", saved, expected=preview)
+            check("reopened", imported, head, expected=preview)

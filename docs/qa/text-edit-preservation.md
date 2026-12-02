@@ -8,6 +8,8 @@ PDFium에서 다른 줄과 같은 줄 뒤쪽의 부분 색 변경은 보호 0·�
 
 독립 검증의 전체 Python 명령을 별도 합성 DB로 다시 비교했다. 배정 기준 125건과 현재 후보 149건에서 오류 목록이 정확히 일치했다. 두 실행 모두 종료 코드 1이며 변환기·미리보기 오류 14건, 로컬 소켓 바인딩 오류 4건, 건너뜀 15건을 기록했다. 증거는 `.build/python-pixel-revalidation.RStDua8p`에 있다. 전체 Python 프로필은 해당 변환기 실행과 로컬 소켓을 허용하는 검증 워커에서 다시 판정해야 한다. macOS·Windows 설치본과 실제 파일 캔버스의 남은 조작은 미검증이다.
 
+파일 재열기 검사는 합성 DB의 수정 버전을 `save_file`로 원래 확장자의 새 파일에 내보내고, 그 파일을 `register`로 별도 문서에 등록한다. DOCX·DOCM·PPTX·PPTM은 재등록한 문서의 편집 블록과 XML, XLSX·XLSM은 셀 값·이웃 수식·서식, CSV·TSV는 필드·개행·인코딩, PDF는 편집 개체와 PDFium 픽셀을 확인했다. 재검증은 Office 13건, PDF 7건, HWPX 문단 4건이 통과했다. HWP/HWPX 셀 렌더 1건은 지원 rhwp 준비 단계에서 건너뛰었다. 로그 및 PDF 대조군 이미지는 `.build/text-pixels.hrT4OA5L`, `.build/text-pixels.uhPBjSOF`, `.build/text-pixels.DYPmBTH9`에 있다. 파일 내보내기와 재등록은 백그라운드 브리지에서 실행했다.
+
 ## 소스에서 확인한 편집·저장 지원
 
 Enter는 편집 위치에 개행을 삽입하는 조작이다. '크기'와 '색'은 각 편집 단위 안에서 일부 문자만 선택하는 조작이다. 다른 줄과 같은 줄 뒤쪽은 별개의 케이스다. 지원은 코드에 구현된 경로를 뜻한다. 실제 확인 단계는 마지막 열에 표시했다. 형식 목록은 `formats.EXTENSIONS`와 데스크톱 편집 분기를 대조했다.
@@ -70,3 +72,16 @@ Enter는 편집 위치에 개행을 삽입하는 조작이다. '크기'와 '색'
 5. PR/main의 Python 검사는 #55의 기존 범위 선택기와 `required-regression`을 사용한다. `test_office_text_edit_*.py`는 office의 `test_office_*.py`에, `test_hangul_text_edit_preservation.py`와 `test_hangul_table_cells.py`는 hangul의 `test_hangul_*.py`에, `test_pdf_text_edit_preservation.py`는 pdf의 `test_pdf_*.py`에 포함된다. `preview.py`, `document_render.py`, `editing.py`, `font_policy.py`, `desktop/bridge.py` 변경은 전체 소비 검사로 분류된다. 각 검사는 PR/main 이벤트 체크아웃에서 실행되며 Python 증거 아티팩트를 검사 그룹 및 체크아웃 SHA별로 남긴다. 별도 캔버스 실행에는 그 체크아웃 SHA를 `DOCVERS_QA_EXPECTED_SHA`로 전달한다.
 6. 줄 끝 Enter와 다른 줄 크기 위젯 RGB는 #55의 macOS `desktop-toolbar`가 실행하는 일반 `cargo test`에 포함된다. 기존 작업은 체크아웃 SHA와 플랫폼, 공통 비교기의 주입 및 실패 PNG를 아티팩트로 업로드하도록 연결했다. 같은 줄 크기 회귀 재현은 `widget-size` 또는 `all`에서 필수 판정으로 실행되고 실패 종료한다. 회귀 수정 후 테스트의 `ignore`를 제거해 필수 데스크톱 검사에 포함한다. 실제 문서 캔버스 검증은 형식별 진입점과 해당 변환기·글꼴을 연결하고 실패 시 `.build/text-pixels.*`을 업로드하는 작업이 남아 있다. 지금 제공하는 캔버스 진입점은 다섯 형식의 기존 가운데 Enter를 실행한다. 지원 조작과 형식별 검증이 채워지면 개별 편집기 변경은 해당 소비 형식을, 공용 경로 변경은 전체 소비 형식을 선택하고 필수 결과를 확인한다.
 7. 출시 후보는 macOS 및 Windows 설치본에서 모든 지원 형식의 대표 케이스를 검증한다. 형식별 결과에 제품 버전, 패키지 해시, 검증한 커밋 SHA를 기록하고 같은 후보의 [Release packages](../../.github/workflows/release.yml) 패키징·마이그레이션 결과와 [Desktop updater regression](../../.github/workflows/desktop-updates.yml) 결과를 함께 확인한다. 게시 전 검사에 설치본 텍스트 QA 결과를 추가하는 연동과 양쪽 플랫폼의 실증은 남아 있다.
+
+설치본 검증 결과에는 다음 케이스를 플랫폼별로 모두 기록한다. 각 행의 모든 확장자를 별도로 실행하고, 결과를 승인할 때 설치에 사용한 파일의 SHA-256과 실행 중인 앱의 버전을 대조한다. 증거에는 Enter 또는 서식의 즉시·완료·재열기 결과와 지원되는 Undo/Redo를 포함한다. 블록 폼과 시트는 실제 입력으로 바꾼 값을 저장한 뒤 다시 열어 보호 값과 포맷을 확인한다.
+
+| 대상 확장자 | 설치본에서 확인할 대표 편집 |
+| --- | --- |
+| HWP, HWPX | 본문 줄 끝 Enter와 선택 범위 크기·색, 지원 표 셀 교체 |
+| DOC, DOCX | 본문 및 표 셀 문단의 줄 끝 Enter와 부분 크기 |
+| DOCM, ODT | 블록 내 텍스트 교체와 주변 서식 |
+| PPTX | 캔버스의 가운데 정렬 줄 끝 Enter와 부분 크기·색, 그룹 및 표 셀의 편집 대상 확인 |
+| PPT, PPTM, ODP | 블록 폼 교체와 다른 블록 서식 |
+| XLS, XLSX, XLSM, ODS | 셀 개행과 인접 수식·서식 |
+| CSV, TSV | 인용 필드 내 개행과 문자열·인코딩 유지 |
+| PDF | 본문 교체, 지원 문자 구간 색 변경, 삽입 글상자 두 줄 |

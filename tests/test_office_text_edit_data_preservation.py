@@ -1,4 +1,4 @@
-"""Exercise the desktop value-save route using only synthetic delimited files."""
+"""Exercise desktop text saves and file round trips with synthetic documents."""
 
 import codecs
 from pathlib import Path
@@ -10,9 +10,17 @@ from lxml import etree
 
 from blank_documents import blank_builtin_bytes, blank_bytes
 from delimited import TABLE_NAME, decode, table_rows
-from desktop.bridge import detail, edit, edit_contents, register, view
+from desktop.bridge import detail, edit, edit_contents, register, save_file, view
 from editing import SLIDE, WORD, format_block, office_blocks, open_package, parse_part, rewrite_package
 import store
+
+
+def export_and_reopen(directory, extension, doc, version):
+    path = directory / f"reopened.{extension}"
+    save_file(doc, version, str(path), extension, overwrite=False)
+    reopened = register(str(path), "Reopened synthetic text edit")
+    head = detail(reopened, "main")["branch"]["head_id"]
+    return reopened, head, path.read_bytes()
 
 
 class DelimitedTextPreservationTests(unittest.TestCase):
@@ -50,8 +58,10 @@ class DelimitedTextPreservationTests(unittest.TestCase):
         self.assertEqual(decode(reopened["content"])[1:], (encoding, bom))
         expected = table_rows(extension, source)
         expected[1][0] = value
-        self.assertEqual(table_rows(extension, reopened["content"]), expected)
-        sheet, = view(doc, [saved["id"]])["books"][0]
+        imported_doc, imported_head, output = export_and_reopen(directory, extension, doc, saved["id"])
+        self.assertEqual(output, reopened["content"])
+        self.assertEqual(table_rows(extension, output), expected)
+        sheet, = view(imported_doc, [imported_head])["books"][0]
         self.assertEqual(sheet["cells"]["A2"][:2], [value, None])
         self.assertEqual(sheet["cells"]["C1"][:2], ["0007", None])
         self.assertEqual(sheet["cells"]["B1"][:2], ["=literal", None])
@@ -98,7 +108,9 @@ class WorkbookTextPreservationTests(unittest.TestCase):
         with store.database(readonly=True) as database:
             reopened = store.find_version(database, doc, saved["id"], "filename, extension, content")
         self.assertEqual((reopened["filename"], reopened["extension"]), (path.name, extension))
-        with open_package(source) as before, open_package(reopened["content"]) as after:
+        imported_doc, imported_head, output = export_and_reopen(directory, extension, doc, saved["id"])
+        self.assertEqual(output, reopened["content"])
+        with open_package(source) as before, open_package(output) as after:
             self.assertEqual(before.namelist(), after.namelist())
             original_sheet = parse_part(before, part)
             edited_sheet = parse_part(after, part)
@@ -106,7 +118,7 @@ class WorkbookTextPreservationTests(unittest.TestCase):
                 selection = f".//{{*}}c[@r='{address}']"
                 self.assertEqual(etree.tostring(original_sheet.find(selection)),
                                  etree.tostring(edited_sheet.find(selection)))
-        sheet, = view(doc, [saved["id"]])["books"][0]
+        sheet, = view(imported_doc, [imported_head])["books"][0]
         self.assertEqual(sheet["cells"]["A1"][:2], [value, None])
         self.assertEqual(sheet["cells"]["B1"][0], "보호 A12 / B34")
         self.assertEqual(sheet["cells"]["C1"][:2], ["6", "3*2"])
@@ -160,13 +172,15 @@ class BlockFormTextPreservationTests(unittest.TestCase):
         saved = edit(doc, "main", base, {
             "operation": "edit_blocks", "changes": [{"id": target_block["id"], "text": replacement}],
         }, "Replace one synthetic text fragment")["id"]
-        self.assertEqual(edit_contents(doc, saved), [
+        imported_doc, imported_head, output = export_and_reopen(directory, extension, doc, saved)
+        self.assertEqual(edit_contents(imported_doc, imported_head), [
             block | {"text": replacement} if block == target_block else block for block in original_blocks
         ])
         with store.database(readonly=True) as database:
             reopened = store.find_version(database, doc, saved, "extension, filename, content")
         self.assertEqual((reopened["extension"], reopened["filename"]), (extension, path.name))
-        with open_package(reopened["content"]) as package:
+        self.assertEqual(output, reopened["content"])
+        with open_package(output) as package:
             changed = next(block for block in office_blocks(package, extension) if block[0] == target_block["id"])
             self.assertEqual([node.text for node in changed[-1]], ["대상 X90 / ", "유지 C56"])
             target.find(f"{tag}r/{tag}t").text = "대상 X90 / "
