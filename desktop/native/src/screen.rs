@@ -110,7 +110,7 @@ fn blank_format(ui: &mut Ui, format: &mut String) {
         });
     if matches!(format.as_str(), "hwp" | "hwpx") {
         ui.weak("한글 빈 문서를 만들려면 rhwp 0.9.0 이상이 필요합니다.");
-    } else if matches!(format.as_str(), "ppt" | "xls" | "odt" | "ods" | "odp") {
+    } else if matches!(format.as_str(), "ppt" | "xls" | "ods" | "odp") {
         ui.weak("이 형식으로 만들려면 LibreOffice가 필요합니다.");
     }
 }
@@ -2874,8 +2874,7 @@ impl GitDoc {
                 Action::Submit => "submit",
                 Action::Edit => {
                     args["fields"] = match form.mode.as_str() {
-                        "blocks" if !form.find_mode => json!({"operation":"edit_blocks",
-                            "changes":form.office.as_ref().map(Editor::edits)}),
+                        "blocks" if !form.find_mode => form.office.as_ref().map(Editor::fields).unwrap_or_default(),
                         "blocks" => {
                             json!({"find":form.find,"replacement":form.replacement})
                         }
