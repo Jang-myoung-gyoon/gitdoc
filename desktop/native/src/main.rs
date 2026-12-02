@@ -13,6 +13,8 @@ mod pdf_objects;
 mod presentation;
 mod printing;
 mod screen;
+#[cfg(test)]
+mod text_pixel_qa;
 mod updates;
 
 use eframe::egui;
