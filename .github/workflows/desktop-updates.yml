@@ -1,10 +1,7 @@
 name: Desktop updater regression
 
 on:
-  push:
-    branches: ["main"]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_call:
 
 permissions:
   contents: read
@@ -56,6 +53,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/native
+      - name: Test the macOS desktop update controls
+        run: cargo test --locked --manifest-path desktop/native/Cargo.toml updates::tests
       - name: Build both launcher configurations
         run: |
           set -eu

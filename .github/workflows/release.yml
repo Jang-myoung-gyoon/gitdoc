@@ -8,20 +8,21 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "packaging/**"
-      - "desktop/**"
-      - "templates/**"
-      - "static/**"
-      - "*.py"
-      - "requirements*.txt"
+      - "desktop/GitDoc.swift"
+      - "desktop/OCR.swift"
+      - "desktop/Info.plist"
+      - "desktop/icons/**"
+      - "desktop/native/Cargo.toml"
+      - "desktop/native/Cargo.lock"
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
+  desktop-updates:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    uses: ./.github/workflows/desktop-updates.yml
+
   macos:
     runs-on: macos-15
     timeout-minutes: 65
@@ -211,3 +212,16 @@ jobs:
           name: gitdoc-windows-x64
           path: dist/GitDoc-*-windows-x64-setup.exe
           if-no-files-found: error
+
+  release-assets-ready:
+    if: ${{ always() && github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: [macos, windows, desktop-updates]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require both installer checks and updater regression
+        env:
+          MACOS_RESULT: ${{ needs.macos.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          UPDATER_RESULT: ${{ needs.desktop-updates.result }}
+        run: |
+          test "$MACOS_RESULT:$WINDOWS_RESULT:$UPDATER_RESULT" = success:success:success
