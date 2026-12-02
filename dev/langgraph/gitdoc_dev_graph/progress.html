@@ -94,8 +94,8 @@ const workerPools = document.querySelector("#worker-pools");
 let workerSnapshot = "";
 const openWorkers = new Set();
 let historyOpen = false;
-function renderWorkers(pools) {
-  const fingerprint = JSON.stringify(pools);
+function renderWorkers(pools, recovery = {}) {
+  const fingerprint = JSON.stringify([pools, recovery]);
   if (fingerprint === workerSnapshot) return;
   workerSnapshot = fingerprint;
   const operating = pools.filter(pool => !pool.historical);
@@ -106,6 +106,7 @@ function renderWorkers(pools) {
   const queued = all.filter(run => run.kind === "queued").length;
   const overview = [`운영 워커 ${operating.length}개 · 온라인 ${online}개 · 실행 중 ${running}건 · 배정 대기 ${queued}건`];
   if (operating.some(pool => pool.activity.status === "unknown")) overview.push("일부 실행 상태 확인 불가");
+  if (recovery.resumed) overview.push(`이전 실행 복구 ${recovery.resumed}건`);
   write(workerSummary, overview.join(" · "));
   function renderPool(pool) {
     const section = document.createElement("details");
@@ -189,12 +190,12 @@ async function monitorWorkers() {
   try {
     const response = await fetch("/gitdoc-progress/workers", {cache:"no-store"});
     if (!response.ok) throw Error();
-    const {pools} = await response.json();
+    const {pools, recovery} = await response.json();
     if (workerSummary.dataset.failed) {
       delete workerSummary.dataset.failed;
       workerSnapshot = "";
     }
-    renderWorkers(pools);
+    renderWorkers(pools, recovery);
   } catch {
     workerSummary.dataset.failed = "true";
     write(workerSummary,"전체 워커 상태를 읽을 수 없습니다. 잠시 후 다시 확인합니다.");

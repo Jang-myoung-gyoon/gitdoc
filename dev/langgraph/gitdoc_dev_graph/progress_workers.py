@@ -206,7 +206,7 @@ async def workers(request):
             if row["kind"] == "candidate" and (delivery := handoffs.get(row["thread"])):
                 row["handoff_url"] = delivery["url"]
                 row["detail"] = "로컬 검증 완료 · 배포 인계됨"
-    return JSONResponse({"pools": pools}, headers=NO_STORE)
+    return JSONResponse({"pools": pools, "recovery": getattr(request.app.state, "recovery_summary", {})}, headers=NO_STORE)
 
 
 async def worker_run(request):
