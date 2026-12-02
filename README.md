@@ -60,6 +60,16 @@ When a development app runs from a linked Git worktree, it can reuse the main ch
 
 The repository defaults to `data/documents.sqlite3`. Set `DOCVERS_DB` to use a different file and give the desktop app, CLI, and MCP the same value.
 
+### Version storage
+
+GitDoc stores identical files once per SQLite repository using SHA-256. New versions use a full snapshot or a lossless binary delta, with at most six deltas between a version and its full snapshot. Downloads, original-format exports, and restores reproduce the exact bytes of the selected version.
+
+- `python docvers.py optimize-storage --status` reports logical version bytes, stored payload bytes, SQLite page bytes, and reusable page bytes.
+- `python docvers.py optimize-storage` converts older inline versions in batches of up to eight. Rerun it to resume after an interruption.
+- `python docvers.py optimize-storage --vacuum` also returns free pages to the filesystem. Close other GitDoc sessions first and allow temporary disk space for SQLite to rebuild the database.
+
+Back up the repository before upgrading. An older GitDoc build needs a pre-upgrade copy of the database. Savings depend on the files and their revision history. [Implementation and benchmark report (Korean)](docs/version-storage-report.ko.html).
+
 ### Desktop updates
 
 The bottom-left status bar shows the running app version. Use **Settings → Check for updates** to check for a newer stable release. The app confirms when no newer release is available. Builds without a native updater can check release information and open the official release page. On macOS, approve installation from the app. On Windows, follow the official GitHub link and run the installer manually while Windows releases are unsigned. Install this release over GitDoc 0.1.3 at the existing location to keep your workspace. See the [desktop update release checklist](docs/desktop-updates.md) for signing and publication requirements.

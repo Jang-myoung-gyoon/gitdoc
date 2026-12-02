@@ -1,10 +1,12 @@
 import difflib
 import os
+import re
 import sqlite3
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+import version_objects
 from versioning import classify_change, next_label
 
 ROOT = Path(__file__).resolve().parent
@@ -41,6 +43,7 @@ VERSION_FIELDS = """
     (SELECT version_label FROM versions AS source WHERE source.id = versions.restored_from) AS restored_version_label
 """
 UPLOAD_FIELDS = "filename, extension, size, sha256, extraction_note, extracted, content"
+CONTENT_FIELD = re.compile(r"(^|,\s*)content(?=\s*(?:,|$))")
 
 
 @contextmanager
@@ -79,7 +82,7 @@ def initialize():
                 base_id INTEGER REFERENCES versions(id), restored_from INTEGER REFERENCES versions(id),
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, review_note TEXT,
                 reviewed_at TEXT, extraction_note TEXT NOT NULL, extracted TEXT NOT NULL,
-                content BLOB NOT NULL, UNIQUE(document_id, number)
+                legacy_content BLOB NOT NULL, UNIQUE(document_id, number)
             )
         """)
         db.execute("""
@@ -103,6 +106,11 @@ def initialize():
             )
         """)
         columns = {row["name"] for row in db.execute("PRAGMA table_info(versions)")}
+        version_objects.initialize(db)
+        if "content" in columns:
+            db.execute("ALTER TABLE versions RENAME COLUMN content TO legacy_content")
+        if "content_object" not in columns:
+            db.execute("ALTER TABLE versions ADD COLUMN content_object TEXT REFERENCES version_objects(sha256)")
         if "branch_id" not in columns:
             db.execute("ALTER TABLE versions ADD COLUMN branch_id INTEGER REFERENCES branches(id)")
             db.execute("ALTER TABLE versions ADD COLUMN merge_parent_id INTEGER REFERENCES versions(id)")
@@ -117,6 +125,10 @@ def initialize():
                 db.execute(f"ALTER TABLE versions ADD COLUMN {field} INTEGER")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS version_label_unique ON versions(document_id, version_label)")
         db.execute("CREATE INDEX IF NOT EXISTS version_branch ON versions(branch_id, status)")
+        db.execute("""CREATE INDEX IF NOT EXISTS version_pack_candidates
+                      ON versions(branch_id, extension, id DESC) WHERE content_object IS NOT NULL""")
+        db.execute("""CREATE INDEX IF NOT EXISTS versions_legacy
+                      ON versions(id) WHERE content_object IS NULL""")
 
 
 def desktop_review_enabled(db):
@@ -175,8 +187,120 @@ def find_document(db, document_id):
 
 
 def find_version(db, document_id, version_id, fields=VERSION_FIELDS):
-    return db.execute(f"SELECT {fields} FROM versions WHERE document_id = ? AND id = ?",
-                      (document_id, version_id)).fetchone()
+    # Preserve the callers' column order and only reconstruct bytes when requested.
+    select, has_content = CONTENT_FIELD.subn(r"\1NULL AS content", fields)
+    cursor = db.execute(f"SELECT {select} FROM versions WHERE document_id = ? AND id = ?",
+                        (document_id, version_id))
+    if has_content:
+        index = next(i for i, column in enumerate(cursor.description) if column[0] == "content")
+
+        def unpack(statement, values):
+            data = read_version_content(db, version_id)
+            values = (*values[:index], data, *values[index + 1:])
+            return sqlite3.Row(statement, values)
+
+        cursor.row_factory = unpack
+    return cursor.fetchone()
+
+
+def read_version_content(db, version_id):
+    try:
+        size, sha256, reference, legacy = db.execute("""
+            SELECT size, sha256, content_object, legacy_content FROM versions WHERE id = ?
+        """, (version_id,)).fetchone()
+    except sqlite3.OperationalError as error:
+        # Read-only clients can open a pre-optimization repository without writing its schema.
+        if str(error) != "no such column: content_object":
+            raise
+        size, sha256, legacy = db.execute("""
+            SELECT size, sha256, content FROM versions WHERE id = ?
+        """, (version_id,)).fetchone()
+        reference = None
+    if reference is None:
+        version_objects.verify(legacy, size, sha256)
+        return legacy
+    if reference != sha256 or legacy != b"":
+        raise version_objects.CorruptVersion("버전의 저장 객체 참조가 올바르지 않습니다.")
+    return version_objects.read(db, reference, expected_size=size)
+
+
+def store_content(db, branch_id, extension, data, sha256, *, before_id=None, head_id=None):
+    cutoff = "AND id < ?" if before_id is not None else ""
+    params = (branch_id, extension, before_id) if before_id is not None else (branch_id, extension)
+    row = db.execute(f"""
+        SELECT content_object FROM versions
+        WHERE branch_id = ? AND extension = ? AND content_object IS NOT NULL {cutoff}
+        ORDER BY id DESC LIMIT 1
+    """, params).fetchone()
+    if row is None and head_id is not None:
+        row = db.execute("SELECT content_object FROM versions WHERE id = ? AND extension = ?",
+                         (head_id, extension)).fetchone()
+    return version_objects.put(db, data, sha256, row[0] if row else None)
+
+
+def storage_stats():
+    with database(readonly=True) as db:
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(versions)")}
+        if "content_object" in columns:
+            total, logical, legacy = db.execute("""
+                SELECT count(*), coalesce(sum(size),0),
+                       coalesce(sum(CASE WHEN content_object IS NULL THEN length(legacy_content) ELSE 0 END),0)
+                FROM versions
+            """).fetchone()
+            objects, encoded, deltas = db.execute("""
+                SELECT count(*), coalesce(sum(length(payload)),0), coalesce(sum(codec = 'delta'),0)
+                FROM version_objects
+            """).fetchone()
+        else:
+            total, logical, legacy = db.execute("""
+                SELECT count(*), coalesce(sum(size),0), coalesce(sum(length(content)),0) FROM versions
+            """).fetchone()
+            objects, encoded, deltas = 0, 0, 0
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        return dict(versions=total, logical_bytes=logical, stored_bytes=legacy+encoded, legacy_bytes=legacy,
+                    objects=objects, deltas=deltas, database_bytes=db.execute("PRAGMA page_count").fetchone()[0]*page_size,
+                    reusable_bytes=db.execute("PRAGMA freelist_count").fetchone()[0]*page_size)
+
+
+def pack_legacy_version(db, identifier):
+    branch, extension, sha256, reference = db.execute("""
+        SELECT branch_id, extension, sha256, content_object FROM versions WHERE id = ?
+    """, (identifier,)).fetchone()
+    data = read_version_content(db, identifier)
+    if reference is None:
+        reference = store_content(db, branch, extension, data, sha256, before_id=identifier)
+        if version_objects.read(db, reference, expected_size=len(data)) != data:
+            raise version_objects.CorruptVersion(f"기존 버전 {identifier}의 파일 복원 결과가 일치하지 않습니다.")
+        db.execute("UPDATE versions SET content_object = ?, legacy_content = X'' WHERE id = ?",
+                   (reference, identifier))
+
+
+def optimize_storage():
+    """Convert old inline blobs transactionally in small, restartable batches."""
+    migrated = 0
+    while True:
+        with database(write=True) as db:
+            ids = [row[0] for row in db.execute("""
+                SELECT id FROM versions WHERE content_object IS NULL ORDER BY id LIMIT 8
+            """)]
+            if not ids:
+                return migrated
+            for identifier in ids:
+                pack_legacy_version(db, identifier)
+        migrated += len(ids)
+
+
+def reclaim_storage():
+    # VACUUM runs outside the version transaction; concurrent readers may delay WAL truncation.
+    db = sqlite3.connect(str(DATABASE), timeout=15)
+    try:
+        if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            raise ValueError("다른 GitDoc 연결이 사용 중이어서 공간을 반환할 수 없습니다.")
+        db.execute("VACUUM")
+        if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            raise ValueError("정리된 SQLite 로그를 닫으려면 다른 GitDoc 연결을 닫고 다시 시도하세요.")
+    finally:
+        db.close()
 
 
 def find_branch(db, document_id, name):
@@ -257,14 +381,17 @@ def append_version(db, branch, upload, reason, status="approved", restored_from=
     else:
         scale, basis = "initial", "initial"
     label = next_label(last["version_label"] if last else None, scale)
+    if len(upload[6]) != upload[2]:
+        raise ValueError("저장할 문서의 파일 크기가 일치하지 않습니다.")
+    reference = store_content(db, branch["id"], upload[1], upload[6], upload[3], head_id=branch["head_id"])
     cursor = db.execute("""
         INSERT INTO versions (document_id, number, version_label, change_scale, change_basis,
             reason, status, base_id, restored_from, branch_id, merge_parent_id, filename, extension,
-            size, sha256, extraction_note, extracted, content, page_base_count, page_insert_before, page_insert_count,
+            size, sha256, extraction_note, extracted, legacy_content, content_object, page_base_count, page_insert_before, page_insert_count,
             page_delete_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, X'', ?, ?, ?, ?, ?)
     """, (document_id, number, label, scale, basis, reason, status, branch["head_id"], restored_from,
-          branch["id"], merge_parent_id, *upload, *(page_edit or (None, None, None, None))))
+          branch["id"], merge_parent_id, *upload[:6], reference, *(page_edit or (None, None, None, None))))
     if status == "approved":
         move_head(db, branch, cursor.lastrowid)
     return cursor.lastrowid
