@@ -205,12 +205,13 @@ Click editable text and open **글꼴** to search available fonts. In HWP and HW
 | PPTX | Type directly on slides and in table cells, format text, and edit slides and objects |
 | XLSX | Double-click a cell on the current version to edit its value or formula, or clear the value. Excel recalculates formulas based on workbook settings. |
 | PDF | Rotate or delete a page, add a note annotation, or insert a blank page or pages from another PDF. |
-| ODT, DOCM | Edit paragraph text or find and replace |
+| ODT | Edit text, apply basic paragraph and character formatting, insert tables and shapes, and find and replace |
+| DOCM | Edit paragraph text or find and replace |
 | PPT, ODP, PPTM | Edit slide text or find and replace |
 | XLS, ODS, XLSM | Edit cell text, numbers and formulas, or clear a cell |
 | CSV, TSV | Edit and clear text fields. Use the original row order when comparing revisions. |
 
-Creating or editing PPT, XLS, ODT, ODS, or ODP requires LibreOffice. GitDoc converts the edit back to the original format when saving a new revision. Some advanced layouts or features may change during conversion. The MCP `edit_blocks` operation also supports basic paragraph and slide-text formatting. For macro-enabled Office files, GitDoc edits text or cells and preserves existing VBA projects. New DOCM, XLSM, and PPTM files start with no macros.
+Creating or editing PPT, XLS, ODS, or ODP requires LibreOffice. GitDoc converts those edits back to the original format when saving a revision, which can change some advanced layouts or features. ODT creation and editing write the native package directly. ODT preview and PDF export use LibreOffice. The local `edit_odt` operation adds granular formatting, table and drawing edits, embedded PNG/JPEG images, references, page layout and notes. See [ODT commands and compatibility](docs/odt-editing.ko.md). The MCP `edit_blocks` operation also supports basic paragraph and slide-text formatting. For macro-enabled Office files, GitDoc edits text or cells and preserves existing VBA projects. New DOCM, XLSM, and PPTM files start with no macros.
 
 Open **슬라이드 편집** from the current approved PPTX version and click text or a table cell on the canvas. Use the keyboard to type, select, copy, paste, undo, and redo. The toolbar includes font, size, bold, italic, underline, color, alignment, lists, indentation, and spacing. It also adds, duplicates, and deletes slides and inserts text boxes, images, shapes, and tables. Use **↑ 앞으로** and **↓ 뒤로** in the navigation pane to move the selected slide one position at a time. The comparison pairs slides whose rendered content stays identical after reordering. Shift-click objects to group them. The editor writes changes with [python-pptx](https://github.com/scanny/python-pptx). Text embedded in an image requires editing or replacing the image.
 

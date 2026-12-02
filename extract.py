@@ -131,13 +131,44 @@ def office_lines(extension, data):
                         yield f"{sheet}!{cell.get('r')}  {value!r}"
 
 
-def odf_lines(data):
+ODF_TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+
+
+def odt_paragraph_text(paragraph):
+    if paragraph.text:
+        yield paragraph.text
+    for child in paragraph:
+        if child.tag == ODF_TEXT + "s":
+            count = child.get(ODF_TEXT + "c", "1")
+            yield " " * min(int(count), 20000) if re.fullmatch(r"[0-9]{1,5}", count) else " "
+        elif child.tag == ODF_TEXT + "tab":
+            yield "\t"
+        elif child.tag == ODF_TEXT + "line-break":
+            yield "\n"
+        elif child.tag.startswith(ODF_TEXT) and child.tag != ODF_TEXT + "note":
+            yield from odt_paragraph_text(child)
+        if child.tail:
+            yield child.tail
+
+
+def odf_lines(data, *, native_text=False):
     with ZipFile(io.BytesIO(data)) as package:
         content = read_xml(package, "content.xml")
-        namespace = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+        paragraphs = (ODF_TEXT + "p", ODF_TEXT + "h")
         for node in content.iter():
-            if node.tag in (namespace + "p", namespace + "h"):
+            if node.tag not in paragraphs:
+                continue
+            if not native_text:
                 yield "".join(node.itertext())
+                continue
+            pieces = []
+            size = 0
+            for value in odt_paragraph_text(node):
+                size += len(value)
+                if size > 200000:
+                    raise ValueError("ODT paragraph exceeds extraction limit")
+                pieces.append(value)
+            yield "".join(pieces)
 
 
 def comparison_text(version):
@@ -160,7 +191,7 @@ def extract(extension, data):
     elif extension in DELIMITED_EXTENSIONS:
         yield from table_lines(records(extension, data))
     elif extension in ODF_MIMETYPES:
-        yield from odf_lines(data)
+        yield from odf_lines(data, native_text=extension == "odt")
     elif extension == "pdf":
         for number, text in enumerate(pdf_page_texts(PdfReader(io.BytesIO(data))), 1):
             lines = text.splitlines()
