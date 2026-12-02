@@ -1,6 +1,7 @@
 """Start local implementation and maintenance workers only for submitted work."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -29,6 +30,8 @@ def loopback_port(url):
 class Worker:
     def __init__(self, root, url, slots, role):
         self.root, self.url, self.slots, self.role = root, url, slots, role
+        dedicated = root / "langgraph-collector.json"
+        self.config = dedicated if role == "garbage_collector" and dedicated.is_file() else root / "langgraph.json"
         self.port = loopback_port(url)
         self.process = None
         self.last_activity = 0
@@ -66,7 +69,7 @@ class Worker:
         folder.mkdir(mode=0o700, exist_ok=True)
         with (folder / "on-demand.log").open("ab") as log:
             return subprocess.Popen(
-                [str(Path(sys.executable).with_name("langgraph")), "dev", "--host", "127.0.0.1",
+                [str(Path(sys.executable).with_name("langgraph")), "dev", "--config", self.config.name, "--host", "127.0.0.1",
                  "--port", self.port, "--n-jobs-per-worker", str(self.slots), "--no-browser", "--no-reload"],
                 cwd=self.root, env=os.environ | env, stdin=subprocess.DEVNULL, stdout=log,
                 stderr=subprocess.STDOUT, start_new_session=True,
@@ -113,8 +116,11 @@ def configured_workers():
             root = Path(path).resolve(strict=True)
             url = os.environ.get(f"GITDOC_DEV_{key}_URL", f"http://127.0.0.1:{default}").rstrip("/")
             worker = Worker(root, url, slots, role)
-            if not (root / "langgraph.json").is_file() or worker.port in ports:
+            if not worker.config.is_file() or worker.port in ports:
                 raise ValueError("Configure a distinct port and a LangGraph directory for each on-demand worker.")
+            if role == "garbage_collector" and "gitdoc_garbage_collector" not in json.loads(
+                    worker.config.read_text(encoding="utf-8")).get("graphs", {}):
+                raise ValueError("The collector config must register the garbage collection graph.")
             ports.add(worker.port)
             workers[role] = worker
     return workers

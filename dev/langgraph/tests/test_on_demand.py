@@ -20,6 +20,18 @@ class OnDemandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((worker.port, worker.slots), ("2030", 3))
                 self.assertIsNone(worker.process)
 
+    def test_collector_uses_its_dedicated_graph_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / "langgraph.json").write_text('{"graphs":{"gitdoc_workflow":"fixture"}}')
+            env = {"GITDOC_DEV_ON_DEMAND_GARBAGE_COLLECTOR_DIR": temp, "GITDOC_DEV_GITHUB_WRITES":"1"}
+            with patch.dict(os.environ, env, clear=True):
+                with self.assertRaisesRegex(ValueError, "register"):
+                    configured_workers()
+                dedicated = folder / "langgraph-collector.json"
+                dedicated.write_text('{"graphs":{"gitdoc_garbage_collector":"fixture"}}')
+                self.assertEqual(configured_workers()["garbage_collector"].config, dedicated.resolve())
+
     def test_loopback_urls_with_routes_or_credentials_are_not_used(self):
         for url in ("http://localhost:2046", "http://test@127.0.0.1:2046", "http://127.0.0.1:2046/other"):
             with self.assertRaises(ValueError):
