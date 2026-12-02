@@ -2,12 +2,14 @@
 
 from contextlib import closing
 import io
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from lxml import etree
+from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN
@@ -18,7 +20,9 @@ from desktop.bridge import CanvasSession, detail, register, save_file
 from desktop.paged_editor import PagedEditor
 from desktop.presentation import Deck, find_shape, frame_at, save
 from editing import WORD, office_blocks, open_package, parse_part, rewrite_package
+from page_text import embedded_text
 import store
+from text_pixel_checkpoint import centered_line_offset, pixel_checkpoint
 
 
 def reopen_canvas_file(canvas, source, doc, version):
@@ -27,7 +31,50 @@ def reopen_canvas_file(canvas, source, doc, version):
     save_file(doc, version, str(path), extension, overwrite=False)
     reopened = register(str(path), "Reopened synthetic Office file")
     head = detail(reopened, "main")["branch"]["head_id"]
-    canvas.open(reopened, "main", head, 1)
+    return canvas.open(reopened, "main", head, 1)
+
+
+class CenteredLineTranslationTests(unittest.TestCase):
+    def test_whole_line_translation_passes_and_single_glyph_translation_fails(self):
+        size = (100, 100)
+        style = ("Fixture font", 14, (10, 20, 30))
+        original = [("A", (0.20, 0.20, 0.26, 0.27), style, (0.20, 0.27)),
+                    ("B", (0.30, 0.20, 0.36, 0.27), style, (0.30, 0.27))]
+        moved = [("A", (0.22, 0.20, 0.28, 0.27), style, (0.22, 0.27)),
+                 ("B", (0.32, 0.20, 0.38, 0.27), style, (0.32, 0.27))]
+        injected = [moved[0], ("B", (0.33, 0.20, 0.39, 0.27), style, (0.33, 0.27))]
+        protected = [glyph[1] for glyph in original]
+        target = [(0.2, 0.4, 0.4, 0.5)]
+        before = Image.new("RGB", size, "white")
+        before.paste(style[2], (20, 20, 26, 27))
+        before.paste(style[2], (30, 20, 36, 27))
+        after = Image.new("RGB", size, "white")
+        after.paste(style[2], (22, 20, 28, 27))
+        after.paste(style[2], (32, 20, 38, 27))
+        after.paste(style[2], (22, 40, 28, 47))
+
+        offset = centered_line_offset(original, moved, size)
+        self.assertEqual(offset, (2, 0))
+        protected_count, target_count, report = pixel_checkpoint(
+            "pptx", before, after, protected, target, "centered-control-typed", protected_offset=offset,
+        )
+        self.assertEqual((protected_count, target_count), (0, 42), report)
+        with self.assertRaisesRegex(ValueError, "changed relative glyph geometry"):
+            centered_line_offset(original, injected, size)
+
+        after.paste("white", (32, 20, 38, 27))
+        after.paste(style[2], (33, 20, 39, 27))
+        with TemporaryDirectory() as temporary:
+            folder = Path(os.environ.get("DOCVERS_QA_ARTIFACTS") or temporary)
+            with patch.dict(os.environ, {"DOCVERS_QA_ARTIFACTS": str(folder)}):
+                protected_count, target_count, report = pixel_checkpoint(
+                    "pptx", before, after, protected, target, "centered-control-injected",
+                    protected_offset=offset,
+                )
+            self.assertGreater(protected_count, 0, report)
+            self.assertEqual(target_count, 42, report)
+            for name in ("before", "after", "diff"):
+                self.assertTrue((folder / f"pptx-centered-control-injected-{name}.png").is_file())
 
 
 class WordRangePreservationTests(unittest.TestCase):
@@ -264,7 +311,7 @@ class SlideRangePreservationTests(unittest.TestCase):
             with self.subTest(unit=unit):
                 self.check_centered_enter(unit)
 
-    def check_centered_enter(self, unit):
+    def centered_enter_fixture(self, unit):
         presentation = Presentation()
         slide = presentation.slides.add_slide(presentation.slide_layouts[6])
         bounds = (Inches(1), Inches(1), Inches(8), Inches(3))
@@ -289,6 +336,10 @@ class SlideRangePreservationTests(unittest.TestCase):
             run.font.name = family
             run.font.size = Pt(size)
             run.font.color.rgb = RGBColor.from_string(color)
+        return save(presentation), address
+
+    def check_centered_enter(self, unit):
+        initial, address = self.centered_enter_fixture(unit)
 
         def reopen(data):
             shapes = Presentation(io.BytesIO(data)).slides[0].shapes
@@ -300,7 +351,6 @@ class SlideRangePreservationTests(unittest.TestCase):
         def runs(paragraph):
             return [(run.text, etree.tostring(run._r.rPr)) for run in paragraph.runs]
 
-        initial = save(presentation)
         original = reopen(initial)
         original_frame = frame_at(original, address)
         original_runs = runs(original_frame.paragraphs[0])
@@ -319,6 +369,105 @@ class SlideRangePreservationTests(unittest.TestCase):
                 self.assertEqual(second.text, expected)
                 if unit == "table-cell":
                     self.assertEqual(after.table.cell(0, 0).text, "이웃 K89")
+
+    @unittest.skipUnless(os.environ.get("DOCVERS_QA_RENDER_PPTX") == "1",
+                         "requires the scoped Office converter and fixture fonts")
+    def test_centered_line_end_enter_rendered_and_reopened(self):
+        for unit in ("frame", "grouped-frame", "table-cell"):
+            with self.subTest(unit=unit):
+                self.check_centered_render(unit)
+
+    def check_centered_render(self, unit):
+        initial, address = self.centered_enter_fixture(unit)
+        original = Presentation(io.BytesIO(initial))
+        reference = frame_at(find_shape(original.slides[0].shapes, address["id"]), address).text
+        added = "다음 C56"
+
+        def capture(canvas, result, expected):
+            deck = canvas.active()
+            source = Presentation(io.BytesIO(deck.data))
+            frame = frame_at(find_shape(source.slides[0].shapes, address["id"]), address)
+            errors = []
+            if frame.text != expected:
+                errors.append(f"source text {frame.text!r}, expected {expected!r}")
+            if any(p.alignment != PP_ALIGN.CENTER for p in frame.paragraphs):
+                errors.append("source paragraph lost horizontal centering")
+            pdf, number = deck.source_page(source, 0, deck.data)
+            lines = embedded_text(pdf, number, styled=True, tight=True)
+            visible = [[glyph for glyph in line if not glyph[0].isspace()] for line in lines]
+
+            def glyphs_for(value):
+                letters = "".join(value.split())
+                matches = [line for line in visible if "".join(glyph[0] for glyph in line) == letters]
+                if len(matches) == 1:
+                    return matches[0]
+                errors.append(f"expected a unique rendered line for {value!r}, found {len(matches)}")
+                return []
+
+            with Image.open(result["image"]) as image:
+                raster = image.convert("RGB")
+            protected_line = glyphs_for(reference)
+            added_line = glyphs_for(added) if expected.endswith(added) else []
+            return raster, protected_line, added_line, errors
+
+        with TemporaryDirectory() as directory, patch.object(
+            store, "DATABASE", Path(directory) / "synthetic.sqlite3"
+        ), closing(CanvasSession()) as canvas:
+            store.initialize()
+            store.set_desktop_review(False)
+            path = Path(directory) / "centered.pptx"
+            path.write_bytes(initial)
+            doc = register(str(path), "Synthetic centered Enter")
+            base = detail(doc, "main")["branch"]["head_id"]
+            entered_text = reference + "\n"
+            typed_text = entered_text + added
+            before = capture(canvas, canvas.open(doc, "main", base, 1), reference)
+            self.assertEqual(before[3], [], f"{unit}: invalid reference fixture")
+            states = {}
+            for stage, value in (("enter", entered_text), ("typed", typed_text)):
+                result = canvas.page(number=1, text_edit={"target": address, "text": value})
+                states[stage] = capture(canvas, result, value)
+            for control, stage, value in (
+                ("undo", "undo-typing", entered_text), ("undo", "undo-enter", reference),
+                ("redo", "redo-enter", entered_text), ("redo", "redo-typing", typed_text),
+            ):
+                states[stage] = capture(canvas, canvas.page(number=1, operation=control), value)
+            saved = canvas.save("Preserve centered line through Enter", 1)
+            reopened = reopen_canvas_file(canvas, path, doc, saved["id"])
+            states["reopened"] = capture(canvas, reopened, typed_text)
+
+        protected = [glyph[1] for glyph in before[1]]
+        target = [glyph[1] for glyph in states["typed"][2]]
+        if not target:
+            # Keep failure images when the renderer omits the new line.
+            target = [(0, max(box[3] for box in protected), 1, 1)]
+        for stage, (image, line, _, errors) in states.items():
+            with self.subTest(stage=stage):
+                offset = (0, 0)
+                try:
+                    offset = centered_line_offset(before[1], line, image.size)
+                except ValueError as failure:
+                    errors.append(str(failure))
+                changed_expected = stage in ("typed", "redo-typing", "reopened")
+                unchanged, changed, report = pixel_checkpoint(
+                    "pptx", before[0], image, protected, target, f"{unit}-centered-enter-{stage}",
+                    target_changed=changed_expected, protected_offset=offset,
+                    geometry_error=" | ".join(errors),
+                )
+                self.assertEqual(errors, [], report)
+                self.assertEqual(unchanged, 0, report)
+                self.assertEqual(changed > 0, changed_expected, report)
+
+        for stage, expected in (("undo-typing", "enter"), ("undo-enter", None),
+                                ("redo-enter", "enter"), ("redo-typing", "typed"),
+                                ("reopened", "typed")):
+            reference_state = before if expected is None else states[expected]
+            result = states[stage][0]
+            unchanged, changed, report = pixel_checkpoint(
+                "pptx", reference_state[0], result, [glyph[1] for glyph in reference_state[1]] or protected,
+                target, f"{unit}-centered-enter-{stage}-history", target_changed=False,
+            )
+            self.assertEqual((unchanged, changed), (0, 0), report)
 
     def test_size_on_later_part_of_same_line(self):
         self.check_range("size", same_line=True)
