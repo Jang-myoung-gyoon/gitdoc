@@ -1027,12 +1027,11 @@ mod tests {
         let size = vec2(560.0, 720.0);
         let mut editor = fixture(Format::Word, &ctx);
         editor.extension = "DOC".into();
-        let (doc, _) = frame(&ctx, &mut editor, size, vec![]);
-        assert!(!doc.shapes.iter().any(|entry| matches!(&entry.shape, Shape::Text(text)
-            if text.galley.job.text == "검토")));
-        editor.extension = "DOCX".into();
         frame(&ctx, &mut editor, size, vec![]);
         assert!(press_control(&ctx, &mut editor, size, "검토").is_none());
+        assert!(matches!(press_control(&ctx, &mut editor, size, "변경 추적"),
+            Some(Command::Page(params)) if params["operation"] == "track_changes" && params["value"] == true));
+        editor.waiting = false;
         editor.dirty = true;
         assert!(press_control(&ctx, &mut editor, size, "변경 추적 검토").is_none());
         editor.dirty = false;

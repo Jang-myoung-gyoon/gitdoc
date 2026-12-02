@@ -573,9 +573,14 @@ impl GitDoc {
 
     fn open_docx_review(&mut self) {
         let head = self.head();
+        let title = if self.record(head).is_some_and(|row| row["extension"] == "doc") {
+            "DOC 변경 추적 검토"
+        } else {
+            "DOCX 변경 추적 검토"
+        };
         self.open_form(
             Action::Edit,
-            "DOCX 변경 추적 검토",
+            title,
             json!({"doc":self.doc,"branch":self.branch,"base":head}),
         );
         if let Some(form) = &mut self.form {
@@ -1518,7 +1523,7 @@ impl GitDoc {
             {
                 self.open_editor_form();
             }
-            if matches!(extension.as_str(), "docx" | "docm")
+            if matches!(extension.as_str(), "doc" | "docx" | "docm")
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("변경 추적 검토")).clicked()
             {
                 self.open_docx_review();
