@@ -37,6 +37,21 @@ class CIScopeTests(unittest.TestCase):
             with self.subTest(paths=paths):
                 self.assertEqual({key for key, enabled in scope.select(paths).items() if enabled}, checks)
 
+    def test_office_groups_preserve_shared_consumers(self):
+        for paths, expected in (
+            ({"desktop/presentation.py"}, ("slides",)),
+            ({"tests/test_docx_tracked_changes.py", "desktop/presentation.py", "README.md"}, ("word", "slides")),
+            ({"workbook.py", "static/viewer.js"}, ("spreadsheet", "shared")),
+            ({"tests/test_hangul_cells.py"}, ()),
+            ({"pdf_text_edit.py"}, ()),
+            ({"desktop/document_objects.py", "desktop/presentation.py"}, scope.OFFICE_GROUPS),
+            ({"editing.py"}, scope.OFFICE_GROUPS),
+            ({"desktop/bridge.py"}, scope.OFFICE_GROUPS),
+            (None, scope.OFFICE_GROUPS),
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(scope.office_groups(paths), expected)
+
     def test_pull_request_uses_merge_base_and_push_uses_before_range(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
