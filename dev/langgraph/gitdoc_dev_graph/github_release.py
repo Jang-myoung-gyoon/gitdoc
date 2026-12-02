@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tomllib
@@ -30,6 +31,7 @@ VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_ARCHIVE = 500 * 1024 * 1024
 MAX_RUNNER_ATTEMPTS = 4
+INSTALLED_TEXT_QA_DIR = "GITDOC_DEV_INSTALLED_TEXT_QA_DIR"
 RUNNER_NOT_ACQUIRED = "The job was not acquired by Runner of type hosted"
 
 
@@ -686,10 +688,36 @@ def verified_artifacts(client, tag, run_id, folder):
                 yield folder / name
 
 
+def installed_text_reports(commit):
+    directory = os.environ.get(INSTALLED_TEXT_QA_DIR)
+    if not directory:
+        raise ReleaseError(f"Waiting for installed editor QA reports in {INSTALLED_TEXT_QA_DIR}.")
+    folder = Path(directory) / commit
+    reports = {platform: folder / f"{platform}.json" for platform in ("macos", "windows")}
+    for platform, report in reports.items():
+        if not report.is_file():
+            raise ReleaseError(f"Waiting for the {platform} installed editor QA report for {commit}.")
+    return reports
+
+
+def verify_installed_text_reports(assets, reports, commit, tag):
+    checker = Path(__file__).resolve().parents[3] / "packaging" / "check-installed-text-qa.py"
+    check_report = runpy.run_path(str(checker))["check_report"]
+    files = {path.name: path for path in assets}
+    groups = names(tag)
+    for platform, group in (("macos", "gitdoc-macos-arm64"), ("windows", "gitdoc-windows-x64")):
+        try:
+            check_report(platform, files[groups[group][0]], reports[platform], commit, tag[1:])
+        except (OSError, ValueError) as error:
+            raise ReleaseError(f"Installed editor QA verification failed for {platform}: {error}") from error
+
+
 def publish(client, batch, step):
-    tag = batch["tag"]
+    tag, commit = batch["tag"], step["sha"]
+    reports = installed_text_reports(commit)
     with TemporaryDirectory(prefix="gitdoc-verified-release-") as folder:
         assets = list(verified_artifacts(client, tag, step["run"], Path(folder)))
+        verify_installed_text_reports(assets, reports, commit, tag)
         feed = Path(folder) / "gitdoc-macos-arm64-appcast.xml"
         if feed.stat().st_size > 256 * 1024:
             raise ReleaseError("Appcast exceeds the verification limit.")

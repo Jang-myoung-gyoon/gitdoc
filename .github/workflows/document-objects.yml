@@ -13,6 +13,11 @@ jobs:
   document-objects:
     runs-on: ubuntu-24.04
     steps:
+      - name: Prepare document pixel evidence
+        run: |
+          evidence="$RUNNER_TEMP/gitdoc-document-pixels"
+          mkdir -p "$evidence"
+          echo "DOCVERS_QA_ARTIFACTS=$evidence" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -51,10 +56,62 @@ jobs:
           python -m unittest discover -s tests -p test_bug_report.py -v
           python -m unittest discover -s tests -p 'test_branch_*.py' -v
 
+      - name: Verify the installed-editor QA report checker
+        if: ${{ !matrix.suite || matrix.suite == 'core' }}
+        run: python -m unittest discover -s tests -p test_installed_text_qa.py -v
+
+      - name: Check text preservation for the selected Office groups
+        if: matrix.suite == 'office'
+        env:
+          OFFICE_GROUPS: ${{ needs.scope.outputs.office_groups }}
+        run: |
+          run_text_qa() {
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-text-qa.sqlite3 -e DOCVERS_SOFFICE=/usr/bin/soffice \
+              -e DOCVERS_QA_RENDER_WORD=1 -e DOCVERS_QA_RENDER_PPTX=1 \
+              -e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1 \
+              -v "$PWD:/workspace:ro" -v "$DOCVERS_QA_ARTIFACTS:/text-qa" gitdoc-office-ci:ci \
+              python -m unittest discover -s tests "$@" -v
+          }
+          failed=0
+          case " $OFFICE_GROUPS " in
+            *" word "*) run_text_qa -p test_office_text_edit_style_ranges.py \
+              -k '*WordRangePreservationTests.*rendered_and_reopened' || failed=1 ;;
+          esac
+          case " $OFFICE_GROUPS " in
+            *" slides "*) run_text_qa -p test_office_text_edit_style_ranges.py \
+              -k SlideRangePreservationTests || failed=1 ;;
+          esac
+          case " $OFFICE_GROUPS " in
+            *" spreadsheet "*) run_text_qa -p test_office_text_edit_data_preservation.py \
+              -k WorkbookTextPreservationTests -k DelimitedTextPreservationTests || failed=1 ;;
+          esac
+          exit "$failed"
+
+      - name: Record the document QA checkout
+        if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
+        run: |
+          git rev-parse HEAD > "$DOCVERS_QA_ARTIFACTS/commit.txt"
+          uname -sm > "$DOCVERS_QA_ARTIFACTS/platform.txt"
+      - name: Upload document pixel evidence
+        if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: document-text-pixels-${{ matrix.suite || 'combined' }}-${{ github.sha }}
+          path: ${{ env.DOCVERS_QA_ARTIFACTS }}
+          if-no-files-found: error
+
   desktop-toolbar:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare desktop pixel evidence
+        run: |
+          evidence="$RUNNER_TEMP/gitdoc-text-pixels"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/commit.txt"
+          uname -sm > "$evidence/platform.txt"
+          echo "DOCVERS_QA_ARTIFACTS=$evidence" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/native
@@ -69,6 +126,13 @@ jobs:
           cargo build --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-pdf
           python -m unittest discover -s tests -p test_pdf_edit.py -v
           python -m unittest discover -s tests -p test_mcp_document_tools.py -k move_via_mcp -v
+      - name: Upload desktop pixel evidence
+        if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-text-pixels-${{ github.sha }}
+          path: ${{ env.DOCVERS_QA_ARTIFACTS }}
+          if-no-files-found: error
 
   browser-reader:
     runs-on: ubuntu-24.04
