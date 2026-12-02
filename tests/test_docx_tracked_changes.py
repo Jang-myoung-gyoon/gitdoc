@@ -94,7 +94,7 @@ class DocxTrackedChangeTests(unittest.TestCase):
             docx_tracked_changes(protected)
         with self.assertRaisesRegex(ValueError, "제한"):
             modify_document("docx", protected, edit, MAX_FILE)
-        with self.assertRaisesRegex(ValueError, "DOCX"):
+        with self.assertRaisesRegex(ValueError, "DOCM 패키지"):
             modify_document("docm", tracked_document(), edit, MAX_FILE)
         with self.assertRaisesRegex(ValueError, "변경 번호"):
             modify_document("docx", tracked_document(), {**edit, "change_id": 4}, MAX_FILE)
@@ -176,7 +176,7 @@ class DocxTrackedChangeTests(unittest.TestCase):
                 capabilities = call("get_document_capabilities")["formats"]
                 operation = "resolve_docx_tracked_change"
                 self.assertIn(operation, capabilities["docx"]["direct_edits"])
-                self.assertNotIn(operation, capabilities["docm"]["direct_edits"])
+                self.assertIn(operation, capabilities["docm"]["direct_edits"])
                 first = call("list_docx_tracked_changes", document_id=document, version_id=base, limit=1)
                 self.assertEqual((first["total"], first["next_offset"]), (3, 1))
                 deletion, = first["changes"]
