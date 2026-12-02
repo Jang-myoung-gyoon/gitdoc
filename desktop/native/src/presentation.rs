@@ -1,3 +1,4 @@
+mod doc_keys;
 pub(crate) mod find_replace;
 mod hangul_ribbon;
 #[cfg(all(test, target_os = "macos"))]
@@ -56,6 +57,8 @@ struct Object {
     grow_text: bool,
     name: String,
     align: Vec<String>,
+    word_paragraph: Option<usize>,
+    word_cell: Option<[usize; 2]>,
     hangul_format: bool,
     hangul_paragraph_format: bool,
     fonts: Vec<Span>,
@@ -79,6 +82,8 @@ impl Object {
             blank_caret: value["blank_caret"] == true,
             grow_text: value["grow_text"] == true,
             name: value["name"].as_str().unwrap_or("").to_owned(),
+            word_paragraph: value["word_paragraph"].as_u64().and_then(|n| usize::try_from(n).ok()),
+            word_cell: serde_json::from_value(value["word_cell"].clone()).ok(),
             hangul_format: value["hangul_format"] == true,
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
@@ -232,6 +237,7 @@ pub struct Editor {
     pending_event: Option<Event>,
     pending_insertion: Option<(&'static str, Value)>,
     find_replace: find_replace::FindReplace,
+    doc_clipboard_keys: doc_keys::ClipboardKeys,
     word_styles: Vec<WordStyle>,
     word_style_name: String,
     word_default_font: String,
@@ -315,6 +321,7 @@ impl Editor {
             pending_event: None,
             pending_insertion: None,
             find_replace: find_replace::FindReplace::default(),
+            doc_clipboard_keys: doc_keys::ClipboardKeys::default(),
             word_styles: Vec::new(),
             word_style_name: String::new(),
             word_default_font: String::new(),
@@ -1328,15 +1335,32 @@ impl Editor {
         if self.pending_input.is_none() {
             self.typefaces.clear_preview(ui.ctx());
         }
+        let doc = self.is_binary_word();
+        if doc {
+            self.find_replace.update_composition(ui.ctx(), self.session);
+        }
+        let doc_keys = doc && self.doc_keys_available(ui.ctx());
+        let mut doc_find = None;
+        let mut doc_nav = None;
         if self.engine_ready() && !self.saving && !self.closing
-            && self.cell_draft.is_none() && self.grid_removal.is_none()
+            && self.cell_draft.is_none() && self.grid_removal.is_none() && (!doc || doc_keys)
         {
             if self.find_replace.close_on_escape(ui.ctx()) {
                 self.focus_text(ui.ctx());
                 self.error = None;
             }
-            if let Some(replace) = find_replace::shortcut(ui.ctx()) {
+            let find_key = if doc { self.doc_find_key(ui.ctx()) } else { find_replace::shortcut(ui.ctx()) };
+            if let Some(replace) = find_key {
                 self.open_find(replace);
+            }
+            if doc && self.find_replace.has_query()
+                && (self.doc_canvas_has_focus(ui.ctx()) || self.find_replace.field_focused(ui.ctx(), self.session))
+                && let Some(previous) = self.doc_search_direction(ui.ctx())
+            {
+                doc_find = Some(self.find_replace.search_value(previous));
+            }
+            if doc && doc_find.is_none() && self.pending_insertion.is_none() {
+                doc_nav = self.doc_navigation_key(ui.ctx());
             }
         }
         if self.pending_insertion.is_some()
@@ -1345,7 +1369,14 @@ impl Editor {
             self.pending_insertion = None;
             self.error = None;
         }
+        if doc {
+            let focused = doc_keys && self.can_type() && self.text.is_some()
+                && self.doc_canvas_has_focus(ui.ctx());
+            self.doc_clipboard_keys.filter(ui.ctx(), focused);
+        }
         let history_key = self.history_shortcut(ui.ctx());
+        let doc_action = (doc_keys && self.engine_ready() && self.doc_canvas_has_focus(ui.ctx()))
+            .then(|| self.shortcuts(ui.ctx())).flatten();
         let (mut action, command) = self.workspace(ui, title, version);
 
         if self.waiting || self.failed_paragraph.is_some() {
@@ -1390,13 +1421,28 @@ impl Editor {
         if let Some(redo) = history_key {
             return self.step_history(ui.ctx(), redo);
         }
-        action = action.or_else(|| self.shortcuts(ui.ctx()));
+        if command.is_some() && doc {
+            return command;
+        }
+        if let Some(value) = doc_find {
+            return Some(self.request(ui.ctx(), "find", value));
+        }
+        if let Some((target, range)) = doc_nav {
+            return self.move_doc_caret(ui.ctx(), target, range);
+        }
+        action = action.or(doc_action).or_else(|| (!doc).then(|| self.shortcuts(ui.ctx())).flatten());
         match action {
             Some(("select", value)) => {
                 self.selected_shape = None;
                 let target = Target::read(&value);
                 self.reveal = target;
                 self.select(ui.ctx(), target, false, None)
+            }
+            Some(("save_shortcut", _)) => {
+                self.saving = true;
+                self.focus_reason = true;
+                ui.ctx().request_repaint();
+                None
             }
             Some(("review_docx", _)) => Some(Command::ReviewDocx),
             Some(("select_all", _)) => {
@@ -1580,6 +1626,9 @@ impl Editor {
                 return None;
             }
         }
+        if self.is_binary_word() {
+            return self.doc_keys_available(ctx).then(|| self.doc_history_key(ctx)).flatten();
+        }
         ctx.input_mut(|input| {
             let mut action = None;
             input.events.retain(|event| {
@@ -1598,6 +1647,7 @@ impl Editor {
     }
 
     fn dialog(&mut self, ctx: &Context) -> Option<Command> {
+        let restore_doc_focus = self.is_binary_word() && (self.saving || self.closing);
         let mut command = None;
         if self.saving {
             let modal = Modal::new(Id::new("save-slide-deck")).show(ctx, |ui| {
@@ -1640,22 +1690,35 @@ impl Editor {
                 self.closing = false;
             }
         }
+        if restore_doc_focus && !self.saving && !self.closing && command.is_none() {
+            self.focus_text(ctx);
+            ctx.request_repaint();
+        }
         command
     }
 
     fn shortcuts(&mut self, ctx: &Context) -> Option<(&'static str, Value)> {
-        let consume = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if consume(Modifiers::COMMAND, Key::S) && self.changed() {
-            self.saving = true;
-            self.focus_reason = true;
-            ctx.request_repaint();
+        let doc = self.is_binary_word();
+        let primary = if doc { doc_keys::primary(ctx) } else { Modifiers::COMMAND };
+        let consume = |modifiers, key| {
+            if doc { doc_keys::take(ctx, key, modifiers) }
+            else { ctx.input_mut(|i| i.consume_key(modifiers, key)) }
+        };
+        if consume(primary, Key::S) && self.changed() {
+            return Some(("save_shortcut", Value::Null));
+        }
+        if doc && self.pending_insertion.is_some() {
+            return None;
         }
         if self.selected.is_some() && (self.format != Format::Hangul || self.can_format_hangul()) {
             for (key, tool) in [(Key::B, "bold"), (Key::I, "italic"), (Key::U, "underline")] {
-                if consume(Modifiers::COMMAND, key) && self.text.is_some() {
+                if (self.text.is_some() || doc && self.has_selected_text()) && consume(primary, key) {
                     return Some((tool, Value::Null));
                 }
             }
+        }
+        if doc && self.has_selected_text() && let Some(action) = self.doc_format_key(ctx) {
+            return Some(action);
         }
         if self.text.is_none() {
             if self.selected.is_some() && self.format == Format::Slides {
@@ -1897,6 +1960,8 @@ impl Editor {
             }
         }
         let can_type = self.can_type();
+        let doc = self.is_binary_word();
+        let allow_escape = !doc || self.doc_keys_available(ui.ctx());
         let mut finish = false;
         let mut draft_cursor = None;
         let mut draft_insertion = None;
@@ -2222,7 +2287,9 @@ impl Editor {
                     draft_cursor = Some((edit.target, cursor));
                 }
             }
-            if !self.waiting && self.failed_paragraph.is_none()
+            if allow_escape && !self.waiting && self.failed_paragraph.is_none()
+                && (!doc || ctx.memory(|memory|
+                    memory.has_focus(id) || memory.had_focus_last_frame(id)))
                 && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
             {
                 finish = true;

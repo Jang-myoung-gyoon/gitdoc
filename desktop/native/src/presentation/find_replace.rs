@@ -8,6 +8,8 @@ pub(super) struct FindReplace {
     pub hit: Option<usize>,
     pub applied: bool,
     focus: bool,
+    composing: bool,
+    suppress_enter: bool,
 }
 
 pub(crate) fn shortcut(ctx: &Context) -> Option<bool> {
@@ -38,6 +40,38 @@ pub(crate) fn shortcut(ctx: &Context) -> Option<bool> {
 }
 
 impl FindReplace {
+    pub fn update_composition(&mut self, ctx: &Context, session: Id) {
+        self.suppress_enter = false;
+        if !self.field_focused(ctx, session) {
+            self.composing = false;
+            return;
+        }
+        ctx.input(|input| {
+            for event in &input.events {
+                let Event::Ime(ime) = event else { continue };
+                self.suppress_enter = true;
+                match ime {
+                    ImeEvent::Preedit(text) => self.composing = !text.is_empty(),
+                    ImeEvent::Commit(_) | ImeEvent::Disabled => self.composing = false,
+                    ImeEvent::Enabled => {}
+                }
+            }
+        });
+        self.suppress_enter |= self.composing;
+    }
+
+    pub fn composing(&self) -> bool {
+        self.composing
+    }
+
+    pub fn has_query(&self) -> bool {
+        !self.find.is_empty()
+    }
+
+    pub fn search_value(&self, previous: bool) -> Value {
+        json!({"find": self.find, "after": self.hit, "previous": previous})
+    }
+
     pub fn open(&mut self, replace: bool) {
         self.mode = Some(replace);
         self.focus = true;
@@ -91,7 +125,8 @@ impl FindReplace {
                     self.hit = None;
                     self.applied = false;
                 }
-                let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                let enter = !self.suppress_enter
+                    && field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                 if ui
                     .add_enabled(!self.find.is_empty(), Button::new("다음 찾기"))
                     .clicked()

@@ -190,6 +190,8 @@ PPTX opens with slide navigation and slide and object tools. DOC and DOCX open w
 
 Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Under **보기**, change zoom, toggle the navigator, page outline or paragraph marks, and enter full screen. **도구 접기** hides the current tab’s tools while keeping the quick actions available. Switching tabs and dismissing toolbar menus returns input to the current caret or selection. Change the point size with text selected to resize that range. With only a caret, the size applies to subsequent typing, including after Enter.
 
+In the DOC canvas, use Command on macOS and Ctrl on Windows for formatting and saving. See [DOC keyboard shortcuts](docs/doc-keyboard-shortcuts.md) for search, paragraph movement, and table-cell navigation.
+
 You can keep typing while formatting refreshes the current paragraph or text box. When moving between editable blocks on the same page, GitDoc also continues input while applying the previous block when the change keeps the document structure intact. Saving and page changes wait for the preceding edit to finish.
 
 Click whitespace beside a body line in a Word or Hangul document, or inside a PowerPoint text box, to place the caret after the closest character to the left. Clicking to the left of the line puts the caret at its start. The caret blinks while the editor keeps keyboard focus.
