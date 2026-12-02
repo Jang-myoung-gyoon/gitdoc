@@ -28,7 +28,13 @@
     ["design","deployment","secondary"]
   ];
   const records = new Map(), dots = new Map(), routes = new Map(), labels = new Map(), observedRoutes = new Map();
-  const colors = {running:"#11786d", waiting:"#ad570b", blocked:"#9f3458", transit:"#3a67b7", complete:"#3c579a"};
+  const colors = {running:"#11786d", waiting:"#ad570b", blocked:"#9f3458", transit:"#3a67b7",
+    complete:"#3c579a", cancelled:"#626b7b"};
+  const drift = {
+    queued:{x:2.4,y:.8,period:4300}, waiting:{x:.9,y:2.5,period:5000},
+    candidate:{x:2.1,y:1.8,period:3300}, blocked:{x:2.8,y:.6,period:2100},
+    complete:{x:1.3,y:1.3,period:5400}, cancelled:{x:1.2,y:.5,period:6000}
+  };
   const travelTime = 2400;
   let selected = null, layout = nodesWide, frame = 0;
 
@@ -110,6 +116,12 @@
     return null;
   }
 
+  function phaseFor(id) {
+    let hash = 0;
+    for (const character of id) hash = (Math.imul(hash, 31) + character.charCodeAt(0)) >>> 0;
+    return (hash % 1024) * (2*Math.PI/1024);
+  }
+
   function collect(pools) {
     const now = performance.now();
     const seen = new Set();
@@ -126,7 +138,8 @@
         const changed = previous && previous.node !== node;
         const transit = changed && !motion.matches ? {from:previous.node, until:now+travelTime} :
           (previous?.transit?.until > now ? previous.transit : null);
-        records.set(id, {run,node,transit,terminalAt:terminal ? previous.terminalAt || now : null});
+        records.set(id, {run,node,transit, phase:previous?.phase ?? phaseFor(id),
+          terminalAt:terminal ? previous.terminalAt || now : null});
       }
     }
     for (const id of records.keys()) {
@@ -169,14 +182,20 @@
       const p=route.getPointAtLength(route.getTotalLength()*Math.max(0,Math.min(1,t)));
       return [p.x,p.y,"transit"];
     }
-    if (item.run.kind === "running") {
+    const kind = item.run.kind;
+    if (kind === "running") {
       const angle = (motion.matches ? 0 : now/650)+index*1.05;
       return [x + Math.cos(angle)*(compact.matches?63:75), y + Math.sin(angle)*42,"running"];
     }
-    if (item.run.kind === "complete" || item.run.kind === "cancelled")
-      return [x + (compact.matches?63:76), y+21+index*9,"complete"];
-    if (compact.matches) return [x-31+(index%6)*11,y-43-Math.floor(index/6)*11,item.run.kind==="blocked"?"blocked":"waiting"];
-    return [x-80-Math.floor(index/6)*11,y-19+(index%6)*9,item.run.kind==="blocked"?"blocked":"waiting"];
+    const profile = drift[kind];
+    const angle = now * (2*Math.PI/profile.period) + item.phase;
+    const dx = motion.matches ? 0 : profile.x * Math.cos(angle);
+    const dy = motion.matches ? 0 : profile.y * Math.sin(angle);
+    if (item.terminalAt) {
+      return [x+(compact.matches?63:76)+Math.floor(index/4)*11+dx, y-7+(index%4)*10+dy, kind];
+    }
+    if (compact.matches) return [x-31+(index%6)*11+dx,y-43-Math.floor(index/6)*11+dy,kind];
+    return [x-80-Math.floor(index/6)*11+dx,y-19+(index%6)*9+dy,kind];
   }
 
   function paint(now) {
@@ -190,12 +209,13 @@
         records.delete(id);
         continue;
       }
-      const key = `${item.node}:${item.run.kind === "running"?"running":"other"}`;
+      const lane = item.terminalAt ? "terminal" : item.run.kind === "running" ? "running" : "waiting";
+      const key = `${item.node}:${lane}`;
       const i = present.get(key) || 0;
       present.set(key,i+1);
       const [x,y,state] = position(item,i,now);
       if (state === "transit") routeKeys.add(`${item.transit.from}:${item.node}`);
-      if (state !== "complete") {
+      if (!item.terminalAt) {
         const key = `${item.node}:${item.run.kind === "running" ? "running" : "waiting"}`;
         statusCounts.set(key,(statusCounts.get(key)||0)+1);
       }
@@ -215,7 +235,7 @@
       dot.setAttribute("aria-pressed", id === selected);
       dot.setAttribute("data-motion",state);
       dot.setAttribute("transform",`translate(${x} ${y})`);
-      dot.style.setProperty("--task",colors[state]);
+      dot.style.setProperty("--task",colors[state] || colors.waiting);
     }
     for (const [key,path] of observedRoutes) {
       if (!routeKeys.has(key)) {
@@ -234,8 +254,7 @@
     frame=0;
     if (panel.hidden || document.hidden) return;
     paint(now);
-    if (!motion.matches && [...records.values()].some(r => r.run.kind === "running" || r.transit?.until>now || r.terminalAt))
-      start();
+    if (!motion.matches && records.size) start();
   }
   function start() {
     if (!frame && !panel.hidden && !document.hidden) frame=requestAnimationFrame(tick);
