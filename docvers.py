@@ -289,6 +289,20 @@ def run_tool(args):
                 print(json.dumps(block.model_dump(mode="json"), ensure_ascii=False))
 
 
+def legacy_word(args):
+    from desktop.bridge import edit, legacy_word_structure
+    from desktop.legacy_word import OPERATION
+
+    if args.edits:
+        with args.edits.open(encoding="utf-8") as source:
+            edits = json.load(source)
+        result = edit(args.document_id, args.branch, args.version_id,
+                      {"operation": OPERATION, "edits": edits}, args.reason)
+    else:
+        result = legacy_word_structure(args.document_id, args.version_id)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
 def print_document(args):
     from desktop.bridge import print_preview
     from preview import PreviewError
@@ -367,6 +381,13 @@ def main():
     tool.add_argument("--json", default="{}", help="JSON 객체, 또는 표준 입력에서 읽으려면 -")
     tool.add_argument("--output", help="PNG 출력 경로, 또는 표준 출력에 PNG를 쓰려면 -")
     tool.set_defaults(run=run_tool)
+    word = commands.add_parser("word", help="DOC의 구조를 읽거나 검증된 DOC 편집본을 저장")
+    word.add_argument("document_id", type=int)
+    word.add_argument("version_id", type=int)
+    word.add_argument("--edits", type=Path, help="Word 구조 작업 JSON 배열")
+    word.add_argument("-b", "--branch", default="main")
+    word.add_argument("-m", "--reason", default="Word 문서 구조 편집")
+    word.set_defaults(run=legacy_word)
     printer = commands.add_parser("print", help="저장된 버전을 시스템 프린터로 보내기")
     printer.add_argument("document_id", type=int)
     printer.add_argument("version_id", type=int)

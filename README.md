@@ -258,6 +258,10 @@ In MCP, call `list_pdf_text_targets` for the source version and page. For a targ
 
 Open **개체 편집** on the current PDF page to insert a text box, rectangle, ellipse, triangle, or arrow. Click opposite corners of its box. Select an object created in this editor to move or delete it, or use **실행 취소** and **다시 실행** before saving. Text boxes support Korean and English when an installed font allows PDF embedding. Saving creates a PDF version with extractable text and vector paths and preserves the source version.
 
+### Legacy DOC page setup, references, and fields
+
+Run `docvers word DOCUMENT_ID VERSION_ID` to inspect a Word 97–2003 document. Supply `--edits FILE.json` to apply a batch and save a new DOC version under the desktop review policy. GitDoc uses LibreOffice to save and reopen the binary, then checks that the supported structures survived. See the [operation examples and verification record](docs/legacy-doc-structure-lane.ko.md).
+
 ## Exporting versions
 
 Open **Save** to export the selected version. Every supported format can be saved as PDF. Extra choices depend on the source format.
