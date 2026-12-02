@@ -110,7 +110,7 @@ fn blank_format(ui: &mut Ui, format: &mut String) {
         });
     if matches!(format.as_str(), "hwp" | "hwpx") {
         ui.weak("한글 빈 문서를 만들려면 rhwp 0.9.0 이상이 필요합니다.");
-    } else if matches!(format.as_str(), "ppt" | "xls" | "odt" | "ods" | "odp") {
+    } else if matches!(format.as_str(), "ppt" | "xls" | "ods" | "odp") {
         ui.weak("이 형식으로 만들려면 LibreOffice가 필요합니다.");
     }
 }
@@ -510,7 +510,7 @@ impl GitDoc {
         let extension = self.record(self.head()).map(|row| text(&row["extension"])).unwrap_or("");
         let format = match extension {
             "pptx" => Some(presentation::Format::Slides),
-            "doc" | "docx" => Some(presentation::Format::Word),
+            "doc" | "docx" | "docm" => Some(presentation::Format::Word),
             "hwp" | "hwpx" => Some(presentation::Format::Hangul),
             _ => None,
         };
@@ -1513,12 +1513,12 @@ impl GitDoc {
             {
                 self.open_pdf_objects();
             }
-            if extension == "docx"
+            if matches!(extension.as_str(), "docx" | "docm")
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("텍스트 수정")).clicked()
             {
                 self.open_editor_form();
             }
-            if extension == "docx"
+            if matches!(extension.as_str(), "docx" | "docm")
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("변경 추적 검토")).clicked()
             {
                 self.open_docx_review();
@@ -2874,8 +2874,7 @@ impl GitDoc {
                 Action::Submit => "submit",
                 Action::Edit => {
                     args["fields"] = match form.mode.as_str() {
-                        "blocks" if !form.find_mode => json!({"operation":"edit_blocks",
-                            "changes":form.office.as_ref().map(Editor::edits)}),
+                        "blocks" if !form.find_mode => form.office.as_ref().map(Editor::fields).unwrap_or_default(),
                         "blocks" => {
                             json!({"find":form.find,"replacement":form.replacement})
                         }
@@ -3417,7 +3416,12 @@ mod tests {
         while requests.try_recv().is_ok() {}
         app.doc = 5;
         app.branch = "draft".into();
-        app.detail = json!({"branch":{"head_id":82}});
+        app.detail = json!({"branch":{"head_id":82},"versions":[{"id":82,"extension":"docm"}]});
+        assert!(app.open_canvas_editor(1));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "deck_open");
+        assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"number":1}));
+        app.deck = None;
         app.open_docx_review();
         let request = requests.try_recv().unwrap();
         assert_eq!(request.op, "docx_revision_targets");

@@ -891,6 +891,8 @@ impl Editor {
                 | "italic"
                 | "underline"
                 | "strike"
+                | "superscript"
+                | "subscript"
                 | "color"
                 | "highlight"
                 | "align"
@@ -900,6 +902,7 @@ impl Editor {
                 | "tracking"
                 | "space_before"
                 | "space_after"
+                | "word_paragraph"
                 | "bullet"
                 | "number"
         ) {

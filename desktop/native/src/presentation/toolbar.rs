@@ -46,7 +46,7 @@ impl Editor {
             (Tab::Slide, "슬라이드", self.format == Format::Slides),
             (Tab::Layout, "페이지 설정", self.extension == "DOCX"),
             (Tab::View, "보기", true),
-            (Tab::Review, "검토", self.extension == "DOCX"),
+            (Tab::Review, "검토", matches!(self.extension.as_str(), "DOCX" | "DOCM")),
             (Tab::Table, "표 레이아웃", table),
             (Tab::Shape, "개체 배치", shape),
         ];
@@ -149,7 +149,7 @@ impl Editor {
                     }).response.on_hover_text("여러 구역이 있는 문서는 편집할 구역의 본문 문단을 선택하세요.");
                 }
                 Tab::Review => {
-                    if ui
+                    if self.extension == "DOCX" && ui
                         .selectable_label(self.track_changes, "변경 추적")
                         .on_hover_text("이 편집 세션에서 본문에 입력하거나 삭제한 텍스트를 DOCX 변경으로 기록합니다.")
                         .clicked()
@@ -377,14 +377,29 @@ impl Editor {
                     *action = Some((op, Value::Null));
                 }
             }
+            if self.extension == "DOCM" {
+                for (label, tip, operation) in [
+                    ("S", "취소선", "strike"),
+                    ("X²", "위 첨자", "superscript"),
+                    ("X₂", "아래 첨자", "subscript"),
+                ] {
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        *action = Some((operation, Value::Null));
+                    }
+                }
+            }
             for (label, color, operation) in [
                 ("글자색", &mut self.color, "color"),
                 ("강조색", &mut self.highlight, "highlight"),
             ] {
-                if operation == "highlight" && self.format == Format::Word {
+                if operation == "highlight" && self.format == Format::Word && self.extension != "DOCM" {
                     continue;
                 }
                 ui.menu_button(RichText::new(label).color(*color), |ui| {
+                    if operation == "highlight" && self.extension == "DOCM" && ui.button("없음").clicked() {
+                        *action = Some((operation, json!("none")));
+                        ui.close();
+                    }
                     for (name, value) in [
                         ("검정", Color32::BLACK),
                         ("흰색", Color32::WHITE),
@@ -424,6 +439,51 @@ impl Editor {
                 ] {
                     button(ui, true, label, "문단 정렬", || {
                         *action = Some(("align", json!(value)))
+                    });
+                }
+                if self.extension == "DOCM" {
+                    ui.menu_button("간격과 들여쓰기", |ui| {
+                        for (label, key, points) in [
+                            ("위 간격", "space_before", [0, 6, 12]),
+                            ("아래 간격", "space_after", [0, 6, 12]),
+                            ("왼쪽 들여쓰기", "indent_left", [0, 18, 36]),
+                            ("오른쪽 들여쓰기", "indent_right", [0, 18, 36]),
+                            ("첫 줄 들여쓰기·내어쓰기", "first_line", [-18, 0, 18]),
+                        ] {
+                            ui.menu_button(label, |ui| {
+                                for point in points {
+                                    if ui.button(format!("{point} pt")).clicked() {
+                                        *action = Some(("word_paragraph", json!({(key): point * 20})));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                        ui.menu_button("줄 간격", |ui| {
+                            for (label, line) in [("1", 240), ("1.5", 360), ("2", 480)] {
+                                if ui.button(label).clicked() {
+                                    *action = Some(("word_paragraph", json!({"line_spacing":line})));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                    ui.menu_button("페이지 흐름", |ui| {
+                        for (label, key) in [
+                            ("문단 앞에서 페이지 나누기", "page_break_before"),
+                            ("다음 문단과 함께", "keep_next"),
+                            ("문단 줄 함께", "keep_lines"),
+                            ("홀로 남은 줄 방지", "widow_control"),
+                        ] {
+                            ui.menu_button(label, |ui| {
+                                for (label, enabled) in [("켜기", true), ("끄기", false)] {
+                                    if ui.button(label).clicked() {
+                                        *action = Some(("word_paragraph", json!({(key): enabled})));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
                     });
                 }
                 if self.format != Format::Slides {
