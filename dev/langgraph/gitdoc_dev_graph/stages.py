@@ -8,12 +8,17 @@ from urllib.error import URLError
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 from time import time
+from uuid import NAMESPACE_URL, uuid5
+
+from httpx import HTTPError, HTTPStatusError
 
 from langgraph.graph import END, START, StateGraph
 
 from gitdoc_dev_graph import github_release as github
 from gitdoc_dev_graph import handoff
 from gitdoc_dev_graph import workflow as steps
+from gitdoc_dev_graph.on_demand import loopback_port, wake
+from gitdoc_dev_graph.supervision import connect
 from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, process_directories, rev
 
 
@@ -31,6 +36,41 @@ def stage_graph(name, nodes):
     for key, action in nodes.items():
         stage.add_node(key, action)
     return stage
+
+
+def wake_garbage_collector(state):
+    result = {"finished_at": time()}
+    status = state["status"]
+    delivery_url = os.environ.get("GITDOC_DEV_DELIVERY_URL")
+    collector_url = os.environ.get("GITDOC_DEV_GARBAGE_COLLECTOR_URL")
+    if (status not in {"features_merged", "released"} or os.environ.get("GITDOC_DEV_GITHUB_WRITES") != "1"
+            or not delivery_url or not collector_url):
+        return result
+    if status == "released":
+        heads = [state.get("github_release", {}).get("sha", "")]
+    else:
+        heads = state.get("github_merge", {}).get("merge_shas", [])
+    if not heads or not all(github.SHA.fullmatch(sha) for sha in heads):
+        return result
+    thread = str(uuid5(NAMESPACE_URL, f"gitdoc:delivery-gc:{status}:{','.join(sorted(set(heads)))}"))
+    try:
+        port = loopback_port(collector_url)
+        if port == loopback_port(delivery_url):
+            raise ValueError("Delivery and garbage collection use separate workers.")
+        wake(delivery_url, "garbage_collector", collector_url)
+        with connect(collector_url) as client:
+            client.threads.create(thread_id=thread, if_exists="do_nothing",
+                                  metadata={"title": "배포 완료 · 가비지 컬렉터", "gitdoc_queue": "maintenance"})
+            if not client.runs.list(thread, limit=1):
+                try:
+                    client.runs.create(thread, "gitdoc_garbage_collector", input={}, multitask_strategy="reject")
+                except HTTPStatusError as error:
+                    if error.response.status_code != 409 or not client.runs.list(thread, limit=1):
+                        raise
+        result["collector_handoff"] = {"status": "submitted", "thread": thread, "port": port}
+    except (HTTPError, OSError, RuntimeError, ValueError):
+        result["collector_handoff"] = {"status": "unavailable"}
+    return result
 
 
 def delivery_reader(release_client, root):
@@ -336,7 +376,7 @@ def merge_route(state):
     if needs_cleanup(state) and state["status"] != "cancelled":
         return "cleanup_after_feature"
     if state["status"] == "features_merged":
-        return "github_release" if state.get("release_batch") else "finish_merge"
+        return "github_release" if state.get("release_batch") else "wake_garbage_collector"
     if state["status"] == "cancelled":
         return END
     if (state["status"] != "github_merge_paused"
@@ -354,7 +394,7 @@ def batch_route(state, *, check_merge=False):
     if needs_cleanup(state):
         return "cleanup_after_release"
     if state["status"] == "released":
-        return END
+        return "wake_garbage_collector"
     if check_merge and state["github_release"]["phase"] == "merge" and os.environ.get("GITDOC_DEV_GITHUB_WRITES") == "1":
         return "merge_release"
     return "github_gate"
@@ -380,6 +420,7 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "merge_feature": partial(merge_feature, merge_advance=merge_advance),
         "merge_release": partial(github_batch_advance, release_advance=release_advance),
         "finish_merge": lambda _: {"finished_at": time()},
+        "wake_garbage_collector": wake_garbage_collector,
         "cleanup_after_feature": cleanup_worktrees, "cleanup_after_release": cleanup_worktrees,
         "github_release": partial(github_check, release_client=release_client),
         "github_gate": partial(github_gate, release_advance=release_advance),
@@ -393,12 +434,14 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "github_merge" if s["status"] == "handoff_pr_ready" else END), ["github_merge", END])
     for node in ("github_merge", "github_merge_gate", "merge_feature", "cleanup_after_feature"):
         stage.add_conditional_edges(node, merge_route, [
-            "github_merge", "github_merge_gate", "merge_feature", "github_release", "finish_merge",
+            "github_merge", "github_merge_gate", "merge_feature", "github_release", "wake_garbage_collector",
             "cleanup_after_feature", END])
-    stage.add_edge("finish_merge", END)
+    # Preserve the old terminal node for checkpoints created by earlier workers.
+    stage.add_edge("finish_merge", "wake_garbage_collector")
+    stage.add_edge("wake_garbage_collector", END)
     for node in ("github_release", "merge_release", "github_gate", "cleanup_after_release"):
         stage.add_conditional_edges(node, partial(batch_route, check_merge=node == "github_release"), [
-            "github_release", "github_gate", "merge_release", "cleanup_after_release", END])
+            "github_release", "github_gate", "merge_release", "cleanup_after_release", "wake_garbage_collector", END])
     # Wait for both initial receipts; subsequent package attempts keep the verified merge receipt.
     stage.add_edge(["merge_local", "package"], "package_result")
     stage.add_conditional_edges("package", lambda s: (
