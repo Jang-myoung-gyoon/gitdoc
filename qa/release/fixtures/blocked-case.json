@@ -1,0 +1,5 @@
+{
+  "status": "blocked",
+  "failure_kind": "environment",
+  "observed": "Deliberate negative fixture: interactive desktop session unavailable."
+}
