@@ -8,7 +8,7 @@ from unittest.mock import patch
 from PIL import Image, ImageChops
 
 import store
-from desktop.bridge import CanvasSession
+from desktop.bridge import CanvasSession, detail, register, save_file
 from desktop.document_objects import HANGUL
 from desktop.hangul_cell_appearance import HC
 from desktop.hangul_cells import HWP_UNITS_PER_MM, grid_cells, source_table, xml_signature
@@ -19,6 +19,7 @@ from extract import matches_format
 from mcp_server import get_preview_info, register_document, render_document_page
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, rhwp_command
+from text_pixel_checkpoint import pixel_checkpoint
 from workflow import review_revision
 
 
@@ -113,12 +114,12 @@ class HangulTableCellTests(unittest.TestCase):
             with patch.object(store, "DATABASE", folder/"cells.sqlite3"):
                 store.initialize()
                 store.set_desktop_review(True)
-                self.fixture(folder)
+                self.fixture(folder, cell_text="같은 값 A12")
                 for extension in ("hwp", "hwpx"):
                     with self.subTest(extension=extension):
                         self.check_format(folder, extension)
 
-    def fixture(self, folder):
+    def fixture(self, folder, *, cell_text="같은 값"):
         rhwp(["gen-table"], folder)
         rhwp(["edit", "delete-table", "output/gen_table.hwp", "--table", "0", "-o", "blank.hwp"], folder)
         rhwp(["edit", "insert-text", "blank.hwp", "--text", "표 주변 본문", "-o", "body.hwp"], folder)
@@ -131,7 +132,7 @@ class HangulTableCellTests(unittest.TestCase):
         for number, table, col in ((0, 0, 1), (1, 1, 0), (2, 1, 1)):
             target = "source.hwp" if number == 2 else f"text{number}.hwp"
             rhwp(["edit", "set-cell", prior, "--table", str(table), "--row", "1", "--col", str(col),
-                  "--text", "같은 값", "--keep-style", "-o", target], folder)
+                  "--text", cell_text, "--keep-style", "-o", target], folder)
             prior = target
         rhwp(["export-hwpx", "source.hwp", "source.hwpx"], folder)
 
@@ -152,26 +153,57 @@ class HangulTableCellTests(unittest.TestCase):
         cells = {tuple(cell["coordinate"]): cell for cell in table["cells"]}
         self.assertEqual(cells[(1, 0)]["text"], cells[(1, 1)]["text"])
         self.assertLess(cells[(1, 0)]["box"][0], cells[(1, 1)]["box"][0])
-        first = Image.open(opened["image"]).convert("RGB")
+        with Image.open(opened["image"]) as image:
+            first = image.convert("RGB")
+        protected = [cells[(1, 0)]["box"]]
+        target_box = [cells[(1, 1)]["box"]]
         action = {"address": address, "coordinate": [1, 1],
-                  "digest": opened["edit_digest"], "text": "새 한글 값"}
+                  "digest": opened["edit_digest"], "text": "새 한글 B34"}
+
+        def checkpoint(snapshot, stage, expected_text, *, changed, expected_frame=None):
+            current_table = next(t for t in snapshot["tables"] if t["address"] == address)
+            current = {tuple(cell["coordinate"]): cell["text"] for cell in current_table["cells"]}
+            self.assertEqual(current, {key: expected_text if key == (1, 1) else cell["text"]
+                                       for key, cell in cells.items()})
+            with Image.open(snapshot["image"]) as image:
+                frame = image.convert("RGB")
+            with self.subTest(extension=extension, stage=stage):
+                outside, target, report = pixel_checkpoint(
+                    extension, first, frame, protected, target_box, "cell-replace-" + stage,
+                    target_changed=changed,
+                )
+                self.assertEqual((outside, target > 0), (0, changed), report)
+                if expected_frame is not None:
+                    outside, target, report = pixel_checkpoint(
+                        extension, expected_frame, frame, protected, target_box,
+                        "cell-replace-" + stage + "-match", target_changed=False,
+                    )
+                    self.assertEqual((outside, target), (0, 0), report)
+            return frame
+
         for bad in ({"digest": "stale"}, {"coordinate": [1, 3]},
                     {"coordinate": [True, 1]}, {"text": "줄\n바꿈"}):
             with self.assertRaises(ValueError):
                 canvas.page(number=1, operation="edit_table_cell", value=dict(action, **bad))
         self.assertFalse(canvas.page(number=1, operation="edit_table_cell",
-                                     value=dict(action, text="같은 값"))["dirty"])
+                                     value=dict(action, text=cells[(1, 1)]["text"]))["dirty"])
         edited = canvas.page(number=1, operation="edit_table_cell", value=action)
         self.assertTrue(edited["dirty"])
-        self.assertIsNotNone(ImageChops.difference(first, Image.open(edited["image"]).convert("RGB")).getbbox())
+        edited_frame = checkpoint(edited, "rendered", action["text"], changed=True)
         with self.assertRaises(ValueError):
             canvas.page(number=1, operation="edit_table_cell", value=action)
         cleared = canvas.page(number=1, operation="edit_table_cell",
                               value=dict(action, digest=edited["edit_digest"], text=""))
         self.assertTrue(cleared["dirty"])
-        self.assertTrue(canvas.page(number=1, operation="undo")["redo"])
-        self.assertFalse(canvas.page(number=1, operation="undo")["dirty"])
-        self.assertTrue(canvas.page(number=1, operation="redo")["dirty"])
+        undo_clear = canvas.page(number=1, operation="undo")
+        self.assertTrue(undo_clear["redo"])
+        checkpoint(undo_clear, "undo-clear", action["text"], changed=True, expected_frame=edited_frame)
+        undo_edit = canvas.page(number=1, operation="undo")
+        self.assertFalse(undo_edit["dirty"])
+        checkpoint(undo_edit, "undo-edit", cells[(1, 1)]["text"], changed=False)
+        redo_edit = canvas.page(number=1, operation="redo")
+        self.assertTrue(redo_edit["dirty"])
+        checkpoint(redo_edit, "redo", action["text"], changed=True, expected_frame=edited_frame)
         proposal = canvas.save("Edit exactly one table cell", 1)
         self.assertEqual(proposal["status"], "pending")
         with store.database(readonly=True) as db:
@@ -181,12 +213,16 @@ class HangulTableCellTests(unittest.TestCase):
         self.assertEqual(after["extension"], extension)
         self.assertTrue(matches_format(extension, after["content"]))
         saved = folder/f"saved.{extension}"
-        saved.write_bytes(after["content"])
+        save_file(doc, proposal["id"], str(saved), extension, overwrite=False)
+        self.assertEqual(saved.read_bytes(), after["content"])
         target = next(cell for cell in selected_native["cells"] if (cell["row"], cell["col"]) == (1, 1))
         target["text"] = action["text"]
         self.assertEqual(exported_tables(saved), native)
         review_revision(doc, proposal["id"], "approve", base)
-        reopened = canvas.open(doc, "main", proposal["id"], 1)
+        imported = register(str(saved), f"Reopened synthetic {extension} table")
+        imported_head = detail(imported, "main")["branch"]["head_id"]
+        reopened = canvas.open(imported, "main", imported_head, 1)
+        checkpoint(reopened, "reopened", action["text"], changed=True, expected_frame=edited_frame)
         self.assertIn("표 주변 본문", [item["text"] for item in reopened["objects"]])
         self.assertIn(action["text"], [cell["text"] for table in reopened["tables"] for cell in table["cells"]])
         self.assertEqual(get_preview_info(doc, proposal["id"], base)["page_counts"], [1, 1])
