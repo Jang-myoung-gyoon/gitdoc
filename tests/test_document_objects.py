@@ -334,6 +334,48 @@ class WordDocumentObjectTests(DocumentObjectChecks, unittest.TestCase):
         docx = (folder / "sample.docx").read_bytes()
         (folder / "sample.doc").write_bytes(convert_format("docx", "doc", docx))
 
+    def test_docx_table_width_options_round_trip_as_native_properties(self):
+        version = register_document(str(self.folder / "sample.docx"), "Word table width options")["version"]
+        document_id, base = version["document_id"], version["id"]
+        session = CanvasSession()
+        self.addCleanup(session.close)
+        session.open(document_id, "main", base, 1)
+        for mode, width in (("window", None), ("contents", None), ("fixed", 22)):
+            page = session.page(number=1, operation="table", value={
+                "dimensions": [2, 2], "fit": mode, "width_mm": width,
+            })
+            self.assertTrue(page["image"])
+        with self.assertRaisesRegex(ValueError, "너비"):
+            session.page(number=1, operation="table", value={
+                "dimensions": [2, 2], "fit": "fixed", "width_mm": 0,
+            })
+        updated = session.save("Set three table width behaviors", 1)["id"]
+        with store.database(readonly=True) as db:
+            saved = store.find_version(db, document_id, updated, "content, extension")
+            self.assertEqual(saved["extension"], "docx")
+            self.assertEqual(store.find_version(db, document_id, base, "content")["content"],
+                             (self.folder / "sample.docx").read_bytes())
+        with open_package(saved["content"]) as archive:
+            root = parse_part(archive, "word/document.xml")
+        tables = root.findall(f".//{WORD_TAG}tbl")
+        actual = {}
+        for table in tables:
+            width = table.find(f"{WORD_TAG}tblPr/{WORD_TAG}tblW")
+            kind = width.get(WORD_TAG + "type")
+            layout = table.find(f"{WORD_TAG}tblPr/{WORD_TAG}tblLayout")
+            grid = table.findall(f"{WORD_TAG}tblGrid/{WORD_TAG}gridCol")
+            cells = table.findall(f".//{WORD_TAG}tcW")
+            actual[kind] = (width.get(WORD_TAG + "w"),
+                            None if layout is None else layout.get(WORD_TAG + "type"),
+                            [column.get(WORD_TAG + "w") for column in grid],
+                            [cell.get(WORD_TAG + "type") for cell in cells])
+        self.assertEqual(len(tables), 3)
+        self.assertEqual(actual["pct"], ("5000", None, ["4500"] * 2, ["dxa"] * 4))
+        self.assertEqual(actual["auto"], ("0", "autofit", ["360"] * 2, ["dxa"] * 4))
+        self.assertEqual(actual["dxa"], ("2494", "fixed", ["1247"] * 2, ["dxa"] * 4))
+        review_revision(document_id, updated, "approve", base)
+        self.assertTrue(session.open(document_id, "main", updated, 1)["image"])
+
     def test_adjacent_tables_stay_distinct_in_saved_doc(self):
         path = self.folder / "sample.doc"
         version = register_document(str(path), "Adjacent Word tables")["version"]

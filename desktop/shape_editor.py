@@ -343,11 +343,12 @@ def inline_character(shape):
     raise ValueError(INLINE_PLACEMENT)
 
 
-def verify_inline_hwp(expected, reopened, section):
+def verify_inline_hwp(expected, reopened, section, *,
+                      message="HWP에 저장한 도형과 주변 본문을 확인할 수 없어 변경을 적용하지 않았습니다."):
     part = f"Contents/section{section}.xml"
     with open_package(expected) as before, open_package(reopened) as after:
         if property_signature(parse_part(before, part)) != property_signature(parse_part(after, part)):
-            raise ValueError("HWP에 저장한 도형과 주변 본문을 확인할 수 없어 변경을 적용하지 않았습니다.")
+            raise ValueError(message)
 
 
 def shape_can_move(shape, index, direction, hangul, binary_word):
