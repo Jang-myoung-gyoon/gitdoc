@@ -13,6 +13,7 @@ from langgraph.graph import END, START, StateGraph
 
 from gitdoc_dev_graph import github_release as github
 from gitdoc_dev_graph import handoff
+from gitdoc_dev_graph.pr_followups import repin_queue
 from gitdoc_dev_graph import workflow as steps
 from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, process_directories, rev
 
@@ -151,6 +152,14 @@ def release_result(state):
     if result["status"] in {"ready_for_release_handoff", "cancelled"}:
         result["finished_at"] = time()
     if result["status"] == handoff.READY:
+        if state.get("repair_base"):
+            sha = state["handoff_pr"]["head_sha"]
+            root = Path(state["root"])
+            scope = git(root, "diff", "--name-only", "-z", state["repair_tree"], state["candidate"]).stdout
+            if (not handoff.ancestor(root, sha, state["candidate"])
+                    or set(filter(None, scope.split("\0"))) - set(state["repair_paths"])):
+                return steps.rework(state, ["logic"], "Conflict repair must retain the exact PR head and preserve "
+                                    "all files outside the confirmed conflict paths.", stage="integration")
         result["handoff_ready"] = True
     return result
 
@@ -217,7 +226,13 @@ def merge_receipt(receipt):
 def merge_check(state, release_client):
     try:
         client = delivery_reader(release_client, Path(state["root"]))
-        receipt = github.inspect_queue(client, state["merge_queue"])
+        queue = state["merge_queue"]
+        receipt = github.inspect_queue(client, queue)
+        changes = []
+        if not state.get("release_batch") and not state.get("candidate_handoff"):
+            queue, changes = repin_queue(client, queue, receipt)
+            if changes:
+                receipt = github.inspect_queue(client, queue)
         if state.get("candidate_handoff") and receipt["phase"] == "merge_feature":
             main = client.call("/branches/main")["commit"]["sha"]
             status, runs = github.required_runs(client, main, "push", github.REQUIRED, branch="main")
@@ -231,6 +246,8 @@ def merge_check(state, release_client):
                                                     merge_sha=main))
         receipt = recover_runner(state, receipt)
         result = merge_receipt(receipt)
+        if changes:
+            result |= {"merge_queue": queue, "queue_refresh": [*state.get("queue_refresh", []), *changes][-30:]}
         recovery = receipt.get("recovery")
         if recovery and not recovery.get("retried") and state.get("github_merge", {}).get("recovery") != recovery:
             result |= steps.advise(state, "deployment", "Summarize the verified CI failure and repair path.", receipt)

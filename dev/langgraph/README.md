@@ -205,3 +205,10 @@ candidate commits. An old candidate can be handed off only if its scope is
 disjoint from changes on current main, open PRs, and peer candidates. Overlapping
 work remains available for integration review. After inspecting the preview,
 `recover --legacy` applies the same checks and submits eligible candidates.
+
+Ordinary feature queues can advance an outdated PR head only when the open
+same-repository PR still targets main and its current commit contains the old
+head. GitHub checks the new exact commit through the normal merge gate. A real
+merge conflict starts a separate implementation run for that PR and main
+commit. The run checks the reconciled commit and hands it back to the existing
+PR. Separate release batches retain their exact pinned heads.

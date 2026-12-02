@@ -13,6 +13,7 @@ from gitdoc_dev_graph.models import STAGE_MODELS
 
 PROFILES = {
     "docs": None,
+    "graph": ("python", "-m", "unittest", "discover", "-s", "dev/langgraph/tests"),
     "python": ("python", "-m", "unittest", "discover", "-s", "tests", "-v"),
     "desktop": ("cargo", "test", "--locked", "--manifest-path", "desktop/native/Cargo.toml"),
     "browser": ("node", "tests/test_browser_scroll.cjs"),
@@ -161,7 +162,8 @@ def validate(path, base, profile, python):
     if command := PROFILES[profile]:
         if command[0] == "python":
             command = (python, *command[1:])
-        checks.append(run_check(path, profile, command))
+        extra = {"PYTHONPATH": str(path / "dev/langgraph")} if profile == "graph" else None
+        checks.append(run_check(path, profile, command, extra_env=extra))
     return checks
 
 

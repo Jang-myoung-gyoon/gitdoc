@@ -39,6 +39,9 @@ class Request(TypedDict, total=False):
     merge_queue: list[FeaturePR]
     discover_merge_queue: bool
     release_batch: ReleaseBatch
+    repair_base: str
+    repair_tree: str
+    repair_paths: list[str]
     handoff_pr: FeaturePR
     instruction_at: str
     candidate_handoff: dict
@@ -85,6 +88,7 @@ class State(Request, total=False):
     cleanup: dict
     handoff_ready: bool
     handoff_receipt: dict
+    queue_refresh: list[dict]
 
 
 DEFAULT_MAX_RETRIES = 12
@@ -141,6 +145,8 @@ def design(state: Request):
     if not (root / "docvers.py").is_file() or git(root, "rev-parse", "--show-toplevel").stdout.strip() != str(root):
         raise ValueError("Select a local GitDoc checkout.")
     base = refresh_main(root)
+    if state.get("repair_base") and state["repair_base"] != base:
+        raise ValueError("The conflict repair base changed before implementation could start.")
     run = uuid4().hex
     result = {
         "status": "designed", "work_items": items, "root": str(root), "run": run,

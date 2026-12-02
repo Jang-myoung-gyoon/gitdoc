@@ -125,6 +125,7 @@ def summarize(thread, snapshot, run):
     metadata = thread.get("metadata") or {}
     return {
         "waiting_for": waiting_for(values, node_names, kind),
+        "repair_pr": (metadata.get("gitdoc_repair") or {}).get("pull_request"),
         "source_thread": (values.get("candidate_handoff") or {}).get("thread"),
         "title": str(metadata.get("title") or values.get("task") or "제목 없는 실행")[:220],
         "stage": STAGES.get(values.get("stage"), ""),
@@ -201,6 +202,12 @@ async def workers(request):
                 pool["activity"]["status"] = "parked"
                 if worker.last_pool:
                     pool["runs"] = [run for run in worker.last_pool["runs"] if run["kind"] not in {"running", "queued"}]
+    repairs = {row["repair_pr"]: row["url"] for pool in pools for row in pool["runs"] if row.get("repair_pr")}
+    for pool in pools:
+        for row in pool["runs"]:
+            for dependency in row.get("waiting_for", []):
+                if link := repairs.get(dependency.get("repair_pr")):
+                    dependency["followup_url"] = link
     handoffs = {row["source_thread"]: row for pool in pools for row in pool["runs"]
                 if row.get("source_thread")}
     for pool in pools:

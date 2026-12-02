@@ -278,6 +278,12 @@ function renderDependencies(container, entries) {
     item.textContent = entry.text;
     const links = document.createElement("div");
     showGithubLinks(links, entry.urls || []);
+    if (entry.followup_url && /^\/gitdoc-progress\?worker=[0-9]+&thread=[0-9a-f-]{36}$/.test(entry.followup_url)) {
+      const followup = document.createElement("a");
+      followup.href = entry.followup_url;
+      followup.textContent = "충돌 해결 작업 보기";
+      links.append(followup);
+    }
     if (links.childElementCount) item.append(links);
     list.append(item);
   }

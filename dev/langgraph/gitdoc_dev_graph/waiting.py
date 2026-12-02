@@ -53,7 +53,7 @@ def receipt_dependency(receipt, values):
         target = f"`{actual[:12]}`" if actual else "현재 HEAD"
         return dependency(f"{label}의 {target}를 확인하고 대기열 커밋{revision} 갱신", urls)
     if receipt.get("mergeable_state") == "dirty" or "mergeability: dirty" in detail:
-        return dependency(f"{label}의 main 병합 충돌 해소와 새 커밋 검사 통과", urls)
+        return dependency(f"{label}의 main 병합 충돌 해소와 새 커밋 검사 통과", urls) | {"repair_pr": pr}
     if detail.startswith("Signed release packaging"):
         return dependency(ci_label(receipt, f"{values.get('release_batch', {}).get('tag', '릴리스')}{revision}",
                                    (PACKAGING,)), urls)

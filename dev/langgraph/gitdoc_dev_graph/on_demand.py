@@ -65,6 +65,7 @@ class Worker:
         env = {"GITDOC_DEV_GITHUB_WRITES": "0", "GITDOC_DEV_GC_WRITES": "0"}
         if self.role == "implementation":
             env["GITDOC_DEV_WORKERS"] = "codex"
+            env["GITDOC_DEV_PYTHON"] = os.environ.get("GITDOC_DEV_PYTHON", sys.executable)
         folder = self.root / ".langgraph_api"
         folder.mkdir(mode=0o700, exist_ok=True)
         with (folder / "on-demand.log").open("ab") as log:

@@ -9,6 +9,7 @@ from httpx import HTTPError, HTTPStatusError
 
 from gitdoc_dev_graph import github_release as github
 from gitdoc_dev_graph import handoff
+from gitdoc_dev_graph.pr_followups import blocked_operations
 from gitdoc_dev_graph.supervision import connect
 from gitdoc_dev_graph.worktree import git
 
@@ -134,7 +135,7 @@ def resume(client, thread, receipt, *, command=None, checkpoint=None, preview=Fa
     return "resumed"
 
 
-def inspect_source(source, github_client, cache, *, preview):
+def inspect_source(source, github_client, cache, *, preview, delivery=None, root=None):
     candidates = []
     summary = Counter()
     with connect(source) as client:
@@ -154,6 +155,16 @@ def inspect_source(source, github_client, cache, *, preview):
                         summary[result] += 1
                     else:
                         summary["other_interrupts"] += 1
+                        if delivery and source == delivery:
+                            for action, evidence in blocked_operations(
+                                    root, delivery, github_client, source, state, preview=preview):
+                                if action == "repin":
+                                    result = resume(client, thread, evidence,
+                                                    command={"resume": {"action": "refresh"}},
+                                                    checkpoint=state.get("checkpoint"), preview=preview)
+                                    summary["repin_" + result] += 1
+                                elif action == "repair":
+                                    summary["repair_preview" if preview else "repair_queued"] += 1
                 else:
                     summary["non_retryable"] += 1
         for row in threads(client, "idle"):
@@ -171,7 +182,7 @@ def reconcile(root, url, sources, *, preview=False, legacy=False):
     cache, totals, candidates = {}, Counter(), []
     for source in sorted(sources | {url}):
         try:
-            summary, old = inspect_source(source, github_client, cache, preview=preview)
+            summary, old = inspect_source(source, github_client, cache, preview=preview, delivery=url, root=root)
             totals.update(summary)
             candidates.extend(old)
         except (HTTPError, OSError, ValueError, KeyError, github.ReleaseError):
