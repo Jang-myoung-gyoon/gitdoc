@@ -143,17 +143,43 @@ class WordRangePreservationTests(unittest.TestCase):
                     result[identity] = characters
             return result
 
-        expected = blocks(original)
+        before = blocks(original)
+        expected = {key: styles.copy() for key, styles in before.items()}
         identity = 1 if same_line else 2
-        text = "".join(character for character, *_ in expected[identity])
+        text = "".join(character for character, *_ in before[identity])
         start = text.index("B34")
         end = start + len("B34")
-        with closing(PagedEditor("docx", original)) as editor:
-            changed = editor.apply(editor.data, "size", None, {"id": identity}, 27, [start, end])
         for offset in range(start, end):
             character, family, _, color = expected[identity][offset]
             expected[identity][offset] = (character, family, "54", color)
-        self.assertEqual(blocks(changed), expected)
+
+        rendered = []
+
+        def capture(data, number, **_):
+            self.assertEqual(number, 1)
+            rendered.append(blocks(data))
+            return {"page": number}
+
+        with TemporaryDirectory() as directory, patch.object(
+            store, "DATABASE", Path(directory) / "synthetic.sqlite3"
+        ), patch.object(PagedEditor, "render", side_effect=capture), closing(CanvasSession()) as canvas:
+            store.initialize()
+            store.set_desktop_review(False)
+            path = Path(directory) / "mixed-runs.docx"
+            path.write_bytes(original)
+            doc = register(str(path), "Synthetic Word range")
+            base = detail(doc, "main")["branch"]["head_id"]
+            canvas.open(doc, "main", base, 1)
+            canvas.page(number=1, text_edit={
+                "target": {"id": identity}, "text": text, "sizes": [[start, end, 27]],
+            })
+            canvas.page(number=1, operation="undo")
+            canvas.page(number=1, operation="redo")
+            saved = canvas.save("Preserve Word runs outside the selected size range", 1)
+            canvas.open(doc, "main", saved["id"], 1)
+            self.assertEqual(canvas.extension, "docx")
+            self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(rendered, [before, expected, before, expected, expected])
 
 
 class SlideRangePreservationTests(unittest.TestCase):
