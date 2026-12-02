@@ -29,12 +29,15 @@ PACKAGING = "Release packages"
 VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_ARCHIVE = 500 * 1024 * 1024
+MAX_RUNNER_ATTEMPTS = 4
+RUNNER_NOT_ACQUIRED = "The job was not acquired by Runner of type hosted"
 
 
 class FeaturePR(TypedDict):
     pull_request: int
     head_sha: str
     parent_pr: NotRequired[int]
+    main_recovery_sha: NotRequired[str]
 
 
 class ReleaseBatch(TypedDict):
@@ -82,6 +85,9 @@ def validated_queue(queue):
                 or not isinstance(sha, str) or not SHA.fullmatch(sha)
                 or (parent is not None and (type(parent) is not int or parent not in seen))):
             raise ValueError("Feature PRs must be unique and any stack parent must precede its child.")
+        replacement = item.get("main_recovery_sha")
+        if replacement is not None and (not isinstance(replacement, str) or not SHA.fullmatch(replacement)):
+            raise ValueError("A main recovery commit must be an exact SHA.")
         seen.add(number)
     return queue
 
@@ -126,6 +132,18 @@ class GitHub:
             if missing and error.code == 404:
                 return None
             raise ReleaseError(f"GitHub {method} returned HTTP {error.code}.") from None
+
+    def rerun_failed_jobs(self, run_id):
+        url = f"{API}/repos/{REPO}/actions/runs/{run_id}/rerun-failed-jobs"
+        try:
+            with self.request(url, "POST") as response:
+                if response.status != 201:
+                    raise ReleaseError(f"GitHub rerun returned HTTP {response.status}.")
+                return True
+        except HTTPError as error:
+            if error.code in {409, 422}:
+                return False
+            raise ReleaseError(f"GitHub rerun returned HTTP {error.code}.") from None
 
     def download(self, path, target=None):
         """Follow a single official download redirect without forwarding the owner credential."""
@@ -187,13 +205,15 @@ def owner_client(root):
     return client
 
 
-def required_runs(client, sha, event, required, branch=None, pull_request=None):
+def required_runs(client, sha, event, required, branch=None, pull_request=None, after=""):
     params = {"head_sha": sha, "event": event, "per_page": 100}
     if branch:
         params["branch"] = branch
     rows = client.call("/actions/runs?" + urlencode(params))["workflow_runs"]
     selected = {}
     for row in rows:
+        if after and row.get("created_at", "") < after:
+            continue
         if pull_request is not None and not any(
                 pr["number"] == pull_request and pr["base"]["ref"] == "main"
                 for pr in row.get("pull_requests", [])):
@@ -231,6 +251,84 @@ def asset_digest(path):
 
 def progress(phase, detail, **meta):
     return {"phase": phase, "detail": detail, **meta}
+
+
+RECOVERY = {
+    "pr_ci": "Read the failing job logs. Send the fix to implementation and verification, then wait for checks on the new PR head.",
+    "main_ci": "Check the failed jobs. The delivery worker retries confirmed hosted-runner assignment failures. If a job ran and failed, repair it and verify the resulting main checks.",
+    "release_package": "Inspect packaging logs. Retry an identified transient job on the same SHA. For a code fix, validate a new batch without moving an existing tag.",
+}
+
+
+def recovery(stage, sha, status, runs):
+    if status != "failed":
+        return {}
+    failed = [{"name": name, "url": run["html_url"], "conclusion": run["conclusion"]}
+              for name, run in runs.items()
+              if run["status"] == "completed" and run["conclusion"] != "success"]
+    return {"recovery": {"stage": stage, "sha": sha, "instruction": RECOVERY[stage], "checks": failed}}
+
+
+def unassigned_hosted_jobs(client, run):
+    run_id, attempt = run.get("id"), run.get("run_attempt")
+    if type(run_id) is not int or run_id < 1 or type(attempt) is not int or not 1 <= attempt < MAX_RUNNER_ATTEMPTS:
+        return False
+    result = client.call(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    jobs = result["jobs"]
+    if result["total_count"] != len(jobs) or not all(
+            job.get("run_id") == run_id and job.get("head_sha") == run["head_sha"]
+            and job.get("status") == "completed" for job in jobs):
+        return False
+    failed = [job for job in jobs if job.get("conclusion") not in {"success", "skipped", "neutral"}]
+    return bool(failed) and all(
+        job.get("conclusion") in {"cancelled", "failure"}
+        and job.get("runner_id") in {None, 0} and not job.get("runner_name") and not job.get("steps")
+        and type(job.get("id")) is int and job["id"] > 0
+        and any(RUNNER_NOT_ACQUIRED in note.get("message", "") for note in
+                client.call(f"/check-runs/{job['id']}/annotations?per_page=100"))
+        for job in failed
+    )
+
+
+def retry_main_ci(root, receipt, *, enabled):
+    problem = receipt.get("recovery", {})
+    sha = problem.get("sha", "")
+    if not enabled or problem.get("stage") != "main_ci" or not SHA.fullmatch(sha):
+        return receipt
+    retried = []
+    try:
+        client = owner_client(root)
+        _, runs = required_runs(client, sha, "push", REQUIRED, branch="main")
+        for run in runs.values():
+            if (run.get("head_branch") != "main" or run["status"] != "completed"
+                    or run["conclusion"] not in {"failure", "cancelled"}
+                    or not unassigned_hosted_jobs(client, run)):
+                continue
+            latest = client.call(f"/actions/runs/{run['id']}")
+            keys = ("id", "head_sha", "head_branch", "event", "name", "run_attempt", "status", "conclusion")
+            if all(latest.get(key) == run[key] for key in keys) and client.rerun_failed_jobs(run["id"]):
+                retried.append(run["name"])
+    except ReleaseError as error:
+        receipt = receipt | {"detail": f"{receipt['detail']} Automatic runner retry: {error}"}
+    except (OSError, ValueError, KeyError, TypeError):
+        receipt = receipt | {"detail": f"{receipt['detail']} Could not verify the automatic runner retry."}
+    if retried:
+        return receipt | {"detail": f"{receipt['detail']} Restarted unassigned jobs: {', '.join(retried)}. Waiting for completion.",
+                          "recovery": problem | {"retried": retried,
+                                                 "instruction": "The runner retry will be checked on the next Actions completion signal."}}
+    return receipt
+
+
+def base_change_time(client, number):
+    latest = ""
+    for page in range(1, 21):
+        events = client.call(f"/issues/{number}/timeline?per_page=100&page={page}")
+        for event in events:
+            if event.get("event") == "base_ref_changed":
+                latest = max(latest, event["created_at"])
+        if len(events) < 100:
+            return latest
+    raise ReleaseError("Could not verify the latest PR retarget event.")
 
 
 def needs_decision(detail, code, title, facts, question, **meta):
@@ -276,9 +374,19 @@ def inspect_feature(client, item, merged):
             return progress("wait", f"PR #{number} merge is not present in GitDoc main.", **details)
         status, runs = required_runs(client, commit, "push", REQUIRED, branch="main")
         details["urls"].extend(run["html_url"] for run in runs.values())
+        replacement = item.get("main_recovery_sha")
+        if (status == "failed" and replacement and replacement != commit
+                and replacement == client.call("/branches/main")["commit"]["sha"]
+                and compare(client, commit, replacement)):
+            recovered, repair_runs = required_runs(client, replacement, "push", REQUIRED, branch="main")
+            details["urls"].extend(run["html_url"] for run in repair_runs.values())
+            if recovered == "passed":
+                return progress("merged", f"PR #{number} is in main and recovery CI passed on {replacement[:12]}.",
+                                branch=pull["head"]["ref"], merge_sha=commit,
+                                main_recovery_sha=replacement, **details)
         if status != "passed":
             return progress("wait_main", f"PR #{number} merged. Main CI for {commit[:12]} is {status}.",
-                            merge_sha=commit, **details)
+                            merge_sha=commit, **details, **recovery("main_ci", commit, status, runs))
         return progress("merged", f"PR #{number} is in GitDoc main and its CI passed.",
                         branch=pull["head"]["ref"], merge_sha=commit, **details)
     if pull["state"] != "open":
@@ -291,29 +399,36 @@ def inspect_feature(client, item, merged):
     if parent is not None and parent not in merged:
         return progress("wait", f"PR #{number} is waiting for parent PR #{parent} in main.", **details)
     if base != "main":
-        if parent is not None and base == merged[parent]:
-            return progress("retarget_feature", f"PR #{number} can be retargeted from {base} to main.",
-                            base=base, **details)
-        return needs_decision(f"PR #{number} has an unrecognized base branch ({base}).",
-                              "base_mismatch", f"PR #{number} 대상 브랜치 확인", [f"현재 대상: {base}",
-                              "대기열에서 확인한 선행 PR로 이 대상 브랜치를 입증할 수 없습니다."],
-                              "선행 PR을 대기열에 추가할지 또는 대상 브랜치를 직접 검토할지 결정해 주세요.",
-                              **details)
-    status, runs = required_runs(client, sha, "pull_request", REQUIRED, pull_request=number)
+        base_sha = pull["base"]["sha"]
+        release_base = base.startswith(("release/", "release-", "codex/release-"))
+        known_parent = parent is not None and base == merged[parent]
+        if not release_base and SHA.fullmatch(base_sha) and (known_parent or parent is None) and compare(client, base_sha, "main"):
+            return progress("retarget_feature", f"PR #{number} can be retargeted from merged base {base} to main.",
+                            base=base, base_sha=base_sha, **details)
+        if release_base or (parent is not None and not known_parent):
+            return needs_decision(f"PR #{number} has an unrecognized base branch ({base}).",
+                                  "base_mismatch", f"PR #{number} 대상 브랜치 확인", [f"현재 대상: {base}", f"대상 HEAD: {base_sha}",
+                                  "릴리스 브랜치이거나 대기열에 지정된 선행 PR의 브랜치와 다릅니다."],
+                                  "대기열의 선행 PR 또는 대상 브랜치를 수정할지, 이 PR을 보류할지 결정해 주세요.",
+                                  **details)
+        return progress("wait", f"PR #{number} targets {base}, whose current head is not eligible for retargeting.",
+                        **details)
+    after = base_change_time(client, number) if pull.get("updated_at") else ""
+    status, runs = required_runs(client, sha, "pull_request", REQUIRED, pull_request=number, after=after)
     details["urls"].extend(run["html_url"] for run in runs.values())
     mergeable = pull.get("mergeable_state")
     if status == "passed" and mergeable in ("unstable", "blocked"):
         return inspect_mergeability(client, sha, number, mergeable, **details)
     if status != "passed" or mergeable != "clean":
         return progress("wait", f"PR #{number} CI: {status}. GitHub mergeability: {mergeable}.",
-                        **details)
+                        **details, **recovery("pr_ci", sha, status, runs))
     return progress("merge_feature", f"PR #{number} passed checks and can merge into GitDoc main.",
                     base=base, base_sha=pull["base"]["sha"], **details)
 
 
 def inspect_queue(client, queue):
     merged, blockers, merge_shas = {}, [], []
-    ready = None
+    ready = retarget = None
     for item in validated_queue(queue):
         result = inspect_feature(client, item, merged)
         if result["phase"] == "merged":
@@ -321,11 +436,14 @@ def inspect_queue(client, queue):
             merge_shas.append(result["merge_sha"])
         elif result["phase"] in {"wait", "wait_main"}:
             blockers.append(result)
-        elif ready is None:
-            ready = result
+        else:
+            if ready is None:
+                ready = result
+            if result["phase"] == "retarget_feature" and retarget is None:
+                retarget = result
     summary = {"merged_prs": list(merged), "merge_shas": merge_shas, "blockers": blockers}
     if awaiting_main := next((item for item in blockers if item["phase"] == "wait_main"), None):
-        return awaiting_main | summary
+        return (retarget or awaiting_main) | summary
     if ready is not None:
         return ready | summary
     if blockers:
@@ -346,8 +464,7 @@ def advance_queue(root, queue, expected, *, enabled):
     if actual["phase"] == "retarget_feature":
         client.call(endpoint, "PATCH", {"base": "main"})
         # A base change requires current checks for the PR targeting main.
-        return progress("wait", f"PR #{actual['pull_request']} now targets main. Wait for its new PR checks.",
-                        merged_prs=actual["merged_prs"], urls=actual["urls"])
+        return inspect_queue(client, queue)
     if actual["phase"] == "merge_feature":
         result = client.call(f"{endpoint}/merge", "PUT", {"sha": actual["sha"], "merge_method": "merge"})
         if not result["merged"]:
@@ -384,8 +501,21 @@ def release_retention(client):
     return heads, branches
 
 
+def pull_requests(client, **query):
+    return github_pages(client, "/pulls", **query)
+
+
+def discover_queue(client, features=None):
+    scope = set(features) if features is not None else None
+    return [{"pull_request": pull["number"], "head_sha": pull["head"]["sha"]}
+            for pull in pull_requests(client, state="open", sort="created", direction="asc")
+            if not pull.get("draft")
+            and (scope is None or pull["number"] in scope)
+            and all((pull[side].get("repo") or {}).get("full_name") == REPO for side in ("base", "head"))][:30]
+
+
 def cleanup_remote_branches(root, client, main, *, release_heads=(), release_branches=(), dry_run=False):
-    open_refs = {side["ref"] for pull in github_pages(client, "/pulls", state="open")
+    open_refs = {side["ref"] for pull in pull_requests(client, state="open")
                  for side in (pull["base"], pull["head"]) if (side["repo"] or {}).get("full_name") == REPO}
     protected_refs = {
         line.removeprefix("branch refs/heads/")
@@ -394,7 +524,7 @@ def cleanup_remote_branches(root, client, main, *, release_heads=(), release_bra
     }
     keep = {name.strip() for name in os.environ.get("GITDOC_DEV_KEEP_BRANCHES", "").split(",") if name.strip()}
     removed, retained, visited = [], {}, set()
-    history = list(github_pages(client, "/pulls", state="closed", base="main", sort="updated", direction="desc"))
+    history = list(pull_requests(client, state="closed", base="main", sort="updated", direction="desc"))
     for pull in history:
         head = pull["head"]
         name, sha = head["ref"], head["sha"]
@@ -495,7 +625,8 @@ def inspect(client, batch):
         if status == "passed" and mergeable in ("unstable", "blocked"):
             return inspect_mergeability(client, head, pr, mergeable, pull_request=pr, urls=urls)
         if status != "passed" or mergeable != "clean":
-            return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).", urls=urls)
+            return progress("wait", f"Batch PR is waiting on review, mergeability or CI ({status}).",
+                            sha=head, urls=urls, **recovery("pr_ci", head, status, runs))
         return progress("merge", "The tested GitHub batch PR can merge into main.", sha=head)
     commit = pull["merge_commit_sha"]
     main = client.call("/branches/main")["commit"]["sha"]
@@ -507,7 +638,7 @@ def inspect(client, batch):
     status, checks = required_runs(client, commit, "push", REQUIRED, branch="main")
     if status != "passed":
         return progress("wait", f"GitHub main checks for the merge SHA are {status}.",
-                        urls=[r["html_url"] for r in checks.values()])
+                        sha=commit, urls=[r["html_url"] for r in checks.values()], **recovery("main_ci", commit, status, checks))
     if not existing:
         if previous == tag:
             raise ReleaseError("The public release tag is missing.")
@@ -515,7 +646,7 @@ def inspect(client, batch):
     status, build = required_runs(client, commit, "push", (PACKAGING,), branch=tag)
     if status != "passed":
         return progress("wait", f"Signed release packaging is {status}.",
-                        urls=[r["html_url"] for r in build.values()])
+                        sha=commit, urls=[r["html_url"] for r in build.values()], **recovery("release_package", commit, status, build))
     release = client.call(f"/releases/tags/{tag}", missing=True)
     if release and not release.get("draft"):
         if previous != tag:

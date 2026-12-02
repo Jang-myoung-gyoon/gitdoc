@@ -62,7 +62,7 @@ The repository defaults to `data/documents.sqlite3`. Set `DOCVERS_DB` to use a d
 
 ### Desktop updates
 
-Use **Settings → Check for updates** to review a stable release. On macOS, approve installation from the app. On Windows, follow the official GitHub link and run the installer manually while Windows releases are unsigned. Install this release over GitDoc 0.1.3 at the existing location to keep your workspace. See the [desktop update release checklist](docs/desktop-updates.md) for signing and publication requirements.
+The bottom-left status bar shows the running app version. Use **Settings → Check for updates** to check for a newer stable release. The app confirms when no newer release is available. Builds without a native updater can check release information and open the official release page. On macOS, approve installation from the app. On Windows, follow the official GitHub link and run the installer manually while Windows releases are unsigned. Install this release over GitDoc 0.1.3 at the existing location to keep your workspace. See the [desktop update release checklist](docs/desktop-updates.md) for signing and publication requirements.
 
 ### Cutting a release
 
@@ -226,13 +226,15 @@ DOC uses LibreOffice to convert to DOCX for editing and back to DOC when saving.
 
 The desktop app, MCP, and CLI use the same Rust PDF editor, powered by [lopdf](https://github.com/J-F-Liu/lopdf). The macOS app bundle includes the editor, and the standard Cargo build creates it alongside the Windows app. Password-protected and signed originals cannot be edited.
 
+Use **페이지 도구 → 페이지 순서 변경** to move the current PDF page to its final page number. The edit creates a new PDF version and keeps links and bookmarks pointing to the same page. The local MCP equivalent is `edit_revision` with `{"operation":"move","page":1,"destination":3}`. Both numbers are one-based. Moves across separate page-tree branches are unavailable.
+
 To insert pages, enter the page number they should go before. Enter the current page count plus one to append. GitDoc records the insertion position and page count in the version history. When comparing versions, **GitDoc 편집 기록** takes priority through recorded PDF edits. **자동 판정** identifies inferred insertions from uploaded versions where no applicable record exists.
 
 [office_oxide](https://github.com/yfedoseev/office_oxide) handles compatible Word and PowerPoint find-and-replace edits. GitDoc edits the document XML directly for individual text blocks, formatting, and spreadsheet cells. Save several text block changes together as one draft, then review the rendered comparison. The equivalent MCP workflow is `list_editable_blocks` followed by `edit_revision` with `operation: edit_blocks`.
 
 In the DOCX desktop viewer, open **변경 추적 검토**, select a tracked insertion or deletion, and choose **변경 수락** or **변경 거절** before saving. Supported changes are text runs in body paragraphs and table cells. Other markup, including moves and formatting revisions, stays in the file. In MCP, read the list with `list_docx_tracked_changes` and pass the listed `id` as `change_id` to `edit_revision` with `operation: resolve_docx_tracked_change` and `action: accept` or `reject`. The MCP decision saves a pending DOCX revision. Fetch the list again on the new branch head before reviewing another change.
 
-For PDFs, **본문 수정** opens an editor for supported existing text objects on the current page. Select the highlighted text or choose it from the list. To edit a supported group of consecutive lines together, choose **문단**. Keep the original number of lines and fit each replacement into its existing space. Save the result as a new PDF version. The editor verifies the saved text and the unchanged area around the edit. Scanned pages, interactive forms, signed or encrypted files, and unsupported font encodings have limited or unavailable text editing. To change the color of a selected text object, choose **글자색**, enter a hex value or use the color picker, and save a new version. The text and its position stay the same.
+For PDFs, **본문 수정** opens an editor for supported existing text objects on the current page. Select the highlighted text or choose it from the list. To edit a supported group of consecutive lines together, choose **문단**. Keep the original number of lines and fit each replacement into its existing space. Save the result as a new PDF version. The editor verifies the saved text and the unchanged area around the edit. Scanned pages, interactive forms, signed or encrypted files, and unsupported font encodings have limited or unavailable text editing. To recolor part of an existing PDF text run, choose **글자색**, drag across the characters on the page preview, choose a color, and save a new version. This works within one supported horizontal run of basic Latin text. The original text and positions are preserved.
 
 In MCP, call `list_pdf_text_targets` for the source version and page. For a target with paragraph information, pass its `paragraph_index` as `index` and `paragraph_text` as `original` to `edit_revision` with `operation: replace_text_paragraph`. Separate the replacement lines with line breaks.
 
@@ -313,7 +315,7 @@ The [desktop skill](.agents/skills/document-versions-desktop/SKILL.md) describes
 
 ## Development workflow
 
-The [GitDoc development graph](dev/langgraph/README.md) coordinates design, parallel implementation in feature worktrees, independent verification, and GitHub batch releases. Open the four stages in LangSmith Studio or use the live status view to inspect worker branches, research evidence, and rework. The GitHub merge queue automatically merges selected feature PRs into main once their GitHub checks pass. A separately approved batch tracks the verified release through publication.
+The [GitDoc development graph](dev/langgraph/README.md) coordinates design, parallel implementation in feature worktrees, independent verification, and GitHub batch releases. Open the four stages in LangSmith Studio or use the live status view to inspect worker branches, research evidence, and rework. The GitHub merge queue automatically merges selected feature PRs into main once their GitHub checks pass. A separately approved batch tracks the verified release through publication. Locally verified candidates can be handed to the configured GitHub delivery worker automatically.
 
 ## License
 

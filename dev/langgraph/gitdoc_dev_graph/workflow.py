@@ -1,5 +1,6 @@
 """GitDoc design, parallel implementation, independent verification and release rehearsal."""
 
+from datetime import datetime, timezone
 import os
 import sys
 from functools import partial
@@ -13,12 +14,13 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
-from gitdoc_dev_graph.github_release import FeaturePR, ReleaseBatch
+from gitdoc_dev_graph.github_release import FeaturePR, ReleaseBatch, WEB
+from gitdoc_dev_graph.models import STAGE_MODELS
 from gitdoc_dev_graph.package_cache import native_build
 from gitdoc_dev_graph.research import collect, request as research_request
 
 from gitdoc_dev_graph.worktree import (
-    PROFILES, ROLES, clean, codex_worker, commit_worker, git, rev, run_check, validate, worktree,
+    PROFILES, ROLES, clean, codex_worker, commit_worker, git, rev, run_check, stage_advice, validate, worktree,
 )
 
 
@@ -35,7 +37,11 @@ class Request(TypedDict, total=False):
     design_research: list[dict]
     max_retries: int
     merge_queue: list[FeaturePR]
+    discover_merge_queue: bool
     release_batch: ReleaseBatch
+    handoff_pr: FeaturePR
+    instruction_at: str
+    candidate_handoff: dict
 
 
 class State(Request, total=False):
@@ -68,11 +74,17 @@ class State(Request, total=False):
     finished_at: float
     failure: dict
     failure_history: list[dict]
+    decisions: dict[str, dict]
+    model_assignments: dict[str, str]
+    model_notes: Annotated[dict[str, dict], or_]
+    decision_answers: Annotated[dict[str, str], or_]
     package_attempt: int
     github_release: dict
     github_merge: dict
     cleanup_heads: list[str]
     cleanup: dict
+    handoff_ready: bool
+    handoff_receipt: dict
     deployment_reports: Annotated[dict[str, dict], or_]
     open_reports: list[str]
 
@@ -80,9 +92,38 @@ class State(Request, total=False):
 DEFAULT_MAX_RETRIES = 12
 MAX_RETRIES = 30
 GRAPH_RECURSION_LIMIT = 600
+MAIN = "refs/remotes/origin/main"
+MAIN_ORIGINS = {WEB.lower(), "git@github.com:jang-myoung-gyoon/gitdoc",
+                "ssh://git@github.com/jang-myoung-gyoon/gitdoc"}
+
+
+def refresh_main(root):
+    remote = git(root, "remote", "get-url", "origin", check=False)
+    if remote.returncode or remote.stdout.strip().lower().removesuffix(".git") not in MAIN_ORIGINS:
+        raise ValueError("Configure GitDoc's official repository as origin before starting a run.")
+    fetched = git(root, "fetch", "--no-tags", "--no-write-fetch-head", "origin", f"refs/heads/main:{MAIN}", check=False)
+    if fetched.returncode:
+        raise ValueError("Could not refresh GitDoc origin/main. Retry after restoring Git access.")
+    return rev(root, MAIN)
+
+
+def advise(state, stage, instruction, context):
+    if state.get("backend") != "codex" or os.environ.get("GITDOC_DEV_STAGE_ADVICE") == "0":
+        return {}
+    return {"model_notes": {stage: stage_advice(stage, instruction, context)}}
+
+
+def gitdoc_root():
+    return Path(os.environ.get("GITDOC_DEV_ROOT") or Path(__file__).resolve().parents[3]).resolve()
 
 
 def design(state: Request):
+    if stamp := state.get("instruction_at"):
+        if not isinstance(stamp, str):
+            raise ValueError("instruction_at must be a timestamp with a time zone.")
+        stamp = datetime.fromisoformat(stamp)
+        if not stamp.tzinfo or stamp > datetime.now(timezone.utc):
+            raise ValueError("instruction_at must be a recorded past timestamp with a time zone.")
     task = state.get("task", "").strip()
     items = state.get("work_items") or [{"role": "logic", "scope": task, "profile": "docs"}]
     roles = [item.get("role") for item in items]
@@ -98,15 +139,16 @@ def design(state: Request):
     if len(initial_research) > 3:
         raise ValueError("Submit up to three initial design research requests.")
     pending = [{"role": "design", "request": research_request(item)} for item in initial_research]
-    root = Path(os.environ.get("GITDOC_DEV_ROOT") or Path(__file__).resolve().parents[3]).resolve()
+    root = gitdoc_root()
     if not (root / "docvers.py").is_file() or git(root, "rev-parse", "--show-toplevel").stdout.strip() != str(root):
         raise ValueError("Select a local GitDoc checkout.")
-    has_main = not git(root, "show-ref", "--verify", "--quiet", "refs/remotes/origin/main", check=False).returncode
+    base = refresh_main(root)
     run = uuid4().hex
-    return {
+    result = {
         "status": "designed", "work_items": items, "root": str(root), "run": run,
+        "model_assignments": STAGE_MODELS,
         "folder": str(Path(gettempdir()).resolve() / f"gitdoc-graph-{run}"),
-        "base": rev(root, "refs/remotes/origin/main" if has_main else "HEAD"),
+        "base": base,
         "python": os.environ.get("GITDOC_DEV_PYTHON") or str(root / (
             ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")),
         "backend": "codex" if os.environ.get("GITDOC_DEV_WORKERS") == "codex" else "manual",
@@ -115,6 +157,8 @@ def design(state: Request):
         "research_origin": "design", "research_queue": pending, "research_round": 0,
         "started_at": time(), "stage": "design", "stage_started_at": time(),
     }
+    return result | advise(result, "design", "Draft a work plan, dependencies and acceptance checks.",
+                           {"task": task, "assignments": items, "main_sha": base})
 
 
 def research(state: State, researcher):
@@ -124,11 +168,19 @@ def research(state: State, researcher):
         receipts = evidence.setdefault(role, list(state.get("evidence", {}).get(role, [])))
         previous = next((entry for entry in receipts if entry["request"] == query and entry["passed"]), None)
         if previous is None:
-            receipts.append({"request": query, **researcher(query, Path(state["root"]))})
+            receipt = {"request": query, **researcher(query, Path(state["root"]))}
+            if query["kind"] == "rea":
+                analysis = advise(state, "rea", "Explain the static evidence and identify unverified behavior.",
+                                  receipt).get("model_notes", {})
+                if analysis:
+                    receipt["model_analysis"] = analysis["rea"]
+            receipts.append(receipt)
     return {"evidence": evidence, "research_round": state["research_round"] + 1, "research_queue": []}
 
 
 def design_review(state: State):
+    if state["backend"] == "codex":
+        return {"status": "design_approved"}
     answer = interrupt({"action": ["proceed", "research", "cancel"],
                         "instruction": "Review design evidence in state; proceed or submit another request."})
     if isinstance(answer, dict):
@@ -190,7 +242,13 @@ def implement(job, worker):
     answer = {"status": "ready"}
     if state["backend"] == "codex":
         evidence = state.get("evidence", {})
-        answer = worker(path, item, state["task"], state["feedback"],
+        feedback = state["feedback"]
+        plan = state.get("model_notes", {}).get("design", {})
+        if plan.get("passed"):
+            feedback += "\nAdvisory design notes within the assigned scope: " + plan["detail"]
+        if decision := state.get("decision_answers", {}).get(role):
+            feedback += "\nOwner's decision for this assignment: " + decision
+        answer = worker(path, item, state["task"], feedback,
                         evidence.get("design", [])[-3:] + evidence.get(role, [])[-3:])
         if answer.get("status") == "ready":
             commit_worker(path, role)
@@ -202,7 +260,29 @@ def implement(job, worker):
             receipt["research"] = research_request(answer.get("research"))
         except ValueError:
             pass
+    if answer.get("status") == "decision" and isinstance(decision := answer.get("decision"), dict):
+        question = decision.get("question")
+        options = decision.get("options")
+        if (isinstance(question, str) and question.strip() and isinstance(options, list)
+                and 2 <= len(options) <= 5 and all(isinstance(option, str) and option.strip() for option in options)):
+            receipt["decision"] = {"question": question.strip()[:600],
+                                   "options": [option.strip()[:200] for option in options]}
     return {"implementation": {role: receipt}}
+
+
+def decision_gate(state: State):
+    answer = interrupt({"kind": "owner_decision", "action": ["answer", "cancel"],
+                        "decisions": state["decisions"]})
+    if not isinstance(answer, dict):
+        return {}
+    if answer.get("action") == "cancel":
+        return {"status": "cancelled", "finished_at": time()}
+    role, value = answer.get("role"), answer.get("value")
+    if (answer.get("action") != "answer" or not isinstance(role, str) or role not in state["decisions"]
+            or not isinstance(value, str) or not 1 <= len(value.strip()) <= 1000):
+        return {}
+    return {"status": "decision_answered", "active": [role], "decision_answers": {role: value.strip()},
+            "attempt": state["attempt"] + 1}
 
 
 def verification_dispatch(state: State):
@@ -212,6 +292,17 @@ def verification_dispatch(state: State):
     if pending and state["research_round"] < 4:
         return {"status": "researching", "active": [job["role"] for job in pending],
                 "research_origin": "worker", "research_queue": pending}
+    decisions = {role: state["implementation"][role]["decision"] for role in roles
+                 if "decision" in state["implementation"][role]}
+    if decisions:
+        already_verified = state.get("verified", {})
+        checked = {}
+        for item in state["work_items"]:
+            role = item["role"]
+            implementation = state["implementation"][role]
+            if implementation["passed"] and implementation["sha"] != already_verified.get(role, {}).get("sha"):
+                checked.update(verify_feature({"state": state, "item": item})["verified"])
+        return {"status": "awaiting_owner_decision", "decisions": decisions, "verified": checked}
     failed = [role for role in roles if not state["implementation"][role]["passed"]]
     if failed:
         return rework(state, failed, "Implementation must leave a clean, committed worktree.")
@@ -224,6 +315,8 @@ def verification_dispatch(state: State):
 def send_verification(state: State):
     if state["status"] == "researching":
         return "research"
+    if state["status"] == "awaiting_owner_decision":
+        return "owner_decision"
     if state["status"] != "verifying":
         return "rework_gate"
     if not state["active"]:
@@ -334,7 +427,9 @@ def accept_candidate(state: State):
         return rework(state, [i["role"] for i in state["work_items"] if i["profile"] in failures],
                       f"Integrated verification failed: {failures}", stage="integration", checks=checks,
                       environment=any(c.get("failure_kind") == "environment" for c in checks))
-    return {"status": "verified", "package_attempt": 1}
+    return {"status": "verified", "package_attempt": 1} | advise(
+        state, "verification", "Review the actual checks and report gaps or misleading coverage.",
+        {"task": state["task"], "candidate_sha": state["candidate"], "checks": state["checks"]})
 
 
 def merger(state: State):
@@ -413,18 +508,9 @@ def release_gate(state: State):
         return rework(state, roles, f"Merge/deployment preparation failed: {failed}",
                       stage="deployment", checks=checks,
                       environment=any(c.get("failure_kind") == "environment" for c in checks))
-    answer = interrupt({
-        "action": ["approve", "revise", "cancel"], "candidate": sha,
-        "instruction": "Approve the local handoff. GitHub publication uses the repository release process."
-    })
-    if isinstance(answer, dict):
-        if answer.get("action") == "approve":
-            return {"status": "ready_for_release_handoff"}
-        if answer.get("action") == "cancel":
-            return {"status": "cancelled", "finished_at": time()}
-        if answer.get("action") == "revise" and isinstance(answer.get("note"), str) and answer["note"].strip():
-            return rework(state, [item["role"] for item in state["work_items"]], answer["note"].strip()[:4000])
-    return {"status": "verified"}
+    return {"status": "ready_for_release_handoff", "finished_at": time()} | advise(
+        state, "deployment", "Summarize handoff readiness and remaining checks. Never approve publication.",
+        {"task": state["task"], "candidate_sha": sha, "checks": state["deployment"]["checks"]})
 
 
 def build_graph(checkpointer=None, *, worker=codex_worker, package_runner=macos_package, researcher=collect):
@@ -437,7 +523,7 @@ def build_graph(checkpointer=None, *, worker=codex_worker, package_runner=macos_
         "compose_candidate": compose_candidate, "verify_candidate": verify_candidate,
         "accept_candidate": accept_candidate, "merger": merger,
         "deployment": partial(deployment, package_runner=package_runner),
-        "release_gate": release_gate, "rework_gate": rework_gate,
+        "release_gate": release_gate, "rework_gate": rework_gate, "owner_decision": decision_gate,
         **{f"implement_{role}": partial(implement, worker=worker) for role in ROLES},
     }
     for name, node in nodes.items():
@@ -456,7 +542,11 @@ def build_graph(checkpointer=None, *, worker=codex_worker, package_runner=macos_
                                 [*(f"implement_{role}" for role in ROLES), "implementation_gate", "research", END])
     for role in ROLES:
         graph.add_edge(f"implement_{role}", "verification_dispatch")
-    graph.add_conditional_edges("verification_dispatch", send_verification, ["verify_feature", "compose_candidate", "research", "rework_gate"])
+    graph.add_conditional_edges("verification_dispatch", send_verification, ["verify_feature", "compose_candidate", "research", "rework_gate", "owner_decision"])
+    graph.add_conditional_edges("owner_decision", lambda state: (
+        "implementation_gate" if state["status"] == "decision_answered"
+        else END if state["status"] == "cancelled" else "owner_decision"),
+        ["implementation_gate", "owner_decision", END])
     graph.add_edge("verify_feature", "compose_candidate")
     graph.add_conditional_edges("compose_candidate", send_candidate_checks, ["verify_candidate", "rework_gate"])
     graph.add_edge("verify_candidate", "accept_candidate")

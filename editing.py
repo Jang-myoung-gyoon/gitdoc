@@ -25,7 +25,7 @@ from formats import DELIMITED_EXTENSIONS, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTEN
 from pdf_edit import edit_pdf_bytes
 from pdf_objects import edit_objects
 from pdf_ocr import searchable_pdf
-from pdf_text_edit import recolor_pdf_text, replace_pdf_text
+from pdf_text_edit import recolor_pdf_text, recolor_pdf_text_range, replace_pdf_text
 from preview import PreviewError, rhwp_command, run_converter
 
 MODES = {**dict.fromkeys(("hwp", "hwpx", *OFFICE_TEXT_EXTENSIONS), "replace"),
@@ -719,17 +719,22 @@ def read_pdf_notes(data, page_number):
 
 
 def edit_pdf(data, fields, source=None):
+    operation = fields.get("operation")
+    if operation == "move":
+        return edit_pdf_bytes(data, fields.get("page"), operation, "", destination=fields.get("destination"))
     try:
         page_number = int(fields.get("page", ""))
     except (ValueError, TypeError):
         page_number = 0
-    operation = fields.get("operation")
     if operation in ("replace_text_object", "replace_text_paragraph"):
         return replace_pdf_text(data, page_number, fields.get("index"), fields.get("original"),
                                 fields.get("replacement"), paragraph=operation == "replace_text_paragraph"), None
     if operation == "recolor_text_object":
         return recolor_pdf_text(data, page_number, fields.get("index"), fields.get("original"),
                                 fields.get("color")), None
+    if operation == "recolor_text_range":
+        return recolor_pdf_text_range(data, page_number, fields.get("index"), fields.get("original"),
+                                      fields.get("color"), fields.get("start"), fields.get("end")), None
     if operation == "ocr_page":
         return searchable_pdf(data, page_number), None
     if operation == "edit_page_objects":

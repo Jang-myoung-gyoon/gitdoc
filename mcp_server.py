@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import TextContent, ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
@@ -376,6 +376,14 @@ class EditPDFPage(BaseModel):
     file_path: str | None = Field(default=None, description="For insertion, an optional absolute PDF path; omit to insert a blank page.")
 
 
+class MovePDFPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation: Literal["move"]
+    page: Annotated[int, Field(strict=True, ge=1, description="One-based source page number.")]
+    destination: Annotated[int, Field(strict=True, ge=1, description="One-based position in the final page order.")]
+
+
 class OCRPDFPage(BaseModel):
     operation: Literal["ocr_page"]
     page: Page
@@ -416,10 +424,17 @@ class ResolveDocxTrackedChange(BaseModel):
     action: Literal["accept", "reject"]
 
 
+def validate_edit_destination(edit):
+    if isinstance(edit, dict) and "destination" in edit and edit.get("operation") != "move":
+        raise ValueError("Only the move operation accepts a destination.")
+    return edit
+
+
 Edit = Annotated[
-    ReplaceText | EditCell | PasteCells | EditPDFPage | OCRPDFPage | ReplacePDFParagraph
-    | EditOfficeBlocks | ResolveDocxTrackedChange,
+    ReplaceText | EditCell | PasteCells | EditPDFPage | MovePDFPage | OCRPDFPage
+    | ReplacePDFParagraph | EditOfficeBlocks | ResolveDocxTrackedChange,
     Field(discriminator="operation"),
+    BeforeValidator(validate_edit_destination),
 ]
 
 
@@ -512,7 +527,8 @@ def edit_revision(document_id: int, base_version_id: int, edit: Edit, reason: st
     """Edit text, resolve a tracked DOCX change, edit workbook cells or edit a PDF page.
 
     Paste uses tab-separated text and clears empty fields. Insert before the selected page
-    or use page count + 1 to append. Use ocr_page to make an image-only PDF page searchable.
+    or use page count + 1 to append. Move takes the source page and its one-based position
+    in the final page order. Use ocr_page to make an image-only PDF page searchable.
     """
     mode = (
         "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks, ResolveDocxTrackedChange))

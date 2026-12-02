@@ -15,6 +15,7 @@ ol { padding:0; list-style:none; display:grid; grid-template-columns:repeat(auto
 li { border:1px solid var(--line); border-radius:10px; padding:.75rem 1rem; min-width:0; }
 li[aria-current=step] { border:2px solid var(--accent); padding:calc(.75rem - 1px) calc(1rem - 1px); }
 summary { cursor:pointer; font-weight:650; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.91rem; }
+nav { display:flex; flex-wrap:wrap; gap:.5rem; margin:1.2rem 0; } nav button { font:inherit; cursor:pointer; } nav button[aria-pressed=true] { font-weight:700; }
 .views { display:flex; gap:1rem; margin:1.25rem 0 .25rem; border-bottom:1px solid var(--line); }
 .views a { padding:.4rem .15rem; text-decoration:none; }
 .views a[aria-current=page] { border-bottom:3px solid var(--accent); color:CanvasText; font-weight:650; }
@@ -22,33 +23,204 @@ article { border-top:1px solid var(--line); padding:.8rem 0; }
 article h3 { margin:.2rem 0; }
 article ul { padding-inline-start:1.4rem; }
 small { display:block; margin-top:.25rem; } section { margin:1.3rem 0; } [hidden] { display:none; }
+#worker-summary { font-weight:650; }
+.worker-list { display:grid; grid-template-columns:1fr; gap:.45rem; }
+.worker-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:baseline; gap:.15rem .8rem; }
+.worker-row a { overflow-wrap:anywhere; }
+.worker-row small { grid-column:1 / -1; }
+.worker-row[data-kind=running] { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, Canvas); }
+.worker-row[data-kind=complete] { border-color:color-mix(in srgb, #4d67a8 58%, Canvas); background:color-mix(in srgb, #4d67a8 13%, Canvas); }
+.worker-state { font-size:.82rem; font-weight:650; }
+.worker-pool { padding:.7rem 1rem; border:1px solid var(--line); border-radius:10px; margin:.65rem 0; }
+.worker-pool > summary { padding:.15rem 0; }
+.worker-pool[data-status=running] { border-color:var(--accent); }
+.worker-activity, .worker-description { margin:.35rem 0; font-size:.92rem; }
+.worker-history { margin-top:1.4rem; }
+@media (max-width:420px) { .worker-row { grid-template-columns:minmax(0,1fr); } }
 </style>
 </head>
 <body>
 <header><h1>GitDoc 개발 진행</h1><a id="studio" hidden>Studio에서 실행 보기</a></header>
 <main>
+<nav aria-label="개발 진행 메뉴">
+  <button type="button" aria-controls="workers-view" aria-pressed="true">전체 워커</button>
+  <button type="button" aria-controls="run-view" aria-pressed="false" hidden>실행 상세</button>
+  <button type="button" aria-controls="agent-instructions" aria-pressed="false">에이전트 지침</button>
+</nav>
+<div id="workers-view">
+<p id="worker-summary" role="status">워커 상태를 불러오는 중…</p>
+<div id="worker-pools"></div>
+</div>
+<div id="run-view" hidden>
 <nav class="views" aria-label="배포 진행 보기">
   <a id="progress-link">진행 상황</a>
   <a id="report-link">판단 보고서</a>
 </nav>
 <p id="summary" role="status">실행 상태를 불러오는 중…</p>
 <div id="progress-panel">
-  <ol id="stages"></ol>
-  <section id="failure" hidden><h2>최근 막힌 검사</h2><pre id="issue"></pre></section>
+<ol id="stages"></ol>
+<p id="models" hidden></p>
+<section id="decision" hidden><h2>사용자 판단 필요</h2><pre id="decision-text"></pre></section>
+<section id="failure" hidden><h2>최근 막힌 검사</h2><pre id="issue"></pre></section>
 </div>
 <section id="report-panel" aria-labelledby="report-title" hidden>
   <h2 id="report-title">배포 판단 보고서</h2>
   <p id="report-empty">실행 상태를 불러오는 중…</p>
   <div id="reports"></div>
 </section>
+</div>
+<div id="agent-instructions" hidden>
+  <section><h2>설계 에이전트</h2><p>공식 원격 main을 갱신해 시작 커밋을 고정합니다. 요청을 역할별 작업으로 나누고, 필요할 때 공개 문서나 REA 근거를 요청합니다.</p></section>
+  <section><h2>구현 에이전트</h2><p>배정된 워크트리 안에서 구현하고 합성 자료로 테스트합니다. UI, 기능 로직, 웹, MCP·스킬, LLM 연동 역할이 독립 작업을 병렬로 처리합니다. 검증 실패의 원인을 전달받으면 해당 변경을 수정합니다.</p></section>
+  <section><h2>검증 에이전트</h2><p>기능별 커밋과 통합 후보를 별도 워크트리에서 검사합니다. 실패한 검사와 재현 근거를 구현으로 돌려보냅니다. 직접 실행한 검증용 앱과 보조 프로세스의 종료도 확인합니다.</p></section>
+  <section><h2>배포 에이전트</h2><p>준비된 PR을 처리합니다. 대상 브랜치의 현재 커밋이 main에 포함됐으면 대상을 변경하고 새 검사를 확인합니다. Actions 신호를 기다리는 동안 다른 PR 검토, 대상 변경, 실패 진단, 독립 구현을 계속합니다. 병합 직후 main 검사 중에는 다음 병합만 보류합니다.</p><p>실패 로그와 대상 커밋을 기록하고 복구한 커밋의 검사를 확인합니다. 검증 후보는 추가 승인 없이 자동 인계합니다. 별도 승인이 필요한 건만 보류합니다. 공개 출시는 검증된 배치와 기존 릴리스 절차에 따릅니다.</p></section>
+</div>
 </main>
 <script>
 "use strict";
+const navigation = [...document.querySelectorAll("main > nav button")];
+for (const button of navigation) {
+  button.addEventListener("click", () => {
+    for (const item of navigation) {
+      const selected = item === button;
+      item.setAttribute("aria-pressed", selected);
+      document.getElementById(item.getAttribute("aria-controls")).hidden = !selected;
+    }
+  });
+}
 const stages = [
   ["design","설계"], ["implementation","구현"], ["verification","검증"], ["deployment","배포 준비"]
 ];
 const page = new URL(location.href);
 const id = page.searchParams.get("thread");
+const worker = page.searchParams.get("worker");
+const hasThread = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || "");
+if (hasThread) {
+  navigation[1].hidden = false;
+  navigation[1].click();
+}
+const workerStatus = {running:"실행 중", queued:"배정 대기", waiting:"재개 조건 대기",
+  candidate:"로컬 후보 준비", complete:"완료", blocked:"실행 오류", cancelled:"취소", unavailable:"확인 불가"};
+const workerRank = ["running","queued","waiting","blocked","unavailable","candidate","complete","cancelled"];
+const poolStatus = {running:"작업 실행 중", idle:"온라인 · 유휴", offline:"연결 끊김", parked:"필요 시 실행", unknown:"실행 상태 확인 불가"};
+const roleLabels = {ui:"UI", logic:"기능 로직", web:"웹", mcp_skill:"MCP·스킬", llm:"LLM 연동"};
+const roleStates = {running:"실행 중", waiting:"대기", complete:"완료"};
+const workersView = document.querySelector("#workers-view");
+const workerSummary = document.querySelector("#worker-summary");
+const workerPools = document.querySelector("#worker-pools");
+let workerSnapshot = "";
+const openWorkers = new Set();
+let historyOpen = false;
+function renderWorkers(pools, recovery = {}) {
+  const fingerprint = JSON.stringify([pools, recovery]);
+  if (fingerprint === workerSnapshot) return;
+  workerSnapshot = fingerprint;
+  const operating = pools.filter(pool => !pool.historical);
+  const history = pools.filter(pool => pool.historical);
+  const online = operating.filter(pool => !pool.unavailable).length;
+  const all = operating.flatMap(pool => pool.runs);
+  const running = all.filter(run => run.kind === "running").length;
+  const queued = all.filter(run => run.kind === "queued").length;
+  const overview = [`운영 워커 ${operating.length}개 · 온라인 ${online}개 · 실행 중 ${running}건 · 배정 대기 ${queued}건`];
+  if (operating.some(pool => pool.activity.status === "unknown")) overview.push("일부 실행 상태 확인 불가");
+  if (recovery.resumed) overview.push(`이전 실행 복구 ${recovery.resumed}건`);
+  write(workerSummary, overview.join(" · "));
+  function renderPool(pool) {
+    const section = document.createElement("details");
+    section.className = "worker-pool";
+    section.dataset.status = pool.activity.status;
+    section.open = openWorkers.has(pool.port);
+    section.addEventListener("toggle", () => {
+      if (section.open) openWorkers.add(pool.port);
+      else openWorkers.delete(pool.port);
+    });
+    const heading = document.createElement("summary");
+    heading.textContent = `${pool.label} 워커 · ${pool.port} · ${poolStatus[pool.activity.status]}`;
+    const activity = document.createElement("p");
+    activity.className = "worker-activity";
+    const {status, running, queued, waiting} = pool.activity;
+    if (status !== "offline" && status !== "parked") {
+      activity.textContent = `실행 중 ${running}건 · 배정 대기 ${queued}건 · 재개 대기 ${waiting}건`;
+    }
+    const description = document.createElement("p");
+    description.className = "worker-description";
+    description.textContent = [pool.description, pool.slots ? `동시 실행 최대 ${pool.slots}건` : ""].filter(Boolean).join(" · ");
+    section.append(heading);
+    if (description.textContent) section.append(description);
+    if (activity.textContent) section.append(activity);
+    if (pool.unavailable || pool.partial || !pool.runs.length) {
+      const info = document.createElement("p");
+      info.textContent = status === "parked" ? "작업 요청이 들어오면 시작합니다."
+        : pool.unavailable ? "워커 서버에 연결할 수 없습니다."
+        : pool.partial ? "일부 실행만 불러왔습니다." : "등록된 실행이 없습니다.";
+      section.append(info);
+    }
+    const list = document.createElement("ol");
+    list.className = "worker-list";
+    const sorted = [...pool.runs].sort((a,b) => workerRank.indexOf(a.kind) - workerRank.indexOf(b.kind)
+      || b.updated.localeCompare(a.updated));
+    for (const run of sorted) {
+      const row = document.createElement("li");
+      row.className = "worker-row";
+      row.dataset.kind = run.kind;
+      const link = document.createElement("a"), state = document.createElement("span");
+      link.href = run.url;
+      link.textContent = run.title;
+      state.className = "worker-state";
+      state.textContent = workerStatus[run.kind];
+      row.append(link, state);
+      if (run.handoff_url) {
+        const handoff = document.createElement("a");
+        handoff.href = run.handoff_url;
+        handoff.textContent = "배포 인계 보기";
+        row.append(handoff);
+      }
+      const roles = run.roles.map(({role,state}) => `${roleLabels[role] || role} ${roleStates[state]}`);
+      const description = [run.stage, run.detail, ...roles].filter(Boolean).join(" · ");
+      if (description) {
+        const detail = document.createElement("small");
+        detail.textContent = description;
+        row.append(detail);
+      }
+      list.append(row);
+    }
+    section.append(list);
+    return section;
+  }
+  const panels = operating.map(renderPool);
+  if (history.length) {
+    const historyPanel = document.createElement("details");
+    historyPanel.className = "worker-history";
+    historyPanel.open = historyOpen;
+    historyPanel.addEventListener("toggle", () => { historyOpen = historyPanel.open; });
+    const title = document.createElement("summary");
+    title.textContent = `이전 워커 실행 기록 · ${history.length}개 서버`;
+    historyPanel.append(title, ...history.map(renderPool));
+    panels.push(historyPanel);
+  }
+  workerPools.replaceChildren(...panels);
+}
+let loadingWorkers = false;
+async function monitorWorkers() {
+  if (loadingWorkers || workersView.hidden) return;
+  loadingWorkers = true;
+  try {
+    const response = await fetch("/gitdoc-progress/workers", {cache:"no-store"});
+    if (!response.ok) throw Error();
+    const {pools, recovery} = await response.json();
+    if (workerSummary.dataset.failed) {
+      delete workerSummary.dataset.failed;
+      workerSnapshot = "";
+    }
+    renderWorkers(pools, recovery);
+  } catch {
+    workerSummary.dataset.failed = "true";
+    write(workerSummary,"전체 워커 상태를 읽을 수 없습니다. 잠시 후 다시 확인합니다.");
+  } finally {
+    loadingWorkers = false;
+  }
+}
+navigation[0].addEventListener("click", monitorWorkers);
 const reportTab = page.searchParams.get("tab") === "reports";
 const progressLink = document.querySelector("#progress-link");
 const reportLink = document.querySelector("#report-link");
@@ -75,8 +247,8 @@ const cards = Object.fromEntries(stages.map(([key,label]) => {
   return [key, {li,state,body,links}];
 }));
 const labels = {
-  design_review:"설계 검토 대기", implementation_gate:"구현 응답 대기", rework_gate:"재작업 확인 대기",
-  release_gate:"로컬 인계 승인 대기", package_wait:"패키징 재시도 확인 대기",
+  design_review:"설계 검토 대기", implementation_gate:"구현 응답 대기", owner_decision:"사용자 판단 대기", rework_gate:"재작업 확인 대기",
+  release_gate:"로컬 후보 인계", package_wait:"패키징 재시도 확인 대기",
   verify_feature:"기능별 검사 중", compose_candidate:"통합 후보 생성 중", verify_candidate:"통합 검증 중",
   package:"패키징 중", merge_local:"로컬 통합 중", github_release:"GitHub 릴리스 상태 확인",
   github_merge:"GitHub 기능 PR 확인", github_merge_gate:"기능 PR 검증 · GitHub 상태 대기",
@@ -153,7 +325,9 @@ function updateReports(values) {
 
 async function monitor() {
   try {
-    const response = await fetch(`/threads/${id}/state?subgraphs=true`, {cache:"no-store"});
+    const path = worker ? `/gitdoc-progress/run?${new URLSearchParams({worker,thread:id})}`
+      : `/threads/${id}/state?subgraphs=true`;
+    const response = await fetch(path, {cache:"no-store"});
     if (!response.ok) throw Error();
     const root = await response.json(), {values:v,nodes,snapshot} = deepest(root);
     updateReports(v);
@@ -166,10 +340,21 @@ async function monitor() {
     const reported = inFlight.filter(task=>task.result?.implementation &&
                                              Object.values(task.result.implementation).some(r=>r.passed)).length;
     const failure = v.failure || {};
+    const modelStatus = document.querySelector("#models");
+    const assigned = v.model_assignments || {};
+    modelStatus.hidden = v.backend !== "codex" || !assigned.design;
+    write(modelStatus, stages.map(([key,label]) =>
+      assigned[key] ? `${label} ${assigned[key]}` : "").concat(
+        assigned.rea ? `REA ${assigned.rea}` : "").filter(Boolean).join(" · "));
+    const decisions = v.status === "awaiting_owner_decision" ? Object.entries(v.decisions || {}) : [];
+    document.querySelector("#decision").hidden = !decisions.length;
+    write(document.querySelector("#decision-text"), decisions.map(([role, data]) =>
+      `${role} · ${data.question}\n${data.options.map(option => "• " + option).join("\n")}`).join("\n\n"));
     const total = v.work_items?.length || 0;
     const duration = v.started_at ? elapsed((v.finished_at || Date.now()/1000)-v.started_at) : "";
     const finished = v.status === "released" ? "GitHub 공개 출시 완료"
       : v.status === "features_merged" ? "기능 PR GitHub main 병합 완료"
+      : v.status === "queue_empty" ? "정리할 PR 없음"
       : v.status === "ready_for_release_handoff" ? "기능 검토 준비 · 공개 출시 대기"
       : v.status === "cancelled" ? "실행 취소" : "";
     const message = finished || (paused ? (v.open_reports?.length ? "판단 보고서 확인" : taskLabel) || "승인 또는 입력 대기"
@@ -194,6 +379,9 @@ async function monitor() {
       v.github_merge?.detail || "",
       ...(v.github_merge?.blockers||[]).map(blocker=>blocker.detail).filter(line=>line!==v.github_merge.detail),
       v.github_release?.detail || "",
+      ...[...(v.github_merge?.blockers || []).map(blocker => blocker.recovery),
+        v.github_release?.recovery].filter(Boolean).map(recovery =>
+          `복구 필요 · ${recovery.sha.slice(0, 12)} · ${recovery.checks.map(check => check.name).join(", ")} · ${recovery.instruction}`),
       v.cleanup?.removed ? `로컬 워크트리 ${v.cleanup.removed.length}개 정리 · ${Object.keys(v.cleanup.retained || {}).length}개 유지` : "",
       v.cleanup?.remote_branches ? `원격 브랜치 ${v.cleanup.remote_branches.removed.length}개 정리` : "",
       ...Object.entries(v.cleanup?.remote_branches?.retained || {}).map(([branch, reason])=>`${branch} · ${reason}`),
@@ -213,7 +401,8 @@ async function monitor() {
     if (assistant) {
       const studio = document.querySelector("#studio");
       studio.href = `https://smith.langchain.com/studio/thread?${new URLSearchParams({
-        baseUrl:location.origin,mode:"graph",render:"interact",assistantId:assistant,threadId:id})}`;
+        baseUrl:worker ? `http://127.0.0.1:${worker}` : location.origin,
+        mode:"graph",render:"interact",assistantId:assistant,threadId:id})}`;
       studio.hidden = false;
     }
   } catch {
@@ -221,8 +410,9 @@ async function monitor() {
   }
   setTimeout(monitor,2500);
 }
-if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || "")) monitor();
-else write(statusBar,"주소의 thread에 Studio의 실행 ID를 지정하세요.");
+if (hasThread) monitor();
+monitorWorkers();
+setInterval(monitorWorkers,10000);
 </script>
 </body>
 </html>

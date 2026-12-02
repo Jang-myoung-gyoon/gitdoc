@@ -12,7 +12,7 @@ from langgraph.types import Command
 
 from gitdoc_dev_graph.research import collect
 from gitdoc_dev_graph.stages import build_graph
-from gitdoc_dev_graph.workflow import merger
+from gitdoc_dev_graph.workflow import merger, refresh_main
 
 
 class DevelopmentWorkflowTests(unittest.TestCase):
@@ -30,8 +30,15 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.release_workflow.write_text("name: Fixture\n")
         self.commit(self.root)
         self.baseline = self.git(self.root, "rev-parse", "HEAD")
+        self.git(self.root, "branch", "main")
+        self.remote = Path(self.folder.name) / "origin.git"
+        self.git(self.root, "clone", "--bare", str(self.root), str(self.remote))
+        self.git(self.root, "remote", "add", "origin", str(self.remote))
+        origins = patch("gitdoc_dev_graph.workflow.MAIN_ORIGINS", {str(self.remote).lower().removesuffix(".git")})
+        origins.start()
+        self.addCleanup(origins.stop)
         env = patch.dict(os.environ, {"GITDOC_DEV_ROOT": str(self.root), "GITDOC_DEV_WORKERS": "manual",
-                                      "LANGSMITH_TRACING": "false"})
+                                      "LANGSMITH_TRACING": "false", "GITDOC_DEV_STAGE_ADVICE": "0"})
         env.start()
         self.addCleanup(env.stop)
         temporary_root = patch("gitdoc_dev_graph.workflow.gettempdir", return_value=self.folder.name)
@@ -71,6 +78,26 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.commit(path)
         return path
 
+    def test_run_refreshes_origin_main_and_never_uses_current_branch(self):
+        self.git(self.root, "checkout", "main")
+        (self.root / "new.txt").write_text("new remote main")
+        self.commit(self.root)
+        upstream = self.git(self.root, "rev-parse", "HEAD")
+        self.git(self.root, "push", "origin", "main")
+        self.git(self.root, "update-ref", "refs/remotes/origin/main", self.baseline)
+        self.git(self.root, "checkout", "work")
+        (self.root / "local.txt").write_text("uncommitted work")
+        result = self.start(roles=("logic",))
+        self.assertEqual(result["base"], upstream)
+        self.assertEqual(self.git(self.root, "branch", "--show-current"), "work")
+        self.assertEqual((self.root / "local.txt").read_text(), "uncommitted work")
+
+    def test_missing_remote_main_cannot_fall_back_to_stale_ref_or_head(self):
+        self.assertEqual(refresh_main(self.root), self.baseline)
+        self.remote.rename(self.remote.with_name("unavailable.git"))
+        with self.assertRaisesRegex(ValueError, "Could not refresh GitDoc origin/main"):
+            refresh_main(self.root)
+
     def test_distinct_worktrees_and_parallel_workers_then_one_verified_candidate(self):
         os.environ["GITDOC_DEV_WORKERS"] = "codex"
         together = threading.Barrier(2)
@@ -85,14 +112,13 @@ class DevelopmentWorkflowTests(unittest.TestCase):
 
         self.graph = build_graph(InMemorySaver(), worker=worker)
         state = self.start()
-        self.assertEqual(state["status"], "verified")
+        self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(len(set(visited.values())), 2)
         self.assertEqual(state["merge"]["sha"], state["candidate"])
         self.assertEqual(state["deployment"]["sha"], state["candidate"])
         self.assertEqual(self.git(Path(state["merge"]["worktree"]), "rev-parse", "HEAD"), state["candidate"])
         self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.baseline)
         self.assertTrue(all((Path(state["candidate_path"]) / f"{role}.txt").exists() for role in visited))
-        self.assertEqual(self.resume("approve")["status"], "ready_for_release_handoff")
 
     def test_independent_check_returns_only_failed_role_for_rework(self):
         state = self.start()
@@ -105,7 +131,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         retry = self.resume("retry")
         self.change(retry, "ui", "clean\n")
         ready = self.resume("ready")
-        self.assertEqual(ready["status"], "verified")
+        self.assertEqual(ready["status"], "ready_for_release_handoff")
         self.assertEqual(ready["verified"]["web"]["sha"], good_head)
 
     def test_deployment_failure_reuses_worktree_after_implementation_fix(self):
@@ -122,7 +148,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.assertFalse(blocked["candidate"])
         self.change(self.resume("retry"), "ui", "fixed\n")
         ready = self.resume("ready")
-        self.assertEqual(ready["status"], "verified")
+        self.assertEqual(ready["status"], "ready_for_release_handoff")
         self.assertTrue(ready["deployment"]["passed"])
 
     def test_package_staging_and_local_merge_run_concurrently_for_verified_sha(self):
@@ -144,7 +170,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
             state = self.start(roles=("ui",), package_macos=True)
             self.change(state, "ui")
             result = self.resume("ready")
-        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["status"], "ready_for_release_handoff")
         self.assertEqual(expected, {"merge": result["candidate"], "package": result["candidate"]})
 
     def test_conflicting_features_leave_main_and_feature_worktrees_clean(self):
@@ -186,7 +212,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.graph = build_graph(InMemorySaver(), worker=worker,
                                  researcher=lambda q, root: {"passed": True, "detail": "Official source"})
         state = self.start(roles=("ui",))
-        self.assertEqual(state["status"], "verified")
+        self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(received[0]["detail"], "Official source")
 
     def test_default_budget_reaches_verification_after_more_than_five_failures(self):
@@ -204,7 +230,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.config.pop("recursion_limit")
         self.graph = build_graph(InMemorySaver(), worker=worker)
         state = self.start(roles=("ui",))
-        self.assertEqual(state["status"], "verified")
+        self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(state["attempt"], 8)
         self.assertEqual(state["max_retries"], 12)
 
@@ -228,6 +254,56 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "max_retries"):
             self.start(max_retries=31)
 
+    def test_stage_models_are_used_for_work_plan_rea_checks_and_handoff(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        os.environ["GITDOC_DEV_STAGE_ADVICE"] = "1"
+        stages = []
+        def adviser(stage, instruction, context):
+            stages.append(stage)
+            return {"model": stage, "passed": True, "detail": "Synthetic note"}
+        def worker(path, item, task, feedback, evidence):
+            self.assertIn("Advisory design notes", feedback)
+            self.assertEqual(evidence[0]["model_analysis"]["model"], "rea")
+            (path / "done.txt").write_text("fixture")
+            return {"status": "ready"}
+        self.graph = build_graph(InMemorySaver(), worker=worker,
+                                 researcher=lambda *_: {"passed": True, "detail": "Fixture evidence"})
+        with patch("gitdoc_dev_graph.workflow.stage_advice", side_effect=adviser):
+            state = self.start(roles=("logic",), design_research=[{"kind": "rea", "artifact": "fixture.app"}])
+        self.assertEqual(state["status"], "ready_for_release_handoff")
+        self.assertEqual(stages, ["design", "rea", "verification", "deployment"])
+        self.assertEqual(state["model_assignments"]["design"], "gpt-6.2-astra")
+        self.assertTrue(all(model == "gpt-6.2-sol" for stage, model in state["model_assignments"].items()
+                            if stage != "design"))
+
+    def test_only_the_affected_run_and_role_wait_for_owner_decision(self):
+        os.environ["GITDOC_DEV_WORKERS"] = "codex"
+        visited = []
+        def worker(path, item, task, feedback, evidence):
+            role = item["role"]
+            visited.append((task, role))
+            if task == "Blocked feature" and role == "ui" and "compact" not in feedback:
+                return {"status": "decision", "decision": {
+                    "question": "Which layout?", "options": ["compact", "expanded"]}}
+            (path / f"{role}.txt").write_text(role)
+            return {"status": "ready"}
+
+        self.graph = build_graph(InMemorySaver(), worker=worker)
+        independent = dict(self.config, configurable={"thread_id": "independent"})
+        self.graph.invoke({"task": "Blocked feature", "work_items": [
+            {"role": role, "scope": role, "profile": "docs"} for role in ("ui", "logic")
+        ]}, self.config)
+        paused = self.current()
+        self.assertEqual(paused["status"], "awaiting_owner_decision")
+        self.assertTrue(paused["verified"]["logic"]["passed"])
+        self.assertEqual(list(paused["decisions"]), ["ui"])
+        other = self.graph.invoke({"task": "Independent feature"}, independent)
+        self.assertEqual(other["status"], "ready_for_release_handoff")
+        done = self.resume("answer", role="ui", value="compact")
+        self.assertEqual(done["status"], "ready_for_release_handoff")
+        self.assertEqual(visited.count(("Blocked feature", "logic")), 1)
+        self.assertEqual(visited.count(("Blocked feature", "ui")), 2)
+
     def test_transient_package_retry_keeps_candidate_and_does_not_run_workers_again(self):
         attempts = []
 
@@ -240,11 +316,10 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         start = self.start(roles=("logic",), package_macos=True)
         self.change(start, "logic")
         state = self.resume("ready")
-        self.assertEqual(state["status"], "retrying_package")
+        self.assertEqual(state["status"], "ready_for_release_handoff")
         self.assertEqual(state["attempt"], 1)
         self.assertEqual(attempts, [state["candidate"]] * 2)
         self.assertEqual(state["deployment"]["attempt"], 2)
-        self.assertEqual(self.resume("approve")["status"], "ready_for_release_handoff")
 
     def test_three_same_verified_failures_without_changes_pause_with_diagnostics(self):
         os.environ["GITDOC_DEV_WORKERS"] = "codex"
@@ -298,8 +373,14 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         folder.mkdir()
         (self.root / "private.asar").touch()
         (folder / "link.asar").symlink_to(self.root / "private.asar")
+        app = folder / "Redirect.app"
+        app.mkdir()
+        (app / "Info.plist").symlink_to(self.root / "private.asar")
         with patch.dict(os.environ, {"GITDOC_DEV_REA_ARTIFACTS": str(folder), "GITDOC_DEV_REA": "/usr/bin/false"}):
             for target in ("../private.asar", "link.asar", str(self.root / "private.asar")):
                 result = collect({"kind": "rea", "artifact": target}, self.root)
                 self.assertFalse(result["passed"])
                 self.assertIn("configured directory", result["detail"])
+            result = collect({"kind": "rea", "artifact": app.name}, self.root)
+            self.assertFalse(result["passed"])
+            self.assertIn("own Info.plist", result["detail"])
