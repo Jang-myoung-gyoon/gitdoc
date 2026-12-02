@@ -1,6 +1,6 @@
 """Check serialized Word and slide runs with the production formatters."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 import io
 import os
 from pathlib import Path
@@ -266,20 +266,30 @@ class WordRangePreservationTests(unittest.TestCase):
 
 
 class SlideRangePreservationTests(unittest.TestCase):
-    def edit_and_reopen(self, original, *operations):
-        """Check the file submitted to the renderer at each bridge checkpoint."""
+    def edit_and_reopen(self, original, *operations, frames=None):
+        """Check bridge history and optionally capture each real renderer result."""
         rendered = []
+        render = Deck.render
 
-        def capture(_deck, presentation, index, data=None):
+        def capture(deck, presentation, index, data=None):
             self.assertEqual(index, 0)
             rendered.append(etree.tostring(presentation.slides[index]._element, method="c14n"))
+            if frames is not None:
+                result = render(deck, presentation, index, data)
+                pdf, page = deck.source_page(presentation, index, data)
+                with Image.open(result["image"]) as image:
+                    frames.append((image.convert("RGB"), embedded_text(pdf, page, styled=True, tight=True)))
+                return result
             return {"page": index + 1}
 
-        with TemporaryDirectory() as directory, patch.object(
-            store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), patch.object(Deck, "render", autospec=True, side_effect=capture), patch.object(
-            Deck, "prime_preview", autospec=True
-        ), closing(CanvasSession()) as canvas:
+        preview_cache = patch.object(Deck, "prime_preview", autospec=True) if frames is None else nullcontext()
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(store, "DATABASE", Path(directory) / "synthetic.sqlite3"),
+            patch.object(Deck, "render", autospec=True, side_effect=capture),
+            preview_cache,
+            closing(CanvasSession()) as canvas,
+        ):
             store.initialize()
             store.set_desktop_review(False)
             path = Path(directory) / "mixed-runs.pptx"
@@ -488,7 +498,16 @@ class SlideRangePreservationTests(unittest.TestCase):
                     with self.subTest(unit=unit, operation=operation, same_line=same_line):
                         self.check_range(operation, same_line=same_line, unit=unit)
 
-    def check_range(self, operation, *, same_line, unit="frame"):
+    @unittest.skipUnless(os.environ.get("DOCVERS_QA_RENDER_PPTX") == "1",
+                         "requires the scoped Office converter and fixture fonts")
+    def test_style_ranges_rendered_and_reopened(self):
+        for unit in ("frame", "grouped-frame", "table-cell"):
+            for operation in ("size", "color"):
+                for same_line in (False, True):
+                    with self.subTest(unit=unit, operation=operation, same_line=same_line):
+                        self.check_range(operation, same_line=same_line, unit=unit, render_pixels=True)
+
+    def check_range(self, operation, *, same_line, unit="frame", render_pixels=False):
         presentation = Presentation()
         slide = presentation.slides.add_slide(presentation.slide_layouts[6])
         bounds = (Inches(1), Inches(1), Inches(8), Inches(3))
@@ -524,15 +543,16 @@ class SlideRangePreservationTests(unittest.TestCase):
         initial = save(presentation)
         start = frame.text.index("B34")
         end = start + len("B34")
+        frames = [] if render_pixels else None
         if operation == "size":
             reopened = self.edit_and_reopen(initial, {"text_edit": {
                 "target": address, "text": frame.text, "sizes": [[start, end, 27]],
-            }})
+            }}, frames=frames)
         else:
             reopened = self.edit_and_reopen(initial, {
                 "operation": "color", "target": address, "value": "C53140",
                 "selection": [start, end],
-            })
+            }, frames=frames)
         original = Presentation(io.BytesIO(initial))
 
         def frame_in(deck, target):
@@ -562,3 +582,62 @@ class SlideRangePreservationTests(unittest.TestCase):
             expected[index] = (family, 27 if operation == "size" else size,
                                "C53140" if operation == "color" else color, bold)
         self.assertEqual(character_styles(new_frame), expected)
+        if frames is not None:
+            self.check_range_pixels(frames, unit, operation, same_line)
+
+    def check_range_pixels(self, frames, unit, operation, same_line):
+        def glyphs(lines, text):
+            for line in lines:
+                visible = [glyph for glyph in line if not glyph[0].isspace()]
+                content = "".join(glyph[0] for glyph in visible)
+                start = content.find(text)
+                if start >= 0:
+                    yield from visible[start:start + len(text)]
+
+        before, baseline = frames[0]
+        prefix = "기준A12대상" if same_line else "기준A12"
+        protection = list(glyphs(baseline, prefix))
+        selected = list(glyphs(baseline, "B34"))
+        self.assertEqual(len(protection), len(prefix), "fixture lost its reference text")
+        self.assertEqual(len(selected), 3, "fixture lost its target text")
+        protected_roi = [glyph[1] for glyph in protection]
+        target_roi = [glyph[1] for glyph in selected]
+        name = f"{unit}-{'same-line' if same_line else 'other-line'}-{operation}"
+        for stage, (image, lines) in zip(("rendered", "undo", "redo", "reopened"), frames[1:], strict=True):
+            with self.subTest(checkpoint=stage):
+                target = list(glyphs(lines, "B34"))
+                changed = stage != "undo"
+                errors = []
+                if len(list(glyphs(lines, prefix))) != len(prefix):
+                    errors.append("protected text is missing from the rendered line")
+                if len(target) != len(selected):
+                    errors.append("selected text is missing from the rendered line")
+                for old, new in zip(selected, target):
+                    _, size, color = new[2]
+                    _, old_size, old_color = old[2]
+                    if operation == "size" and changed:
+                        if abs(size - 27) > 0.5 or abs(size - old_size) < 1 or color != old_color:
+                            errors.append(f"selected glyph {new[0]!r} has rendered size/color {size}/{color}")
+                    elif operation == "color" and changed:
+                        if color != (197, 49, 64) or color == old_color or size != old_size:
+                            errors.append(f"selected glyph {new[0]!r} has rendered size/color {size}/{color}")
+                    elif new[2] != old[2]:
+                        errors.append(f"Undo left glyph {new[0]!r} with rendered style {new[2]}")
+                protected_count, target_count, report = pixel_checkpoint(
+                    "pptx", before, image, protected_roi, target_roi, f"{name}-{stage}",
+                    target_changed=changed, geometry_error=" | ".join(errors),
+                )
+                self.assertEqual(errors, [], report)
+                self.assertEqual(protected_count, 0, report)
+                self.assertEqual(target_count > 0, changed, report)
+                if stage in ("redo", "reopened"):
+                    edit_frame, edit_lines = frames[1]
+                    edited_target = list(glyphs(edit_lines, "B34"))
+                    edited_roi = [glyph[1] for glyph in edited_target]
+                    history_error = None if target == edited_target else "rendered target differs from the original edit"
+                    protected_count, target_count, report = pixel_checkpoint(
+                        "pptx", edit_frame, image, protected_roi, edited_roi or target_roi,
+                        f"{name}-{stage}-history", target_changed=False, geometry_error=history_error,
+                    )
+                    self.assertIsNone(history_error, report)
+                    self.assertEqual((protected_count, target_count), (0, 0), report)

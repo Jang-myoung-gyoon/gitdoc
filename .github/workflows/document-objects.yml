@@ -60,7 +60,7 @@ jobs:
         if: ${{ !matrix.suite || matrix.suite == 'core' }}
         run: python -m unittest discover -s tests -p test_installed_text_qa.py -v
 
-      - name: Check centered PPTX Enter with the Office renderer
+      - name: Check PPTX text edits with the Office renderer
         if: matrix.suite == 'office'
         run: |
           docker run --rm --network none --user "$(id -u):$(id -g)" \
@@ -68,7 +68,7 @@ jobs:
             -e DOCVERS_QA_RENDER_PPTX=1 -e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$PWD:/workspace:ro" -v "$DOCVERS_QA_ARTIFACTS:/text-qa" gitdoc-office-ci:ci \
             python -m unittest discover -s tests -p test_office_text_edit_style_ranges.py \
-            -k centered_line -v
+            -k rendered_and_reopened -v
 
       - name: Record the document QA checkout
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}

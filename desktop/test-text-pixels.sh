@@ -110,7 +110,7 @@ esac
 case "$suite" in
     all|engine-pptx-render)
         DOCVERS_QA_RENDER_PPTX=1 run pptx-render "$DOCVERS_PYTHON" -m unittest discover -s tests \
-            -p test_office_text_edit_style_ranges.py -k test_centered_line_end_enter_rendered_and_reopened -v ;;
+            -p test_office_text_edit_style_ranges.py -k rendered_and_reopened -v ;;
 esac
 case "$suite" in
     all|engine-pdf) python_test test_pdf_text_edit_preservation ;;
