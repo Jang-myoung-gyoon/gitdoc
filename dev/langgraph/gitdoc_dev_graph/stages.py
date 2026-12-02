@@ -12,6 +12,7 @@ from time import time
 from langgraph.graph import END, START, StateGraph
 
 from gitdoc_dev_graph import github_release as github
+from gitdoc_dev_graph import handoff
 from gitdoc_dev_graph import workflow as steps
 from gitdoc_dev_graph.worktree import cleanup_merged_worktrees, git, process_directories, rev
 
@@ -41,6 +42,8 @@ def delivery_reader(release_client, root):
 
 
 def plan(state, release_client=None):
+    if state.get("candidate_handoff"):
+        return {"status": "candidate_handoff", "work_items": [], "research_queue": []}
     queue, batch = state.get("merge_queue"), state.get("release_batch")
     if queue is not None:
         github.validated_queue(queue)
@@ -147,6 +150,8 @@ def release_result(state):
     result = steps.release_gate(state)
     if result["status"] in {"ready_for_release_handoff", "cancelled"}:
         result["finished_at"] = time()
+    if result["status"] == handoff.READY:
+        result["handoff_ready"] = True
     return result
 
 
@@ -211,7 +216,18 @@ def merge_receipt(receipt):
 
 def merge_check(state, release_client):
     try:
-        receipt = github.inspect_queue(delivery_reader(release_client, Path(state["root"])), state["merge_queue"])
+        client = delivery_reader(release_client, Path(state["root"]))
+        receipt = github.inspect_queue(client, state["merge_queue"])
+        if state.get("candidate_handoff") and receipt["phase"] == "merge_feature":
+            main = client.call("/branches/main")["commit"]["sha"]
+            status, runs = github.required_runs(client, main, "push", github.REQUIRED, branch="main")
+            if status != "passed":
+                receipt = github.progress("wait_main", f"Current main CI for {main[:12]} is {status}.",
+                                          merge_sha=main, urls=[r["html_url"] for r in runs.values()],
+                                          **github.recovery("main_ci", main, status, runs))
+            elif main != receipt["base_sha"]:
+                return merge_receipt(github.progress("wait_main", "GitHub is updating the PR base.",
+                                                    merge_sha=main))
         receipt = recover_runner(state, receipt)
         result = merge_receipt(receipt)
         recovery = receipt.get("recovery")
@@ -323,8 +339,18 @@ def batch_route(state, *, check_merge=False):
     return "github_gate"
 
 
+def deliver_candidate(state):
+    result = handoff.deliver(state, steps.gitdoc_root(), steps.refresh_main)
+    receipt = result["handoff_receipt"]
+    if result["status"] == "handoff_pr_ready":
+        result |= {"root": str(steps.gitdoc_root()), "merge_queue": [
+            {key: receipt[key] for key in ("pull_request", "head_sha")}]}
+    return result
+
+
 def release_stage(package_runner, release_client, release_advance, merge_advance):
     stage = stage_graph("deployment", {
+        "candidate_handoff": deliver_candidate,
         "merge_local": steps.merger, "package": partial(steps.deployment, package_runner=package_runner),
         "package_result": lambda _: {}, "advance_package": advance_package,
         "package_wait": package_wait, "release_gate": release_result,
@@ -338,9 +364,12 @@ def release_stage(package_runner, release_client, release_advance, merge_advance
         "github_gate": partial(github_gate, release_advance=release_advance),
     })
     stage.add_conditional_edges("enter_stage", lambda s: (
+        "candidate_handoff" if s["status"] == "candidate_handoff" else
         "github_merge" if s.get("merge_queue") else
         "github_release" if s.get("release_batch") else ["merge_local", "package"]),
-        ["github_merge", "github_release", "merge_local", "package"])
+        ["candidate_handoff", "github_merge", "github_release", "merge_local", "package"])
+    stage.add_conditional_edges("candidate_handoff", lambda s: (
+        "github_merge" if s["status"] == "handoff_pr_ready" else END), ["github_merge", END])
     for node in ("github_merge", "github_merge_gate", "merge_feature", "cleanup_after_feature"):
         stage.add_conditional_edges(node, merge_route, [
             "github_merge", "github_merge_gate", "merge_feature", "github_release", "finish_merge",
@@ -374,7 +403,7 @@ def build_graph(checkpointer=None, *, worker=steps.codex_worker, package_runner=
     graph.add_node("Release Preparation", release_stage(package_runner, release_client, release_advance, merge_advance))
     graph.add_edge(START, "Design")
     graph.add_conditional_edges("Design", lambda s: (
-        END if s["status"] in {"cancelled", "queue_empty"} else "Release Preparation" if s["status"] == "github_delivery" else "Implementation"),
+        END if s["status"] in {"cancelled", "queue_empty"} else "Release Preparation" if s["status"] in {"github_delivery", "candidate_handoff"} else "Implementation"),
         ["Implementation", "Release Preparation", END])
     graph.add_conditional_edges("Implementation", lambda s: (
         END if s["status"] == "cancelled" else "Implementation" if s["status"] in {"rework", "blocked"}

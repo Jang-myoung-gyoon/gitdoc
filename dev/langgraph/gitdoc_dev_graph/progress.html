@@ -121,6 +121,12 @@ function renderWorkers(pools) {
       state.className = "worker-state";
       state.textContent = workerStatus[run.kind];
       row.append(link, state);
+      if (run.handoff_url) {
+        const handoff = document.createElement("a");
+        handoff.href = run.handoff_url;
+        handoff.textContent = "배포 인계 보기";
+        row.append(handoff);
+      }
       const roles = run.roles.map(({role,state}) => `${roleLabels[role] || role} ${roleStates[state]}`);
       const description = [run.stage, run.detail, ...roles].filter(Boolean).join(" · ");
       if (description) {

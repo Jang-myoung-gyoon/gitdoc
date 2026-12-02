@@ -15,7 +15,8 @@ DEFAULT_POOLS = {"2029": "배포", "2030": "구현"}
 GRAPHS = {"gitdoc_workflow", "gitdoc_development"}
 STAGES = {"design": "설계", "implementation": "구현", "verification": "검증", "deployment": "배포 준비"}
 FINISHED = {"released": "공개 출시 완료", "features_merged": "GitHub 병합 완료",
-            "queue_empty": "처리할 PR 없음", "cancelled": "취소"}
+            "queue_empty": "처리할 PR 없음", "cancelled": "취소",
+            "handoff_already_integrated": "이미 반영된 후보"}
 NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -67,6 +68,8 @@ def summarize(thread, snapshot, run):
         kind = "waiting"
     elif status in FINISHED:
         kind, detail = "complete", FINISHED[status]
+    elif status in {"handoff_needs_review", "handoff_retryable"}:
+        kind, detail = "blocked", (values.get("handoff_receipt") or {}).get("detail", "후보 인계 중단")
     elif status == "ready_for_release_handoff":
         kind, detail = "candidate", "로컬 검증 완료 · GitHub 검토 후보"
     else:
@@ -78,6 +81,7 @@ def summarize(thread, snapshot, run):
         active_roles.clear()
     metadata = thread.get("metadata") or {}
     return {
+        "source_thread": (values.get("candidate_handoff") or {}).get("thread"),
         "title": str(metadata.get("title") or values.get("task") or "제목 없는 실행")[:220],
         "stage": STAGES.get(values.get("stage"), ""),
         "kind": kind, "detail": str(detail)[:300], "updated": thread.get("updated_at") or "",
@@ -110,7 +114,7 @@ async def load_pool(client, port, slots):
             result = {"title": str((thread.get("metadata") or {}).get("title") or "실행 상태 확인 불가")[:220],
                       "stage": "", "kind": "unavailable", "detail": "이 실행의 상태를 읽을 수 없습니다.",
                       "roles": [], "updated": thread.get("updated_at") or ""}
-        return result | {"url": f"/gitdoc-progress?worker={port}&thread={thread_id}"}
+        return result | {"thread": thread_id, "url": f"/gitdoc-progress?worker={port}&thread={thread_id}"}
 
     threads = []
     try:
@@ -135,6 +139,13 @@ async def workers(request):
     slots = asyncio.Semaphore(12)
     async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
         pools = await asyncio.gather(*(load_pool(client, port, slots) for port in worker_ports(request)))
+    handoffs = {row["source_thread"]: row for pool in pools for row in pool["runs"]
+                if row.get("source_thread")}
+    for pool in pools:
+        for row in pool["runs"]:
+            if row["kind"] == "candidate" and (delivery := handoffs.get(row["thread"])):
+                row["handoff_url"] = delivery["url"]
+                row["detail"] = "로컬 검증 완료 · 배포 인계됨"
     return JSONResponse({"pools": pools}, headers=NO_STORE)
 
 
