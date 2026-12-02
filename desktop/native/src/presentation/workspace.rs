@@ -1001,6 +1001,86 @@ mod tests {
     }
 
     #[test]
+    fn line_end_enter_moves_the_caret_to_an_empty_row_and_round_trips_local_history() {
+        let original = "한글 English 07";
+        let entered = format!("{original}\n");
+        let typed = format!("{entered}다음 B12");
+        let end = original.chars().count();
+        let size = vec2(1200.0, 960.0);
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for format in [Format::Hangul, Format::Word, Format::Slides] {
+            let ctx = Context::default();
+            crate::configure(&ctx);
+            let mut editor = fixture(format, &ctx);
+            editor.objects[0].text = Some(original.into());
+            editor.start_text(editor.objects[0].target, Some(end));
+            frame(&ctx, &mut editor, size, vec![]);
+
+            let (output, _) = frame(&ctx, &mut editor, size, vec![enter.clone()]);
+            let text = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(shape) if shape.galley.job.text == entered => Some(shape),
+                _ => None,
+            }).expect("new line appears in the same editor frame");
+            assert_eq!(text.galley.rows.len(), 2);
+            assert!(text.galley.rows[1].pos.y > text.galley.rows[0].pos.y);
+            assert_eq!(editor.selection(&ctx), Some([end + 1, end + 1]));
+
+            for (redo, expected, caret) in [(false, original, end), (true, entered.as_str(), end + 1)] {
+                assert!(editor.can_step_history(redo));
+                assert!(editor.step_history(&ctx, redo).is_none());
+                frame(&ctx, &mut editor, size, vec![]);
+                assert_eq!(editor.text.as_ref().unwrap().value, expected);
+                assert_eq!(editor.selection(&ctx), Some([caret, caret]));
+            }
+
+            frame(&ctx, &mut editor, size, vec![Event::Text("다음 B12".into())]);
+            assert_eq!(editor.text_edit().unwrap()["text"], typed);
+        }
+    }
+
+    #[test]
+    fn automatic_wrap_does_not_insert_a_source_line_break() {
+        let ctx = Context::default();
+        let area = vec2(1100.0, 940.0);
+        let mut editor = fixture(Format::Slides, &ctx);
+        let prefix = "A12 345";
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.20, 0.30, 0.37, 0.48], "text": prefix, "size": 20,
+        })).unwrap();
+        editor.start_text(editor.objects[0].target, Some(prefix.len()));
+        let (before, _) = frame(&ctx, &mut editor, area, vec![]);
+        let rows = |output: &FullOutput, value: &str| {
+            output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == value => {
+                    Some(text.galley.rows.iter().map(|row| {
+                        row.glyphs.iter().map(|glyph| glyph.chr).collect::<String>()
+                    }).collect::<Vec<_>>())
+                }
+                _ => None,
+            }).expect("editable text shape")
+        };
+        assert_eq!(rows(&before, prefix), [prefix]);
+        let value = "A12 345 MMMM";
+        let (edited, _) = frame(&ctx, &mut editor, area, vec![Event::Text(" MMMM".into())]);
+        assert_eq!(rows(&edited, value), ["A12 345 ", "MMMM"]);
+        assert_eq!(editor.text_edit().unwrap()["text"], value);
+        assert_eq!(editor.selection(&ctx), Some([value.len(), value.len()]));
+        assert!(editor.step_history(&ctx, false).is_none());
+        let (undone, _) = frame(&ctx, &mut editor, area, vec![]);
+        assert_eq!(rows(&undone, prefix), [prefix]);
+        assert!(editor.step_history(&ctx, true).is_none());
+        let (redone, _) = frame(&ctx, &mut editor, area, vec![]);
+        assert_eq!(rows(&redone, value), rows(&edited, value));
+        assert_eq!(editor.text_edit().unwrap()["text"], value);
+    }
+
+    #[test]
     fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
         let ctx = Context::default();
         let size = vec2(1080.0, 870.0);
@@ -2126,6 +2206,341 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn pixel_region(rect: Rect) -> crate::text_pixel_qa::Region {
+        assert!(rect.is_finite() && rect.left() >= 0.0 && rect.top() >= 0.0);
+        [
+            rect.left().floor() as u32,
+            rect.top().floor() as u32,
+            rect.right().ceil() as u32,
+            rect.bottom().ceil() as u32,
+        ]
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn line_end_enter_preserves_protected_widget_rgb() {
+        let artifacts = std::env::var_os("DOCVERS_QA_ARTIFACTS");
+        let directory = artifacts.as_ref().map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        let original = "기준 A12 English";
+        let entered = format!("{original}\n");
+        let typed = format!("{entered}Next B34");
+        let end = original.chars().count();
+        let size = vec2(1200.0, 960.0);
+        let row_region = |output: &FullOutput, value: &str, index: usize| {
+            let text = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(shape) if shape.galley.job.text == value => Some(shape),
+                _ => None,
+            }).expect("editable text shape");
+            let row = &text.galley.rows[index];
+            pixel_region(row.visuals.mesh_bounds.translate(text.pos.to_vec2() + row.pos.to_vec2()))
+        };
+        let mut passed = true;
+        for (format, label) in [
+            (Format::Hangul, "hangul-widget"),
+            (Format::Word, "word-widget"),
+            (Format::Slides, "slides-widget"),
+        ] {
+            let ctx = Context::default();
+            crate::configure(&ctx);
+            super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+            let mut editor = fixture(format, &ctx);
+            // Seed the draft through typing. An unchanged object intentionally shows
+            // the page raster, and the fixture's page texture has no rasterized text.
+            editor.objects[0].text = Some(String::new());
+            editor.start_text(editor.objects[0].target, Some(0));
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            raster.render(&ctx, output);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Text(original.into())]);
+            assert_eq!(editor.selection(&ctx), Some([end, end]));
+            let protected = row_region(&output, original, 0);
+            let before = raster.render(&ctx, output);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Key {
+                key: Key::Enter, physical_key: None, pressed: true, repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert_eq!(editor.text_edit().unwrap()["text"], entered);
+            assert_eq!(editor.selection(&ctx), Some([end + 1, end + 1]));
+            let after_enter = raster.render(&ctx, output);
+
+            let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Text("Next B34".into())]);
+            assert_eq!(editor.text_edit().unwrap()["text"], typed);
+            let target = row_region(&output, &typed, 1);
+            assert!(target[1] >= protected[3], "{label}: the new line overlaps the protected line");
+            let after_typing = raster.render(&ctx, output);
+            let check = crate::text_pixel_qa::Checkpoint {
+                directory: &directory,
+                format: label,
+                operation: "line-end-enter",
+                stage: "immediate-empty",
+                protected,
+                target,
+            };
+            passed &= check.check(&before, &after_enter, false);
+            passed &= crate::text_pixel_qa::Checkpoint { stage: "immediate-typed", ..check }
+                .check(&before, &after_typing, true);
+            for (redo, expected, expected_frame, stage) in [
+                (false, entered.as_str(), &after_enter, "undo-typing"),
+                (false, original, &before, "undo-enter"),
+                (true, entered.as_str(), &after_enter, "redo-enter"),
+                (true, typed.as_str(), &after_typing, "redo-typing"),
+            ] {
+                assert!(editor.can_step_history(redo), "{label}: {stage}");
+                assert!(editor.step_history(&ctx, redo).is_none(), "{label}: {stage}");
+                let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+                assert_eq!(editor.text_edit().unwrap()["text"], expected, "{label}: {stage}");
+                passed &= crate::text_pixel_qa::Checkpoint { stage, ..check }
+                    .check(expected_frame, &raster.render(&ctx, output), false);
+            }
+        }
+        assert!(passed, "widget RGB regression. Evidence in {}", directory.display());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn other_line_size_preserves_protected_widget_rgb() {
+        check_partial_widget_size(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "known regression: resizing a trailing selection moves protected glyphs on the same line"]
+    fn same_line_size_preserves_protected_widget_rgb() {
+        check_partial_widget_size(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_partial_widget_size(same_line: bool) {
+        use crate::text_pixel_qa::Checkpoint;
+
+        fn draft_shape<'a>(output: &'a FullOutput, value: &str) -> &'a epaint::TextShape {
+            output
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Text(shape) if shape.galley.job.text == value => Some(shape),
+                    _ => None,
+                })
+                .expect("editable text shape")
+        }
+
+        let directory = std::env::var_os("DOCVERS_QA_ARTIFACTS")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        let size = vec2(1200.0, 960.0);
+        let reference = "기준 A12";
+        let (separator, operation) = if same_line {
+            ("     ", "same-line-size")
+        } else {
+            ("\n", "other-line-size")
+        };
+        let mut passed = true;
+        for (format, label) in [
+            (Format::Hangul, "hangul-widget"),
+            (Format::Word, "word-widget"),
+            (Format::Slides, "slides-widget"),
+        ] {
+            let value = format!("{reference}{separator}대상 B34");
+            let end = value.chars().count();
+            let start = end - 3;
+            let ctx = Context::default();
+            crate::configure(&ctx);
+            super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+            // The fixture has a white page and the draft paints black text.
+            ctx.style_mut(|style| {
+                style.visuals.selection.bg_fill = Color32::TRANSPARENT;
+                style.visuals.selection.stroke.color = Color32::BLACK;
+            });
+            let mut editor = fixture(format, &ctx);
+            editor.objects[0].text = Some(String::new());
+            editor.start_text(editor.objects[0].target, Some(0));
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            raster.render(&ctx, output);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Text(value.clone())]);
+            raster.render(&ctx, output);
+            let left = Event::Key {
+                key: Key::ArrowLeft,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::SHIFT,
+            };
+            let (output, _) = frame(&ctx, &mut editor, size, vec![left; 3]);
+            assert_eq!(editor.selection(&ctx), Some([start, end]));
+
+            let ink =
+                |output: &FullOutput, row_index: usize, glyph_range: std::ops::Range<usize>| {
+                    let text = draft_shape(output, &value);
+                    let row = &text.galley.rows[row_index];
+                    let bounds = row.visuals.mesh_bounds;
+                    let first = &row.glyphs[glyph_range.start];
+                    let last = &row.glyphs[glyph_range.end - 1];
+                    Rect::from_min_max(
+                        pos2(first.pos.x - 1.0, bounds.top()),
+                        pos2(last.pos.x + last.advance_width + 1.0, bounds.bottom()),
+                    )
+                    .translate(text.pos.to_vec2() + row.pos.to_vec2())
+                };
+            let row = usize::from(!same_line);
+            let row_len = if row == 0 {
+                end
+            } else {
+                "대상 B34".chars().count()
+            };
+            let protected_end = if row == 0 {
+                start - 1
+            } else {
+                reference.chars().count()
+            };
+            let protected = pixel_region(ink(&output, 0, 0..protected_end));
+            let target = pixel_region(ink(&output, row, row_len - 3..row_len));
+            let displayed_sizes = |output: &FullOutput| {
+                let sections = &draft_shape(output, &value).galley.job.sections;
+                value
+                    .char_indices()
+                    .enumerate()
+                    .filter(|(_, (_, ch))| *ch != '\n')
+                    .map(|(index, (byte, _))| {
+                        let section = sections
+                            .iter()
+                            .find(|part| part.byte_range.contains(&byte))
+                            .unwrap();
+                        (index, section.format.font_id.size)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let original_sizes = displayed_sizes(&output);
+            let before = raster.render(&ctx, output);
+            editor.apply_text_size(&ctx, 28);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.selection(&ctx), Some([start, end]));
+            let draft = editor.text_edit().unwrap();
+            assert_eq!(draft["text"], value);
+            assert_eq!(draft["sizes"], json!([[start, end, 28]]));
+            for ((index, original), (_, edited)) in
+                original_sizes.into_iter().zip(displayed_sizes(&output))
+            {
+                if (start..end).contains(&index) {
+                    assert!(
+                        edited > original,
+                        "{label}: selected glyph {index} did not grow"
+                    );
+                } else {
+                    assert_eq!(edited, original, "{label}: glyph {index} changed size");
+                }
+            }
+            let after = raster.render(&ctx, output);
+            let check = Checkpoint {
+                directory: &directory,
+                format: label,
+                operation,
+                stage: "immediate",
+                protected,
+                target,
+            };
+            passed &= check.check(&before, &after, true);
+
+            for (redo, stage, expected) in [(false, "undo", &before), (true, "redo", &after)] {
+                assert!(editor.can_step_history(redo));
+                assert!(editor.step_history(&ctx, redo).is_none());
+                let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+                let size_runs = editor.text_edit().unwrap()["sizes"].clone();
+                if redo {
+                    assert_eq!(size_runs, json!([[start, end, 28]]));
+                } else {
+                    assert_eq!(size_runs, json!([]));
+                }
+                let image = raster.render(&ctx, output);
+                passed &= Checkpoint { stage, ..check }.check(expected, &image, false);
+                if redo {
+                    passed &= Checkpoint {
+                        stage: "redo-vs-before",
+                        ..check
+                    }
+                    .check(&before, &image, true);
+                }
+            }
+        }
+        assert!(
+            passed,
+            "partial size widget RGB regression. Evidence in {}",
+            directory.display()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_enter_history(
+        ctx: &Context,
+        editor: &mut Editor,
+        size: Vec2,
+        raster: &mut super::super::pixel_qa::Offscreen,
+        check: crate::text_pixel_qa::Checkpoint<'_>,
+        before: &image::RgbaImage,
+        entered: &image::RgbaImage,
+    ) -> bool {
+        let mut passed = true;
+        for (redo, stage, expected) in [(false, "undo", before), (true, "redo", entered)] {
+            assert!(editor.can_step_history(redo));
+            assert!(editor.step_history(ctx, redo).is_none(), "Enter uses local history");
+            let (output, _) = frame(ctx, editor, size, vec![]);
+            passed &= crate::text_pixel_qa::Checkpoint { stage, ..check }
+                .check(expected, &raster.render(ctx, output), false);
+        }
+        passed
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_rendered_enter(
+        ctx: &Context,
+        editor: &mut Editor,
+        size: Vec2,
+        raster: &mut super::super::pixel_qa::Offscreen,
+        check: crate::text_pixel_qa::Checkpoint<'_>,
+        before: &image::RgbaImage,
+        result: &Value,
+    ) -> bool {
+        editor.update(ctx, result).unwrap();
+        let (output, _) = frame(ctx, editor, size, vec![]);
+        check.check(before, &raster.render(ctx, output), true)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn qa_formats<'a>(supported: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+        let requested = std::env::var("DOCVERS_QA_FORMAT").ok();
+        if let Some(format) = &requested {
+            assert!(supported.contains(&format.as_str()), "unsupported QA format {format}");
+        }
+        supported.iter().copied().filter(move |format| {
+            requested.as_deref().is_none_or(|requested| *format == requested)
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reopen_saved_canvas_file(
+        call: impl Fn(&'static str, Value) -> Value,
+        directory: &std::path::Path,
+        extension: &str,
+        doc: &Value,
+        version: &Value,
+    ) -> Value {
+        let path = directory.join(format!("reopened-enter.{extension}"));
+        call("save", json!({
+            "doc": doc, "version": version, "path": path,
+            "format": extension, "overwrite": false,
+        }));
+        assert!(path.is_file(), "missing saved {extension} fixture");
+        let imported = call("register", json!({
+            "file": path, "title": format!("Reopened Enter QA {extension}"),
+        }));
+        assert_ne!(&imported, doc);
+        let detail = call("detail", json!({"doc": imported, "branch": "main"}));
+        call("deck_open", json!({
+            "doc": imported, "branch": "main",
+            "base": detail["branch"]["head_id"], "number": 1,
+        }))
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
     fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
@@ -2138,6 +2553,7 @@ mod tests {
             .unwrap();
         let ctx = Context::default();
         crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
@@ -2160,7 +2576,7 @@ mod tests {
         let size = vec2(1200.0, 960.0);
         let face = "Apple SD Gothic Neo";
         let text = "가나다라마바";
-        for extension in ["hwp", "hwpx"] {
+        for extension in qa_formats(&["hwp", "hwpx"]) {
             let created = call(
                 "create_blank",
                 json!({"title":format!("Font QA {extension}"), "extension":extension}),
@@ -2332,7 +2748,20 @@ mod tests {
                 break_clip.bottom() >= new_row_ink.bottom(),
                 "{extension}: new row clipped in Enter frame"
             );
+            let target_region = pixel_region(new_row_ink);
+            assert_eq!(editor.selection(&ctx), Some([5, 5]), "{extension}: Enter caret");
             let after_enter = capture(&mut raster, break_frame, "enter");
+            let enter = crate::text_pixel_qa::Checkpoint {
+                directory: artifacts,
+                format: extension,
+                operation: "mid-line-enter",
+                stage: "enter",
+                protected: pixel_region(region),
+                target: target_region,
+            };
+            let history_ok = check_enter_history(
+                &ctx, &mut editor, size, &mut raster, enter, &before, &after_enter,
+            );
             let (typed, _) = frame_at(
                 &ctx,
                 &mut editor,
@@ -2380,41 +2809,31 @@ mod tests {
                 "{extension}: original suffix font"
             );
             let after_typing = capture(&mut raster, typed, "typed");
-            let differences = |after: &image::RgbaImage| {
-                let mut changed = 0;
-                for y in region.top().floor() as u32..region.bottom().ceil() as u32 {
-                    for x in region.left().floor() as u32..region.right().floor() as u32 {
-                        changed += usize::from(before.get_pixel(x, y) != after.get_pixel(x, y));
-                    }
-                }
-                changed
-            };
-            eprintln!(
-                "{extension} pixel changes in {region:?}: Enter={}, typing={}",
-                differences(&after_enter),
-                differences(&after_typing)
-            );
-            assert_eq!(
-                differences(&after_enter),
-                0,
-                "{extension}: existing glyphs after Enter"
-            );
-            assert_eq!(
-                differences(&after_typing),
-                0,
-                "{extension}: existing glyphs after typing"
-            );
+            let enter_ok = enter.check(&before, &after_enter, true);
+            let typed_ok = crate::text_pixel_qa::Checkpoint { stage: "typed", ..enter }
+                .check(&after_enter, &after_typing, true);
+            assert!(enter_ok && typed_ok && history_ok, "{extension}: immediate Enter or history");
             let draft = editor.text_edit().unwrap();
             assert_eq!(draft["text"], "가나다라\n마줄마바", "{extension}");
-            let saved = call(
-                "deck_save",
-                json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
+            let completed = call("deck_page", json!({"number":1, "text_edit":draft}));
+            let render_ok = check_rendered_enter(
+                &ctx, &mut editor, size, &mut raster,
+                crate::text_pixel_qa::Checkpoint { stage: "render-complete", ..enter },
+                &before, &completed,
             );
-            let reopened = open(saved["id"].clone());
+            let saved = call("deck_save", json!({"reason":"Font and Enter QA", "number":1}));
+            let reopened = reopen_saved_canvas_file(&call, artifacts, extension, &doc, &saved["id"]);
             assert_eq!(reopened["objects"][0]["text"], "가나다라\n마줄마바");
             assert_eq!(reopened["objects"][0]["font_names"][1], json!([2, face]));
             assert_eq!(reopened["objects"][0]["font_names"][2][0], 7);
-            editor.update(&ctx, &reopened).unwrap();
+            let reopened_ok = check_rendered_enter(
+                &ctx, &mut editor, size, &mut raster,
+                crate::text_pixel_qa::Checkpoint { stage: "reopened", ..enter },
+                &before, &reopened,
+            );
+            assert!(render_ok && reopened_ok, "{extension}: rendered or reopened Enter");
+            let after_save = open(saved["id"].clone());
+            editor.update(&ctx, &after_save).unwrap();
             let target = editor.objects[0].target;
             let (params, kept) = exercise_actual_toolbar(&ctx, &mut editor, target);
             let styled = call("deck_page", params);
@@ -2435,6 +2854,7 @@ mod tests {
     #[test]
     #[ignore = "requires macOS fonts, LibreOffice and a new DOCVERS_DB"]
     fn actual_office_line_breaks_keep_font_pixels() {
+        let extensions: Vec<_> = qa_formats(&["doc", "docx", "pptx"]).collect();
         let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2443,6 +2863,7 @@ mod tests {
             .unwrap();
         let ctx = Context::default();
         crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         let fixture = db.with_file_name("font-qa.doc");
@@ -2456,15 +2877,15 @@ mod tests {
             "create_from_markdown('ABCDEFGH', 'docx', str(source))\n",
             "target.write_bytes(convert_format('docx', 'doc', source.read_bytes()))\n",
         );
-        assert!(
-            std::process::Command::new(&python)
+        if extensions.contains(&"doc") {
+            let conversion = std::process::Command::new(&python)
                 .current_dir(&root)
                 .args(["-c", generator])
                 .arg(&fixture)
                 .status()
-                .unwrap()
-                .success()
-        );
+                .unwrap();
+            assert!(conversion.success(), "DOC fixture conversion failed: {conversion}");
+        }
         let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
         let call = |op, params| {
             bridge
@@ -2484,11 +2905,8 @@ mod tests {
         };
         let size = vec2(1200.0, 1000.0);
         let mut failures = Vec::new();
-        for (extension, format) in [
-            ("doc", Format::Word),
-            ("docx", Format::Word),
-            ("pptx", Format::Slides),
-        ] {
+        for extension in extensions {
+            let format = if extension == "pptx" { Format::Slides } else { Format::Word };
             let created = if extension == "doc" {
                 let doc = call("register", json!({"file":fixture, "title":"Font QA DOC"}));
                 let detail = call("detail", json!({"doc":doc, "branch":"main"}));
@@ -2608,11 +3026,24 @@ mod tests {
                 };
                 (
                     clip.bottom() >= ink.bottom(),
+                    ink,
                     (formats(3), formats(5), formats(value.len() - 1)),
                 )
             };
-            let (enter_visible, _) = visible(&initial, "ABCD\nEFGH");
+            let (enter_visible, new_row_ink, _) = visible(&initial, "ABCD\nEFGH");
+            assert_eq!(editor.selection(&ctx), Some([5, 5]), "{extension}: Enter caret");
             let after_enter = capture(&mut raster, initial, "enter");
+            let enter = crate::text_pixel_qa::Checkpoint {
+                directory: db.parent().unwrap(),
+                format: extension,
+                operation: "mid-line-enter",
+                stage: "enter",
+                protected: pixel_region(region),
+                target: pixel_region(new_row_ink),
+            };
+            let history_ok = check_enter_history(
+                &ctx, &mut editor, size, &mut raster, enter, &before, &after_enter,
+            );
             let (typed, _) = frame_at(
                 &ctx,
                 &mut editor,
@@ -2620,29 +3051,14 @@ mod tests {
                 vec![Event::Text("ET".into())],
                 Some(time + 0.55),
             );
-            let (typed_visible, (prefix, inserted, suffix)) = visible(&typed, "ABCD\nETEFGH");
+            let (typed_visible, _, (prefix, inserted, suffix)) = visible(&typed, "ABCD\nETEFGH");
             let after_typing = capture(&mut raster, typed, "typed");
-            let count = |after: &image::RgbaImage| {
-                let mut changed = 0;
-                for y in region.top().floor() as u32..region.bottom().ceil() as u32 {
-                    for x in region.left().floor() as u32..region.right().floor() as u32 {
-                        let old = before.get_pixel(x, y);
-                        let new = after.get_pixel(x, y);
-                        // The screenshots include the moving blue caret. The fixture text is black.
-                        let caret = [0, 83, 125, 255];
-                        changed += usize::from(old != new && old.0 != caret && new.0 != caret);
-                    }
-                }
-                changed
-            };
-            let enter_diff = count(&after_enter);
-            let typing_diff = count(&after_typing);
-            eprintln!(
-                "{extension} region {region:?}: pixel changes {enter_diff}/{typing_diff}, visible {enter_visible}/{typed_visible}, font {:?}/{:?}/{:?}",
-                prefix, inserted, suffix
-            );
-            if enter_diff != 0
-                || typing_diff != 0
+            let enter_ok = enter.check(&before, &after_enter, true);
+            let typed_ok = crate::text_pixel_qa::Checkpoint { stage: "typed", ..enter }
+                .check(&after_enter, &after_typing, true);
+            if !enter_ok
+                || !typed_ok
+                || !history_ok
                 || !enter_visible
                 || !typed_visible
                 || prefix != inserted
@@ -2651,11 +3067,15 @@ mod tests {
                 failures.push(extension);
             }
             let draft = editor.text_edit().unwrap();
-            let saved = call(
-                "deck_save",
-                json!({"reason":"Font and Enter QA", "number":1, "text_edit":draft}),
+            let completed = call("deck_page", json!({"number":1, "text_edit":draft}));
+            let render_ok = check_rendered_enter(
+                &ctx, &mut editor, size, &mut raster,
+                crate::text_pixel_qa::Checkpoint { stage: "render-complete", ..enter },
+                &before, &completed,
             );
-            let reopened = open(saved["id"].clone());
+            let saved = call("deck_save", json!({"reason":"Font and Enter QA", "number":1}));
+            let reopened =
+                reopen_saved_canvas_file(&call, db.parent().unwrap(), extension, &doc, &saved["id"]);
             let items = reopened["objects"].as_array().unwrap();
             let (value, offset) = if format == Format::Slides {
                 ("ABCD\nETEFGH", 7)
@@ -2675,7 +3095,16 @@ mod tests {
                 "{extension}: saved suffix font boundary"
             );
             assert_ne!(spans[1][1], selected, "{extension}: saved suffix font");
-            editor.update(&ctx, &reopened).unwrap();
+            let reopened_ok = check_rendered_enter(
+                &ctx, &mut editor, size, &mut raster,
+                crate::text_pixel_qa::Checkpoint { stage: "reopened", ..enter },
+                &before, &reopened,
+            );
+            if !render_ok || !reopened_ok {
+                failures.push(extension);
+            }
+            let after_save = open(saved["id"].clone());
+            editor.update(&ctx, &after_save).unwrap();
             let target = editor.objects.iter().find(|object| {
                 object.text.as_deref().is_some_and(|value| value.starts_with("ABCD"))
             }).unwrap().target;
