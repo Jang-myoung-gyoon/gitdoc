@@ -186,7 +186,7 @@ Web and desktop edits advance the selected branch by default. Choose **검토 �
 
 [PPTX design](assets/editor-designs/pptx.png) · [DOC design](assets/editor-designs/doc.png) · [HWP design](assets/editor-designs/hwp.png)
 
-PPTX opens with slide navigation and slide and object tools. DOC and DOCX open with page navigation, a ruler in centimeters, and text formatting tools. HWP and HWPX open with a list of editable paragraphs on the current page. Page and zoom controls stay along the bottom. The current page's thumbnail uses the existing render.
+PPTX opens with slide navigation and slide and object tools. DOC, DOCX, and DOCM open with page navigation, a ruler in centimeters, and text formatting tools. HWP and HWPX open with a list of editable paragraphs on the current page. Page and zoom controls stay along the bottom. The current page's thumbnail uses the existing render.
 
 Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Under **보기**, change zoom, toggle the navigator, page outline or paragraph marks, and enter full screen. **도구 접기** hides the current tab’s tools while keeping the quick actions available. Switching tabs and dismissing toolbar menus returns input to the current caret or selection. Change the point size with text selected to resize that range. With only a caret, the size applies to subsequent typing, including after Enter.
 
@@ -199,22 +199,22 @@ Click editable text and open **글꼴** to search available fonts. In HWP and HW
 | Format | In-app edits |
 | --- | --- |
 | HWP, HWPX | Type in body paragraphs, insert tables and shapes, or find and replace text in the body and tables |
-| DOC, DOCX | Type in body paragraphs, apply basic formatting, and insert tables and shapes. DOCX also offers a text-block editor. |
+| DOC, DOCX, DOCM | Type in mapped paragraphs, apply text formatting, and insert tables and shapes. DOCX and DOCM also offer a text-block editor. |
 | PPTX | Type directly on slides and in table cells, format text, and edit slides and objects |
 | XLSX | Double-click a cell on the current version to edit its value or formula, or clear the value. Excel recalculates formulas based on workbook settings. |
 | PDF | Rotate or delete a page, add a note annotation, or insert a blank page or pages from another PDF. |
-| ODT, DOCM | Edit paragraph text or find and replace |
+| ODT | Edit paragraph text or find and replace |
 | PPT, ODP, PPTM | Edit slide text or find and replace |
 | XLS, ODS, XLSM | Edit cell text, numbers and formulas, or clear a cell |
 | CSV, TSV | Edit and clear text fields. Use the original row order when comparing revisions. |
 
-Creating or editing PPT, XLS, ODT, ODS, or ODP requires LibreOffice. GitDoc converts the edit back to the original format when saving a new revision. Some advanced layouts or features may change during conversion. The MCP `edit_blocks` operation also supports basic paragraph and slide-text formatting. For macro-enabled Office files, GitDoc edits text or cells and preserves existing VBA projects. New DOCM, XLSM, and PPTM files start with no macros.
+Creating or editing PPT, XLS, ODT, ODS, or ODP requires LibreOffice. GitDoc converts the edit back to the original format when saving a new revision. Some advanced layouts or features may change during conversion. The MCP `edit_blocks` operation also supports basic paragraph and slide-text formatting. For macro-enabled Office files, GitDoc edits text or cells and preserves existing VBA projects. New DOCM, XLSM, and PPTM files start with no macros. DOCM edits save as `.docm` and preserve the VBA project, VBA signature parts, package relationships, and content types. The DOCM preview profile disables macros, OLE, and DDE. Documents with package-level signatures or enforced write protection have restricted editing. When Word change tracking is enabled in a DOCM, use **변경 추적 검토** to resolve supported existing revisions.
 
 Open **슬라이드 편집** from the current approved PPTX version and click text or a table cell on the canvas. Use the keyboard to type, select, copy, paste, undo, and redo. The toolbar includes font, size, bold, italic, underline, color, alignment, lists, indentation, and spacing. It also adds, duplicates, and deletes slides and inserts text boxes, images, shapes, and tables. Use **↑ 앞으로** and **↓ 뒤로** in the navigation pane to move the selected slide one position at a time. The comparison pairs slides whose rendered content stays identical after reordering. Shift-click objects to group them. The editor writes changes with [python-pptx](https://github.com/scanny/python-pptx). Text embedded in an image requires editing or replacing the image.
 
 Save with **수정안 저장**, **Cmd+S** on macOS, or **Ctrl+S** on Windows. The change reason is optional. Press **Enter** in the reason field to save. Changing text-box alignment redraws only that box on the editing canvas. When the slide order stays the same at save time, GitDoc renders the changed slides and reuses the verified unchanged pages for the comparison preview.
 
-Open **본문 편집** in DOC, DOCX, HWP, or HWPX. Use **표** to select 1–12 rows and columns, or **도형** to insert a rectangle, ellipse, triangle, or right arrow. In Hangul, the body caret stays visible while you use **입력**, and the object is inserted at that position. If there is no insertion caret, choose the table or shape first, then click its position in the body. Press **Esc** to cancel. Shapes inserted at a paragraph end use the standalone shape controls. Use **수정안 저장** to save a new version in the original format, then review the comparison.
+Open **본문 편집** in DOC, DOCX, DOCM, HWP, or HWPX. Use **표** to select 1–12 rows and columns, or **도형** to insert a rectangle, ellipse, triangle, or right arrow. In Hangul, the body caret stays visible while you use **입력**, and the object is inserted at that position. If there is no insertion caret, choose the table or shape first, then click its position in the body. Press **Esc** to cancel. Shapes inserted at a paragraph end use the standalone shape controls. Use **수정안 저장** to save a new version in the original format, then review the comparison.
 
 In **본문 편집** or **슬라이드 편집**, open **찾기·바꾸기**. Press **Ctrl+F** or **⌘F** to find text, and **Ctrl+H** or **⌘⇧H** to replace it. **다음 찾기** selects the next match in editable canvas text, including on a later page or slide. **모두 바꾸기** updates matching text in the document and can be undone before saving.
 
@@ -250,7 +250,7 @@ To insert pages, enter the page number they should go before. Enter the current 
 
 [office_oxide](https://github.com/yfedoseev/office_oxide) handles compatible Word and PowerPoint find-and-replace edits. GitDoc edits the document XML directly for individual text blocks, formatting, and spreadsheet cells. Save several text block changes together as one draft, then review the rendered comparison. The equivalent MCP workflow is `list_editable_blocks` followed by `edit_revision` with `operation: edit_blocks`.
 
-In the DOCX desktop viewer, open **변경 추적 검토**, select a tracked insertion or deletion, and choose **변경 수락** or **변경 거절** before saving. Supported changes are text runs in body paragraphs and table cells. Other markup, including moves and formatting revisions, stays in the file. In MCP, read the list with `list_docx_tracked_changes` and pass the listed `id` as `change_id` to `edit_revision` with `operation: resolve_docx_tracked_change` and `action: accept` or `reject`. The MCP decision saves a pending DOCX revision. Fetch the list again on the new branch head before reviewing another change.
+In the DOCX or DOCM desktop viewer, open **변경 추적 검토**, select a tracked insertion or deletion, and choose **변경 수락** or **변경 거절** before saving. Supported changes are text runs in body paragraphs and table cells. Other markup, including moves and formatting revisions, stays in the file. In MCP, read the list with `list_docx_tracked_changes` and pass the listed `id` as `change_id` to `edit_revision` with `operation: resolve_docx_tracked_change` and `action: accept` or `reject`. The MCP decision saves a pending revision in the original format. Fetch the list again on the new branch head before reviewing another change.
 
 In the HWP/HWPX **Table Layout** tab, select a table with designated header cells and enable or disable repeating the header row on subsequent pages.
 

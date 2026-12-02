@@ -24,7 +24,7 @@ from desktop.legacy_word import read_structure
 from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
 from editing import docx_tracked_changes, editable_office_blocks, read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
 from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
@@ -368,9 +368,9 @@ def legacy_word_structure(doc, version):
 def docx_revision_targets(doc, version):
     with database(readonly=True) as db:
         record = item(db, doc, version, "extension, content")
-    if record["extension"] != "docx":
-        raise ValueError("DOCX 문서를 선택하세요.")
-    return docx_tracked_changes(record["content"])
+    if record["extension"] not in WORD_OOXML_EXTENSIONS:
+        raise ValueError("DOCX 또는 DOCM 문서를 선택하세요.")
+    return docx_tracked_changes(record["content"], extension=record["extension"])
 
 
 def restore(doc, branch, version, base, reason):
@@ -395,7 +395,7 @@ class CanvasSession:
         if extension == "pptx":
             from desktop.presentation import Deck
             working = Deck(original["content"], original["sha256"])
-        elif extension in ("doc", "docx", "hwp", "hwpx"):
+        elif extension in ("doc", *WORD_OOXML_EXTENSIONS, "hwp", "hwpx"):
             from desktop.paged_editor import PagedEditor
             working = PagedEditor(extension, original["content"])
         else:

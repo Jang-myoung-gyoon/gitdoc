@@ -9,8 +9,10 @@ import tempfile
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
+from zipfile import BadZipFile
 
 import olefile
+from lxml import etree
 
 from desktop import legacy_word_pictures, legacy_word_tables
 from desktop.document_objects import (
@@ -41,8 +43,10 @@ from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, edit_legacy_shape_color, prepare_legacy_shapes, shape_catalog,
     verify_inline_hwp, verify_word_shapes,
 )
-from editing import (WORD, editable_office_blocks, multiline_insertions, office_blocks,
-                     open_package, parse_part, record_docx_block_edit, replace_office_blocks, valid_text)
+from editing import (
+    DOCM_STRUCTURE, WORD, WORD_HIGHLIGHTS, editable_office_blocks, multiline_insertions, office_blocks,
+    office_parts, open_package, parse_part, record_docx_block_edit, replace_office_blocks, valid_text,
+)
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, rhwp_command, run_converter
 from uploads import MAX_FILE
@@ -62,26 +66,26 @@ def hit_box(boxes):
             max(b[2] for b in boxes), max(b[3] for b in boxes)]
 
 
-def blank_word_block(archive):
+def blank_word_block(archive, extension="docx"):
     tag = f"{{{WORD}}}"
     body = parse_part(archive, "word/document.xml").find(tag + "body")
     if body is None or [node.tag for node in body if node.tag != tag + "sectPr"] != [tag + "p"]:
         return None
-    blocks = office_blocks(archive, "docx", include_empty=True)
+    blocks = office_blocks(archive, extension, include_empty=True)
     first = next(blocks, None)
     if first and first[2] == "word/document.xml" and not first[-1] and next(blocks, None) is None:
         return first
 
 
-def word_locations(data, pdf, count):
+def word_locations(data, pdf, count, extension="docx"):
     groups = defaultdict(list)
-    for block in editable_office_blocks("docx", data):
+    for block in editable_office_blocks(extension, data):
         if needle := normalized(block["text"]):
             groups[needle].append(block)
     locations = [[] for _ in range(count)]
     if not groups and count == 1:
         with open_package(data) as archive:
-            blank = blank_word_block(archive)
+            blank = blank_word_block(archive, extension)
         if blank:
             identity, _, _, _, tag, paragraph, _ = blank
             margins = paragraph.getparent().find(f"{tag}sectPr/{tag}pgMar")
@@ -403,6 +407,15 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
 class PagedEditor:
     def __init__(self, extension, data):
         self.extension = extension
+        self.source_extension = "docx" if extension == "doc" else extension
+        if extension == "docm":
+            try:
+                with open_package(data) as archive:
+                    office_parts(archive, extension)
+                    if archive.testzip() is not None:
+                        raise ValueError(DOCM_STRUCTURE)
+            except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError, NotImplementedError) as error:
+                raise ValueError(DOCM_STRUCTURE) from error
         if extension == "doc":
             validate_doc(data)
         self.data = convert_format("doc", "docx", data) if extension == "doc" else data
@@ -460,7 +473,7 @@ class PagedEditor:
         self.directory.cleanup()
 
     def render(self, data, number, *, keep_inline_shape=None, table_layout=None):
-        extension = "docx" if self.extension == "doc" else self.extension
+        extension = self.source_extension
         key = hashlib.sha256(data).hexdigest()
         if extension in HANGUL_EXTENSIONS:
             try:
@@ -559,7 +572,7 @@ class PagedEditor:
                     item["hangul_paragraph_format"] = address in paragraph_formats
             else:
                 if changed:
-                    locations = word_locations(data, pdf, count)
+                    locations = word_locations(data, pdf, count, extension)
                     tables = word_tables(data)
                     if self.extension == "doc":
                         tables = legacy_word_tables.catalog(data, tables)
@@ -635,7 +648,7 @@ class PagedEditor:
             if self.track_changes:
                 raise ValueError("모두 바꾸려면 먼저 변경 추적을 끄세요.")
             pending = self.apply(source, None, text_edit, target, None) if text_edit else source
-            extension = "docx" if self.extension == "doc" else self.extension
+            extension = self.source_extension
             if extension in HANGUL_EXTENSIONS and not self.hwp_shapes_allowed:
                 raise ValueError("보호된 한글 문서는 바꿀 수 없습니다.")
             updated = replace_all(extension, pending, value)
@@ -734,8 +747,8 @@ class PagedEditor:
             locations = self.locations
             if data != self.data:
                 digest = hashlib.sha256(data).hexdigest()
-                pdf = preview_path("docx", digest, lambda: data)
-                locations = word_locations(data, pdf, len(page_dimensions(pdf)))
+                pdf = preview_path(self.source_extension, digest, lambda: data)
+                locations = word_locations(data, pdf, len(page_dimensions(pdf)), self.source_extension)
             return find_next(min(number, len(locations)), len(locations), value, lambda page: locations[page - 1])
         with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
             folder = Path(work)
@@ -1076,7 +1089,7 @@ class PagedEditor:
                 raise ValueError("도형 크기가 현재 본문 영역을 벗어납니다.")
             changed = apply_shape(self.shape_xml if self.extension == "hwp" else source,
                                   address, operation, size, hangul=self.extension in HANGUL_EXTENSIONS,
-                                  binary_word=self.extension == "doc")
+                                  binary_word=self.extension == "doc", extension=self.source_extension)
             if self.extension == "hwp":
                 converted = convert_format("hwpx", "hwp", changed)
                 if inline:
@@ -1163,7 +1176,7 @@ class PagedEditor:
                     or not any(table["address"] == address and not table.get("fragment") for table in self.tables)):
                 raise ValueError("삭제할 표를 다시 선택하세요.")
             if self.extension not in HANGUL_EXTENSIONS:
-                return delete_word_table(source, address[0])
+                return delete_word_table(source, address[0], extension=self.source_extension)
             section, paragraph, control = address
             with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
                 folder = Path(work)
@@ -1174,7 +1187,7 @@ class PagedEditor:
                       "--para", str(paragraph), "--ctrl", str(control), "-o", str(output)], folder)
                 return output.read_bytes()
         if operation in ("table", "shape"):
-            value = insertion_value(operation, value, word_layout=self.extension == "docx")
+            value = insertion_value(operation, value, word_layout=self.extension in ("docx", "docm"))
             if self.extension in HANGUL_EXTENSIONS:
                 identity = (target or {}).get("id")
                 selected = next((item for item in self.page_objects if item["id"] == identity), None)
@@ -1200,12 +1213,19 @@ class PagedEditor:
                     return insert_hangul_object(Path(work), self.extension, source, operation, value,
                                                 section, paragraph, selection[0], body_text)
             if text_edit:
+                if self.source_extension == "docm" and (not text_edit["text"].strip() or "\n" in text_edit["text"]):
+                    raise ValueError("본문 입력을 먼저 반영한 뒤 표 또는 도형의 위치를 선택하세요.")
                 source = self.apply(source, None, text_edit, None, None)
             candidates = [item["id"] for item in self.page_objects]
             if target and target.get("id") in candidates:
-                candidates.insert(0, target["id"])
+                if self.source_extension == "docm":
+                    candidates = [target["id"]]
+                else:
+                    candidates.insert(0, target["id"])
+            elif target and self.source_extension == "docm":
+                raise ValueError("편집할 DOCM 본문 문단을 다시 선택하세요.")
             return insert_word_object(source, operation, value, candidates, self.page_count == 1,
-                                      legacy=self.extension == "doc")
+                                      legacy=self.extension == "doc", extension=self.source_extension)
         selected = (text_edit or {}).get("target") or target
         if selected is None:
             raise ValueError("편집할 문단을 선택하세요.")
@@ -1220,10 +1240,12 @@ class PagedEditor:
                 raise ValueError("편집할 한글 문단을 확인하세요.")
             return self.replace_hangul_text(source, identity, original, edited, text_edit.get("sizes", ()))
         with open_package(source) as archive:
-            block = next((item for item in office_blocks(archive, "docx") if item[0] == identity), None)
-            include_empty = block is None
-            if include_empty:
-                block = blank_word_block(archive)
+            include_empty = self.source_extension == "docm"
+            blocks = office_blocks(archive, self.source_extension, include_empty=include_empty)
+            block = next((item for item in blocks if item[0] == identity), None)
+            if block is None and not include_empty:
+                include_empty = True
+                block = blank_word_block(archive, self.source_extension)
                 if block is not None and block[0] != identity:
                     block = None
             if block is None:
@@ -1234,29 +1256,55 @@ class PagedEditor:
                 if operation not in (None, "page") or valid_size_runs(text_edit.get("sizes", ()), edited):
                     raise ValueError("서식을 바꾸기 전에 추적할 텍스트 입력을 먼저 반영하세요.")
                 return record_docx_block_edit(archive, block, edited)
+            tag = block[4]
             style = {}
-            if operation in ("bold", "italic", "underline"):
-                attribute = {"bold": "b", "italic": "i", "underline": "u"}[operation]
-                mark = f"{{{WORD}}}{attribute}"
-                value_name = f"{{{WORD}}}val"
-                enabled = [prop.get(value_name, "1") not in ("0", "false", "off", "none")
-                           if (prop := run.getparent().find(f"{{{WORD}}}rPr/{mark}")) is not None else False
-                           for run in runs]
-                style[operation] = not all(enabled)
+            toggle = {"bold": "b", "italic": "i", "underline": "u"}
+            character_operations = {"font", "size"}
+            if self.source_extension == "docm":
+                toggle.update({"strike": "strike", "superscript": "vertAlign", "subscript": "vertAlign"})
+                character_operations.update(toggle)
+                character_operations.update(("color", "highlight"))
+            content = original if edited is None else edited
+            character_selection = None
+            if operation in character_operations and selection is not None:
+                if (not isinstance(selection, list) or len(selection) != 2
+                        or any(type(index) is not int for index in selection)
+                        or not 0 <= selection[0] <= selection[1] <= len(content)):
+                    raise ValueError("서식을 적용할 글자 범위를 다시 선택하세요.")
+                if selection[0] != selection[1]:
+                    character_selection = selection
+            if operation in toggle:
+                properties = []
+                offset = 0
+                for run in runs:
+                    end = offset + len(run.text)
+                    if character_selection is None or offset < character_selection[1] and end > character_selection[0]:
+                        properties.append(run.getparent().find(f"{tag}rPr/{tag}{toggle[operation]}"))
+                    offset = end
+                if operation in ("superscript", "subscript"):
+                    active = properties and all(
+                        prop is not None and prop.get(tag + "val") == operation for prop in properties)
+                    style["script"] = "baseline" if active else operation
+                else:
+                    active = all(
+                        prop is not None and prop.get(tag + "val", "1") not in ("0", "false", "off", "none")
+                        for prop in properties)
+                    if self.source_extension == "docm" and not properties:
+                        active = False
+                    style[operation] = not active
             elif operation in ("font", "size", "color", "align"):
                 style[operation] = value
-        content = original if edited is None else edited
+            elif operation == "highlight" and self.source_extension == "docm":
+                if not isinstance(value, str) or value not in (*WORD_HIGHLIGHTS, "none"):
+                    raise ValueError("강조색을 선택하세요.")
+                style["highlight"] = WORD_HIGHLIGHTS.get(value, "none")
+            elif operation == "word_paragraph" and self.source_extension == "docm":
+                style["paragraph"] = value
         sizes = valid_size_runs(text_edit.get("sizes", ()), content) if text_edit else ()
-        character_selection = None
-        if operation in ("font", "size") and selection is not None:
-            if (not isinstance(selection, list) or len(selection) != 2
-                    or any(type(index) is not int for index in selection)
-                    or not 0 <= selection[0] <= selection[1] <= len(content)):
-                raise ValueError("서식을 적용할 글자 범위를 다시 선택하세요.")
-            if selection[0] != selection[1]:
-                character_selection = selection
         if not style and not sizes and content == original:
             return source
-        return replace_office_blocks("docx", source, [{"id": identity, "text": content, "style": style}],
-                                     allow_line_breaks=True, include_empty=include_empty,
-                                     font_selection=character_selection, character_sizes=sizes)
+        return replace_office_blocks(
+            self.source_extension, source, [{"id": identity, "text": content, "style": style}],
+            allow_line_breaks=True, include_empty=include_empty, font_selection=character_selection,
+            character_sizes=sizes,
+        )

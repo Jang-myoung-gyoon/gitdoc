@@ -510,7 +510,7 @@ impl GitDoc {
         let extension = self.record(self.head()).map(|row| text(&row["extension"])).unwrap_or("");
         let format = match extension {
             "pptx" => Some(presentation::Format::Slides),
-            "doc" | "docx" => Some(presentation::Format::Word),
+            "doc" | "docx" | "docm" => Some(presentation::Format::Word),
             "hwp" | "hwpx" => Some(presentation::Format::Hangul),
             _ => None,
         };
@@ -1513,12 +1513,12 @@ impl GitDoc {
             {
                 self.open_pdf_objects();
             }
-            if extension == "docx"
+            if matches!(extension.as_str(), "docx" | "docm")
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("텍스트 수정")).clicked()
             {
                 self.open_editor_form();
             }
-            if extension == "docx"
+            if matches!(extension.as_str(), "docx" | "docm")
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("변경 추적 검토")).clicked()
             {
                 self.open_docx_review();
@@ -3417,7 +3417,12 @@ mod tests {
         while requests.try_recv().is_ok() {}
         app.doc = 5;
         app.branch = "draft".into();
-        app.detail = json!({"branch":{"head_id":82}});
+        app.detail = json!({"branch":{"head_id":82},"versions":[{"id":82,"extension":"docm"}]});
+        assert!(app.open_canvas_editor(1));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "deck_open");
+        assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"number":1}));
+        app.deck = None;
         app.open_docx_review();
         let request = requests.try_recv().unwrap();
         assert_eq!(request.op, "docx_revision_targets");
