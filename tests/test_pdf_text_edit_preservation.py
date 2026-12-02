@@ -57,9 +57,15 @@ def mixed_language_sample():
     with PdfWriter() as writer:
         page = writer.add_blank_page(width=440, height=270)
         form = text_form("기준 English A12\n대상 English B34", 440, 270, writer)
-        page[NameObject("/Resources")] = form["/Resources"]
-        page.replace_contents(form)
-        page.merge_page(PdfReader(io.BytesIO(sample())).pages[0])
+        latin_page = PdfReader(io.BytesIO(sample())).pages[0]
+        resources = form["/Resources"]
+        resources["/Font"].update(latin_page["/Resources"]["/Font"])
+        page[NameObject("/Resources")] = resources
+        # The range-color route supports an unclipped page stream. Combine
+        # the two fixtures without merge_page adding a clipping operation.
+        contents = DecodedStreamObject()
+        contents.set_data(form.get_data() + b"\n" + latin_page.get_contents().get_data())
+        page.replace_contents(contents)
         output = io.BytesIO()
         writer.write(output)
     return output.getvalue()
@@ -73,9 +79,9 @@ class PdfColorPreservationTests(unittest.TestCase):
         self.check_range(same_line=True)
 
     def test_rejects_stale_raster_and_saves_failure_evidence(self):
-        data = sample()
+        data = mixed_language_sample()
         original = raster(data)
-        reference, target = pdf_text_targets(data, 1)
+        *_, reference, target = pdf_text_targets(data, 1)
         start = target["text"].index("Target")
         protected = [reference["box"]]
         selected = target["char_boxes"][start:start + len("Target B34")]
@@ -100,12 +106,14 @@ class PdfColorPreservationTests(unittest.TestCase):
             store, "DATABASE", Path(folder) / "synthetic.sqlite3"
         ):
             store.initialize()
-            original = sample()
+            original = mixed_language_sample()
             path = Path(folder) / "range.pdf"
             path.write_bytes(original)
             doc = register(str(path), "Synthetic PDF color ranges")
             base = detail(doc, "main")["branch"]["head_id"]
-            reference, target = edit_pdf_contents(doc, base, 1)
+            korean_reference, korean_neighbor, reference, target = edit_pdf_contents(doc, base, 1)
+            self.assertEqual([korean_reference["text"], korean_neighbor["text"]],
+                             ["기준 English A12", "대상 English B34"])
             start = target["text"].index("Target")
             end = start + len("Target B34")
             saved = edit(doc, "main", base, {
@@ -118,16 +126,28 @@ class PdfColorPreservationTests(unittest.TestCase):
             reopened = PdfReader(io.BytesIO(version["content"])).pages[0]
             original_page = PdfReader(io.BytesIO(original)).pages[0]
             self.assertEqual(reopened.extract_text(), original_page.extract_text())
-            shows = [arguments[0].original_bytes
-                     for arguments, operator in reopened.get_contents().operations
-                     if operator == b"Tj"]
-            self.assertEqual(shows, [item.encode("ascii") for item in (
-                reference["text"], target["text"][:start],
-                target["text"][start:end], target["text"][end:],
-            )])
+
+            def text_shows(page):
+                return [arguments[0].original_bytes
+                        for arguments, operator in page.get_contents().operations
+                        if operator == b"Tj"]
+
+            shows = text_shows(original_page)
+            self.assertEqual(shows[-1], target["text"].encode("ascii"))
+            self.assertEqual(text_shows(reopened), [
+                *shows[:-1], *(fragment.encode("ascii") for fragment in (
+                    target["text"][:start], target["text"][start:end], target["text"][end:],
+                )),
+            ])
+            reopened_targets = edit_pdf_contents(doc, saved["id"], 1)
+            self.assertEqual(reopened_targets[:3], [korean_reference, korean_neighbor, reference])
+            # PDFium can include an inferred boundary space in a split
+            # object's text. The source operands above check exact offsets.
             self.assertEqual(
-                [item["fill_color"] for item in edit_pdf_contents(doc, saved["id"], 1)],
-                [reference["fill_color"], target["fill_color"], "#C53140", target["fill_color"]],
+                [(item["text"].strip(), item["fill_color"]) for item in reopened_targets[3:]],
+                [(target["text"][:start].strip(), target["fill_color"]),
+                 (target["text"][start:end], "#C53140"),
+                 (target["text"][end:].strip(), target["fill_color"])],
             )
             before, after = raster(original), raster(version["content"])
             protected = target["char_boxes"][:start] if same_line else [reference["box"]]
@@ -138,6 +158,14 @@ class PdfColorPreservationTests(unittest.TestCase):
             )
             self.assertEqual(protected_count, 0, report)
             self.assertGreater(target_count, 0, report)
+            # Locate each protected Korean line independently in the original
+            # frame so whitespace between separate lines cannot hide overlap.
+            for index, neighbor in enumerate((korean_reference, korean_neighbor), 1):
+                protected_count, neighbor_target_count, report = pixel_checkpoint(
+                    "pdf", before, after, [neighbor["box"]], selected,
+                    f"{operation}-korean-neighbor-{index}-reopened",
+                )
+                self.assertEqual((protected_count, neighbor_target_count), (0, target_count), report)
             if not same_line:
                 # Keep the intended target edit and recolor exactly one protected glyph.
                 injected = edit(doc, "main", saved["id"], {
