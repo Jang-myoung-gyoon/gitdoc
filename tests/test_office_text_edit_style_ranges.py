@@ -2,7 +2,10 @@
 
 from contextlib import closing
 import io
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from lxml import etree
 from pptx import Presentation
@@ -11,12 +14,79 @@ from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches, Pt
 
 from blank_documents import blank_bytes
+from desktop.bridge import CanvasSession, detail, register
 from desktop.paged_editor import PagedEditor
 from desktop.presentation import Deck, find_shape, frame_at, save
 from editing import WORD, office_blocks, open_package, parse_part, rewrite_package
+import store
 
 
 class WordRangePreservationTests(unittest.TestCase):
+    def test_line_end_enter_through_canvas_history_and_same_format_save(self):
+        part = "word/document.xml"
+        tag = f"{{{WORD}}}"
+        preserve_space = {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}
+        reference = "기준 A12"
+        target = "대상 B34"
+        added = "다음 C56"
+        with open_package(blank_bytes("docx")) as package:
+            source = parse_part(package, part)
+            paragraph = source.find(f"{tag}body/{tag}p")
+            for value, family, size, color in (
+                (reference, "Arial", "28", "225CA0"),
+                (target, "Courier New", "38", "452A61"),
+            ):
+                run = etree.SubElement(paragraph, tag + "r")
+                properties = etree.SubElement(run, tag + "rPr")
+                etree.SubElement(properties, tag + "rFonts", {tag + "ascii": family})
+                etree.SubElement(properties, tag + "sz", {tag + "val": size})
+                etree.SubElement(properties, tag + "color", {tag + "val": color})
+                etree.SubElement(run, tag + "t", preserve_space).text = value
+            initial = rewrite_package(package, {part: source})
+            etree.SubElement(run, tag + "br")
+            new_text = etree.SubElement(run, tag + "t", preserve_space)
+            entered = etree.tostring(source, method="c14n")
+            new_text.text = added
+            typed = etree.tostring(source, method="c14n")
+
+        def canonical_document(data):
+            with open_package(data) as package:
+                return etree.tostring(parse_part(package, part), method="c14n")
+
+        # Use the real bridge/history/save and inspect the submitted OOXML at the
+        # renderer boundary. The independent layout and pixel checks are separate.
+        at_render = []
+
+        def capture(data, number, **_):
+            self.assertEqual(number, 1)
+            at_render.append(canonical_document(data))
+            return {"page": number}
+
+        with TemporaryDirectory() as directory, patch.object(
+            store, "DATABASE", Path(directory) / "synthetic.sqlite3"
+        ), patch.object(PagedEditor, "render", side_effect=capture), closing(CanvasSession()) as canvas:
+            store.initialize()
+            path = Path(directory) / "line-end.docx"
+            path.write_bytes(initial)
+            doc = register(str(path), "Synthetic Word line end")
+            base = detail(doc, "main")["branch"]["head_id"]
+            canvas.open(doc, "main", base, 1)
+            canvas.page(number=1, text_edit={
+                "target": {"id": 1}, "text": f"{reference}{target}\n{added}",
+                "undo": [f"{reference}{target}\n"],
+            })
+            for operation in ("undo", "undo", "redo", "redo"):
+                canvas.page(number=1, operation=operation)
+            original = canonical_document(initial)
+            self.assertEqual(at_render, [original, typed, entered, original, entered, typed])
+
+            saved = canvas.save("Preserve the original Word runs after Enter", 1)
+            with store.database(readonly=True) as database:
+                reopened = store.find_version(database, doc, saved["id"], "extension, content")
+            self.assertEqual(reopened["extension"], "docx")
+            self.assertEqual(canonical_document(reopened["content"]), typed)
+            self.assertEqual(path.read_bytes(), initial)
+
     def test_size_on_later_part_of_same_line(self):
         self.check_range(same_line=True)
 

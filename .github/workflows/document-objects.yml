@@ -55,6 +55,13 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare desktop pixel evidence
+        run: |
+          evidence="$RUNNER_TEMP/gitdoc-text-pixels"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/commit.txt"
+          uname -sm > "$evidence/platform.txt"
+          echo "DOCVERS_QA_ARTIFACTS=$evidence" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/native
@@ -69,6 +76,13 @@ jobs:
           cargo build --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-pdf
           python -m unittest discover -s tests -p test_pdf_edit.py -v
           python -m unittest discover -s tests -p test_mcp_document_tools.py -k move_via_mcp -v
+      - name: Upload desktop pixel evidence
+        if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-text-pixels-${{ github.sha }}
+          path: ${{ env.DOCVERS_QA_ARTIFACTS }}
+          if-no-files-found: error
 
   browser-reader:
     runs-on: ubuntu-24.04
