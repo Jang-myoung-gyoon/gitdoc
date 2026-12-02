@@ -802,6 +802,40 @@ impl Editor {
                     },
                 );
             }
+            if self.extension == "DOCX" {
+                ui.add_enabled_ui(self.docx_commands_ready(), |ui| {
+                    ui.menu_button("DOCX 표 속성", |ui| {
+                        for (label, command) in [
+                            ("맨 아래에 빈 행 추가", "append_row"),
+                            ("첫 행을 페이지마다 반복", "repeat_header"),
+                            ("첫 행 반복 끄기", "no_repeat_header"),
+                            ("모든 행의 페이지 분할 허용", "allow_row_split"),
+                            ("모든 행의 페이지 분할 방지", "prevent_row_split"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                *action = Some(("docx_command", json!({
+                                    "command": command, "address": table.address, "digest": self.edit_digest,
+                                })));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        let id = ui.id().with(table.address.as_slice());
+                        let mut description = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+                        ui.label("표 대체 텍스트");
+                        ui.add(TextEdit::singleline(&mut description).char_limit(500));
+                        if ui.button("대체 텍스트 적용").clicked() {
+                            *action = Some(("docx_command", json!({
+                                "command": "table_description", "address": table.address,
+                                "digest": self.edit_digest, "value": description,
+                            })));
+                            description.clear();
+                            ui.close();
+                        }
+                        ui.data_mut(|data| data.insert_temp(id, description));
+                    });
+                });
+            }
             button(
                 ui,
                 self.text_edit().is_none() && !table.fragment,
@@ -823,6 +857,10 @@ impl Editor {
 
     fn can_type(&self) -> bool {
         !self.waiting || self.pending_input.is_some() || self.pending_paragraph.is_some()
+    }
+
+    fn docx_commands_ready(&self) -> bool {
+        self.text_edit().is_none() && !self.track_changes
     }
 
     fn font_draft_to_keep(&self, operation: &str) -> Option<&Text> {
@@ -927,7 +965,12 @@ impl Editor {
         let target = target.map(Target::json);
         let paged_insertion =
             self.format != Format::Slides && matches!(operation, "table" | "shape");
-        let same = !paged_insertion
+        let changes_word_blocks = operation == "docx_command" && matches!(
+            value["command"].as_str(),
+            Some("page_break" | "column_break" | "page_number" | "page_count"
+                | "merge_field" | "image" | "footnote" | "endnote")
+        );
+        let same = !paged_insertion && !changes_word_blocks
             && !matches!(
                 operation,
                 "page"

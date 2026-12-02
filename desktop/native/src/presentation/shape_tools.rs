@@ -116,6 +116,23 @@ impl Editor {
                 shape.name(),
                 shape.location(self.format)
             ));
+            if self.extension == "DOCX" {
+                ui.add_enabled_ui(ready && self.docx_commands_ready(), |ui| {
+                    for (title, command) in [("채우기", "shape_fill"), ("윤곽선", "shape_outline")] {
+                        ui.menu_button(title, |ui| {
+                            for (label, value) in [("파랑", "2B65A6"), ("회색", "777777"), ("빨강", "B73636")] {
+                                if ui.button(label).clicked() {
+                                    *action = Some(("docx_command", json!({
+                                        "command": command, "address": shape.address,
+                                        "value": value, "digest": self.edit_digest,
+                                    })));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                });
+            }
             let move_tools = |ui: &mut Ui, action: &mut Option<(&str, Value)>| {
                 ui.separator();
                 ui.label("배치");
