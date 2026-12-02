@@ -185,6 +185,12 @@ impl Editor {
 
     fn view_tools(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            if self.extension == "DOC"
+                && ribbon_button(ui, "▤", "제목 탐색", self.show_word_headings).clicked()
+            {
+                self.show_word_headings = !self.show_word_headings;
+                self.show_navigator = true;
+            }
             if ribbon_button(ui, "▤", "탐색 영역", self.show_navigator).clicked() {
                 self.show_navigator = !self.show_navigator;
             }
@@ -212,6 +218,30 @@ impl Editor {
 
     fn clipboard_tools(&self, ui: &mut Ui, action: &mut Option<Action>) {
         ui.add_enabled_ui(self.text.is_some(), |ui| {
+            if self.extension == "DOC" {
+                let selection = self.selection(ui.ctx());
+                let stable = self.text_edit().is_none();
+                ui.menu_button("서식 포함 클립보드", |ui| {
+                    if ui.add_enabled(stable && selection.is_some_and(|[start, end]| start < end),
+                        Button::new("선택한 글자 복사")).clicked()
+                    {
+                        *action = Some(("word_copy_text", Value::Null));
+                        ui.close();
+                    }
+                    ui.add_enabled_ui(stable && selection.is_some() && self.word_text_copied, |ui| {
+                        for (label, value) in [
+                            ("원본 런 서식 유지", "source"),
+                            ("대상 서식과 병합", "merge"),
+                            ("텍스트만 붙여넣기", "text"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                *action = Some(("word_paste_text", json!(value)));
+                                ui.close();
+                            }
+                        }
+                    });
+                }).response.on_hover_text("현재 문서의 이 편집 창에서 복사하고 붙여넣기");
+            }
             for (icon, label, shortcut, operation) in [
                 ("✂", "잘라내기", "Ctrl/⌘+X", "cut"),
                 ("▧", "복사", "Ctrl/⌘+C", "copy"),
@@ -235,6 +265,7 @@ impl Editor {
 
     fn office_character_tools(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
         let text = self.has_selected_text();
+        let legacy = self.extension == "DOC";
         self.font_picker(ui, action);
         let current_size = self.current_text_size(ui.ctx());
         ui.add_enabled_ui(text, |ui| {
@@ -265,6 +296,45 @@ impl Editor {
                 {
                     *action = Some((op, Value::Null));
                 }
+            }
+            if legacy {
+                ui.menu_button("글자 효과", |ui| {
+                    for (label, operation, value) in [
+                        ("취소선", "strike", Value::Null),
+                        ("위 첨자", "word_script", json!("superscript")),
+                        ("아래 첨자", "word_script", json!("subscript")),
+                        ("첨자 해제", "word_script", json!("baseline")),
+                        ("직접 글자 서식 지우기", "word_clear", Value::Null),
+                    ] {
+                        if ui.button(label).clicked() {
+                            *action = Some((operation, value));
+                            ui.close();
+                        }
+                    }
+                });
+                menu_options(ui, action, "강조색", "word_highlight", [
+                    ("노랑", json!("yellow")), ("초록", json!("green")), ("하늘", json!("cyan")),
+                    ("자홍", json!("magenta")), ("파랑", json!("blue")), ("빨강", json!("red")),
+                    ("강조 없음", json!("none")),
+                ]);
+                let range = self.selection(ui.ctx()).is_some_and(|[first, last]| first < last);
+                let stable = self.text_edit().is_none();
+                ui.add_enabled_ui(range && stable, |ui| {
+                    menu_options(ui, action, "대소문자 변환", "word_case", [
+                        ("대문자로", json!("upper")), ("소문자로", json!("lower")),
+                    ]);
+                });
+                ui.menu_button("서식 복사", |ui| {
+                    for (enabled, label, operation) in [
+                        (range && stable, "선택 범위 서식 복사", "word_copy_format"),
+                        (range && self.word_format_copied, "선택 범위에 서식 적용", "word_paste_format"),
+                    ] {
+                        if ui.add_enabled(enabled, Button::new(label)).clicked() {
+                            *action = Some((operation, Value::Null));
+                            ui.close();
+                        }
+                    }
+                });
             }
             for (label, color, operation) in [
                 ("글자색", &mut self.color, "color"),
@@ -301,7 +371,32 @@ impl Editor {
         });
     }
 
-    fn office_paragraph_tools(&self, ui: &mut Ui, action: &mut Option<Action>) {
+    fn office_paragraph_tools(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        if self.extension == "DOC" {
+            ui.add_enabled_ui(self.text_edit().is_none(), |ui| {
+                ui.menu_button("문서 기본 글꼴", |ui| {
+                    let label = ui.label("글꼴 이름");
+                    ui.add(TextEdit::singleline(&mut self.word_default_font).char_limit(120))
+                        .labelled_by(label.id);
+                    let font = self.word_default_font.trim();
+                    if ui.add_enabled(!font.is_empty(), Button::new("기본 글꼴 적용")).clicked() {
+                        *action = Some(("word_defaults", json!({"property":"font", "value":font})));
+                        ui.close();
+                    }
+                });
+                menu_options(ui, action, "문서 기본 간격", "word_defaults", [
+                    ("문단 위 간격 0 pt", json!({"property":"space_before", "value":0})),
+                    ("문단 위 간격 6 pt", json!({"property":"space_before", "value":6})),
+                    ("문단 위 간격 12 pt", json!({"property":"space_before", "value":12})),
+                    ("문단 아래 간격 0 pt", json!({"property":"space_after", "value":0})),
+                    ("문단 아래 간격 6 pt", json!({"property":"space_after", "value":6})),
+                    ("문단 아래 간격 12 pt", json!({"property":"space_after", "value":12})),
+                    ("줄 간격 1줄", json!({"property":"line_spacing", "value":240})),
+                    ("줄 간격 1.5줄", json!({"property":"line_spacing", "value":360})),
+                    ("줄 간격 2줄", json!({"property":"line_spacing", "value":480})),
+                ]);
+            });
+        }
         ui.add_enabled_ui(self.has_selected_text(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("문단");
@@ -314,6 +409,9 @@ impl Editor {
                     button(ui, true, label, "문단 정렬", || {
                         *action = Some(("align", json!(value)))
                     });
+                }
+                if self.extension == "DOC" {
+                    self.legacy_paragraph_tools(ui, action);
                 }
                 if self.format != Format::Slides {
                     return;
@@ -339,6 +437,84 @@ impl Editor {
                     }
                 });
             });
+        });
+    }
+
+    fn legacy_paragraph_tools(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        menu_options(ui, action, "목록", "word_list", [
+            ("글머리표", json!("bullet")), ("번호 매기기", json!("decimal")),
+            ("1부터 다시 시작", json!("restart")), ("목록 해제", json!("remove")),
+        ]);
+        ui.add_enabled_ui(!self.word_styles.is_empty(), |ui| {
+            ui.menu_button("문단 스타일", |ui| {
+                ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for style in &self.word_styles {
+                        if ui.button(&style.name).clicked() {
+                            *action = Some(("word_style", json!(style.id)));
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+                let label = ui.label("문단 스타일 이름");
+                ui.add(TextEdit::singleline(&mut self.word_style_name).char_limit(60))
+                    .labelled_by(label.id);
+                let name = self.word_style_name.trim();
+                for (label, mode) in [("현재 문단에서 만들기", "create"), ("현재 문단으로 갱신", "update")] {
+                    if ui.add_enabled(!name.is_empty(), Button::new(label)).clicked() {
+                        *action = Some(("word_style_define", json!({"mode":mode, "name":name})));
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.menu_button("간격·들여쓰기", |ui| {
+            for (label, property, values) in [
+                ("줄 간격", "line_spacing", &[("1줄", 240), ("1.5줄", 360), ("2줄", 480)][..]),
+                ("문단 위 간격", "space_before", &[("0 pt", 0), ("6 pt", 6), ("12 pt", 12), ("18 pt", 18)]),
+                ("문단 아래 간격", "space_after", &[("0 pt", 0), ("6 pt", 6), ("12 pt", 12), ("18 pt", 18)]),
+                ("왼쪽 들여쓰기", "left_indent", &[("0 pt", 0), ("18 pt", 18), ("36 pt", 36)]),
+                ("오른쪽 들여쓰기", "right_indent", &[("0 pt", 0), ("18 pt", 18), ("36 pt", 36)]),
+                ("첫 줄", "first_line", &[("기본", 0), ("들여쓰기 18 pt", 18), ("내어쓰기 18 pt", -18)]),
+                ("오른쪽 탭", "right_tab", &[("72 pt", 72), ("144 pt", 144), ("216 pt", 216)]),
+            ] {
+                menu_options(ui, action, label, "word_paragraph", values.iter().map(|(name, value)|
+                    (*name, json!({"property":property, "value":value}))));
+                if action.is_some() {
+                    ui.close();
+                }
+            }
+        });
+        menu_options(ui, action, "문단 방향", "word_paragraph", [
+            ("왼쪽에서 오른쪽", json!({"property":"direction", "value":"ltr"})),
+            ("오른쪽에서 왼쪽", json!({"property":"direction", "value":"rtl"})),
+        ]);
+        ui.menu_button("테두리·음영", |ui| {
+            for (label, property, value) in [
+                ("아래쪽 테두리", "bottom_border", json!(true)),
+                ("아래쪽 테두리 없음", "bottom_border", json!(false)),
+                ("노란 음영", "shading", json!("FFF2CC")),
+                ("파란 음영", "shading", json!("DDEBF7")),
+                ("음영 없음", "shading", json!("clear")),
+            ] {
+                if ui.button(label).clicked() {
+                    *action = Some(("word_paragraph", json!({"property":property, "value":value})));
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("문단 페이지 흐름", |ui| {
+            for (label, property) in [
+                ("다음 문단과 함께", "keep_next"),
+                ("문단 나누지 않기", "keep_lines"),
+                ("고아·과부 방지", "widow_control"),
+            ] {
+                menu_options(ui, action, label, "word_paragraph", [("설정", true), ("해제", false)]
+                    .map(|(name, value)| (name, json!({"property":property, "value":value}))));
+                if action.is_some() {
+                    ui.close();
+                }
+            }
         });
     }
 
@@ -489,4 +665,18 @@ fn ribbon_button(ui: &mut Ui, icon: &str, label: &str, active: bool) -> Response
         FontId::proportional(12.0), style.text_color(),
     );
     response
+}
+
+fn menu_options<'a>(
+    ui: &mut Ui, action: &mut Option<Action>, label: &str, operation: &'static str,
+    options: impl IntoIterator<Item = (&'a str, Value)>,
+) {
+    ui.menu_button(label, |ui| {
+        for (label, value) in options {
+            if ui.button(label).clicked() {
+                *action = Some((operation, value));
+                ui.close();
+            }
+        }
+    });
 }
