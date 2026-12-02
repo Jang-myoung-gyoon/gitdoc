@@ -2,10 +2,27 @@
 # Run the developed text preservation checks in fresh synthetic workspaces.
 set -eu
 cd "$(dirname "$0")/.."
+suite=${1:-all}
+case "$suite" in
+    all|engine-office|engine-pdf|native|hwp|hwpx|doc|docx|pptx) ;;
+    *) printf '%s\n' "Usage: $0 [all|engine-office|engine-pdf|native|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+    printf '%s\n' 'Specify one suite per invocation.' >&2
+    exit 2
+fi
+commit=$(git rev-parse HEAD)
+if [ -n "${DOCVERS_QA_EXPECTED_SHA:-}" ]; then
+    if [ "$commit" != "$DOCVERS_QA_EXPECTED_SHA" ] ||
+        ! git diff --quiet HEAD -- || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+        printf '%s\n' "Expected a clean checkout of $DOCVERS_QA_EXPECTED_SHA; HEAD is $commit." >&2
+        exit 2
+    fi
+fi
 mkdir -p .build
 qa=$(mktemp -d "$PWD/.build/text-pixels.XXXXXXXX")
 printf 'Evidence directory: %s\n' "$qa"
-git rev-parse HEAD > "$qa/commit.txt"
+printf '%s\n' "$commit" > "$qa/commit.txt"
 git status --porcelain > "$qa/worktree.txt"
 uname -sm > "$qa/platform.txt"
 export PYTHONDONTWRITEBYTECODE=1
@@ -33,16 +50,41 @@ native() {
     cargo test --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop "$@"
 }
 
-run control native text_pixel_qa -- --nocapture
-run line-end native line_end_enter -- --nocapture
-run persistence "$DOCVERS_PYTHON" -m unittest discover -s tests -p 'test_text_edit_*.py' -v
-if [ "$(uname -s)" = Darwin ]; then
-    mkdir "$qa/hangul" "$qa/office"
-    DOCVERS_DB="$qa/hangul/synthetic.sqlite3" run hangul native \
-        actual_hangul_font_picker_preserves_the_selection_and_font_through_enter -- --ignored --nocapture
-    DOCVERS_DB="$qa/office/synthetic.sqlite3" run office native \
-        actual_office_line_breaks_keep_font_pixels -- --ignored --nocapture
-else
-    printf '%s\n' 'Canvas RGB cases require macOS CGL and were not run.' | tee "$qa/canvas.log"
-fi
+python_test() {
+    run "$1" "$DOCVERS_PYTHON" -m unittest discover -s tests -p "test_text_edit_$1.py" -v
+}
+
+canvas() {
+    format=$1
+    if [ "$(uname -s)" != Darwin ]; then
+        printf '%s\n' "$format canvas RGB cases require macOS CGL." | tee "$qa/$format.log"
+        failed=1
+        return
+    fi
+    case "$format" in
+        hwp|hwpx) test_name=actual_hangul_font_picker_preserves_the_selection_and_font_through_enter ;;
+        *) test_name=actual_office_line_breaks_keep_font_pixels ;;
+    esac
+    mkdir "$qa/$format"
+    DOCVERS_DB="$qa/$format/synthetic.sqlite3" DOCVERS_QA_FORMAT="$format" \
+        run "$format" native "$test_name" -- --ignored --nocapture
+}
+
+case "$suite" in
+    all|native)
+        run control native text_pixel_qa -- --nocapture
+        run line-end native line_end_enter -- --nocapture ;;
+esac
+case "$suite" in
+    all|engine-office)
+        python_test data_preservation
+        python_test style_ranges ;;
+esac
+case "$suite" in
+    all|engine-pdf) python_test pdf_preservation ;;
+esac
+case "$suite" in
+    all) for format in hwp hwpx doc docx pptx; do canvas "$format"; done ;;
+    hwp|hwpx|doc|docx|pptx) canvas "$suite" ;;
+esac
 exit "$failed"

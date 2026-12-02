@@ -19,7 +19,7 @@ from pdf_text_edit import render
 import store
 
 
-def sample():
+def sample(*, paragraph=False):
     with PdfWriter() as writer:
         page = writer.add_blank_page(width=440, height=270)
         fonts = {
@@ -34,10 +34,11 @@ def sample():
             NameObject("/Font"): DictionaryObject(fonts),
         })
         contents = DecodedStreamObject()
-        contents.set_data(
-            b"0.12 0.28 0.52 rg BT /Regular 18 Tf 40 210 Td (Reference A12) Tj ET\n"
-            b"0.2 0.1 0.3 rg BT /Bold 23 Tf 40 150 Td (Keep A12 Target B34 End C56) Tj ET\n"
-        )
+        reference = b"0.12 0.28 0.52 rg BT /Regular 18 Tf 40 210 Td (Reference A12) Tj ET\n"
+        target = b"0.2 0.1 0.3 rg BT /Bold 23 Tf 40 150 Td (Keep A12 Target B34 End C56) Tj ET\n"
+        if paragraph:
+            target += b"BT /Bold 23 Tf 40 122 Td (Keep second C56) Tj ET\n"
+        contents.set_data(reference + target)
         page.replace_contents(contents)
         output = io.BytesIO()
         writer.write(output)
@@ -55,6 +56,33 @@ def region(boxes, size):
             math.floor(min(box[1] for box in boxes) * height),
             math.ceil(max(box[2] for box in boxes) * width),
             math.ceil(max(box[3] for box in boxes) * height))
+
+
+def pixel_checkpoint(before, after, protected, target, stage):
+    if before.mode != "RGB" or after.mode != "RGB" or before.size != after.size:
+        raise AssertionError("PDF checkpoint requires matching RGB rasters")
+    delta = ImageChops.difference(before, after)
+    protected_roi = region(protected, before.size)
+    target_roi = region(target, before.size)
+
+    def changed_pixels(roi):
+        left, top, right, bottom = roi
+        if not (0 <= left < right <= before.width and 0 <= top < bottom <= before.height):
+            raise AssertionError(f"ROI outside reference frame: {roi}")
+        return sum(pixel != (0, 0, 0) for pixel in delta.crop(roi).get_flattened_data())
+
+    protected_count = changed_pixels(protected_roi)
+    target_count = changed_pixels(target_roi)
+    label = f"pdf-{stage}"
+    report = (f"{label} protected={protected_roi} changed={protected_count} "
+              f"target={target_roi} changed={target_count}")
+    print(report)
+    artifacts = os.environ.get("DOCVERS_QA_ARTIFACTS")
+    if artifacts and (protected_count != 0 or target_count == 0):
+        for kind, image in (("before", before), ("after", after), ("diff", delta)):
+            image.save(Path(artifacts) / f"{label}-{kind}.png")
+        (Path(artifacts) / f"{label}.txt").write_text(report, encoding="utf-8")
+    return protected_count, target_count, report
 
 
 class PdfColorPreservationTests(unittest.TestCase):
@@ -99,25 +127,74 @@ class PdfColorPreservationTests(unittest.TestCase):
                 [reference["fill_color"], target["fill_color"], "#C53140", target["fill_color"]],
             )
             before, after = raster(original), raster(version["content"])
-            delta = ImageChops.difference(before, after)
             protected = target["char_boxes"][:start] if same_line else [reference["box"]]
-            protected_roi = region(protected, delta.size)
-            target_roi = region(target["char_boxes"][start:end], delta.size)
-
-            def changed_pixels(roi):
-                return sum(pixel != (0, 0, 0) for pixel in delta.crop(roi).get_flattened_data())
-
-            protected_count = changed_pixels(protected_roi)
-            target_count = changed_pixels(target_roi)
+            selected = target["char_boxes"][start:end]
             operation = "same-line-color" if same_line else "other-line-color"
-            label = f"pdf-{operation}-reopened"
-            report = (f"{label} protected={protected_roi} changed={protected_count} "
-                      f"target={target_roi} changed={target_count}")
-            print(report)
-            artifacts = os.environ.get("DOCVERS_QA_ARTIFACTS")
-            if artifacts and (protected_count != 0 or target_count == 0):
-                for kind, image in (("before", before), ("after", after), ("diff", delta)):
-                    image.save(Path(artifacts) / f"{label}-{kind}.png")
-                (Path(artifacts) / f"{label}.txt").write_text(report, encoding="utf-8")
+            protected_count, target_count, report = pixel_checkpoint(
+                before, after, protected, selected, f"{operation}-reopened",
+            )
             self.assertEqual(protected_count, 0, report)
             self.assertGreater(target_count, 0, report)
+            if not same_line:
+                # Keep the intended target edit and recolor exactly one protected glyph.
+                injected = edit(doc, "main", saved["id"], {
+                    "operation": "recolor_text_range", "page": 1, "index": reference["index"],
+                    "original": reference["text"], "color": "#FF3100", "start": 0, "end": 1,
+                }, "Inject a protected glyph recolor into the synthetic PDF")
+                with store.database(readonly=True) as database:
+                    mutated = store.find_version(database, doc, injected["id"], "content")
+                changed = raster(mutated["content"])
+                protected_count, injected_target_count, report = pixel_checkpoint(
+                    before, changed, protected, selected, f"{operation}-injected-reopened",
+                )
+                self.assertGreater(protected_count, 0, report)
+                self.assertEqual(injected_target_count, target_count, report)
+                self.assertEqual(ImageChops.difference(after, changed).crop(
+                    region(selected, before.size)).getbbox(), None, report)
+
+
+class PdfTextReplacementPreservationTests(unittest.TestCase):
+    def test_replaces_one_existing_line(self):
+        self.check_replacement(paragraph=False)
+
+    def test_replaces_one_line_in_an_existing_paragraph(self):
+        self.check_replacement(paragraph=True)
+
+    def check_replacement(self, *, paragraph):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            store, "DATABASE", Path(folder) / "synthetic.sqlite3"
+        ):
+            store.initialize()
+            original = sample(paragraph=paragraph)
+            path = Path(folder) / "replacement.pdf"
+            path.write_bytes(original)
+            doc = register(str(path), "Synthetic PDF text replacement")
+            base = detail(doc, "main")["branch"]["head_id"]
+            reference, target, *neighbors = edit_pdf_contents(doc, base, 1)
+            if paragraph:
+                source, index = target["paragraph_text"], target["paragraph_index"]
+                operation = "replace_text_paragraph"
+            else:
+                source, index = target["text"], target["index"]
+                operation = "replace_text_object"
+            # Shorter text stays inside the existing line bounds.
+            replacement = source.replace("Target B34", "New B34")
+            saved = edit(doc, "main", base, {
+                "operation": operation, "page": 1, "index": index,
+                "original": source, "replacement": replacement,
+            }, "Replace a synthetic PDF line")
+            with store.database(readonly=True) as database:
+                version = store.find_version(database, doc, saved["id"], "content, extension")
+            self.assertEqual(version["extension"], "pdf")
+            reopened = edit_pdf_contents(doc, saved["id"], 1)
+            self.assertEqual([item["text"] for item in reopened],
+                             [reference["text"], target["text"].replace("Target B34", "New B34"),
+                              *(item["text"] for item in neighbors)])
+            before, after = raster(original), raster(version["content"])
+            for index, protected in enumerate([reference, *neighbors]):
+                protected_count, target_count, report = pixel_checkpoint(
+                    before, after, [protected["box"]], [target["box"]],
+                    f"{operation}-neighbor-{index}-reopened",
+                )
+                self.assertEqual(protected_count, 0, report)
+                self.assertGreater(target_count, 0, report)

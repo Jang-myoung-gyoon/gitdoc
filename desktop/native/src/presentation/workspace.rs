@@ -2166,6 +2166,17 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn qa_formats<'a>(supported: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+        let requested = std::env::var("DOCVERS_QA_FORMAT").ok();
+        if let Some(format) = &requested {
+            assert!(supported.contains(&format.as_str()), "unsupported QA format {format}");
+        }
+        supported.iter().copied().filter(move |format| {
+            requested.as_deref().is_none_or(|requested| *format == requested)
+        })
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
     fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
@@ -2201,7 +2212,7 @@ mod tests {
         let size = vec2(1200.0, 960.0);
         let face = "Apple SD Gothic Neo";
         let text = "가나다라마바";
-        for extension in ["hwp", "hwpx"] {
+        for extension in qa_formats(&["hwp", "hwpx"]) {
             let created = call(
                 "create_blank",
                 json!({"title":format!("Font QA {extension}"), "extension":extension}),
@@ -2477,6 +2488,7 @@ mod tests {
     #[test]
     #[ignore = "requires macOS fonts, LibreOffice and a new DOCVERS_DB"]
     fn actual_office_line_breaks_keep_font_pixels() {
+        let extensions: Vec<_> = qa_formats(&["doc", "docx", "pptx"]).collect();
         let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2499,15 +2511,15 @@ mod tests {
             "create_from_markdown('ABCDEFGH', 'docx', str(source))\n",
             "target.write_bytes(convert_format('docx', 'doc', source.read_bytes()))\n",
         );
-        assert!(
-            std::process::Command::new(&python)
+        if extensions.contains(&"doc") {
+            let conversion = std::process::Command::new(&python)
                 .current_dir(&root)
                 .args(["-c", generator])
                 .arg(&fixture)
                 .status()
-                .unwrap()
-                .success()
-        );
+                .unwrap();
+            assert!(conversion.success(), "DOC fixture conversion failed: {conversion}");
+        }
         let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
         let call = |op, params| {
             bridge
@@ -2527,11 +2539,8 @@ mod tests {
         };
         let size = vec2(1200.0, 1000.0);
         let mut failures = Vec::new();
-        for (extension, format) in [
-            ("doc", Format::Word),
-            ("docx", Format::Word),
-            ("pptx", Format::Slides),
-        ] {
+        for extension in extensions {
+            let format = if extension == "pptx" { Format::Slides } else { Format::Word };
             let created = if extension == "doc" {
                 let doc = call("register", json!({"file":fixture, "title":"Font QA DOC"}));
                 let detail = call("detail", json!({"doc":doc, "branch":"main"}));
