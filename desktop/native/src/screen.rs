@@ -14,7 +14,7 @@ use crate::{
 use eframe::egui::*;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -153,6 +153,12 @@ struct Form {
     replacement: String,
     page: usize,
     page_destination: String,
+    selected_pdf_pages: BTreeSet<usize>,
+    separate_pdf_pages: bool,
+    annotation_format: &'static str,
+    pdf_image_page: usize,
+    pdf_images: Option<Value>,
+    pdf_image: Option<usize>,
     submitting: bool,
     confirmed: bool,
     error: Option<String>,
@@ -182,6 +188,12 @@ impl Form {
             replacement: String::new(),
             page: 1,
             page_destination: String::new(),
+            selected_pdf_pages: BTreeSet::new(),
+            separate_pdf_pages: false,
+            annotation_format: "txt",
+            pdf_image_page: 1,
+            pdf_images: None,
+            pdf_image: None,
             submitting: false,
             confirmed: false,
             error: None,
@@ -197,6 +209,10 @@ impl Form {
     fn needs_file(&self) -> bool {
         matches!(self.action, Action::Register | Action::Submit)
             || self.action == Action::Merge && self.values["conflict"] == true
+    }
+
+    fn is_pdf_export(&self) -> bool {
+        self.mode == "page" && matches!(self.kind.as_str(), "extract" | "image" | "annotations")
     }
 }
 
@@ -641,6 +657,10 @@ impl GitDoc {
             };
             form.cell = address;
             form.page = page;
+            if mode == "page" {
+                form.selected_pdf_pages.insert(page);
+                form.pdf_image_page = page;
+            }
             if let Some((kind, value)) = cell_input {
                 form.kind = kind.into();
                 form.replacement = value;
@@ -705,6 +725,20 @@ impl GitDoc {
             _ => true,
         };
         if !wanted {
+            return;
+        }
+        if reply.op == "pdf_image_targets" {
+            if reply.scope == self.epoch
+                && let Some(form) = self.form.as_mut().filter(|form| form.mode == "page" && form.kind == "image")
+            {
+                match reply.result {
+                    Ok(images) => {
+                        form.pdf_image = (rows(&images).len() == 1).then_some(0);
+                        form.pdf_images = Some(images);
+                    }
+                    Err(error) => form.error = Some(error),
+                }
+            }
             return;
         }
         if reply.op == "deck_font_preview" {
@@ -785,7 +819,7 @@ impl GitDoc {
                 if matches!(
                     reply.op,
                     "edit" | "rewind" | "edit_contents" | "create_blank" | "pdf_text_targets"
-                    | "docx_revision_targets" | "split_branch"
+                    | "docx_revision_targets" | "split_branch" | "save_pdf_pages" | "save_separate_pdf_pages" | "save_pdf_image" | "save_pdf_annotations"
                 ) && let Some(form) = self
                     .form
                     .as_mut()
@@ -1066,6 +1100,22 @@ impl GitDoc {
                 format!("{} 파일을 저장했습니다.", text(&result).to_uppercase()),
                 false,
             ),
+            "save_pdf_pages" => {
+                self.form = None;
+                self.notify(format!("선택한 {}쪽을 PDF로 저장했습니다.", count(&result)), false);
+            }
+            "save_separate_pdf_pages" => {
+                self.form = None;
+                self.notify(format!("PDF 파일 {}개를 저장했습니다.", count(&result)), false);
+            }
+            "save_pdf_image" => {
+                self.form = None;
+                self.notify("내장 이미지를 PNG로 저장했습니다.", false);
+            }
+            "save_pdf_annotations" => {
+                self.form = None;
+                self.notify(format!("주석 요약을 {}로 저장했습니다.", text(&result).to_uppercase()), false);
+            }
             _ => {}
         }
     }
@@ -2358,6 +2408,21 @@ impl GitDoc {
         });
     }
     fn edit_dialog(&mut self, ctx: &Context) {
+        self.edit_dialog_with_picker(ctx, |file| {
+            let dialog = rfd::FileDialog::new();
+            match file {
+                Some((filename, format)) => dialog.set_file_name(filename)
+                    .add_filter(format.to_uppercase(), &[format]).save_file(),
+                None => dialog.pick_folder(),
+            }
+        });
+    }
+
+    fn edit_dialog_with_picker(
+        &mut self,
+        ctx: &Context,
+        choose_path: impl FnOnce(Option<(&str, &str)>) -> Option<PathBuf>,
+    ) {
         let Some(form) = &mut self.form else {
             return;
         };
@@ -2388,6 +2453,7 @@ impl GitDoc {
         let mut cancel = false;
         let mut pdf_request = None;
         let mut move_destination = None;
+        let mut image_request = None;
         let modal = Modal::new(Id::new(("form", form.title))).show(ctx, |ui| {
             ui.set_width(if wide_editor { editor_width } else if matches!(form.mode.as_str(), "blocks" | "pdf_objects") { editor_width.clamp(230.0, 670.0) } else { 390.0 });
             ui.heading(form.title);
@@ -2535,19 +2601,12 @@ impl GitDoc {
                             }
                         }
                         _ => {
-                            ui.horizontal(|ui| {
-                                let label = ui.label("페이지");
-                                let moving = form.kind == "move";
-                                let limit = if moving { page_count.max(1) } else { usize::MAX };
-                                ui.add_enabled(!moving || page_count > 0, DragValue::new(&mut form.page)
-                                    .range(1..=limit)
-                                    .clamp_existing_to_range(!moving))
-                                    .labelled_by(label.id);
-                            });
                             if form.kind == "text" {
                                 form.kind = "right".into();
                             }
+                            let previous = form.kind.clone();
                             ComboBox::from_id_salt("pdf-operation")
+                                .height(260.0)
                                 .selected_text(match form.kind.as_str() {
                                     "note" => "메모 추가",
                                     "left" => "왼쪽 회전",
@@ -2555,6 +2614,10 @@ impl GitDoc {
                                     "delete" => "페이지 삭제",
                                     "move" => "페이지 순서 변경",
                                     "ocr_page" => "스캔 페이지 OCR",
+                                    "ocr_pages" => "선택 페이지 OCR",
+                                    "extract" => "선택 페이지 추출",
+                                    "image" => "내장 이미지 추출",
+                                    "annotations" => "주석 요약 내보내기",
                                     _ => "오른쪽 회전",
                                 })
                                 .show_ui(ui, |ui| {
@@ -2566,11 +2629,81 @@ impl GitDoc {
                                         ("delete", "페이지 삭제"),
                                         ("move", "페이지 순서 변경"),
                                         ("ocr_page", "스캔 페이지 OCR"),
+                                        ("ocr_pages", "선택 페이지 OCR"),
+                                        ("extract", "선택 페이지 추출"),
+                                        ("image", "내장 이미지 추출"),
+                                        ("annotations", "주석 요약 내보내기"),
                                     ] {
                                         ui.selectable_value(&mut form.kind, key.into(), label);
                                     }
                                 });
-                            if form.kind == "note" {
+                            if form.kind != previous {
+                                form.error = None;
+                                if form.kind == "image" && form.pdf_images.is_none() {
+                                    image_request = Some(json!({"doc":form.values["doc"],
+                                        "version":form.values["base"],"page":form.pdf_image_page}));
+                                }
+                            }
+                            if !form.is_pdf_export() && form.kind != "ocr_pages" {
+                                ui.horizontal(|ui| {
+                                    let label = ui.label("페이지");
+                                    let moving = form.kind == "move";
+                                    let limit = if moving { page_count.max(1) } else { usize::MAX };
+                                    ui.add_enabled(!moving || page_count > 0, DragValue::new(&mut form.page)
+                                        .range(1..=limit)
+                                        .clamp_existing_to_range(!moving))
+                                        .labelled_by(label.id);
+                                });
+                            }
+                            if matches!(form.kind.as_str(), "extract" | "ocr_pages") {
+                                if form.kind == "extract" {
+                                    ui.label("선택한 쪽을 원본 순서로 새 PDF에 저장합니다.");
+                                    ui.checkbox(&mut form.separate_pdf_pages, "쪽마다 PDF 파일 하나씩 저장");
+                                } else {
+                                    ui.label("이미지만 있는 스캔 쪽을 선택하세요. 한 쪽이라도 OCR에 실패하면 수정안을 저장하지 않습니다.");
+                                }
+                                if page_count == 0 {
+                                    ui.label("선택할 페이지가 없습니다. PDF를 열 수 있는지, 암호가 걸려 있는지 확인하세요.");
+                                }
+                                ScrollArea::vertical().id_salt("extract-pages").max_height(172.0)
+                                    .show_rows(ui, ui.spacing().interact_size.y, page_count, |ui, range| {
+                                        for index in range {
+                                            let page = index + 1;
+                                            let mut selected = form.selected_pdf_pages.contains(&page);
+                                            if ui.checkbox(&mut selected, format!("{page}쪽")).changed() {
+                                                if selected {
+                                                    form.selected_pdf_pages.insert(page);
+                                                } else {
+                                                    form.selected_pdf_pages.remove(&page);
+                                                }
+                                            }
+                                        }
+                                    });
+                            } else if form.kind == "image" {
+                                ui.label(format!("{}쪽에서 저장할 내장 이미지를 선택하세요.", form.pdf_image_page));
+                                if let Some(images) = &form.pdf_images {
+                                    let images = rows(images);
+                                    if images.is_empty() {
+                                        ui.label("이 쪽에 내장 이미지가 없습니다.");
+                                    }
+                                    ScrollArea::vertical().id_salt("extract-images").max_height(172.0)
+                                        .show_rows(ui, ui.spacing().interact_size.y, images.len(), |ui, range| {
+                                            for index in range {
+                                                ui.selectable_value(&mut form.pdf_image, Some(index),
+                                                    format!("{} · {}", index + 1, text(&images[index])));
+                                            }
+                                        });
+                                } else if form.error.is_none() {
+                                    ui.label("내장 이미지 목록을 불러오는 중…");
+                                }
+                            } else if form.kind == "annotations" {
+                                ui.label("문서 전체의 메모와 마크업을 쪽별로 요약합니다.");
+                                ui.horizontal(|ui| {
+                                    for (format, label) in [("txt", "TXT"), ("html", "HTML"), ("md", "Markdown")] {
+                                        ui.radio_value(&mut form.annotation_format, format, label);
+                                    }
+                                });
+                            } else if form.kind == "note" {
                                 ui.text_edit_multiline(&mut form.replacement);
                             } else if form.kind == "move" {
                                 ui.horizontal(|ui| {
@@ -2618,8 +2751,9 @@ impl GitDoc {
                     Action::Submit | Action::Merge | Action::Restore
                 );
                 let required_name = matches!(form.action, Action::Register | Action::CreateBlank | Action::Branch | Action::SplitBranch);
+                let exporting = form.is_pdf_export();
                 let mut submit_from_reason = false;
-                if required_reason || matches!(form.action, Action::Edit | Action::Approve | Action::Reject) {
+                if !exporting && (required_reason || matches!(form.action, Action::Edit | Action::Approve | Action::Reject)) {
                     let label = ui.label(if required_reason {
                         "변경 사유"
                     } else if form.action == Action::Edit {
@@ -2642,12 +2776,23 @@ impl GitDoc {
                     && (form.mode != "pdf_objects" || form.pdf_objects.as_ref().and_then(|editor| editor.fields(form.page)).is_some())
                     && (form.mode != "docx_review" || form.docx_change.is_some())
                     && (form.mode != "page" || form.kind != "move" || move_destination.is_some())
+                    && (!exporting || match form.kind.as_str() {
+                        "extract" => !form.selected_pdf_pages.is_empty() && page_count > 0,
+                        "image" => form.pdf_image.is_some(),
+                        _ => true,
+                    })
+                    && (form.mode != "page" || form.kind != "ocr_pages"
+                        || (!form.selected_pdf_pages.is_empty() && page_count > 0))
                     && (form.action != Action::SplitBranch || form.confirmed)
                     && (form.mode != "blocks" || if form.find_mode {
                         !form.find.is_empty() && form.find != form.replacement
                     } else { form.office.as_ref().is_some_and(Editor::has_changes) });
                 ui.horizontal(|ui| {
                     save = ui.add_enabled(valid, Button::new(match form.action {
+                        Action::Edit if exporting && form.kind == "extract" && form.separate_pdf_pages => "저장 폴더 선택…",
+                        Action::Edit if exporting && form.kind == "extract" => "별도 PDF로 저장…",
+                        Action::Edit if exporting && form.kind == "image" => "PNG로 저장…",
+                        Action::Edit if exporting => "주석 요약 저장…",
                         Action::Edit => "수정안 저장",
                         Action::CreateBlank => "만들기",
                         Action::SplitBranch => "분리하기",
@@ -2660,6 +2805,7 @@ impl GitDoc {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(if form.action == Action::SplitBranch { "브랜치를 분리하는 중…" }
+                             else if form.is_pdf_export() { "파일을 저장하는 중…" }
                              else { "수정안을 저장하는 중…" });
                 });
             }
@@ -2671,6 +2817,36 @@ impl GitDoc {
             && modal.is_top_modal
             && !modal.any_popup_open
             && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        if save && form.is_pdf_export() {
+            let filename = text(&self.pane.data["filename"]);
+            let stem = Path::new(filename).file_stem().and_then(|value| value.to_str()).unwrap_or("document");
+            let mut args = json!({"doc":form.values["doc"], "version":form.values["base"]});
+            let (operation, file) = if form.kind == "extract" {
+                args["pages"] = json!(form.selected_pdf_pages);
+                if form.separate_pdf_pages {
+                    ("save_separate_pdf_pages", None)
+                } else {
+                    ("save_pdf_pages", Some((format!("{stem}-pages.pdf"), "pdf")))
+                }
+            } else if form.kind == "image" {
+                let index = form.pdf_image.expect("selected image");
+                args["page"] = json!(form.pdf_image_page);
+                args["index"] = json!(index);
+                ("save_pdf_image", Some((format!("{stem}-p{}-image{}.png", form.pdf_image_page, index + 1), "png")))
+            } else {
+                let format = form.annotation_format;
+                ("save_pdf_annotations", Some((format!("{stem}-annotations.{format}"), format)))
+            };
+            if let Some(path) = choose_path(file.as_ref().map(|(name, format)| (name.as_str(), *format))) {
+                args["path"] = json!(path);
+                let sent = self.request(operation, 0, args);
+                if let Some(form) = &mut self.form {
+                    form.submitting = sent;
+                    form.error = (!sent).then(|| self.notice.clone());
+                }
+            }
+            return;
+        }
         if save {
             let mut args = form.values.clone();
             let operation = match form.action {
@@ -2720,6 +2896,9 @@ impl GitDoc {
                         }
                         "page" if form.kind == "move" => {
                             json!({"operation":"move","page":form.page,"destination":move_destination})
+                        }
+                        "page" if form.kind == "ocr_pages" => {
+                            json!({"operation":"ocr_pages","pages":form.selected_pdf_pages})
                         }
                         "cell" | "table" => {
                             json!({"sheet":form.sheet,"cell":form.cell,"value_kind":form.kind,"value":form.replacement})
@@ -2777,6 +2956,12 @@ impl GitDoc {
                 deck.focus_text(ctx);
             }
             self.form = None;
+        } else if let Some(params) = image_request {
+            if !self.request("pdf_image_targets", self.epoch, params)
+                && let Some(form) = &mut self.form
+            {
+                form.error = Some(self.notice.clone());
+            }
         } else if let Some((scope, params)) = pdf_request
             && !self.request("pdf_objects", scope, params)
             && let Some(editor) = self.form.as_mut().and_then(|form| form.pdf_objects.as_mut())
@@ -3319,5 +3504,152 @@ mod tests {
         assert_eq!(request.op, "edit");
         assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"reason":"",
             "fields":{"operation":"move","page":2,"destination":3}}));
+    }
+
+    #[test]
+    fn pdf_page_controls_send_read_only_exports_only_after_a_path_is_chosen() {
+        use std::{cell::{Cell, RefCell}, sync::mpsc::channel};
+
+        let (send, requests) = channel();
+        let (_, read) = channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
+                                    TextureOptions::LINEAR);
+        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        app.ids = vec![81, 82];
+        app.branch = "draft".into();
+        app.detail = json!({"branch":{"head_id":82},"versions":[{"id":82,"extension":"pdf"}]});
+        app.pane.data = json!({"filename":"source.pdf","pages":5,"counts":[5,4]});
+        app.pane.page = 4;
+        app.pane.page_pairs = vec![
+            vec![Some(1), Some(1)],
+            vec![Some(2), None],
+            vec![Some(3), Some(2)],
+            vec![Some(4), Some(3)],
+            vec![Some(5), Some(4)],
+        ];
+
+        let choose = Cell::new(false);
+        let picks = RefCell::new(Vec::new());
+        let frame = |app: &mut GitDoc, events| {
+            ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(820.0, 640.0))),
+                events,
+                ..Default::default()
+            }, |ctx| {
+                CentralPanel::default().show(ctx, |ui| app.right_header(ui));
+                app.edit_dialog_with_picker(ctx, |file| {
+                    picks.borrow_mut().push(file.map(|(name, format)| (name.to_owned(), format.to_owned())));
+                    choose.get().then(|| PathBuf::from(file.map_or("output-folder", |(name, _)| name)))
+                });
+            })
+        };
+        let click = |app: &mut GitDoc, label: &str| {
+            frame(app, vec![]);
+            let output = frame(app, vec![]);
+            let pos = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing {label}"));
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerMoved(pos), Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                }]);
+            }
+        };
+        click(&mut app, "페이지 도구");
+        click(&mut app, "오른쪽 회전");
+        click(&mut app, "선택 페이지 추출");
+        assert!(!frame(&mut app, vec![]).shapes.iter().any(|entry| {
+            matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == "5쪽")
+        }));
+        click(&mut app, "3쪽");
+        click(&mut app, "별도 PDF로 저장…");
+        assert!(picks.borrow().is_empty());
+        click(&mut app, "4쪽");
+        click(&mut app, "1쪽");
+        click(&mut app, "별도 PDF로 저장…");
+        assert_eq!(*picks.borrow(), [Some(("source-pages.pdf".to_owned(), "pdf".to_owned()))]);
+        assert!(requests.try_recv().is_err());
+        choose.set(true);
+        click(&mut app, "별도 PDF로 저장…");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "save_pdf_pages");
+        assert_eq!(request.params, json!({"doc":5,"version":82,"pages":[1,4],"path":"source-pages.pdf"}));
+
+        let reply = |app: &mut GitDoc, op, scope, result| {
+            app.receive(&ctx, None, Reply {op, scope, result: Ok(result),
+                images: vec![], page: None, preview_font: None});
+        };
+        reply(&mut app, request.op, request.scope, json!(2));
+        assert!(app.form.is_none());
+
+        click(&mut app, "페이지 도구");
+        click(&mut app, "오른쪽 회전");
+        click(&mut app, "내장 이미지 추출");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "pdf_image_targets");
+        assert_eq!(request.params, json!({"doc":5,"version":82,"page":3}));
+        reply(&mut app, request.op, request.scope, json!(["/Decoy", "/Target"]));
+        click(&mut app, "2 · /Target");
+        click(&mut app, "PNG로 저장…");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "save_pdf_image");
+        assert_eq!(request.params, json!({"doc":5,"version":82,"page":3,"index":1,"path":"source-p3-image2.png"}));
+        reply(&mut app, request.op, request.scope, json!("png"));
+
+        click(&mut app, "페이지 도구");
+        click(&mut app, "오른쪽 회전");
+        click(&mut app, "주석 요약 내보내기");
+        for (label, extension) in [("HTML", "html"), ("Markdown", "md"), ("TXT", "txt")] {
+            click(&mut app, label);
+            click(&mut app, "주석 요약 저장…");
+            let request = requests.try_recv().unwrap();
+            assert_eq!(request.op, "save_pdf_annotations");
+            assert_eq!(request.params, json!({"doc":5,"version":82,"path":format!("source-annotations.{extension}")}));
+            if extension != "txt" {
+                reply(&mut app, request.op, request.scope, json!(extension));
+                click(&mut app, "페이지 도구");
+                click(&mut app, "오른쪽 회전");
+                click(&mut app, "주석 요약 내보내기");
+            } else {
+                reply(&mut app, request.op, request.scope, json!(extension));
+            }
+        }
+
+        click(&mut app, "페이지 도구");
+        click(&mut app, "오른쪽 회전");
+        click(&mut app, "선택 페이지 추출");
+        click(&mut app, "쪽마다 PDF 파일 하나씩 저장");
+        click(&mut app, "1쪽");
+        choose.set(false);
+        click(&mut app, "저장 폴더 선택…");
+        assert_eq!(picks.borrow().last(), Some(&None));
+        assert!(requests.try_recv().is_err());
+        choose.set(true);
+        click(&mut app, "저장 폴더 선택…");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "save_separate_pdf_pages");
+        assert_eq!(request.params, json!({"doc":5,"version":82,"pages":[1,3],"path":"output-folder"}));
+        reply(&mut app, request.op, request.scope, json!(2));
+
+        click(&mut app, "페이지 도구");
+        click(&mut app, "오른쪽 회전");
+        click(&mut app, "선택 페이지 OCR");
+        click(&mut app, "3쪽");
+        click(&mut app, "수정안 저장");
+        assert!(requests.try_recv().is_err());
+        click(&mut app, "4쪽");
+        click(&mut app, "1쪽");
+        click(&mut app, "수정안 저장");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "edit");
+        assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"reason":"",
+            "fields":{"operation":"ocr_pages","pages":[1,4]}}));
     }
 }
