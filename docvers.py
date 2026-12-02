@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import subprocess
 import tempfile
@@ -309,6 +310,20 @@ def print_document(args):
         subprocess.run([command, *printer, "-t", preview["title"], path], check=True)
 
 
+def storage_command(args):
+    from store import optimize_storage, reclaim_storage, storage_stats
+
+    try:
+        if not args.status:
+            initialize()
+        migrated = 0 if args.status else optimize_storage()
+        if args.vacuum:
+            reclaim_storage()
+        print(json.dumps({"migrated": migrated, **storage_stats()}, ensure_ascii=False, indent=2))
+    except sqlite3.Error as error:
+        raise ValueError(f"SQLite 저장소를 처리할 수 없습니다. {error}") from error
+
+
 def main():
     parser = argparse.ArgumentParser(description="로컬 문서 버전 관리")
     parser.add_argument("-C", "--directory", type=Path, default=Path.cwd(), help="작업 폴더")
@@ -363,10 +378,16 @@ def main():
     font_options.add_argument("--remove", metavar="MISSING")
     font_options.add_argument("--resolve", metavar="FONT")
     font_cli.set_defaults(run=fonts)
+    storage = commands.add_parser("optimize-storage", help="기존 버전 파일을 검증하며 압축 저장으로 이전")
+    storage_options = storage.add_mutually_exclusive_group()
+    storage_options.add_argument("--status", action="store_true", help="저장 용량만 조회")
+    storage_options.add_argument("--vacuum", action="store_true", help="이전 후 SQLite의 빈 페이지를 디스크에 반환")
+    storage.set_defaults(run=storage_command)
     args = parser.parse_args()
     try:
         os.chdir(args.directory)
-        initialize()
+        if args.run is not storage_command:
+            initialize()
         args.run(args)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)

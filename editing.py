@@ -25,7 +25,7 @@ from extract import ZIP_MARKERS, ordered_parts
 from formats import DELIMITED_EXTENSIONS, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
 from pdf_edit import edit_pdf_bytes
 from pdf_objects import edit_objects
-from pdf_ocr import searchable_pdf
+from pdf_ocr import searchable_pdf, searchable_pdf_pages
 from pdf_text_edit import recolor_pdf_text, recolor_pdf_text_range, replace_pdf_text
 from preview import PreviewError, rhwp_command, run_converter
 
@@ -851,6 +851,8 @@ def edit_pdf(data, fields, source=None):
                                       fields.get("color"), fields.get("start"), fields.get("end")), None
     if operation == "ocr_page":
         return searchable_pdf(data, page_number), None
+    if operation == "ocr_pages":
+        return searchable_pdf_pages(data, fields.get("pages")), None
     if operation == "edit_page_objects":
         return edit_objects(data, page_number, fields.get("objects")), None
     return edit_pdf_bytes(data, page_number, operation,
