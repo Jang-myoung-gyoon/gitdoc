@@ -384,8 +384,7 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
     node = Path(args.node).resolve(strict=True) if args.node else which("node")
     if not node:
         raise BrowserBlocked("node_missing", "Node.js was not found")
-    if args.soffice:
-        env = dict(env, DOCVERS_SOFFICE=str(args.soffice.resolve()))
+    env = preview_env(args, env)
     with web_server(python, engine, env, output, fixture["workspace"]) as origin:
         manifest = scratch / "browser-input.json"
         # SQLite IDs can exceed JavaScript's safe integer range.
@@ -444,7 +443,7 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
             verify_download_case(cases, case, scratch, fixture, spec, evidence)
         else:
             cases[case] = dict(status=result["status"], evidence=evidence,
-                               failure_kind=None if result["status"] == "pass" else "assertion")
+                               failure_kind=None if result["status"] == "pass" else result.get("failure_kind", "assertion"))
 
 
 def attach_browser_logs(cases, output):
@@ -453,6 +452,19 @@ def attach_browser_logs(cases, output):
         if (output / filename).is_file():
             for case in WEB:
                 cases[case]["evidence"][key] = filename
+
+
+def preview_env(args, env):
+    configured = dict(env)
+    for option, key in (("soffice", "DOCVERS_SOFFICE"), ("pdftoppm", "DOCVERS_PDFTOPPM")):
+        if executable := getattr(args, option):
+            configured[key] = str(executable.resolve(strict=True))
+    return configured
+
+
+def preview_arguments(parser):
+    parser.add_argument("--soffice", type=Path, help="Optional local LibreOffice executable")
+    parser.add_argument("--pdftoppm", type=Path, help="Optional local Poppler executable for previews that require it")
 
 
 def main():
@@ -470,7 +482,7 @@ def main():
              Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")))
     parser.add_argument("--browser-cache", type=Path, default=cache / "ms-playwright",
                         help="Existing Playwright browser cache, defaults to this platform's standard cache")
-    parser.add_argument("--soffice", type=Path, help="Optional local LibreOffice executable")
+    preview_arguments(parser)
     args = parser.parse_args()
     for value, pattern in ((args.commit, r"[0-9a-f]{40}"), (args.version, r"[0-9]+\.[0-9]+\.[0-9]+"),
                            (args.package_sha256, r"[0-9a-f]{64}")):

@@ -1,5 +1,6 @@
 """Check the handoff and actual viewer routes without opening a network socket."""
 
+import argparse
 import asyncio
 import json
 from pathlib import Path
@@ -8,7 +9,8 @@ import sys
 import tempfile
 
 from run import (
-    check_downloads, digest, isolated_env, mcp_session, read_web_fixture, require, seed_web, snapshot, write_json,
+    check_downloads, digest, isolated_env, mcp_session, preview_arguments, preview_env,
+    read_web_fixture, require, seed_web, snapshot, write_json,
 )
 
 
@@ -16,6 +18,9 @@ ROUTE_CHECK = r"""
 import json
 from pathlib import Path
 import sys
+
+from io import BytesIO
+from PIL import Image, ImageChops
 
 from app import app
 from browser_viewer import WORKSPACE_PREFIX
@@ -48,10 +53,28 @@ for side in ("original", "saved"):
     download = client.get(endpoint + "/file")
     assert download.status_code == 200 and download.headers["Content-Disposition"].startswith("attachment;")
     (downloads / f"{side}.docx").write_bytes(download.data)
+
+if fixture["render_preview"]:
+    endpoints = [f'{document}/versions/{fixture[side]["id"]}/preview' for side in ("original", "saved")]
+    replies = [client.get(endpoint) for endpoint in endpoints]
+    for reply in replies:
+        assert reply.status_code == 200 and reply.json["pages"] == 1, reply.get_data(as_text=True)
+    alignment = client.get(document + "/page-alignment", query_string=fixture["compare_query"])
+    assert alignment.status_code == 200 and alignment.json["pairs"] == [[1, 1]], alignment.get_data(as_text=True)
+    renderer = "?renderer=poppler" if any(reply.json["requires_poppler"] for reply in replies) else ""
+    pages = []
+    for endpoint in endpoints:
+        image = client.get(endpoint + "/1.png" + renderer)
+        assert image.status_code == 200 and image.mimetype == "image/png", image.status_code
+        with Image.open(BytesIO(image.data), formats=["PNG"]) as decoded:
+            pages.append(decoded.convert("RGB"))
+    assert pages[0].size == pages[1].size, "Preview sizes differ"
+    assert ImageChops.difference(*pages).getbbox(), "The bold edit did not change the preview pixels"
 """
 
 
-async def check(python, engine, scratch):
+async def check(args, scratch):
+    python, engine = (path.resolve(strict=True) for path in (args.python, args.engine))
     source = scratch / "desktop"
     runner = scratch / "runner"
     source.mkdir()
@@ -79,15 +102,23 @@ async def check(python, engine, scratch):
                  branch=fixture["saved"]["branch_name"])
     subprocess.run(
         [str(python), "-E", "-s", "-B", "-c", ROUTE_CHECK, str(runner)],
-        cwd=engine, env=environment, input=json.dumps(dict(fixture, compare_query=query)),
-        text=True, encoding="utf-8", check=True, timeout=30,
+        cwd=engine, env=preview_env(args, environment),
+        input=json.dumps(dict(fixture, compare_query=query, render_preview=args.render_preview)),
+        text=True, encoding="utf-8", check=True, timeout=150 if args.render_preview else 30,
     )
     check_downloads(runner, fixture, spec)
     require(digest(source_db) == before, "The desktop handoff database changed")
 
 
 if __name__ == "__main__":
-    python, engine = (Path(argument).resolve(strict=True) for argument in sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("python", type=Path)
+    parser.add_argument("engine", type=Path)
+    parser.add_argument("--render-preview", action="store_true")
+    preview_arguments(parser)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="gitdoc-route-check-") as directory:
-        asyncio.run(check(python, engine, Path(directory).resolve()))
+        asyncio.run(check(args, Path(directory).resolve()))
     print("Synthetic handoff, exact version routes and DOCX downloads passed")
+    if args.render_preview:
+        print("Paired page alignment and changed preview pixels passed")

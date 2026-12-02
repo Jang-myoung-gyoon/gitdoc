@@ -9,6 +9,7 @@ const library = origin + '/workspace/' + workspace + '/';
 const documentURL = library + 'documents/' + document_id;
 const compareURL = documentURL + '/compare';
 const compareQuery = { base: original.id, target: saved.id, branch: saved.branch_name };
+const firstRow = '.paper-row[data-page-number="1"]';
 const cases = {};
 
 function matchesURL(url, expected, query) {
@@ -113,14 +114,39 @@ async function loadComparison(page) {
   await comparison(page);
 }
 
+async function waitForPairedImages(page) {
+  const rendered = await page.waitForFunction(selector => {
+    const row = document.querySelector(selector);
+    const images = [...(row?.querySelectorAll('.viewer-sheet img') || [])];
+    const message = document.querySelector('[data-reader-alert]')?.textContent.trim() ||
+      row?.querySelector('.viewer-placeholder')?.textContent.trim();
+    if (message) return { error: message };
+    if (images.length === 2 && images.every(image =>
+      image.complete && image.naturalWidth > 0 && image.naturalHeight > 0)) {
+      return { dimensions: images.map(image => [image.naturalWidth, image.naturalHeight]) };
+    }
+  }, firstRow, { timeout: 100000 });
+  try {
+    const result = await rendered.jsonValue();
+    assert.ok(!result.error, result.error);
+    return result.dimensions;
+  } finally {
+    await rendered.dispose();
+  }
+}
+
 async function pairedPreview(page, capture) {
   const pageURLs = [original, saved].map(version => versionURL(version, 'preview/1.png'));
   const pngResponses = new Map();
   const recordResponse = response => {
     const url = new URL(response.url());
     const endpoint = url.origin + url.pathname;
-    if (pageURLs.includes(endpoint)) {
+    const isPage = pageURLs.includes(endpoint);
+    const isMetadataError = response.status() >= 400 &&
+      pageURLs.some(pageURL => endpoint === pageURL.slice(0, -'/1.png'.length));
+    if (isPage || isMetadataError) {
       pngResponses.set(endpoint, {
+        url: response.url(),
         status: response.status(),
         content_type: response.headers()['content-type'],
       });
@@ -129,35 +155,28 @@ async function pairedPreview(page, capture) {
   page.on('response', recordResponse);
   try {
     await loadComparison(page);
-    const row = page.locator('.paper-row[data-page-number="1"]');
-    const previews = row.locator('.viewer-sheet img');
-    const rendered = await page.waitForFunction(() => {
-      const row = document.querySelector('.paper-row[data-page-number="1"]');
-      const images = [...(row?.querySelectorAll('.viewer-sheet img') || [])];
-      const message = document.querySelector('[data-reader-alert]')?.textContent.trim() ||
-        row?.querySelector('.viewer-placeholder')?.textContent.trim();
-      if (message) return { error: message };
-      if (images.length === 2 && images.every(image => image.complete && image.naturalWidth > 0)) {
-        return { dimensions: images.map(image => [image.naturalWidth, image.naturalHeight]) };
-      }
-    }, undefined, { timeout: 50000 });
-    const result = await rendered.jsonValue();
-    assert.ok(!result.error, result.error);
+    const dimensions = await waitForPairedImages(page);
+    const previews = page.locator(firstRow).locator('.viewer-sheet img');
     for (const endpoint of pageURLs) {
-      assert.deepEqual(pngResponses.get(endpoint), { status: 200, content_type: 'image/png' }, endpoint);
+      const response = pngResponses.get(endpoint);
+      assert.equal(response?.status, 200, endpoint);
+      assert.equal(response.content_type, 'image/png', endpoint);
     }
     await visible(previews.first());
     await visible(previews.last());
     await capture('compare-preview.png');
-    return { rendered_pages: pageURLs.map((url, i) => ({ url, pixels: result.dimensions[i] })) };
+    return { rendered_pages: pageURLs.map((url, i) => ({ ...pngResponses.get(url), pixels: dimensions[i] })) };
+  } catch (error) {
+    error.previewResponses = Object.fromEntries(pngResponses);
+    throw error;
   } finally {
     page.off('response', recordResponse);
   }
 }
 
 async function responsive(page, capture) {
-  await loadComparison(page);
-  for (const width of [390, 320]) {
+  const viewportWidths = [390, 320];
+  for (const width of viewportWidths) {
     await page.setViewportSize({ width, height: 720 });
     await comparison(page);
     const layout = await page.locator('.reader-controls').evaluate(header => {
@@ -182,15 +201,20 @@ async function responsive(page, capture) {
     const bounds = await menu.boundingBox();
     assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, `${width}px overflow menu`);
     const highlight = menu.getByRole('checkbox', { name: '시각적 차이 표시' });
+    const overlays = page.locator(firstRow).locator('canvas.viewer-overlay');
+    assert.equal(await overlays.count(), 2);
+    for (const overlay of await overlays.all()) await visible(overlay);
     await highlight.uncheck();
-    assert.equal(await highlight.isChecked(), false);
+    for (const overlay of await overlays.all()) await overlay.waitFor({ state: 'hidden' });
     await highlight.check();
-    await capture(`compare-${width}.png`);
+    for (const overlay of await overlays.all()) await visible(overlay);
     await page.locator('.reader-more summary').click();
+    await capture(`compare-${width}.png`);
   }
   await clickAndNavigate(page, page.getByRole('link', { name: '문서함' }), library);
   assert.equal(new URL(page.url()).search, '');
   await visible(documentRow(page));
+  return { viewport_widths: viewportWidths };
 }
 
 async function record(page, id, action) {
@@ -203,6 +227,7 @@ async function record(page, id, action) {
     Object.assign(evidence, await action(capture));
     cases[id] = { status: 'pass', evidence };
   } catch (error) {
+    if (error.previewResponses) evidence.preview_responses = error.previewResponses;
     const screenshot = id + '-failure.png';
     try {
       await page.screenshot({ path: path.join(output, screenshot), timeout: 5000 });
@@ -212,6 +237,7 @@ async function record(page, id, action) {
     }
     cases[id] = { status: 'fail', evidence: { ...evidence, error: error.message } };
   }
+  return cases[id].status === 'pass';
 }
 
 async function main() {
@@ -248,8 +274,12 @@ async function main() {
         await openAndDownload(page, original, 'original.docx');
         await openAndDownload(page, saved, 'saved.docx');
       });
-      await record(page, 'web.docx.preview', capture => pairedPreview(page, capture));
-      await record(page, 'web.docx.responsive', capture => responsive(page, capture));
+      if (await record(page, 'web.docx.preview', capture => pairedPreview(page, capture))) {
+        await record(page, 'web.docx.responsive', capture => responsive(page, capture));
+      } else {
+        cases['web.docx.responsive'] = { status: 'blocked', failure_kind: 'preview_dependency',
+          evidence: { error: 'Paired preview did not render. See web.docx.preview.' } };
+      }
     } finally {
       await context.tracing.stop({ path: path.join(output, 'browser-trace.zip') });
       await context.close();

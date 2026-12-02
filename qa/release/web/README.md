@@ -2,7 +2,7 @@
 
 Run on an isolated macOS or Windows QA host. Supply the GitDoc installation tree from the candidate's DMG or EXE and the expected installer hash, commit and version from the release controller. The runner checks the actual installer hash and the installed engine's version marker. The controller must verify the installer signature, build provenance and association between the installer and install tree. The runner uses the installed GitDoc Python, viewer entry point and MCP server.
 
-Provision Node.js, Playwright and its Chromium build ahead of the run. Use the standard Playwright cache or pass `--browser-cache`. DOCX preview requires a local LibreOffice installation. Use its standard location or pass `--soffice`. No downloads are performed by the runner. Use an offline QA host. Playwright permits page requests to the isolated loopback viewer only.
+Provision Node.js, Playwright and its Chromium build ahead of the run. Use the standard Playwright cache or pass `--browser-cache`. DOCX preview requires local LibreOffice. Use its standard location or pass `--soffice`. Provision Poppler for previews that require it and pass `--pdftoppm` if installed elsewhere. On macOS, the viewer runs its converter through `sandbox-exec`, so the QA host must allow the viewer to apply that converter sandbox. No downloads are performed by the runner. Use an offline QA host. Playwright permits page requests to the isolated loopback viewer only.
 
 ```sh
 "$installed/Contents/Resources/python/bin/python3" -E -s -B qa/release/web/run.py \
@@ -45,12 +45,12 @@ Read `report.json` in the newly created output directory. Each case has `case_id
 | --- | --- |
 | `web.docx.compare` | Library search, version-history comparison, exact workspace and version IDs, reader header, version-specific links, downloads and DOCX integrity |
 | `web.docx.preview` | Version-specific first-page PNG responses and both decoded images, with URLs and pixel dimensions in the report |
-| `web.docx.responsive` | Reader toolbar fit at 390 and 320 px, history dialog, comparison highlight control and return to the library |
+| `web.docx.responsive` | Reader toolbar fit at 390 and 320 px, history dialog, visibility changes in both highlight overlays and return to the library |
 | `mcp.stdio.tools` | Installed JSON-RPC handshake and paginated tool inventory against `mcp-tools.json` |
 | `mcp.docx.roundtrip` | Synthetic DOCX registration, read, edit, fresh stdio session, version list and reopening both versions |
 | `mcp.docx.reject` | Invalid edit operation returns an error and leaves history and branch state intact |
 
-Keep the screenshots, trace and logs with the JSON report. The report lists files as they are captured. A viewer startup or Chromium launch failure blocks browser verification while preserving independent MCP results. To verify the browser slice, the QA host must allow the packaged viewer to bind a loopback port and Playwright to launch Chromium. The three browser cases together cover the comparison, first-page rendering and responsive interactions.
+Keep the screenshots, trace and logs with the JSON report. The report lists files as they are captured and records observed preview response statuses on rendering failure. A viewer startup or Chromium launch failure blocks browser verification while preserving independent MCP results. A failed paired preview blocks the responsive overlay checks. To verify the browser slice, the QA host must allow the packaged viewer to bind a loopback port and Playwright to launch Chromium.
 
 If the host blocks loopback or browser startup, use the socket-free route check for diagnosis. It seeds the handoff through real MCP stdio, takes the same read-only SQLite backup and exercises the viewer's library, history, comparison and download routes through its Flask test client. It also checks that a handoff with the wrong installer digest is rejected.
 
@@ -58,6 +58,6 @@ If the host blocks loopback or browser startup, use the socket-free route check 
 "$python" -E -s -B qa/release/web/check_routes.py "$python" "$installed/Contents/Resources/app"
 ```
 
-Use `<install>\app` for the installed engine on Windows, or pass the repository root to check source routes with the required Python dependencies. This check produces no release report. Browser interactions, preview rendering, screenshots and traces still require the installed Playwright run.
+Use `<install>\app` for the installed engine on Windows, or pass the repository root to check source routes with the required Python dependencies. Add `--render-preview` on a host with the converters available to check page alignment and decode both PNG responses through Flask. The route check produces no release report. Browser interactions, screenshots and traces require the installed Playwright run.
 
 Update the tool inventory when MCP tool registration changes. Follow-up coverage includes other formats and MCP operations, web write actions, other browsers and physical mobile devices. Hub and external services require separate QA.
