@@ -79,6 +79,8 @@ The GitDoc progress page's Agent Instructions tab describes the four stages and 
 
 ## Give delivery the first worker slot
 
+Park a blocked PR or run at its checkpoint and record the resume condition, exact SHA, check link and responsible follow-up. Release its execution slot and immediately pick a ready independent item in the same queue or another run, such as a candidate handoff, PR review, eligible retarget or failure diagnosis. Idle only when no independent item is runnable. After a GitHub write returns a 5xx, read the PR and target branch to check whether it took effect before retrying. Reconfirm the head, base and required checks for a merge retry. A pending main check gates the next merge while other delivery work continues.
+
 Reserve one Agent Server worker for GitHub merges, release batches and Actions completion. Run implementation on a separate Agent Server. New requests go through the submission command so delivery never waits for an implementation slot.
 
 ```sh
