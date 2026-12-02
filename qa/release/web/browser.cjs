@@ -1,7 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
 
 const [input, output, scratch] = process.argv.slice(2);
 const fixture = JSON.parse(fs.readFileSync(input, 'utf8'));
@@ -11,7 +10,6 @@ const documentURL = library + 'documents/' + document_id;
 const compareURL = documentURL + '/compare';
 const compareQuery = { base: original.id, target: saved.id, branch: saved.branch_name };
 const cases = {};
-const pageErrors = [];
 
 function matchesURL(url, expected, query) {
   return url.origin + url.pathname === expected &&
@@ -115,6 +113,48 @@ async function loadComparison(page) {
   await comparison(page);
 }
 
+async function pairedPreview(page, capture) {
+  const pageURLs = [original, saved].map(version => versionURL(version, 'preview/1.png'));
+  const pngResponses = new Map();
+  const recordResponse = response => {
+    const url = new URL(response.url());
+    const endpoint = url.origin + url.pathname;
+    if (pageURLs.includes(endpoint)) {
+      pngResponses.set(endpoint, {
+        status: response.status(),
+        content_type: response.headers()['content-type'],
+      });
+    }
+  };
+  page.on('response', recordResponse);
+  try {
+    await loadComparison(page);
+    const row = page.locator('.paper-row[data-page-number="1"]');
+    const previews = row.locator('.viewer-sheet img');
+    const rendered = await page.waitForFunction(() => {
+      const row = document.querySelector('.paper-row[data-page-number="1"]');
+      const images = [...(row?.querySelectorAll('.viewer-sheet img') || [])];
+      const message = document.querySelector('[data-reader-alert]')?.textContent.trim() ||
+        row?.querySelector('.viewer-placeholder')?.textContent.trim();
+      if (message) return { error: message };
+      if (images.length === 2 && images.every(image => image.complete && image.naturalWidth > 0)) {
+        return { dimensions: images.map(image => [image.naturalWidth, image.naturalHeight]) };
+      }
+    }, undefined, { timeout: 50000 });
+    const result = await rendered.jsonValue();
+    assert.ok(!result.error, result.error);
+    for (const endpoint of pageURLs) {
+      assert.deepEqual(pngResponses.get(endpoint), { status: 200, content_type: 'image/png' }, endpoint);
+    }
+    await visible(previews.first());
+    await visible(previews.last());
+    await capture('compare-preview.png');
+    return { rendered_pages: pageURLs.map((url, i) => ({ url, pixels: result.dimensions[i] })) };
+  } finally {
+    page.off('response', recordResponse);
+  }
+}
+
 async function responsive(page, capture) {
   await loadComparison(page);
   for (const width of [390, 320]) {
@@ -138,8 +178,13 @@ async function responsive(page, capture) {
     await openMenu(page);
     const menu = page.locator('.reader-popover');
     await visible(menu.locator('.fullscreen-mobile'));
+    assert.equal((await menu.locator('.reader-details strong').textContent()).trim(), title);
     const bounds = await menu.boundingBox();
     assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, `${width}px overflow menu`);
+    const highlight = menu.getByRole('checkbox', { name: '시각적 차이 표시' });
+    await highlight.uncheck();
+    assert.equal(await highlight.isChecked(), false);
+    await highlight.check();
     await capture(`compare-${width}.png`);
     await page.locator('.reader-more summary').click();
   }
@@ -155,7 +200,7 @@ async function record(page, id, action) {
     evidence.screenshots.push(filename);
   };
   try {
-    await action(capture);
+    Object.assign(evidence, await action(capture));
     cases[id] = { status: 'pass', evidence };
   } catch (error) {
     const screenshot = id + '-failure.png';
@@ -170,27 +215,32 @@ async function record(page, id, action) {
 }
 
 async function main() {
-  const browser = await chromium.launch({
-    args: ['--disable-background-networking', '--no-proxy-server'],
-    timeout: 20000,
-  });
+  let stage = 'playwright_load';
+  let browser;
   try {
+    const { chromium } = require('playwright');
+    stage = 'chromium_launch';
+    browser = await chromium.launch({
+      args: ['--disable-background-networking', '--no-proxy-server'],
+      timeout: 20000,
+    });
+    stage = 'browser_runtime';
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       acceptDownloads: true,
       serviceWorkers: 'block',
     });
-    const externalRequests = [];
+    const issues = [];
     await context.route('**/*', route => {
       if (new URL(route.request().url()).origin === origin) return route.continue();
-      externalRequests.push(route.request().url());
+      issues.push({ external_request: route.request().url() });
       return route.abort();
     });
     await context.tracing.start({ screenshots: true, snapshots: true, sources: true });
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     page.setDefaultNavigationTimeout(10000);
-    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('pageerror', error => issues.push({ page_error: error.message }));
     try {
       await record(page, 'web.docx.compare', async capture => {
         await navigateFromLibrary(page);
@@ -198,41 +248,27 @@ async function main() {
         await openAndDownload(page, original, 'original.docx');
         await openAndDownload(page, saved, 'saved.docx');
       });
-      await record(page, 'web.docx.preview', async capture => {
-        await loadComparison(page);
-        const previews = page.locator('.paper-row[data-page-number="1"] .viewer-sheet img');
-        try {
-          await page.waitForFunction(() => {
-            const images = [...document.querySelectorAll('.paper-row[data-page-number="1"] .viewer-sheet img')];
-            return document.querySelector('[data-reader-alert]').textContent.trim() ||
-              document.querySelector('.viewer-placeholder') ||
-              (images.length === 2 && images.every(image => image.complete && image.naturalWidth > 0));
-          }, undefined, { timeout: 50000 });
-          assert.equal(await previews.count(), 2);
-          assert.ok(await previews.evaluateAll(images => images.every(image => image.naturalWidth > 0)));
-        } catch {
-          throw Error('DOCX paired preview did not render. ' + await page.locator('[data-reader-alert]').innerText() +
-            ' ' + await page.locator('.viewer-placeholder').allTextContents());
-        }
-        await visible(previews.first());
-        await visible(previews.last());
-        await capture('compare-preview.png');
-      });
+      await record(page, 'web.docx.preview', capture => pairedPreview(page, capture));
       await record(page, 'web.docx.responsive', capture => responsive(page, capture));
     } finally {
       await context.tracing.stop({ path: path.join(output, 'browser-trace.zip') });
       await context.close();
     }
-    if (externalRequests.length || pageErrors.length) {
-      cases.browser_assertions = { external_requests: externalRequests, uncaught_errors: pageErrors };
+    if (issues.length) {
+      cases.browser_assertions = { browser_issues: issues };
       process.exitCode = 1;
     }
+  } catch (error) {
+    cases.browser_error = { kind: stage, message: error.message };
+    console.error(error.stack);
+    process.exitCode = 1;
   } finally {
-    await browser.close();
+    await browser?.close();
   }
 }
 
 main().catch(error => {
-  cases.browser_error = error.stack;
+  cases.browser_error = { kind: 'browser_teardown', message: error.message };
+  console.error(error.stack);
   process.exitCode = 1;
 }).finally(() => fs.writeFileSync(path.join(scratch, 'browser-results.json'), JSON.stringify(cases)));

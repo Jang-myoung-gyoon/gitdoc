@@ -1,0 +1,93 @@
+"""Check the handoff and actual viewer routes without opening a network socket."""
+
+import asyncio
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from run import (
+    check_downloads, digest, isolated_env, mcp_session, read_web_fixture, require, seed_web, snapshot, write_json,
+)
+
+
+ROUTE_CHECK = r"""
+import json
+from pathlib import Path
+import sys
+
+from app import app
+from browser_viewer import WORKSPACE_PREFIX
+
+fixture = json.load(sys.stdin)
+downloads = Path(sys.argv[1])
+client = app.test_client()
+assert client.get("/healthz").json["workspace_id"] == fixture["workspace"]
+library = WORKSPACE_PREFIX + "/"
+document = library + "documents/" + str(fixture["document_id"])
+assert fixture["title"] in client.get(library, query_string={"q": fixture["title"]}).get_data(as_text=True)
+detail = client.get(document)
+assert detail.status_code == 200
+for version in ("original", "saved"):
+    assert f'<option value="{fixture[version]["id"]}"' in detail.get_data(as_text=True)
+comparison = client.get(document + "/compare", query_string=fixture["compare_query"])
+assert comparison.status_code == 200
+markup = comparison.get_data(as_text=True)
+assert f'data-document-id="{fixture["document_id"]}"' in markup
+assert f'data-workspace-id="{fixture["workspace"]}"' in markup
+for side in ("original", "saved"):
+    version = fixture[side]
+    identifier = version["id"]
+    endpoint = f"{document}/versions/{identifier}"
+    assert f'data-preview="{endpoint}/preview"' in markup
+    assert f'href="{document}?version={identifier}"' in markup
+    detail = client.get(document, query_string={"version": identifier})
+    assert detail.status_code == 200
+    assert f'href="{endpoint}/file"' in detail.get_data(as_text=True)
+    download = client.get(endpoint + "/file")
+    assert download.status_code == 200 and download.headers["Content-Disposition"].startswith("attachment;")
+    (downloads / f"{side}.docx").write_bytes(download.data)
+"""
+
+
+async def check(python, engine, scratch):
+    source = scratch / "desktop"
+    runner = scratch / "runner"
+    source.mkdir()
+    runner.mkdir()
+    source_db = source / "documents.sqlite3"
+    with (scratch / "mcp.log").open("w+", encoding="utf-8") as log:
+        async with mcp_session(python, engine, isolated_env(source, source_db), source, log) as (session, _):
+            spec = await seed_web(session, source)
+        before = digest(source_db)
+        handoff = source / "handoff.json"
+        identity = dict(commit="0" * 40, version="0.0.0", package_sha256="0" * 64)
+        write_json(handoff, dict(spec, **identity, synthetic=True, database=source_db.name))
+        try:
+            snapshot(handoff, dict(identity, package_sha256="1" * 64), runner / "rejected.sqlite3")
+        except ValueError as error:
+            require("package_sha256 differs" in str(error), str(error))
+        else:
+            raise AssertionError("Handoff with a different installer digest was accepted")
+        database = runner / "copy.sqlite3"
+        spec = snapshot(handoff, identity, database)
+        environment = isolated_env(runner, database)
+        async with mcp_session(python, engine, environment, runner, log) as (session, _):
+            fixture = await read_web_fixture(session, spec)
+    query = dict(base=spec["original_version_id"], target=spec["saved_version_id"],
+                 branch=fixture["saved"]["branch_name"])
+    subprocess.run(
+        [str(python), "-E", "-s", "-B", "-c", ROUTE_CHECK, str(runner)],
+        cwd=engine, env=environment, input=json.dumps(dict(fixture, compare_query=query)),
+        text=True, encoding="utf-8", check=True, timeout=30,
+    )
+    check_downloads(runner, fixture, spec)
+    require(digest(source_db) == before, "The desktop handoff database changed")
+
+
+if __name__ == "__main__":
+    python, engine = (Path(argument).resolve(strict=True) for argument in sys.argv[1:])
+    with tempfile.TemporaryDirectory(prefix="gitdoc-route-check-") as directory:
+        asyncio.run(check(python, engine, Path(directory).resolve()))
+    print("Synthetic handoff, exact version routes and DOCX downloads passed")

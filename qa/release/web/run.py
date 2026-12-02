@@ -33,6 +33,12 @@ GAPS = [
 ]
 
 
+class BrowserBlocked(RuntimeError):
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -89,12 +95,13 @@ def check_downloads(scratch, fixture, spec):
 
 def snapshot(handoff, provenance, database):
     spec = read_json(handoff)
+    require(isinstance(spec, dict), "Desktop handoff must be a JSON object")
     require(spec["synthetic"] is True, "The desktop handoff must attest that the database is synthetic")
     for key in ("commit", "version", "package_sha256"):
         require(spec[key] == provenance[key], f"Desktop handoff {key} differs from candidate")
     for key in ("document_id", "original_version_id", "saved_version_id"):
         require(type(spec[key]) is int and spec[key] > 0, f"Invalid desktop handoff {key}")
-    for key in ("title", "prefix", "selection", "suffix"):
+    for key in ("title", "prefix", "selection", "suffix", "database", "original_sha256"):
         require(isinstance(spec[key], str) and spec[key], f"Invalid desktop handoff {key}")
     require(re.fullmatch(r"[0-9a-f]{64}", spec["original_sha256"]), "Invalid pre-edit digest")
     require(spec["original_version_id"] != spec["saved_version_id"], "Desktop versions must differ")
@@ -223,7 +230,9 @@ async def read_web_fixture(session, spec):
                        for key in ("original_version_id", "saved_version_id")]
     require((original["id"], saved["id"]) == (spec["original_version_id"], spec["saved_version_id"])
             and all(v["document_id"] == doc and v["extension"] == "docx" for v in (original, saved))
-            and saved["base_id"] == original["id"], "Desktop handoff IDs do not describe an original and its DOCX save")
+            and saved["base_id"] == original["id"]
+            and saved["status"] in {"approved", "pending"},
+            "Desktop handoff IDs do not describe an original and its saved DOCX revision")
     require(original["sha256"] == spec["original_sha256"], "Desktop original changed after the edit")
     info = await call(session, "get_document_capabilities")
     return dict(document_id=doc, title=spec["title"], original=original, saved=saved,
@@ -334,7 +343,7 @@ def web_server(python, engine, env, output, workspace):
         except OSError as error:
             message = f"Cannot reserve an isolated loopback port for the installed viewer: {error}"
             log.write((message + "\n").encode("utf-8"))
-            raise RuntimeError(message) from error
+            raise BrowserBlocked("loopback_bind", message) from error
         process = subprocess.Popen([str(python), "-E", "-s", "-B", str(engine / "app.py")],
                                    env=dict(env, DOCVERS_PORT=str(port)), cwd=env["HOME"],
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -354,7 +363,7 @@ def web_server(python, engine, env, output, workspace):
                         and health["web_review_policy"] is True, "Unexpected loopback workspace health")
                 yield f"http://127.0.0.1:{port}"
                 return
-            raise RuntimeError("Installed loopback viewer did not start")
+            raise BrowserBlocked("viewer_startup", f"Installed loopback viewer did not start (exit: {process.poll()})")
         finally:
             if process.poll() is None:
                 if os.name == "nt":
@@ -373,7 +382,10 @@ def web_server(python, engine, env, output, workspace):
 
 def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, cases):
     node = Path(args.node).resolve(strict=True) if args.node else which("node")
-    require(node, "Node.js was not found")
+    if not node:
+        raise BrowserBlocked("node_missing", "Node.js was not found")
+    if args.soffice:
+        env = dict(env, DOCVERS_SOFFICE=str(args.soffice.resolve()))
     with web_server(python, engine, env, output, fixture["workspace"]) as origin:
         manifest = scratch / "browser-input.json"
         # SQLite IDs can exceed JavaScript's safe integer range.
@@ -385,8 +397,28 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
         if args.node_path:
             node_env["NODE_PATH"] = str(args.node_path.resolve(strict=True))
         with (output / "playwright.log").open("wb") as log:
-            completed = subprocess.run([str(node), str(HERE / "browser.cjs"), str(manifest), str(output), str(scratch)],
-                                       cwd=scratch, env=node_env, stdout=log, stderr=subprocess.STDOUT, timeout=240)
+            command = [str(node), str(HERE / "browser.cjs"), str(manifest), str(output), str(scratch)]
+            with subprocess.Popen(command, cwd=scratch, env=node_env, stdin=subprocess.DEVNULL,
+                                  stdout=log, stderr=subprocess.STDOUT) as process:
+                try:
+                    returncode = process.wait(timeout=240)
+                finally:
+                    if process.poll() is None:
+                        if os.name == "nt":
+                            try:
+                                subprocess.run([str(Path(env["SYSTEMROOT"]) / "System32/taskkill.exe"),
+                                                "/PID", str(process.pid), "/T", "/F"],
+                                               stdout=log, stderr=subprocess.STDOUT, check=False, timeout=10)
+                            except (OSError, subprocess.TimeoutExpired):
+                                process.kill()
+                        else:
+                            # Playwright closes Chromium and its profile on SIGTERM.
+                            process.terminate()
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
     result_file = scratch / "browser-results.json"
     results = read_json(result_file) if result_file.is_file() else {}
     shared = dict(document_id=fixture["document_id"], original_version_id=spec["original_version_id"],
@@ -398,12 +430,14 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
             cases[case] = dict(status="fail", failure_kind="browser_assertion",
                                evidence=dict(evidence, **results["browser_assertions"]))
             continue
-        if completed.returncode or result is None:
+        if returncode or result is None:
             # Keep any screenshots and assertion details recorded before an infrastructure failure.
             if "error" in evidence:
                 evidence["case_error"] = evidence["error"]
-            evidence["error"] = results.get("browser_error", "Incomplete Playwright run. See playwright.log")
-            cases[case] = dict(status="blocked", evidence=evidence, failure_kind="browser_runtime")
+            error = results.get("browser_error", {})
+            evidence["error"] = error.get("message", "Incomplete Playwright run. See playwright.log")
+            cases[case] = dict(status="blocked", evidence=evidence,
+                               failure_kind=error.get("kind", "browser_runtime"))
             continue
         if result["status"] == "pass" and case == WEB[0]:
             evidence.update(original_sha256=fixture["original"]["sha256"], saved_sha256=fixture["saved"]["sha256"])
@@ -457,8 +491,6 @@ def main():
             scratch = Path(temp).resolve()
             db = scratch / "synthetic.sqlite3"
             env = isolated_env(scratch, db)
-            if args.soffice:
-                env["DOCVERS_SOFFICE"] = str(args.soffice.resolve(strict=True))
             try:
                 spec = snapshot(args.desktop_handoff, identity, db) if args.desktop_handoff else None
             except (KeyError, OSError, ValueError, sqlite3.Error) as error:
@@ -470,6 +502,8 @@ def main():
             if result is not None and not any(case in cases for case in WEB):
                 try:
                     exercise_browser(args, python, engine, env, scratch, output, *result, cases)
+                except BrowserBlocked as error:
+                    block(cases, WEB, error.kind, str(error))
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     block(cases, WEB, "browser_runtime", str(error))
     except (OSError, ValueError) as error:
