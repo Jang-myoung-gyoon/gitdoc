@@ -4,8 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 suite=${1:-all}
 case "$suite" in
-    all|engine-hangul|engine-office|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx) ;;
-    *) printf '%s\n' "Usage: $0 [all|engine-hangul|engine-office|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
+    all|engine-hangul|engine-office|engine-word-render|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx) ;;
+    *) printf '%s\n' "Usage: $0 [all|engine-hangul|engine-office|engine-word-render|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
 esac
 if [ "$#" -gt 1 ]; then
     printf '%s\n' 'Specify one suite per invocation.' >&2
@@ -106,6 +106,11 @@ case "$suite" in
     all|engine-office)
         python_test test_office_text_edit_data_preservation
         python_test test_office_text_edit_style_ranges ;;
+esac
+case "$suite" in
+    all|engine-word-render)
+        DOCVERS_QA_RENDER_WORD=1 run word-render "$DOCVERS_PYTHON" -m unittest discover -s tests \
+            -p test_office_text_edit_style_ranges.py -k '*WordRangePreservationTests.*rendered_and_reopened' -v ;;
 esac
 case "$suite" in
     all|engine-pptx-render)

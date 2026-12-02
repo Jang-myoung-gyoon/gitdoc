@@ -60,15 +60,33 @@ jobs:
         if: ${{ !matrix.suite || matrix.suite == 'core' }}
         run: python -m unittest discover -s tests -p test_installed_text_qa.py -v
 
-      - name: Check PPTX text edits with the Office renderer
+      - name: Check text preservation for the selected Office groups
         if: matrix.suite == 'office'
+        env:
+          OFFICE_GROUPS: ${{ needs.scope.outputs.office_groups }}
         run: |
-          docker run --rm --network none --user "$(id -u):$(id -g)" \
-            -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-text-qa.sqlite3 -e DOCVERS_SOFFICE=/usr/bin/soffice \
-            -e DOCVERS_QA_RENDER_PPTX=1 -e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1 \
-            -v "$PWD:/workspace:ro" -v "$DOCVERS_QA_ARTIFACTS:/text-qa" gitdoc-office-ci:ci \
-            python -m unittest discover -s tests -p test_office_text_edit_style_ranges.py \
-            -k rendered_and_reopened -v
+          run_text_qa() {
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-text-qa.sqlite3 -e DOCVERS_SOFFICE=/usr/bin/soffice \
+              -e DOCVERS_QA_RENDER_WORD=1 -e DOCVERS_QA_RENDER_PPTX=1 \
+              -e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1 \
+              -v "$PWD:/workspace:ro" -v "$DOCVERS_QA_ARTIFACTS:/text-qa" gitdoc-office-ci:ci \
+              python -m unittest discover -s tests "$@" -v
+          }
+          failed=0
+          case " $OFFICE_GROUPS " in
+            *" word "*) run_text_qa -p test_office_text_edit_style_ranges.py \
+              -k '*WordRangePreservationTests.*rendered_and_reopened' || failed=1 ;;
+          esac
+          case " $OFFICE_GROUPS " in
+            *" slides "*) run_text_qa -p test_office_text_edit_style_ranges.py \
+              -k SlideRangePreservationTests || failed=1 ;;
+          esac
+          case " $OFFICE_GROUPS " in
+            *" spreadsheet "*) run_text_qa -p test_office_text_edit_data_preservation.py \
+              -k WorkbookTextPreservationTests -k DelimitedTextPreservationTests || failed=1 ;;
+          esac
+          exit "$failed"
 
       - name: Record the document QA checkout
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}

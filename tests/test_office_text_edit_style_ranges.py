@@ -1,6 +1,7 @@
 """Check serialized Word and slide runs with the production formatters."""
 
 from contextlib import closing, nullcontext
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ from desktop.paged_editor import PagedEditor
 from desktop.presentation import Deck, find_shape, frame_at, save
 from editing import WORD, office_blocks, open_package, parse_part, rewrite_package
 from page_text import embedded_text
+from preview import preview_path
 import store
 from text_pixel_checkpoint import centered_line_offset, pixel_checkpoint
 
@@ -32,6 +34,70 @@ def reopen_canvas_file(canvas, source, doc, version):
     reopened = register(str(path), "Reopened synthetic Office file")
     head = detail(reopened, "main")["branch"]["head_id"]
     return canvas.open(reopened, "main", head, 1)
+
+
+def word_frame(data, number, result):
+    pdf = preview_path("docx", hashlib.sha256(data).hexdigest(), lambda: data)
+    with Image.open(result["image"]) as image:
+        return image.convert("RGB"), embedded_text(pdf, number, styled=True, tight=True)
+
+
+def check_range_pixels(test, format_name, frames, unit, operation, same_line):
+    def glyphs(lines, text):
+        for line in lines:
+            visible = [glyph for glyph in line if not glyph[0].isspace()]
+            content = "".join(glyph[0] for glyph in visible)
+            start = content.find(text)
+            if start >= 0:
+                yield from visible[start:start + len(text)]
+
+    before, baseline = frames[0]
+    prefix = "기준A12대상" if same_line else "기준A12"
+    protection = list(glyphs(baseline, prefix))
+    selected = list(glyphs(baseline, "B34"))
+    test.assertEqual(len(protection), len(prefix), "fixture lost its reference text")
+    test.assertEqual(len(selected), 3, "fixture lost its target text")
+    protected_roi = [glyph[1] for glyph in protection]
+    target_roi = [glyph[1] for glyph in selected]
+    name = f"{unit}-{'same-line' if same_line else 'other-line'}-{operation}"
+    for stage, (image, lines) in zip(("rendered", "undo", "redo", "reopened"), frames[1:], strict=True):
+        with test.subTest(checkpoint=stage):
+            target = list(glyphs(lines, "B34"))
+            changed = stage != "undo"
+            errors = []
+            if len(list(glyphs(lines, prefix))) != len(prefix):
+                errors.append("protected text is missing from the rendered line")
+            if len(target) != len(selected):
+                errors.append("selected text is missing from the rendered line")
+            for old, new in zip(selected, target):
+                _, size, color = new[2]
+                _, old_size, old_color = old[2]
+                if operation == "size" and changed:
+                    if abs(size - 27) > 0.5 or abs(size - old_size) < 1 or color != old_color:
+                        errors.append(f"selected glyph {new[0]!r} has rendered size/color {size}/{color}")
+                elif operation == "color" and changed:
+                    if color != (197, 49, 64) or color == old_color or size != old_size:
+                        errors.append(f"selected glyph {new[0]!r} has rendered size/color {size}/{color}")
+                elif new[2] != old[2]:
+                    errors.append(f"Undo left glyph {new[0]!r} with rendered style {new[2]}")
+            protected_count, target_count, report = pixel_checkpoint(
+                format_name, before, image, protected_roi, target_roi, f"{name}-{stage}",
+                target_changed=changed, geometry_error=" | ".join(errors),
+            )
+            test.assertEqual(errors, [], report)
+            test.assertEqual(protected_count, 0, report)
+            test.assertEqual(target_count > 0, changed, report)
+            if stage in ("redo", "reopened"):
+                edit_frame, edit_lines = frames[1]
+                edited_target = list(glyphs(edit_lines, "B34"))
+                edited_roi = [glyph[1] for glyph in edited_target]
+                history_error = None if target == edited_target else "rendered target differs from the original edit"
+                protected_count, target_count, report = pixel_checkpoint(
+                    format_name, edit_frame, image, protected_roi, edited_roi or target_roi,
+                    f"{name}-{stage}-history", target_changed=False, geometry_error=history_error,
+                )
+                test.assertIsNone(history_error, report)
+                test.assertEqual((protected_count, target_count), (0, 0), report)
 
 
 class CenteredLineTranslationTests(unittest.TestCase):
@@ -83,7 +149,14 @@ class WordRangePreservationTests(unittest.TestCase):
             with self.subTest(unit=unit):
                 self.check_line_end_enter(unit)
 
-    def check_line_end_enter(self, unit):
+    @unittest.skipUnless(os.environ.get("DOCVERS_QA_RENDER_WORD") == "1",
+                         "requires the scoped Office converter and fixture fonts")
+    def test_line_end_enter_rendered_and_reopened(self):
+        for unit in ("body", "table-cell"):
+            with self.subTest(unit=unit):
+                self.check_line_end_enter(unit, render_pixels=True)
+
+    def check_line_end_enter(self, unit, *, render_pixels=False):
         part = "word/document.xml"
         tag = f"{{{WORD}}}"
         preserve_space = {"{http://www.w3.org/XML/1998/namespace}space": "preserve"}
@@ -134,15 +207,21 @@ class WordRangePreservationTests(unittest.TestCase):
         # Use the real bridge/history/save and inspect the submitted OOXML at the
         # renderer boundary. The independent layout and pixel checks are separate.
         at_render = []
+        frames = []
+        render = PagedEditor.render
 
-        def capture(data, number, **_):
+        def capture(editor, data, number, **options):
             self.assertEqual(number, 1)
             at_render.append(canonical_document(data))
-            return {"page": number}
+            if not render_pixels:
+                return {"page": number}
+            result = render(editor, data, number, **options)
+            frames.append(word_frame(data, number, result))
+            return result
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), patch.object(PagedEditor, "render", side_effect=capture), closing(CanvasSession()) as canvas:
+        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas:
             store.initialize()
             store.set_desktop_review(False)
             path = Path(directory) / "line-end.docx"
@@ -169,6 +248,52 @@ class WordRangePreservationTests(unittest.TestCase):
             self.assertEqual(canvas.extension, "docx")
             self.assertEqual(at_render[-1], typed)
             self.assertEqual(path.read_bytes(), initial)
+        if render_pixels:
+            self.check_line_end_pixels(frames, unit, reference + target, added)
+
+    def check_line_end_pixels(self, frames, unit, original, added):
+        def line_for(lines, label):
+            label = "".join(label.split())
+            matches = []
+            for line in lines:
+                visible = [glyph for glyph in line if not glyph[0].isspace()]
+                if "".join(glyph[0] for glyph in visible) == label:
+                    matches.append(visible)
+            return matches[0] if len(matches) == 1 else []
+
+        before, baseline = frames[0]
+        original_line = line_for(baseline, original)
+        self.assertTrue(original_line, "fixture lost its protected line")
+        protected = [glyph[1] for glyph in original_line]
+        typed_image, typed_lines = frames[3]
+        added_line = line_for(typed_lines, added)
+        # Use space below the reference if the renderer omitted the new line.
+        left, top, right, bottom = protected[-1]
+        target = [glyph[1] for glyph in added_line] or [(left, bottom, right, bottom + bottom - top)]
+        stages = ("enter", "undo-enter", "typed", "undo-typing", "undo-both",
+                  "redo-enter", "redo-typing", "reopened")
+        for stage, (image, lines) in zip(stages, frames[1:], strict=True):
+            with self.subTest(stage=stage):
+                changed = stage in ("typed", "redo-typing", "reopened")
+                new_line = line_for(lines, added)
+                error = None
+                if changed and (not new_line or new_line[0][1][1] <= original_line[0][1][1]):
+                    error = "typed text must appear below the original line"
+                elif not changed and new_line:
+                    error = "untyped text is visible"
+                protected_count, target_count, report = pixel_checkpoint(
+                    "docx", before, image, protected, target, f"{unit}-line-end-{stage}",
+                    target_changed=changed, geometry_error=error,
+                )
+                self.assertIsNone(error, report)
+                self.assertEqual(protected_count, 0, report)
+                self.assertEqual(target_count > 0, changed, report)
+                if stage in ("redo-typing", "reopened"):
+                    protected_count, target_count, report = pixel_checkpoint(
+                        "docx", typed_image, image, protected, target,
+                        f"{unit}-line-end-{stage}-history", target_changed=False,
+                    )
+                    self.assertEqual((protected_count, target_count), (0, 0), report)
 
     def test_size_on_later_part_of_same_line(self):
         self.check_range(same_line=True)
@@ -181,7 +306,15 @@ class WordRangePreservationTests(unittest.TestCase):
             with self.subTest(same_line=same_line):
                 self.check_range(same_line=same_line, in_table=True)
 
-    def check_range(self, *, same_line, in_table=False):
+    @unittest.skipUnless(os.environ.get("DOCVERS_QA_RENDER_WORD") == "1",
+                         "requires the scoped Office converter and fixture fonts")
+    def test_size_ranges_rendered_and_reopened(self):
+        for in_table in (False, True):
+            for same_line in (False, True):
+                with self.subTest(unit="table-cell" if in_table else "body", same_line=same_line):
+                    self.check_range(same_line=same_line, in_table=in_table, render_pixels=True)
+
+    def check_range(self, *, same_line, in_table=False, render_pixels=False):
         part = "word/document.xml"
         tag = f"{{{WORD}}}"
         with open_package(blank_bytes("docx")) as package:
@@ -191,8 +324,13 @@ class WordRangePreservationTests(unittest.TestCase):
             if in_table:
                 table = etree.Element(tag + "tbl")
                 reference.addprevious(table)
+                etree.SubElement(table, tag + "tblPr")
+                grid = etree.SubElement(table, tag + "tblGrid")
+                etree.SubElement(grid, tag + "gridCol", {tag + "w": "8400"})
                 row = etree.SubElement(table, tag + "tr")
                 cell = etree.SubElement(row, tag + "tc")
+                etree.SubElement(etree.SubElement(cell, tag + "tcPr"), tag + "tcW",
+                                 {tag + "w": "8400", tag + "type": "dxa"})
                 cell.append(reference)
             if same_line:
                 target = reference
@@ -237,15 +375,21 @@ class WordRangePreservationTests(unittest.TestCase):
             expected[identity][offset] = (character, family, "54", color)
 
         rendered = []
+        frames = []
+        render = PagedEditor.render
 
-        def capture(data, number, **_):
+        def capture(editor, data, number, **options):
             self.assertEqual(number, 1)
             rendered.append(blocks(data))
-            return {"page": number}
+            if not render_pixels:
+                return {"page": number}
+            result = render(editor, data, number, **options)
+            frames.append(word_frame(data, number, result))
+            return result
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), patch.object(PagedEditor, "render", side_effect=capture), closing(CanvasSession()) as canvas:
+        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas:
             store.initialize()
             store.set_desktop_review(False)
             path = Path(directory) / "mixed-runs.docx"
@@ -263,6 +407,8 @@ class WordRangePreservationTests(unittest.TestCase):
             self.assertEqual(canvas.extension, "docx")
             self.assertEqual(path.read_bytes(), original)
         self.assertEqual(rendered, [before, expected, before, expected, expected])
+        if render_pixels:
+            check_range_pixels(self, "docx", frames, "table-cell" if in_table else "body", "size", same_line)
 
 
 class SlideRangePreservationTests(unittest.TestCase):
@@ -583,61 +729,4 @@ class SlideRangePreservationTests(unittest.TestCase):
                                "C53140" if operation == "color" else color, bold)
         self.assertEqual(character_styles(new_frame), expected)
         if frames is not None:
-            self.check_range_pixels(frames, unit, operation, same_line)
-
-    def check_range_pixels(self, frames, unit, operation, same_line):
-        def glyphs(lines, text):
-            for line in lines:
-                visible = [glyph for glyph in line if not glyph[0].isspace()]
-                content = "".join(glyph[0] for glyph in visible)
-                start = content.find(text)
-                if start >= 0:
-                    yield from visible[start:start + len(text)]
-
-        before, baseline = frames[0]
-        prefix = "기준A12대상" if same_line else "기준A12"
-        protection = list(glyphs(baseline, prefix))
-        selected = list(glyphs(baseline, "B34"))
-        self.assertEqual(len(protection), len(prefix), "fixture lost its reference text")
-        self.assertEqual(len(selected), 3, "fixture lost its target text")
-        protected_roi = [glyph[1] for glyph in protection]
-        target_roi = [glyph[1] for glyph in selected]
-        name = f"{unit}-{'same-line' if same_line else 'other-line'}-{operation}"
-        for stage, (image, lines) in zip(("rendered", "undo", "redo", "reopened"), frames[1:], strict=True):
-            with self.subTest(checkpoint=stage):
-                target = list(glyphs(lines, "B34"))
-                changed = stage != "undo"
-                errors = []
-                if len(list(glyphs(lines, prefix))) != len(prefix):
-                    errors.append("protected text is missing from the rendered line")
-                if len(target) != len(selected):
-                    errors.append("selected text is missing from the rendered line")
-                for old, new in zip(selected, target):
-                    _, size, color = new[2]
-                    _, old_size, old_color = old[2]
-                    if operation == "size" and changed:
-                        if abs(size - 27) > 0.5 or abs(size - old_size) < 1 or color != old_color:
-                            errors.append(f"selected glyph {new[0]!r} has rendered size/color {size}/{color}")
-                    elif operation == "color" and changed:
-                        if color != (197, 49, 64) or color == old_color or size != old_size:
-                            errors.append(f"selected glyph {new[0]!r} has rendered size/color {size}/{color}")
-                    elif new[2] != old[2]:
-                        errors.append(f"Undo left glyph {new[0]!r} with rendered style {new[2]}")
-                protected_count, target_count, report = pixel_checkpoint(
-                    "pptx", before, image, protected_roi, target_roi, f"{name}-{stage}",
-                    target_changed=changed, geometry_error=" | ".join(errors),
-                )
-                self.assertEqual(errors, [], report)
-                self.assertEqual(protected_count, 0, report)
-                self.assertEqual(target_count > 0, changed, report)
-                if stage in ("redo", "reopened"):
-                    edit_frame, edit_lines = frames[1]
-                    edited_target = list(glyphs(edit_lines, "B34"))
-                    edited_roi = [glyph[1] for glyph in edited_target]
-                    history_error = None if target == edited_target else "rendered target differs from the original edit"
-                    protected_count, target_count, report = pixel_checkpoint(
-                        "pptx", edit_frame, image, protected_roi, edited_roi or target_roi,
-                        f"{name}-{stage}-history", target_changed=False, geometry_error=history_error,
-                    )
-                    self.assertIsNone(history_error, report)
-                    self.assertEqual((protected_count, target_count), (0, 0), report)
+            check_range_pixels(self, "pptx", frames, unit, operation, same_line)
