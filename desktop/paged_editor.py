@@ -20,6 +20,7 @@ from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
 from desktop.find_replace import find_next, replace_all
+from desktop.legacy_word import OPERATION as LEGACY_WORD_OPERATION, apply_edits, validate_doc, verified_roundtrip
 from desktop.hangul_cell_appearance import (
     PAINT_MISMATCH, paint_references, paint_request, plan_cell_paint, verify_cell_paint,
 )
@@ -401,13 +402,10 @@ class PagedEditor:
     def __init__(self, extension, data):
         self.extension = extension
         if extension == "doc":
-            with olefile.OleFileIO(io.BytesIO(data)) as legacy:
-                if legacy.exists("EncryptionInfo") or any(
-                    part.lower() in ("vba", "macros", "_vba_project_cur")
-                    for path in legacy.listdir() for part in path
-                ):
-                    raise ValueError("암호가 걸렸거나 매크로가 포함된 DOC입니다.")
+            validate_doc(data)
         self.data = convert_format("doc", "docx", data) if extension == "doc" else data
+        self.structured_word_states = set()
+        self.structured_word_export = None
         self.states = [self.data]
         self.position = 0
         self.track_changes = False
@@ -433,7 +431,14 @@ class PagedEditor:
                 self.hwp_shapes_allowed = len(header) == 40 and not int.from_bytes(header[36:40], "little") & HWP_READ_ONLY
 
     def final_data(self):
-        return convert_format("docx", "doc", self.data) if self.extension == "doc" else self.data
+        if self.extension != "doc":
+            return self.data
+        digest = hashlib.sha256(self.data).digest()
+        if self.structured_word_export is not None and self.structured_word_export[0] == digest:
+            return self.structured_word_export[1]
+        if digest in self.structured_word_states:
+            return verified_roundtrip(self.data)[0]
+        return convert_format("docx", "doc", self.data)
 
     def close(self):
         self.directory.cleanup()
@@ -587,7 +592,12 @@ class PagedEditor:
             if type(identity) is int:
                 text_anchor = self.texts.get((identity >> 32, (identity & 0xffffffff) - 1))
         track_changes = self.track_changes
-        if operation == "track_changes":
+        structured_export = None
+        if operation == LEGACY_WORD_OPERATION:
+            if self.extension != "doc" or text_edit is not None:
+                raise ValueError("DOC 구조를 편집하려면 DOC의 본문 입력을 먼저 완료하세요.")
+            structured_export, updated = verified_roundtrip(apply_edits(source, value))
+        elif operation == "track_changes":
             if self.extension != "docx" or type(value) is not bool:
                 raise ValueError("DOCX의 변경 추적 설정을 확인하세요.")
             updated = self.apply(source, None, text_edit, target, None) if text_edit else source
@@ -650,6 +660,12 @@ class PagedEditor:
             history_input = None if self.track_changes else text_edit
             index = append_edit(self.states, index, source, updated, history_input, anchor=text_anchor,
                                 separate_operation=operation not in (None, "page", "find"))
+            if structured_export is not None:
+                digest = hashlib.sha256(updated).digest()
+                self.structured_word_export = digest, structured_export
+                self.structured_word_states.add(digest)
+            elif self.structured_word_states and hashlib.sha256(source).digest() in self.structured_word_states:
+                self.structured_word_states.add(hashlib.sha256(updated).digest())
         self.position = index
         self.data = updated
         self.track_changes = track_changes
