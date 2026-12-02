@@ -10,7 +10,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
-from desktop.bridge import content, docx_revision_targets, edit_contents, edit_pdf_contents, page_path, save_file, versions
+from desktop.bridge import content, docx_revision_targets, edit_contents, edit_pdf_contents, odt_targets, page_path, save_file, versions
 from desktop.bug_report import draft_report
 from desktop.exporting import export_formats
 from blank_documents import BLANK_FORMATS, create_blank
@@ -18,7 +18,9 @@ from desktop_link import checked_document_path, desktop_url, document_path
 from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
 from editing import MAX_PASTE_TEXT, MODES, cell_position, read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import (
+    DELIMITED_EXTENSIONS, EXTENSIONS, OFFICE_TEXT_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS,
+)
 from preview import PreviewError, page_dimensions
 from store import (
     VERSION_FIELDS, branch_history, branch_list, create_document, database, find_branch, find_document, initialize, new_branch,
@@ -159,7 +161,8 @@ def get_document_capabilities() -> dict[str, object]:
     return {**workspace_info(), "blank_formats": BLANK_FORMATS, "formats": {
         extension: {"direct_edits": edits.get(MODES.get(extension), []) + (
                         ["edit_blocks"] if extension in OFFICE_TEXT_EXTENSIONS else []) + (
-                        ["resolve_docx_tracked_change"] if extension == "docx" else []),
+                        ["resolve_docx_tracked_change"] if extension in WORD_OOXML_EXTENSIONS else []) + (
+                        ["edit_odt"] if extension == "odt" else []),
                     "export_formats": export_formats(extension)}
         for extension in EXTENSIONS}}
 
@@ -418,6 +421,18 @@ class EditOfficeBlocks(BaseModel):
     changes: Annotated[list[ParagraphChange], Field(min_length=1, max_length=1000)]
 
 
+class EditODT(BaseModel):
+    operation: Literal["edit_odt"]
+    commands: Annotated[list[dict[str, object]], Field(
+        min_length=1, max_length=100,
+        description="Native ODT commands. Use IDs from list_odt_targets for block and object selectors."
+    )] | None = None
+    changes: Annotated[list[dict[str, object]], Field(
+        min_length=1, max_length=1000,
+        description="Block changes with id, optional text, style, paragraph, case and selection."
+    )] | None = None
+
+
 class ResolveDocxTrackedChange(BaseModel):
     operation: Literal["resolve_docx_tracked_change"]
     change_id: Page
@@ -432,7 +447,7 @@ def validate_edit_destination(edit):
 
 Edit = Annotated[
     ReplaceText | EditCell | PasteCells | EditPDFPage | MovePDFPage | OCRPDFPage
-    | ReplacePDFParagraph | EditOfficeBlocks | ResolveDocxTrackedChange,
+    | ReplacePDFParagraph | EditOfficeBlocks | EditODT | ResolveDocxTrackedChange,
     Field(discriminator="operation"),
     BeforeValidator(validate_edit_destination),
 ]
@@ -448,6 +463,12 @@ def list_editable_blocks(document_id: int, version_id: int, offset: Offset = 0,
 
 
 @server.tool(annotations=read_only, structured_output=True)
+def list_odt_targets(document_id: int, version_id: int) -> dict[str, object]:
+    """Read ODT block IDs, editable object IDs and paragraph style names for this version."""
+    return odt_targets(document_id, version_id)
+
+
+@server.tool(annotations=read_only, structured_output=True)
 def list_pdf_text_targets(document_id: int, version_id: int, page: Page,
                           offset: Offset = 0, limit: Limit = 50) -> dict[str, object]:
     """Read text lines and eligible paragraph ranges for this exact PDF version and page."""
@@ -459,7 +480,7 @@ def list_pdf_text_targets(document_id: int, version_id: int, page: Page,
 @server.tool(annotations=read_only, structured_output=True)
 def list_docx_tracked_changes(document_id: int, version_id: int, offset: Offset = 0,
                               limit: Limit = 50) -> dict[str, object]:
-    """List editable tracked text insertions and deletions in a DOCX body. IDs belong to this exact version."""
+    """List editable tracked text insertions and deletions in a DOCX or DOCM body. IDs belong to this exact version."""
     changes = docx_revision_targets(document_id, version_id)
     return {"changes": changes[offset:offset + limit], "total": len(changes),
             "next_offset": offset + limit if offset + limit < len(changes) else None}
@@ -531,7 +552,7 @@ def edit_revision(document_id: int, base_version_id: int, edit: Edit, reason: st
     in the final page order. Use ocr_page to make an image-only PDF page searchable.
     """
     mode = (
-        "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks, ResolveDocxTrackedChange))
+        "replace" if isinstance(edit, (ReplaceText, EditOfficeBlocks, EditODT, ResolveDocxTrackedChange))
         else "cell" if isinstance(edit, (EditCell, PasteCells))
         else "page"
     )

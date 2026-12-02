@@ -63,7 +63,7 @@ class AdditionalFormatTests(unittest.TestCase):
 
     def test_direct_formats_create_edit_and_reopen(self):
         for index, (extension, is_text) in enumerate((
-            ("docm", True), ("pptm", True), ("xlsm", False), ("csv", False), ("tsv", False),
+            ("docm", True), ("pptm", True), ("xlsm", False), ("csv", False), ("tsv", False), ("odt", True),
         )):
             with self.subTest(extension=extension):
                 self.check_round_trip(extension, text_format=is_text, via_mcp=index % 2 == 0)
@@ -73,11 +73,11 @@ class AdditionalFormatTests(unittest.TestCase):
             executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
         except PreviewError:
             self.skipTest("LibreOffice is unavailable")
-        for index, (extension, is_text) in enumerate((
-            ("ppt", True), ("odt", True), ("odp", True), ("xls", False), ("ods", False),
-        )):
+        for extension, is_text in (
+            ("ppt", True), ("odp", True), ("xls", False), ("ods", False),
+        ):
             with self.subTest(extension=extension):
-                self.check_round_trip(extension, text_format=is_text, via_mcp=index % 2 == 0)
+                self.check_round_trip(extension, text_format=is_text, via_mcp=extension in ("ppt", "odp", "ods"))
         for extension in ("xls", "ods"):
             with self.subTest(recalculates=extension):
                 data = blank_bytes(extension)

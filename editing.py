@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import os
+import posixpath
 import re
 import tempfile
 from bisect import bisect_left, bisect_right
@@ -12,7 +13,8 @@ from datetime import datetime, timezone
 from itertools import islice
 from math import isfinite
 from pathlib import Path
-from zipfile import BadZipFile, ZipFile
+from urllib.parse import unquote
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from lxml import etree
 from office_oxide import EditableDocument, OfficeOxideError
@@ -23,7 +25,11 @@ from delimited import TABLE_NAME, address as cell_address, update_fields
 from desktop.exporting import convert_for_edit
 from desktop.legacy_word import OPERATION as LEGACY_WORD_OPERATION, edit_doc
 from extract import ZIP_MARKERS, ordered_parts
-from formats import DELIMITED_EXTENSIONS, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import (
+    DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS,
+    WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS,
+)
+from odt_edit import edit_odt, inspect_odt
 from pdf_edit import edit_pdf_bytes
 from pdf_objects import edit_objects
 from pdf_ocr import searchable_pdf, searchable_pdf_pages
@@ -36,6 +42,17 @@ WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 SLIDE = "http://schemas.openxmlformats.org/drawingml/2006/main"
 MAX_REPLACEMENTS = 10000
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+WORD_PART = "word/document.xml"
+WORD_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+OPC_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+OPC_TYPE = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+WORD_HIGHLIGHTS = {"000000": "black", "FFFFFF": "white", "1E59B5": "blue",
+                   "CE2B38": "red", "FFFF00": "yellow", "1D8053": "green"}
+DOCM_STRUCTURE = "DOCM 패키지 구조를 지원하지 않거나 파일이 손상되었습니다."
+WORD_STORIES = {
+    "document": "document", "header": "hdr", "footer": "ftr",
+    "footnotes": "footnotes", "endnotes": "endnotes",
+}
 
 
 def valid_text(value, limit, *, multiline=False):
@@ -56,9 +73,10 @@ def parse_part(package, name):
     return root
 
 
-def rewrite_package(package, parts):
+def rewrite_package(package, parts, *, additions=None):
     output = io.BytesIO()
     with ZipFile(output, "w") as updated:
+        updated.comment = package.comment
         for entry in package.infolist():
             if entry.filename in parts:
                 part = parts[entry.filename]
@@ -67,6 +85,9 @@ def rewrite_package(package, parts):
             else:
                 data = package.read(entry)
             updated.writestr(copy(entry), data)
+        if additions:
+            for name, data in additions.items():
+                updated.writestr(name, data, ZIP_DEFLATED)
     return output.getvalue()
 
 
@@ -81,10 +102,16 @@ def open_package(data):
     return archive
 
 
-def text_groups(paragraph, namespace):
+def text_groups(paragraph, namespace, *, native_docm=False):
     tag = f"{{{namespace}}}"
     separators = {tag + name for name in ("tab", "br", "cr", "fldChar", "instrText")}
+    if native_docm:
+        separators.update(tag + name for name in (
+            "drawing", "pict", "object", "footnoteReference", "endnoteReference",
+            "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "commentReference",
+        ))
     runs = []
+    link = None
     for node in paragraph.iterdescendants():
         if next(node.iterancestors(tag=tag + "p"), None) is not paragraph:
             continue
@@ -93,6 +120,12 @@ def text_groups(paragraph, namespace):
                 yield runs
                 runs = []
         if node.tag == tag + "t" and node.text:
+            if native_docm:
+                owner = next(node.iterancestors(tag=tag + "hyperlink"), None)
+                if runs and owner is not link:
+                    yield runs
+                    runs = []
+                link = owner
             runs.append(node)
     if runs:
         yield runs
@@ -177,29 +210,129 @@ def oxide_text_parts(extension, data, find, replacement, expected, count):
         return expected
 
 
-def office_parts(archive, extension):
-    names = archive.namelist()
-    if extension in ("docx", "docm"):
-        if "word/settings.xml" in names:
-            settings = parse_part(archive, "word/settings.xml")
-            if any(node.get(f"{{{WORD}}}enforcement") in ("1", "true", "on")
+def docm_layout(archive, names):
+    """Verify the DOCM layout and locate the linked Word stories and settings."""
+    if any(entry.flag_bits & 1 for entry in archive.infolist()):
+        raise ValueError("암호화된 DOCM 문서는 편집할 수 없습니다.")
+    if len({name.casefold() for name in names}) != len(names):
+        raise ValueError(DOCM_STRUCTURE)
+    try:
+        types = parse_part(archive, "[Content_Types].xml")
+        declarations = [node for node in types.findall(OPC_TYPE + "Override")
+                        if node.get("PartName") == "/" + WORD_PART]
+        if not declarations:
+            declarations = [node for node in types.findall(OPC_TYPE + "Default")
+                            if node.get("Extension") == "xml"]
+        if (types.tag != OPC_TYPE + "Types" or len(declarations) != 1
+                or declarations[0].get("ContentType") != MACRO_CONTENT_TYPES["docm"]):
+            raise ValueError(DOCM_STRUCTURE)
+        signature_type = "digital-signature"
+        if any(signature_type in (node.get("ContentType") or "").lower() for node in types):
+            raise ValueError("패키지에 디지털 서명된 DOCM 문서는 편집할 수 없습니다.")
+
+        package_main = []
+        settings = []
+        stories = {WORD_PART}
+        for name in sorted(names):
+            if name != "_rels/.rels" and not re.fullmatch(r"(?:.*/)?_rels/[^/]+\.rels", name):
+                continue
+            root = parse_part(archive, name)
+            relations = root.findall(OPC_REL + "Relationship")
+            ids = [node.get("Id") for node in relations]
+            if (root.tag != OPC_REL + "Relationships" or len(relations) != len(root.findall("*"))
+                    or not all(ids) or len(set(ids)) != len(ids)):
+                raise ValueError(DOCM_STRUCTURE)
+            for node in relations:
+                kind = node.get("Type", "")
+                if "/digital-signature/" in kind.lower():
+                    raise ValueError("패키지에 디지털 서명된 DOCM 문서는 편집할 수 없습니다.")
+                if name == "_rels/.rels" and kind == WORD_REL + "officeDocument":
+                    package_main.append(docm_target(node, "", names))
+                elif name == "word/_rels/document.xml.rels":
+                    relationship = kind.rsplit("/", 1)[-1]
+                    if relationship == "settings":
+                        if kind != WORD_REL + relationship:
+                            raise ValueError(DOCM_STRUCTURE)
+                        settings.append(docm_target(node, "word", names))
+                    elif relationship in ("header", "footer", "footnotes", "endnotes"):
+                        if kind != WORD_REL + relationship:
+                            raise ValueError(DOCM_STRUCTURE)
+                        target = docm_target(node, "word", names)
+                        if word_story(target) != relationship:
+                            raise ValueError(DOCM_STRUCTURE)
+                        stories.add(target)
+                    elif relationship == "vbaProject":
+                        docm_target(node, "word", names)
+                elif kind.rsplit("/", 1)[-1].startswith("vbaProjectSignature"):
+                    parent_directory = name.rsplit("_rels/", 1)[0].rstrip("/")
+                    docm_target(node, parent_directory, names)
+
+        if package_main != [WORD_PART] or len(settings) > 1:
+            raise ValueError(DOCM_STRUCTURE)
+        # Inspect a conventional settings part as well when a producer left it unlinked.
+        return set(settings) | ({"word/settings.xml"} & names), stories
+    except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError, NotImplementedError) as error:
+        raise ValueError(DOCM_STRUCTURE) from error
+
+
+def docm_target(relation, directory, names):
+    if relation.get("TargetMode", "Internal") != "Internal":
+        raise ValueError(DOCM_STRUCTURE)
+    target = unquote(relation.get("Target", ""))
+    if not target or any(char in target for char in "\\:#?"):
+        raise ValueError(DOCM_STRUCTURE)
+    path = posixpath.normpath(target.lstrip("/") if target.startswith("/") else posixpath.join(directory, target))
+    if path not in names or path.startswith("../"):
+        raise ValueError(DOCM_STRUCTURE)
+    return path
+
+
+def word_story(path):
+    match = re.fullmatch(r"word/(?:(header|footer)\d+|(document|footnotes|endnotes))\.xml", path)
+    return (match[1] or match[2]) if match else None
+
+
+def office_parts(archive, extension, *, reviewing=False):
+    names = set(archive.namelist())
+    if extension in WORD_OOXML_EXTENSIONS:
+        macro = extension == "docm"
+        if macro:
+            settings_parts, stories = docm_layout(archive, names)
+        else:
+            settings_parts = {"word/settings.xml"} & names
+            stories = {name for name in names if word_story(name)}
+        tag = f"{{{WORD}}}"
+        for path in settings_parts:
+            settings = parse_part(archive, path)
+            if macro and settings.tag != tag + "settings":
+                raise ValueError(DOCM_STRUCTURE)
+            if any(node.get(tag + "enforcement") in ("1", "true", "on")
                    for node in settings.findall(".//{*}documentProtection")):
                 raise ValueError("편집이 제한된 Word 문서입니다.")
-        paths = [name for name in names
-                 if re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml", name)]
-        paths.sort(key=lambda name: (name != "word/document.xml", name))
+            if macro and settings.find(tag + "writeProtection") is not None:
+                raise ValueError("쓰기 보호가 설정된 DOCM 문서는 편집할 수 없습니다.")
+            tracking = settings.find(tag + "trackRevisions")
+            if macro and not reviewing and tracking is not None and tracking.get(tag + "val") not in ("0", "false", "off"):
+                raise ValueError("변경 추적이 켜진 DOCM에서는 기존 변경 추적 검토만 지원합니다.")
+        paths = sorted(stories, key=lambda name: (name != WORD_PART, name))
+        if macro:
+            for path in paths:
+                root = parse_part(archive, path)
+                if root.tag != tag + WORD_STORIES[word_story(path)] or (
+                        path == WORD_PART and len(root.findall(tag + "body")) != 1):
+                    raise ValueError(DOCM_STRUCTURE)
         return WORD, paths
     if extension in ("pptx", "pptm"):
         return SLIDE, [path for _, path in ordered_parts(archive, ZIP_MARKERS[extension], "sldId", ())]
     raise ValueError("본문 편집을 지원하는 DOCX 또는 PPTX 문서를 선택하세요.")
 
 
-def tracked_docx_body(archive):
-    office_parts(archive, "docx")  # Apply the Word editing protection checks.
+def tracked_docx_body(archive, extension):
+    office_parts(archive, extension, reviewing=True)
     root = parse_part(archive, "word/document.xml")
     body = root.find(f"{{{WORD}}}body")
     if root.tag != f"{{{WORD}}}document" or body is None:
-        raise ValueError("변경 추적을 읽을 수 있는 DOCX 본문이 없습니다.")
+        raise ValueError("변경 추적을 읽을 수 있는 Word 본문이 없습니다.")
     return root, body
 
 
@@ -226,12 +359,12 @@ def tracked_body_changes(body):
             yield change_id, paragraph_number, kind, text_tag, change
 
 
-def docx_tracked_changes(data):
-    """Read editable tracked insertions and deletions from a DOCX main body."""
+def docx_tracked_changes(data, *, extension="docx"):
+    """Read editable tracked insertions and deletions from a Word OOXML main body."""
     tag = f"{{{WORD}}}"
     try:
         with open_package(data) as archive:
-            _, body = tracked_docx_body(archive)
+            _, body = tracked_docx_body(archive, extension)
             changes = []
             for change_id, paragraph, kind, text_tag, change in tracked_body_changes(body):
                 text = "".join(node.text or "" for run in change for node in run.iterchildren(text_tag))
@@ -243,14 +376,14 @@ def docx_tracked_changes(data):
                 })
             return changes
     except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError) as error:
-        raise ValueError("DOCX 변경 추적을 읽을 수 없습니다.") from error
+        raise ValueError("Word 변경 추적을 읽을 수 없습니다.") from error
 
 
-def resolve_docx_tracked_change(data, change_id, action):
+def resolve_docx_tracked_change(data, change_id, action, *, extension="docx"):
     if type(change_id) is not int or change_id < 1 or action not in ("accept", "reject"):
         raise ValueError("변경 번호와 수락 또는 거절 작업을 확인하세요.")
     with open_package(data) as archive:
-        root, body = tracked_docx_body(archive)
+        root, body = tracked_docx_body(archive, extension)
         for number, _, kind, text_tag, change in tracked_body_changes(body):
             if number != change_id:
                 continue
@@ -378,6 +511,44 @@ def record_docx_block_edit(archive, block, replacement):
     return rewrite_package(archive, {path: root})
 
 
+def docm_field_paragraphs(root):
+    """Include paragraphs covered by complex fields that cross a paragraph boundary."""
+    tag = f"{{{WORD}}}"
+    paragraphs = set()
+    depth = 0
+    for node in root.iter(tag + "p", tag + "fldChar"):
+        if node.tag == tag + "p":
+            if depth:
+                paragraphs.add(node)
+        elif node.get(tag + "fldCharType") == "begin":
+            depth += 1
+        elif node.get(tag + "fldCharType") == "end":
+            depth = max(0, depth - 1)
+    return paragraphs
+
+
+def docm_has_edit_barrier(node):
+    tag = f"{{{WORD}}}"
+    blocked = (tag + name for name in (
+        "sdt", "fldSimple", "fldChar", "instrText", "ins", "del", "moveFrom", "moveTo",
+        "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd",
+        "pPrChange", "rPrChange", "tcPrChange", "trPrChange", "tblPrChange",
+        "permStart", "permEnd",
+    ))
+    return next(node.iter(*blocked), None) is not None
+
+
+def docm_editable_paragraph(paragraph):
+    # Direct edits must not rewrite field results, locked controls, or unresolved revisions.
+    tag = f"{{{WORD}}}"
+    containers = {tag + name for name in (
+        "document", "body", "tbl", "tr", "tc", "hdr", "ftr",
+        "footnotes", "footnote", "endnotes", "endnote",
+    )}
+    return (all(node.tag in containers for node in paragraph.iterancestors())
+            and not docm_has_edit_barrier(paragraph))
+
+
 def office_replace(extension, data, find, replacement):
     parts = {}
     count = 0
@@ -386,8 +557,11 @@ def office_replace(extension, data, find, replacement):
         for name in paths:
             root = parse_part(archive, name)
             changed = 0
+            field_paragraphs = docm_field_paragraphs(root) if extension == "docm" else ()
             for paragraph in root.iter(f"{{{namespace}}}p"):
-                for runs in text_groups(paragraph, namespace):
+                if extension == "docm" and (paragraph in field_paragraphs or not docm_editable_paragraph(paragraph)):
+                    continue
+                for runs in text_groups(paragraph, namespace, native_docm=extension == "docm"):
                     changed += edit_runs(runs, find, replacement, MAX_REPLACEMENTS - count - changed)
             if changed:
                 parts[name] = root
@@ -411,8 +585,9 @@ def office_blocks(archive, extension, *, include_empty=False):
         else:
             group = {"document": "본문", "footnotes": "각주", "endnotes": "미주"}.get(
                 name, name.replace("header", "머리글 ").replace("footer", "바닥글 "))
+        field_paragraphs = docm_field_paragraphs(root) if extension == "docm" else ()
         for paragraph in root.iter(tag + "p"):
-            groups = list(text_groups(paragraph, namespace))
+            groups = list(text_groups(paragraph, namespace, native_docm=extension == "docm"))
             if include_empty and not groups and all(
                 child.tag in {tag + "pPr", tag + "endParaRPr"} or
                 child.tag == tag + "r" and all(
@@ -420,12 +595,24 @@ def office_blocks(archive, extension, *, include_empty=False):
                 ) for child in paragraph
             ):
                 groups = [[]]
+            if extension == "docm" and (paragraph in field_paragraphs or not docm_editable_paragraph(paragraph)):
+                number += len(groups)
+                continue
             for runs in groups:
                 number += 1
                 yield number, group, path, root, tag, paragraph, runs
 
 
+def odt_edit_targets(data):
+    try:
+        return inspect_odt(data, open_package, parse_part)
+    except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError, RecursionError) as error:
+        raise ValueError("ODT 문서 구조를 읽을 수 없습니다.") from error
+
+
 def editable_office_blocks(extension, data):
+    if extension == "odt":
+        return odt_edit_targets(data)["blocks"]
     target = OFFICE_EDIT_FORMATS.get(extension, extension)
     if target != extension:
         data = convert_for_edit(extension, target, data)
@@ -433,6 +620,81 @@ def editable_office_blocks(extension, data):
         return [{"id": number, "section": section, "text": "".join(run.text for run in runs)}
                 for number, section, _, _, _, _, runs in office_blocks(
                     archive, target, include_empty=extension not in ("docx", "pptx"))]
+
+
+WORD_FLOW = {
+    "keep_next": "keepNext", "keep_lines": "keepLines",
+    "page_break_before": "pageBreakBefore", "widow_control": "widowControl",
+}
+WORD_SPACING = {"space_before": "before", "space_after": "after", "line_spacing": "line"}
+WORD_INDENT = {"indent_left": "left", "indent_right": "right", "first_line": "firstLine"}
+WORD_PARAGRAPH_ORDER = (
+    "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
+    "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku",
+    "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN",
+    "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing",
+    "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment",
+    "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange",
+)
+
+
+def word_paragraph_property(properties, tag, name):
+    current = properties.find(tag + name)
+    if current is not None:
+        return current
+    position = WORD_PARAGRAPH_ORDER.index(name)
+    later = {tag + item for item in WORD_PARAGRAPH_ORDER[position + 1:]}
+    index = next((index for index, child in enumerate(properties) if child.tag in later), len(properties))
+    node = etree.Element(tag + name)
+    properties.insert(index, node)
+    return node
+
+
+def format_word_paragraph(tag, paragraph, settings):
+    properties = paragraph.find(tag + "pPr")
+    if properties is None:
+        properties = etree.Element(tag + "pPr")
+        paragraph.insert(0, properties)
+    for name, value in settings.items():
+        if name in WORD_FLOW:
+            node = word_paragraph_property(properties, tag, WORD_FLOW[name])
+            node.set(tag + "val", str(int(value)))
+        elif name in WORD_SPACING:
+            attribute = WORD_SPACING[name]
+            node = word_paragraph_property(properties, tag, "spacing")
+            if name == "line_spacing":
+                node.set(tag + "lineRule", "auto")
+            else:
+                for suffix in ("Lines", "Autospacing"):
+                    node.attrib.pop(tag + attribute + suffix, None)
+            node.set(tag + attribute, str(value))
+        else:
+            attribute = WORD_INDENT[name]
+            node = word_paragraph_property(properties, tag, "ind")
+            if name == "first_line":
+                for other in ("firstLine", "hanging", "firstLineChars", "hangingChars"):
+                    node.attrib.pop(tag + other, None)
+                attribute = "hanging" if value < 0 else attribute
+            else:
+                alias = "start" if name == "indent_left" else "end"
+                for other in (attribute + "Chars", alias, alias + "Chars"):
+                    node.attrib.pop(tag + other, None)
+            node.set(tag + attribute, str(abs(value)))
+
+
+def validate_word_paragraph(settings):
+    if not isinstance(settings, dict) or not settings:
+        raise ValueError("문단 서식을 확인하세요.")
+    for name, value in settings.items():
+        if name in WORD_FLOW and type(value) is bool:
+            continue
+        if type(value) is int and (
+            name in ("space_before", "space_after", "indent_left", "indent_right") and 0 <= value <= 1440
+            or name == "first_line" and -1440 <= value <= 1440
+            or name == "line_spacing" and 120 <= value <= 720
+        ):
+            continue
+        raise ValueError("문단 서식을 확인하세요.")
 
 
 def format_block(tag, paragraph, runs, style):
@@ -444,13 +706,13 @@ def format_block(tag, paragraph, runs, style):
             properties = etree.Element(tag + "pPr")
             paragraph.insert(0, properties)
         if word:
-            justification = properties.find(tag + "jc")
-            if justification is None:
-                justification = etree.SubElement(properties, tag + "jc")
+            justification = word_paragraph_property(properties, tag, "jc")
             justification.set(tag + "val", "both" if align == "justify" else align)
         else:
             properties.set("algn", {"left": "l", "center": "ctr", "right": "r", "justify": "just"}[align])
-    if not (style.keys() - {"align"}):
+    if "paragraph" in style:
+        format_word_paragraph(tag, paragraph, style["paragraph"])
+    if not (style.keys() - {"align", "paragraph"}):
         return
     for content in runs:
         run = content.getparent()
@@ -491,6 +753,18 @@ def format_block(tag, paragraph, runs, style):
             else:
                 val = str(value * 100) if name == "size" else ("sng" if value else "none") if name == "underline" else str(int(value))
                 properties.set(attribute, val)
+        if word:
+            for name, attribute, value in (
+                ("strike", "strike", "1" if style.get("strike") else "0"),
+                ("script", "vertAlign", style.get("script")),
+                ("highlight", "highlight", style.get("highlight")),
+            ):
+                if name not in style:
+                    continue
+                prop = properties.find(tag + attribute)
+                if prop is None:
+                    prop = etree.SubElement(properties, tag + attribute)
+                prop.set(tag + "val", value)
         if "color" in style:
             color = style["color"].upper()
             if word:
@@ -575,7 +849,16 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
             raise ValueError("글꼴 이름을 확인하세요.")
         if "color" in style and not re.fullmatch(r"[0-9A-Fa-f]{6}", style["color"]):
             raise ValueError("글자 색을 확인하세요.")
-        if style.keys() - {"bold", "italic", "underline", "align", "size", "font", "color"}:
+        supported = {"bold", "italic", "underline", "align", "size", "font", "color"}
+        if extension == "docm":
+            supported.update(("strike", "script", "highlight", "paragraph"))
+            if "paragraph" in style:
+                validate_word_paragraph(style["paragraph"])
+            if (type(style.get("strike", False)) is not bool
+                    or style.get("script", "baseline") not in ("baseline", "superscript", "subscript")
+                    or style.get("highlight", "none") not in (*WORD_HIGHLIGHTS.values(), "none")):
+                raise ValueError("글자 서식을 확인하세요.")
+        if style.keys() - supported:
             raise ValueError("지원하는 단락 서식을 선택하세요.")
         edits[block_id] = valid_text(change["text"], 20000, multiline=allow_line_breaks), style
     parts = {}
@@ -613,6 +896,9 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
                 for run in runs:
                     if run.text and run.text.strip() != run.text:
                         run.set(XML_SPACE, "preserve")
+            if "paragraph" in style and WORD_FLOW.keys() & style["paragraph"].keys() and (
+                    path != WORD_PART or paragraph.getparent().tag != tag + "body"):
+                raise ValueError("페이지 흐름은 DOCM의 최상위 본문 문단에서 설정하세요.")
             if style:
                 targets = runs
                 if font_selection is not None:
@@ -863,14 +1149,19 @@ def edit_pdf(data, fields, source=None):
 def modify_document(extension, data, fields, max_file):
     kind = MODES.get(extension)
     try:
+        if extension == "odt":
+            return edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file)
+        if fields.get("operation") == "edit_odt":
+            raise ValueError("ODT 문서를 선택하세요.")
         if fields.get("operation") == LEGACY_WORD_OPERATION:
             if extension != "doc":
                 raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")
             return edit_doc(data, fields.get("edits"))
         if fields.get("operation") == "resolve_docx_tracked_change":
-            if extension != "docx":
-                raise ValueError("변경 추적을 처리하려면 DOCX 문서를 선택하세요.")
-            return resolve_docx_tracked_change(data, fields.get("change_id"), fields.get("action"))
+            if extension not in WORD_OOXML_EXTENSIONS:
+                raise ValueError("변경 추적을 처리하려면 DOCX 또는 DOCM 문서를 선택하세요.")
+            return resolve_docx_tracked_change(data, fields.get("change_id"), fields.get("action"),
+                                               extension=extension)
         if kind == "page":
             return edit_pdf(data, fields)[0]
         if kind not in ("replace", "cell"):
@@ -916,5 +1207,5 @@ def modify_document(extension, data, fields, max_file):
         if target != extension:
             return convert_for_edit(target, extension, updated)
         return updated
-    except (BadZipFile, KeyError, etree.XMLSyntaxError, PyPdfError, OSError, RecursionError) as error:
+    except (BadZipFile, KeyError, etree.XMLSyntaxError, PyPdfError, OSError, RecursionError, NotImplementedError) as error:
         raise ValueError("문서 구조를 읽을 수 없습니다. 원본을 확인하세요.") from error

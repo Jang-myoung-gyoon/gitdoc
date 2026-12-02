@@ -31,10 +31,12 @@ Next, add PDF image insertion and verify placement, movement and deletion in sav
 
 The [extraction worktree report](pdf-extraction-worktree-report.md) records the historical reference, the comparison with GitDoc main, and the verification commands for this recovery.
 
-| Workflow | GitDoc coverage | Remaining |
-| --- | --- | --- |
-| Extract selected pages | Save non-contiguous pages to one PDF or one file per selected page. Retains page geometry, content and resources, and supported annotations. Blocks encrypted, signed and import-unsafe inputs. | Extend safe import to links and interactive constructs. |
-| Export an embedded image | Choose a resource from the current page and export a PNG. Verified original dimensions and a soft alpha mask. | Identify images visually on the page. Verify inline images, nested forms, and specialized color profiles and masks. |
-| Export text | Save the selected PDF revision's embedded text in a single UTF-8 TXT. OCR remains a separate command for scanned pages. | Verify reading order on complex multi-column pages and challenging fonts. |
-| Recognize Text and Scan & OCR | Searchable-PDF edit for single or multiple selected scan pages, plus transient OCR for preview copying. | Installed recognizer and language verification on each platform, plus scanner integration. |
-| Export Annotations as | UTF-8 TXT, HTML and Markdown summaries with page number, annotation type, author, comment and recoverable text markup. | Threaded layout and broader coverage of marked text geometry. |
+The PDF Expert column describes Readdle's published Mac workflows. GitDoc verification uses synthetic PDFs.
+
+| Workflow | PDF Expert for Mac | GitDoc coverage | Remaining |
+| --- | --- | --- | --- |
+| Extract selected pages | Extract the selection to one PDF or save a PDF per selected page. [Page extraction](https://pdfexpert.com/features/pdf-extract-mac) | Save non-contiguous pages to one PDF or one file per selected page. Retains page geometry, content and resources, and supported annotations. Blocks encrypted, signed and import-unsafe inputs. | Extend safe import to links and interactive constructs. |
+| Export an embedded image | Select one image in Edit and export it as PNG from the sidebar. The file export menu can also save whole pages as PNG or JPG. [Image extraction](https://pdfexpert.com/how-to-extract-images-pdf) | Choose a resource from the current page and export a PNG. Verified original dimensions and a soft alpha mask. | Identify images visually on the page. Verify inline images, nested forms, and specialized color profiles and masks. |
+| Export text | Copy a text selection through the context menu or use **Export → to Text** to save the document text. [Text extraction](https://pdfexpert.com/how-to-convert-pdf-to-text) | Save the selected PDF revision's embedded text in a single UTF-8 TXT. OCR remains a separate command for scanned pages. | Verify reading order on complex multi-column pages and challenging fonts. |
+| Recognize Text and Scan & OCR | Choose the recognition language and apply OCR to the current page, selected pages, or the entire document. Recognized text supports search, copy, and highlighting. [Mac OCR](https://pdfexpert.com/features/ocr-pdf-mac) | Searchable-PDF edit for single or multiple selected scan pages, plus transient OCR for preview copying. | Installed recognizer and language verification on each platform, plus scanner integration. |
+| Export Annotations as | Use **More** in the Annotations tab to save a summary of highlights and notes as text, HTML, or Markdown. [Annotation summaries](https://pdfexpert.com/how-to-highlight-a-pdf) | UTF-8 TXT, HTML and Markdown summaries with page number, annotation type, author, comment and recoverable text markup. | Threaded layout and broader coverage of marked text geometry. |

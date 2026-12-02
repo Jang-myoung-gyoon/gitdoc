@@ -2,7 +2,10 @@
 
 from lxml import etree
 
-from editing import WORD, office_blocks, office_parts, open_package, parse_part, rewrite_package
+from editing import (
+    WORD, docm_field_paragraphs, docm_has_edit_barrier, office_blocks, office_parts,
+    open_package, parse_part, rewrite_package,
+)
 
 WORD_TAG = f"{{{WORD}}}"
 DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -116,17 +119,19 @@ def word_shape(kind, identifier, legacy):
     return paragraph
 
 
-def insert_word_object(data, operation, value, candidates, single_page, *, legacy=False):
+def insert_word_object(data, operation, value, candidates, single_page, *, legacy=False, extension="docx"):
     path = "word/document.xml"
     with open_package(data) as archive:
-        _, paths = office_parts(archive, "docx")
+        _, paths = office_parts(archive, extension)
         blocks = {
             identity: paragraph
-            for identity, _, part, _, _, paragraph, _ in office_blocks(archive, "docx")
+            for identity, _, part, _, _, paragraph, _ in office_blocks(
+                archive, extension, include_empty=extension == "docm"
+            )
             if part == path and paragraph.getparent().tag == WORD_TAG + "body"
         }
         anchor = next((blocks[identity] for identity in candidates if identity in blocks), None)
-        if anchor is None and not single_page:
+        if anchor is None and (not single_page or extension == "docm"):
             raise ValueError("이 페이지에서 삽입 위치를 확인할 수 없습니다. 본문 문단이 있는 페이지를 선택하세요.")
         root = parse_part(archive, path) if anchor is None else anchor.getroottree().getroot()
         body = root.find(WORD_TAG + "body")
@@ -184,15 +189,20 @@ def word_tables(data):
         return tables
 
 
-def delete_word_table(data, index):
+def delete_word_table(data, index, *, extension="docx"):
     path = "word/document.xml"
     with open_package(data) as archive:
-        office_parts(archive, "docx")
+        office_parts(archive, extension)
         root = parse_part(archive, path)
         tables = word_body_tables(root)
         if not 0 <= index < len(tables):
             raise ValueError("삭제할 Word 표를 다시 선택하세요.")
         table = tables[index]
+        if extension == "docm":
+            anchors = (WORD_TAG + name for name in ("bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd"))
+            if (docm_has_edit_barrier(table) or next(table.iter(*anchors), None) is not None
+                    or docm_field_paragraphs(root).intersection(table.iter(WORD_TAG + "p"))):
+                raise ValueError("필드, 범위 표시, 콘텐츠 컨트롤 또는 변경 추적이 포함된 DOCM 표는 삭제할 수 없습니다.")
         table.getparent().remove(table)
         return rewrite_package(archive, {path: root})
 

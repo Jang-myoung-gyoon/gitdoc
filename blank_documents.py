@@ -18,11 +18,12 @@ from desktop_link import desktop_url, document_path
 from editing import WORD, open_package, parse_part, rewrite_package
 from extract import ZIP_MARKERS
 from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS
+from odt_edit import blank_odt
 from preview import PreviewError, rhwp_command, run_converter
 from store import create_document, database, find_document
 from uploads import prepare_upload
 
-BLANK_FORMATS = ("docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", *OFFICE_EDIT_FORMATS,
+BLANK_FORMATS = ("docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", "odt", *OFFICE_EDIT_FORMATS,
                  *MACRO_CONTENT_TYPES, *DELIMITED_EXTENSIONS)
 RHWP_REQUIRED = (
     "한글 빈 문서에는 rhwp 0.9.0 이상이 필요합니다. PATH 또는 GitDoc 데이터 폴더의 "
@@ -76,6 +77,8 @@ def blank_bytes(extension):
             override = types.find(f"./{{*}}Override[@PartName='/{ZIP_MARKERS[base]}']")
             override.set("ContentType", MACRO_CONTENT_TYPES[extension])
             return rewrite_package(package, {name: types})
+    if extension == "odt":
+        return blank_odt()
     if extension in OFFICE_EDIT_FORMATS:
         base = OFFICE_EDIT_FORMATS[extension]
         return convert_for_edit(base, extension, blank_builtin_bytes(base, editable_slide=base == "pptx"))
