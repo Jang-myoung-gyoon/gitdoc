@@ -7,8 +7,12 @@ import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 from gitdoc_dev_graph.models import STAGE_MODELS
+
+
+WORKTREE_REGISTRATION = Lock()
 
 
 PROFILES = {
@@ -56,9 +60,11 @@ def worktree(state, name, sha, *, detached=False):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = folder / name
     ref = branch(state["run"], name)
-    if not path.exists():
-        args = ("--detach",) if detached else ("-b", ref)
-        git(root, "worktree", "add", *args, str(path), sha)
+    # Parallel checks have separate snapshots, but Git registers them in shared metadata.
+    with WORKTREE_REGISTRATION:
+        if not path.exists():
+            args = ("--detach",) if detached else ("-b", ref)
+            git(root, "worktree", "add", *args, str(path), sha)
     common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     target = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     top = git(path, "rev-parse", "--show-toplevel").stdout.strip()
