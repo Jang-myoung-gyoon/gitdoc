@@ -100,6 +100,7 @@ impl FindReplace {
         ui: &mut Ui,
         session: Id,
         waiting: bool,
+        replace_current: bool,
     ) -> (Option<(&'static str, Value)>, bool) {
         let Some(replace) = self.mode else {
             return (None, false);
@@ -153,9 +154,18 @@ impl FindReplace {
                     if field.changed() {
                         self.applied = false;
                     }
+                    let changed = !self.find.is_empty() && self.find != self.replacement;
+                    if replace_current && ui.add_enabled(
+                        changed && self.hit.is_some(), Button::new("현재 일치 바꾸기"),
+                    ).clicked() {
+                        action = Some((
+                            "replace_current",
+                            json!({"find":self.find, "replacement":self.replacement}),
+                        ));
+                    }
                     if ui
                         .add_enabled(
-                            !self.find.is_empty() && self.find != self.replacement,
+                            changed,
                             Button::new("모두 바꾸기"),
                         )
                         .clicked()
