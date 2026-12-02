@@ -2,6 +2,8 @@
 
 Submit product changes and editor capability studies to `gitdoc_workflow` using the latest `origin/main`. The project conversation is used to improve or supervise the graph and answer project questions. Record the thread link and base SHA before implementation. Pass existing patches and research receipts into the graph so its assigned worktrees can continue them.
 
+For graph changes, verify the exact candidate commit locally against current `origin/main` and roll it out to the operating workers before the GitHub merge. Switch idle workers or workers at a compatible checkpoint. Keep their checkpoint storage, ports, and permissions, record the previous and launched commit, and verify the resumed server can read the existing runs. Restore the previous worker revision if startup or checkpoint validation fails. The remote merge follows the usual required GitHub checks, and subsequent graph work starts from the latest `origin/main`.
+
 Run the local graph in LangSmith Studio or the terminal. Each new run refreshes GitDoc's official `origin/main` and pins the fetched commit and uses a dedicated branch and worktree per feature. A refresh failure blocks the new run. Existing runs keep their original base. The GitDoc checkout used to start the graph stays available for other work.
 
 | Stage | What runs |
