@@ -1,0 +1,127 @@
+#!/bin/sh
+# Run the developed text preservation checks in fresh synthetic workspaces.
+set -eu
+cd "$(dirname "$0")/.."
+suite=${1:-all}
+case "$suite" in
+    all|engine-hangul|engine-office|engine-word-render|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx) ;;
+    *) printf '%s\n' "Usage: $0 [all|engine-hangul|engine-office|engine-word-render|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+    printf '%s\n' 'Specify one suite per invocation.' >&2
+    exit 2
+fi
+commit=$(git rev-parse HEAD)
+if [ -n "${DOCVERS_QA_EXPECTED_SHA:-}" ]; then
+    if [ "$commit" != "$DOCVERS_QA_EXPECTED_SHA" ] ||
+        ! git diff --quiet HEAD -- || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+        printf '%s\n' "Expected a clean checkout of $DOCVERS_QA_EXPECTED_SHA; HEAD is $commit." >&2
+        exit 2
+    fi
+fi
+mkdir -p .build
+qa=$(mktemp -d "$PWD/.build/text-pixels.XXXXXXXX")
+printf 'Evidence directory: %s\n' "$qa"
+printf '%s\n' "$commit" > "$qa/commit.txt"
+git status --porcelain > "$qa/worktree.txt"
+uname -sm > "$qa/platform.txt"
+export PYTHONDONTWRITEBYTECODE=1
+if [ -z "${DOCVERS_PYTHON:-}" ]; then
+    if [ -x .venv/bin/python ]; then
+        DOCVERS_PYTHON="$PWD/.venv/bin/python"
+    else
+        DOCVERS_PYTHON=python3
+    fi
+    export DOCVERS_PYTHON
+fi
+export DOCVERS_DB="$qa/unused.sqlite3"
+export DOCVERS_QA_ARTIFACTS="$qa"
+
+failed=0
+run() {
+    label=$1
+    shift
+    if ! "$@" > "$qa/$label.log" 2>&1; then
+        failed=1
+    fi
+    cat "$qa/$label.log"
+}
+native() {
+    cargo test --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop "$@"
+}
+
+python_test() {
+    pattern=$1
+    run "$pattern" "$DOCVERS_PYTHON" -m unittest discover -s tests -p "$pattern.py" -v
+}
+
+canvas() {
+    format=$1
+    if [ "$(uname -s)" != Darwin ]; then
+        printf '%s\n' "$format canvas RGB cases require macOS CGL." | tee "$qa/$format.log"
+        failed=1
+        return
+    fi
+    case "$format" in
+        hwp|hwpx) test_name=actual_hangul_font_picker_preserves_the_selection_and_font_through_enter ;;
+        *) test_name=actual_office_line_breaks_keep_font_pixels ;;
+    esac
+    mkdir "$qa/$format"
+    DOCVERS_DB="$qa/$format/synthetic.sqlite3" DOCVERS_QA_FORMAT="$format" \
+        run "$format" native "$test_name" -- --ignored --nocapture
+}
+
+case "$suite" in
+    all|native)
+        run control native text_pixel_qa -- --nocapture
+        run line-end native line_end_enter_moves_the_caret -- --nocapture
+        run automatic-wrap native automatic_wrap_does_not_insert -- --nocapture ;;
+esac
+case "$suite" in
+    all|widget-rgb)
+        if [ "$(uname -s)" = Darwin ]; then
+            run widget-rgb native line_end_enter_preserves_protected_widget_rgb -- --nocapture
+        else
+            printf '%s\n' 'Widget RGB cases require macOS CGL.' | tee "$qa/widget-rgb.log"
+            failed=1
+        fi ;;
+esac
+case "$suite" in
+    all|widget-size)
+        if [ "$(uname -s)" = Darwin ]; then
+            run widget-other-line-size native other_line_size_preserves_protected_widget_rgb -- --nocapture
+            run widget-same-line-size native same_line_size_preserves_protected_widget_rgb -- --include-ignored --nocapture
+        else
+            printf '%s\n' 'Widget RGB cases require macOS CGL.' | tee "$qa/widget-size.log"
+            failed=1
+        fi ;;
+esac
+case "$suite" in
+    all|engine-hangul)
+        python_test test_hangul_text_edit_preservation
+        run hangul-table-cell-pixels "$DOCVERS_PYTHON" -m unittest discover -s tests \
+            -p test_hangul_table_cells.py -k test_edit_exact_cell_save_and_reopen_both_formats -v ;;
+esac
+case "$suite" in
+    all|engine-office)
+        python_test test_office_text_edit_data_preservation
+        python_test test_office_text_edit_style_ranges ;;
+esac
+case "$suite" in
+    all|engine-word-render)
+        DOCVERS_QA_RENDER_WORD=1 run word-render "$DOCVERS_PYTHON" -m unittest discover -s tests \
+            -p test_office_text_edit_style_ranges.py -k '*WordRangePreservationTests.*rendered_and_reopened' -v ;;
+esac
+case "$suite" in
+    all|engine-pptx-render)
+        DOCVERS_QA_RENDER_PPTX=1 run pptx-render "$DOCVERS_PYTHON" -m unittest discover -s tests \
+            -p test_office_text_edit_style_ranges.py -k rendered_and_reopened -v ;;
+esac
+case "$suite" in
+    all|engine-pdf) python_test test_pdf_text_edit_preservation ;;
+esac
+case "$suite" in
+    all) for format in hwp hwpx doc docx pptx; do canvas "$format"; done ;;
+    hwp|hwpx|doc|docx|pptx) canvas "$suite" ;;
+esac
+exit "$failed"
