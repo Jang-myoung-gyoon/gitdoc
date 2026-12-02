@@ -20,7 +20,7 @@ import store
 from text_pixel_checkpoint import pixel_checkpoint, region
 
 
-def sample(*, paragraph=False):
+def sample(*, paragraph=False, near_page_end=False):
     with PdfWriter() as writer:
         page = writer.add_blank_page(width=440, height=270)
         fonts = {
@@ -36,18 +36,26 @@ def sample(*, paragraph=False):
         })
         contents = DecodedStreamObject()
         reference = b"0.12 0.28 0.52 rg BT /Regular 18 Tf 40 210 Td (Reference A12) Tj ET\n"
-        target = b"0.2 0.1 0.3 rg BT /Bold 23 Tf 40 150 Td (Keep A12 Target B34 End C56) Tj ET\n"
+        baseline = 18 if near_page_end else 150
+        target = (f"0.2 0.1 0.3 rg BT /Bold 23 Tf 40 {baseline} Td "
+                  "(Keep A12 Target B34 End C56) Tj ET\n").encode("ascii")
         if paragraph:
             target += b"BT /Bold 23 Tf 40 122 Td (Keep second C56) Tj ET\n"
         contents.set_data(reference + target)
         page.replace_contents(contents)
+        if near_page_end:
+            following_page = writer.add_blank_page(width=440, height=270)
+            following_page[NameObject("/Resources")] = page["/Resources"]
+            next_contents = DecodedStreamObject()
+            next_contents.set_data(b"BT /Regular 18 Tf 40 210 Td (Next page D78) Tj ET\n")
+            following_page.replace_contents(next_contents)
         output = io.BytesIO()
         writer.write(output)
     return output.getvalue()
 
 
-def raster(data):
-    with PdfDocument(data) as pdf, closing(pdf[0]) as page:
+def raster(data, number=1):
+    with PdfDocument(data) as pdf, closing(pdf[number - 1]) as page:
         return render(page)
 
 
@@ -207,6 +215,47 @@ class PdfColorPreservationTests(unittest.TestCase):
 
 
 class PdfTextReplacementPreservationTests(unittest.TestCase):
+    def test_line_near_page_end_accepts_a_replacement_without_reflowing_to_next_page(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            store, "DATABASE", Path(folder) / "synthetic.sqlite3"
+        ):
+            store.initialize()
+            original = sample(near_page_end=True)
+            path = Path(folder) / "page-end.pdf"
+            path.write_bytes(original)
+            doc = register(str(path), "Synthetic PDF page boundary")
+            base = detail(doc, "main")["branch"]["head_id"]
+            reference, target = edit_pdf_contents(doc, base, 1)
+            next_line, = edit_pdf_contents(doc, base, 2)
+            fields = {"operation": "replace_text_object", "page": 1, "index": target["index"],
+                      "original": target["text"]}
+            replacement = target["text"].replace("Target B34", "New B34")
+            before_edit = detail(doc, "main")
+            with self.assertRaisesRegex(ValueError, "한 줄로"):
+                edit(doc, "main", base, fields | {"replacement": replacement + "\nExtra C56"},
+                     "Reject a second line at the PDF page boundary")
+            self.assertEqual(detail(doc, "main"), before_edit)
+
+            saved = edit(doc, "main", base, fields | {"replacement": replacement},
+                         "Replace the existing line at the PDF page boundary")["id"]
+            imported, head, output = reopen_pdf(folder, doc, saved)
+            self.assertEqual(len(PdfReader(io.BytesIO(output)).pages), 2)
+            self.assertEqual([line["text"] for line in edit_pdf_contents(imported, head, 1)],
+                             [reference["text"], replacement])
+            self.assertEqual(edit_pdf_contents(imported, head, 2), [next_line])
+            protected, changed, report = pixel_checkpoint(
+                "pdf", raster(original), raster(output), [reference["box"]], [target["box"]],
+                "page-end-replacement-reopened",
+            )
+            self.assertEqual(protected, 0, report)
+            self.assertGreater(changed, 0, report)
+            # Protect the entire following page, including its unoccupied space.
+            same_page, same_line, report = pixel_checkpoint(
+                "pdf", raster(original, 2), raster(output, 2), [[0, 0, 1, 1]], [next_line["box"]],
+                "page-end-replacement-next-page-reopened", target_changed=False,
+            )
+            self.assertEqual((same_page, same_line), (0, 0), report)
+
     def test_replaces_embedded_korean_body_text_and_keeps_mixed_style_neighbors(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(
             store, "DATABASE", Path(folder) / "synthetic.sqlite3"

@@ -2465,6 +2465,31 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn reopen_saved_canvas_file(
+        call: impl Fn(&'static str, Value) -> Value,
+        directory: &std::path::Path,
+        extension: &str,
+        doc: &Value,
+        version: &Value,
+    ) -> Value {
+        let path = directory.join(format!("reopened-enter.{extension}"));
+        call("save", json!({
+            "doc": doc, "version": version, "path": path,
+            "format": extension, "overwrite": false,
+        }));
+        assert!(path.is_file(), "missing saved {extension} fixture");
+        let imported = call("register", json!({
+            "file": path, "title": format!("Reopened Enter QA {extension}"),
+        }));
+        assert_ne!(&imported, doc);
+        let detail = call("detail", json!({"doc": imported, "branch": "main"}));
+        call("deck_open", json!({
+            "doc": imported, "branch": "main",
+            "base": detail["branch"]["head_id"], "number": 1,
+        }))
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
     fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
@@ -2746,7 +2771,7 @@ mod tests {
                 &before, &completed,
             );
             let saved = call("deck_save", json!({"reason":"Font and Enter QA", "number":1}));
-            let reopened = open(saved["id"].clone());
+            let reopened = reopen_saved_canvas_file(&call, artifacts, extension, &doc, &saved["id"]);
             assert_eq!(reopened["objects"][0]["text"], "가나다라\n마줄마바");
             assert_eq!(reopened["objects"][0]["font_names"][1], json!([2, face]));
             assert_eq!(reopened["objects"][0]["font_names"][2][0], 7);
@@ -2756,6 +2781,8 @@ mod tests {
                 &before, &reopened,
             );
             assert!(render_ok && reopened_ok, "{extension}: rendered or reopened Enter");
+            let after_save = open(saved["id"].clone());
+            editor.update(&ctx, &after_save).unwrap();
             let target = editor.objects[0].target;
             let (params, kept) = exercise_actual_toolbar(&ctx, &mut editor, target);
             let styled = call("deck_page", params);
@@ -2996,7 +3023,8 @@ mod tests {
                 &before, &completed,
             );
             let saved = call("deck_save", json!({"reason":"Font and Enter QA", "number":1}));
-            let reopened = open(saved["id"].clone());
+            let reopened =
+                reopen_saved_canvas_file(&call, db.parent().unwrap(), extension, &doc, &saved["id"]);
             let items = reopened["objects"].as_array().unwrap();
             let (value, offset) = if format == Format::Slides {
                 ("ABCD\nETEFGH", 7)
@@ -3024,6 +3052,8 @@ mod tests {
             if !render_ok || !reopened_ok {
                 failures.push(extension);
             }
+            let after_save = open(saved["id"].clone());
+            editor.update(&ctx, &after_save).unwrap();
             let target = editor.objects.iter().find(|object| {
                 object.text.as_deref().is_some_and(|value| value.starts_with("ABCD"))
             }).unwrap().target;

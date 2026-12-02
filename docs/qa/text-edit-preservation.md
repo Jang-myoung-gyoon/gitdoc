@@ -12,6 +12,8 @@ PDFium에서 다른 줄과 같은 줄 뒤쪽의 부분 색 변경은 보호 0·�
 
 HWPX 문단 부분 크기·색과 DOCX/PPTX 캔버스 렌더 요청 검사는 같은 형식으로 내보낸 파일도 재등록해 최종 이력과 일치함을 확인했다. 로그는 `.build/text-pixels.9dPHiwQm`과 `.build/text-pixels.2sC2oUSy`에 있다. PDF 부분 색 두 검사는 저장 경로가 반환한 버전의 첫 PDFium 렌더와 별도로 내보내 재등록한 파일의 렌더를 비교했다. 두 시점 모두 원본 보호 영역 0픽셀, 대상 3,377픽셀이 바뀌었으며 두 렌더는 보호·대상에서 정확히 일치했다. 주입 및 오래된 프레임의 실패 PNG와 로그는 `.build/text-pixels.AEfykgku`에 있다. 이 세 검증에서 전경 앱을 시작하지 않았다.
 
+이번 재검증에서는 합성 Python 27건과 네이티브 비교기·줄 끝 Enter RGB·자동 줄바꿈 3건이 통과했다. HWP/HWPX 셀 1건은 지원 rhwp가 없어 건너뛰었다. PDF 페이지 하단의 기존 줄은 초과 개행을 거부했고 수정 버전도 생성하지 않았다. 허용되는 한 줄 교체 후 PDF로 저장해 다시 열었을 때 보호 줄과 다음 페이지 전체는 각각 RGB 변경 0픽셀, 교체 대상은 8,503픽셀이었다. PDF 로그와 대조군 이미지는 `.build/text-pixels.l65dABDD`에 있다. 네이티브 가운데 Enter 검사는 같은 확장자로 내보낸 파일을 새 문서로 재등록해 캔버스에서 비교하도록 변경했다. 테스트 바이너리는 빌드됐고 DOCX는 첫 미리보기 생성 단계에서 중단됐다. 이 변경의 형식별 캔버스 RGB는 미검증이다. DOCX 실행 로그는 `.build/text-pixels.hwXo4uhN`에 있다. 전경 앱은 시작하지 않았으며 테스트 명령 종료를 확인했다. 프로세스 목록 조회 권한이 없어 도우미 PID별 종료 확인은 남았다. 전체 Python 프로필의 환경 제한과 설치본 미검증 상태는 위와 같다.
+
 ## 소스에서 확인한 편집·저장 지원
 
 Enter는 편집 위치에 개행을 삽입하는 조작이다. '크기'와 '색'은 각 편집 단위 안에서 일부 문자만 선택하는 조작이다. 다른 줄과 같은 줄 뒤쪽은 별개의 케이스다. 지원은 코드에 구현된 경로를 뜻한다. 실제 확인 단계는 마지막 열에 표시했다. 형식 목록은 `formats.EXTENSIONS`와 데스크톱 편집 분기를 대조했다.
@@ -32,7 +34,7 @@ Enter는 편집 위치에 개행을 삽입하는 조작이다. '크기'와 '색'
 | XLSX, XLSM | 셀의 텍스트·숫자·수식·값 지우기, 범위 붙여넣기 | 텍스트 값 내 개행 지원. 변경 시 기존 대상 셀 값 전체를 교체 | 미구현 | 미구현 | `edit → update_cells`가 워크시트 OOXML을 갱신한다. 인접 rich text run 보존과 대상 셀 부분 서식 편집은 별개 | 실제 브리지 저장·재열기에서 혼합 서식 이웃 및 수식 보존 통과. GUI/픽셀 미검증 |
 | XLS, ODS | 셀의 텍스트·숫자·수식·값 지우기, 범위 붙여넣기 | 텍스트 값 내 개행 지원 경로. 변환 후 보존 미검증 | 미구현 | 미구현 | `edit → XLSX 변환 → update_cells → 원형식 변환`. XLS는 A1–IV65536 범위 | 미검증 |
 | CSV, TSV | 데이터 시트의 필드 텍스트·값 지우기·범위 붙여넣기 | 인용된 필드 안 개행 지원 | 형식 한계 | 형식 한계 | `edit → update_fields`가 원래 구분자·인코딩·BOM으로 직렬화한다. 불필요한 따옴표나 레코드 개행 표기는 다시 직렬화될 수 있다. 숫자처럼 보이는 값도 텍스트 | 실제 브리지 저장·재열기에서 대상과 전체 테이블 값, 원본 인코딩·BOM 통과. GUI 미검증 |
-| PDF 기존 본문 | 조건을 충족하는 텍스트 개체 한 줄 또는 기존 2–12줄 단락 | 형식/편집기 한계. 원래 줄 수와 원래 영역 안에서 교체 | 미구현 | 지원. 안전하게 구간을 분리할 수 있는 표준 Latin 단일 바이트 텍스트 개체만 | `edit_pdf_contents → edit(replace_text_object / replace_text_paragraph / recolor_text_range)`. 기존 글꼴이 표시할 수 있는 문자, 검증된 스트림/텍스트 개체 필요. 스캔 본문, 암호화·잠금 및 부적합 개체는 제한 | 저장·재열기 뒤 PDFium RGB로 부분 색 2건과 교체 3건 통과. 교체에는 내장 한글 글꼴로 작성한 한·영·숫자 혼합 줄이 포함된다. GUI 미검증 |
+| PDF 기존 본문 | 조건을 충족하는 텍스트 개체 한 줄 또는 기존 2–12줄 단락 | 형식/편집기 한계. 원래 줄 수와 원래 영역 안에서 교체 | 미구현 | 지원. 안전하게 구간을 분리할 수 있는 표준 Latin 단일 바이트 텍스트 개체만 | `edit_pdf_contents → edit(replace_text_object / replace_text_paragraph / recolor_text_range)`. 기존 글꼴이 표시할 수 있는 문자, 검증된 스트림/텍스트 개체 필요. 스캔 본문, 암호화·잠금 및 부적합 개체는 제한 | 저장·재열기 뒤 PDFium RGB로 부분 색 2건과 교체 4건 통과. 교체에는 한·영·숫자 혼합 줄과 독립 페이지 경계 케이스가 포함된다. GUI 미검증 |
 | PDF 삽입 글상자 | 삽입 전 글상자 입력, 저장된 개체의 이동·삭제 | 신규 삽입 시 빈 줄을 제외한 멀티라인 내용 지원. 기존 개체 ID로 텍스트를 수정하는 기능은 미구현 | 미구현 | 미구현 | `pdf_objects → edit(edit_page_objects)`. 글상자 텍스트는 12pt로 렌더링 | 새 글상자의 두 줄 및 기존 본문을 브리지 미리보기·Undo/Redo 요청·재열기에서 PDFium RGB로 확인. GUI 미검증 |
 
 편집 진입은 [screen.rs](../../desktop/native/src/screen.rs), [office_editor.rs](../../desktop/native/src/office_editor.rs), [pdf_text_tools.rs](../../desktop/native/src/pdf_text_tools.rs)를 확인했다. 저장 분기는 [bridge.py](../../desktop/bridge.py), [paged_editor.py](../../desktop/paged_editor.py), [presentation.py](../../desktop/presentation.py), [editing.py](../../editing.py), [pdf_text_edit.py](../../pdf_text_edit.py)에서 확인했다. 모든 브리지 저장은 `workflow.save_proposal`의 확장자 검사를 통과하며 작업공간 설정에 따라 수정안을 만들거나 확정한다.
