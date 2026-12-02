@@ -24,7 +24,9 @@ OWNER = "Jang-myoung-gyoon"
 REPO = f"{OWNER}/gitdoc"
 API = "https://api.github.com"
 WEB = f"https://github.com/{REPO}"
-REQUIRED = ("Document editor regression", "Desktop updater regression")
+REGRESSION = "Document editor regression"
+LEGACY_UPDATER = "Desktop updater regression"
+REQUIRED = (REGRESSION, LEGACY_UPDATER)
 PACKAGING = "Release packages"
 VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -220,12 +222,35 @@ def required_runs(client, sha, event, required, branch=None, pull_request=None, 
             continue
         if row["head_sha"] == sha and row["event"] == event and row["name"] in required:
             selected.setdefault(row["name"], row)
+    document = selected.get(REGRESSION)
+    if (LEGACY_UPDATER in required and document and document["status"] == "completed"
+            and document["conclusion"] == "success"):
+        gate = workflow_gate(client, document, ".github/workflows/document-objects.yml", "required-regression")
+        if gate is not None:
+            required = tuple(name for name in required if name != LEGACY_UPDATER)
+            selected.pop(LEGACY_UPDATER, None)
+            if gate != "success":
+                return "failed", selected
     failed = [n for n, r in selected.items() if r["status"] == "completed" and r["conclusion"] != "success"]
     if failed:
         return "failed", selected
     if any(n not in selected or selected[n]["status"] != "completed" for n in required):
         return "waiting", selected
     return "passed", selected
+
+
+def workflow_gate(client, run, path, gate):
+    """Read the gate job from the exact workflow attempt, never from an older rerun."""
+    if run.get("path") != path:
+        return None
+    run_id, attempt = run["id"], run["run_attempt"]
+    jobs = client.call(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+    matches = [job for job in jobs if job["name"] == gate]
+    if not matches:
+        return None
+    if len(matches) != 1 or matches[0]["status"] != "completed":
+        return "unverified"
+    return matches[0]["conclusion"] or "unverified"
 
 
 def compare(client, old, new):
@@ -619,7 +644,8 @@ def inspect(client, batch):
             raise ReleaseError("The requested release PR was closed without merging.", owner_decision=True)
         if tag_commit(client, tag):
             raise ReleaseError("The requested tag already exists before the batch merge.", owner_decision=True)
-        status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING))
+        status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING), pull_request=pr,
+                                     after=base_change_time(client, pr) if pull.get("updated_at") else "")
         mergeable = pull.get("mergeable_state")
         urls = [f"{WEB}/pull/{pr}", *(r["html_url"] for r in runs.values())]
         if status == "passed" and mergeable in ("unstable", "blocked"):
@@ -647,6 +673,9 @@ def inspect(client, batch):
     if status != "passed":
         return progress("wait", f"Signed release packaging is {status}.",
                         sha=commit, urls=[r["html_url"] for r in build.values()], **recovery("release_package", commit, status, build))
+    if workflow_gate(client, build[PACKAGING], ".github/workflows/release.yml", "release-assets-ready") != "success":
+        return progress("wait", "The tag run does not prove that both packages and updater regression passed.",
+                        sha=commit, urls=[build[PACKAGING]["html_url"]])
     release = client.call(f"/releases/tags/{tag}", missing=True)
     if release and not release.get("draft"):
         if previous != tag:

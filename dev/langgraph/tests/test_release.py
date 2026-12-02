@@ -31,6 +31,9 @@ class ReleaseFixture:
         self.review_ci = "success"
         self.pr_state = "clean"
         self.feature_included = True
+        self.scoped_gate = None
+        self.release_gate = "success"
+        self.updater_ci = "inherit"
         self.check_runs = []
 
     def call(self, path, **kwargs):
@@ -61,9 +64,20 @@ class ReleaseFixture:
                 sha, event, status, names = MERGE, "push", "success", (gh.PACKAGING,)
             else:
                 sha, event, status, names = MERGE, "push", self.main_ci, gh.REQUIRED
-            return {"workflow_runs":[{"id":100,"head_sha":sha,"event":event,"status":"completed",
-                                     "conclusion":status,"name":name,"html_url":"https://github.com/actions/100"}
-                                    for name in names]}
+            return {"workflow_runs": [
+                {"id": 101 if name == gh.PACKAGING else 100, "run_attempt": 2,
+                 "path": ".github/workflows/release.yml" if name == gh.PACKAGING else ".github/workflows/document-objects.yml",
+                 "head_sha": sha, "event": event, "status": "completed",
+                 "conclusion": self.updater_ci if name == gh.LEGACY_UPDATER and self.updater_ci != "inherit" else status,
+                 "name": name, "html_url": "https://github.com/actions/100",
+                 "pull_requests": [{"number": 8, "base": {"ref": "main"}}]}
+                for name in names if name != gh.LEGACY_UPDATER or self.updater_ci is not None]}
+        if path in {"/actions/runs/100/attempts/2/jobs?per_page=100",
+                    "/actions/runs/101/attempts/2/jobs?per_page=100"}:
+            tag_run = path.startswith("/actions/runs/101/")
+            name = "release-assets-ready" if tag_run else "required-regression"
+            conclusion = self.release_gate if tag_run else self.scoped_gate
+            return {"jobs": [{"name": name, "status": "completed", "conclusion": conclusion}] if conclusion else []}
         if path == f"/releases/tags/{TAG}":
             if not self.public:
                 return None
@@ -459,3 +473,28 @@ class PackageCacheTests(unittest.TestCase):
         network = run_check(Path("."),"Package",["sh","-c","echo 'curl: (28) timeout'; exit 1"],package_network=True)
         self.assertNotIn("failure_kind",unknown)
         self.assertEqual(network["failure_kind"],"transient")
+
+
+class ScopedCITests(unittest.TestCase):
+    def test_scoped_gate_replaces_legacy_updater_only_on_its_exact_attempt(self):
+        client = ReleaseFixture()
+        client.updater_ci = None
+        for gate, status in ((None, "waiting"), ("success", "passed"), ("failure", "failed")):
+            with self.subTest(gate=gate):
+                client.scoped_gate = gate
+                self.assertEqual(gh.required_runs(client, MERGE, "push", gh.REQUIRED, branch="main")[0], status)
+        client.scoped_gate = None
+        client.updater_ci = "failure"
+        self.assertEqual(gh.required_runs(client, MERGE, "push", gh.REQUIRED, branch="main")[0], "failed")
+
+    def test_tag_packaging_cannot_publish_without_a_passing_updater_gate(self):
+        client = ReleaseFixture()
+        client.merged = client.tag = True
+        for gate in (None, "skipped", "failure"):
+            with self.subTest(gate=gate):
+                client.release_gate = gate
+                receipt = gh.inspect(client, BATCH)
+                self.assertEqual(receipt["phase"], "wait")
+                self.assertIn("updater regression", receipt["detail"])
+        client.release_gate = "success"
+        self.assertEqual(gh.inspect(client, BATCH)["phase"], "publish")
