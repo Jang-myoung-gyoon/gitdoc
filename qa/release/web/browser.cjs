@@ -28,10 +28,13 @@ function matchesURL(url, expected, query) {
 }
 
 async function clickAndNavigate(page, link, expected, query = {}) {
-  await Promise.all([
-    page.waitForURL(url => matchesURL(url, expected, query), { timeout: 10000 }),
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.request().isNavigationRequest() &&
+      matchesURL(new URL(response.url()), expected, query), { timeout: 10000 }),
     link.click(),
   ]);
+  assert.equal(response.status(), 200, response.url());
+  await page.waitForURL(url => matchesURL(url, expected, query), { timeout: 10000 });
 }
 
 function versionURL(version, endpoint) {
@@ -95,11 +98,12 @@ async function openMenu(page) {
   if (!await menu.evaluate(node => node.open)) await menu.locator('summary').click();
 }
 
-async function openAndDownload(page, version, file) {
+async function openAndDownload(page, version, file, observed) {
   await openMenu(page);
   const viewLink = page.locator(`[data-preview][data-version-id="${version.id}"] [data-view-link]`);
   const viewURL = new URL(await viewLink.getAttribute('href'), page.url());
   assert.ok(matchesURL(viewURL, documentURL, { version: version.id }), viewURL.href);
+  observed.view_url = viewURL.href;
   await clickAndNavigate(page, viewLink, documentURL, { version: version.id });
   const viewer = page.locator('[data-visual-viewer]');
   assert.equal(await viewer.getAttribute('data-document-id'), String(document_id));
@@ -114,9 +118,10 @@ async function openAndDownload(page, version, file) {
   assert.equal(download.url(), downloadURL.href);
   assert.equal(download.suggestedFilename(), version.filename);
   await download.saveAs(path.join(scratch, file));
+  observed.download_url = downloadURL.href;
+  observed.filename = download.suggestedFilename();
   await page.goBack();
   await comparison(page);
-  return { version_id: version.id, view_url: viewURL.href, download_url: downloadURL.href };
 }
 
 async function loadComparison(page) {
@@ -147,21 +152,23 @@ async function waitForPairedImages(page) {
   }
 }
 
-async function pairedPreview(page, capture) {
-  const pageURLs = [original, saved].map(version => versionURL(version, 'preview/1.png'));
-  const pngResponses = new Map();
+async function pairedPreview(page, capture, evidence) {
+  const metadataURLs = [original, saved].map(version => versionURL(version, 'preview'));
+  const pageURLs = metadataURLs.map(url => url + '/1.png');
+  const alignmentURL = documentURL + '/page-alignment';
+  const expected = new Set([...metadataURLs, ...pageURLs, alignmentURL]);
+  const responses = new Map();
+  evidence.preview_responses = {};
   const recordResponse = response => {
     const url = new URL(response.url());
     const endpoint = url.origin + url.pathname;
-    const isPage = pageURLs.includes(endpoint);
-    const isMetadataError = response.status() >= 400 &&
-      pageURLs.some(pageURL => endpoint === pageURL.slice(0, -'/1.png'.length));
-    if (isPage || isMetadataError) {
-      pngResponses.set(endpoint, {
+    if (expected.has(endpoint)) {
+      responses.set(endpoint, response);
+      evidence.preview_responses[endpoint] = {
         url: response.url(),
         status: response.status(),
         content_type: response.headers()['content-type'],
-      });
+      };
     }
   };
   page.on('response', recordResponse);
@@ -176,11 +183,17 @@ async function pairedPreview(page, capture) {
       const destination = new URL(await link.getAttribute('href'), page.url());
       assert.ok(matchesURL(destination, documentURL, { version: version.id, page: 1 }), destination.href);
     }
-    for (const endpoint of pageURLs) {
-      const response = pngResponses.get(endpoint);
+    for (const endpoint of expected) {
+      const response = evidence.preview_responses[endpoint];
       assert.equal(response?.status, 200, endpoint);
-      assert.equal(response.content_type, 'image/png', endpoint);
+      assert.equal(response.content_type, pageURLs.includes(endpoint) ? 'image/png' : 'application/json', endpoint);
     }
+    for (const url of metadataURLs) assert.equal((await responses.get(url).json()).pages, 1, url);
+    const alignment = responses.get(alignmentURL);
+    assert.ok(matchesURL(new URL(alignment.url()), alignmentURL, { base: original.id, target: saved.id }),
+      alignment.url());
+    evidence.page_pairs = (await alignment.json()).pairs;
+    assert.deepEqual(evidence.page_pairs, [[1, 1]]);
     assert.deepEqual(dimensions[0], dimensions[1], 'The single-page fixtures must have matching page sizes');
     assert.ok(bounds[0].width > 0 && bounds[1].width > 0 && bounds[0].right <= bounds[1].left + 1,
       'The Desktop comparison must show the original to the left of the save');
@@ -207,11 +220,10 @@ async function pairedPreview(page, capture) {
     await visible(previews.first());
     await visible(previews.last());
     await capture('compare-preview.png');
-    return { differing_pixels: differingPixels,
-      rendered_pages: pageURLs.map((url, i) => ({ ...pngResponses.get(url), pixels: dimensions[i] })) };
-  } catch (error) {
-    error.previewResponses = Object.fromEntries(pngResponses);
-    throw error;
+    return {
+      differing_pixels: differingPixels,
+      rendered_pages: pageURLs.map((url, i) => ({ ...evidence.preview_responses[url], pixels: dimensions[i] })),
+    };
   } finally {
     page.off('response', recordResponse);
   }
@@ -258,6 +270,11 @@ async function responsive(page, capture, evidence, previewRendered) {
       for (const overlay of await overlays.all()) await overlay.waitFor({ state: 'hidden' });
       await highlight.check();
       for (const overlay of await overlays.all()) await visible(overlay);
+      const painted = await overlays.evaluateAll(nodes => nodes.map(canvas => {
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        return pixels.some((value, index) => index % 4 === 3 && value > 0);
+      }));
+      assert.deepEqual(painted, [true, true], `${width}px restored highlights`);
     }
     await page.locator('.reader-more summary').click();
     await capture(`compare-${width}.png`);
@@ -288,7 +305,6 @@ async function record(page, id, action) {
       cases[id] = { status: 'pass', evidence };
     }
   } catch (error) {
-    if (error.previewResponses) evidence.preview_responses = error.previewResponses;
     const screenshot = id + '-failure.png';
     try {
       await page.screenshot({ path: path.join(output, screenshot), timeout: 5000 });
@@ -331,23 +347,25 @@ async function main() {
     page.setDefaultNavigationTimeout(10000);
     page.on('pageerror', error => issues.push({ page_error: error.message }));
     try {
-      await record(page, 'web.docx.compare', async capture => {
+      await record(page, 'web.docx.compare', async (capture, evidence) => {
         await navigateFromLibrary(page);
+        evidence.comparison_url = page.url();
+        evidence.versions = [];
         await capture('compare-desktop.png');
-        const comparisonURL = page.url();
         await openMenu(page);
         const links = page.locator('.reader-popover [data-view-link]');
         assert.equal(await links.count(), 2);
         await visible(links.first());
         await visible(links.last());
         await capture('compare-version-links.png');
-        const versions = [
-          await openAndDownload(page, original, 'original.docx'),
-          await openAndDownload(page, saved, 'saved.docx'),
-        ];
-        return { comparison_url: comparisonURL, versions };
+        for (const [version, file] of [[original, 'original.docx'], [saved, 'saved.docx']]) {
+          const observed = { version_id: version.id };
+          evidence.versions.push(observed);
+          await openAndDownload(page, version, file, observed);
+        }
       });
-      const previewRendered = await record(page, 'web.docx.preview', capture => pairedPreview(page, capture));
+      const previewRendered = await record(page, 'web.docx.preview',
+        (capture, evidence) => pairedPreview(page, capture, evidence));
       await record(page, 'web.docx.responsive',
         (capture, evidence) => responsive(page, capture, evidence, previewRendered));
     } finally {
