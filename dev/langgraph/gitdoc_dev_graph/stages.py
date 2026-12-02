@@ -50,7 +50,7 @@ def wake_garbage_collector(state):
         heads = [state.get("github_release", {}).get("sha", "")]
     else:
         heads = state.get("github_merge", {}).get("merge_shas", [])
-    if not heads or not all(github.SHA.fullmatch(sha) for sha in heads):
+    if not heads or not all(isinstance(sha, str) and github.SHA.fullmatch(sha) for sha in heads):
         return result
     thread = str(uuid5(NAMESPACE_URL, f"gitdoc:delivery-gc:{status}:{','.join(sorted(set(heads)))}"))
     try:
