@@ -22,7 +22,7 @@ from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
 from desktop.legacy_word import read_structure
 from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
-from editing import docx_tracked_changes, editable_office_blocks, read_pdf_notes
+from editing import docx_tracked_changes, editable_office_blocks, odt_edit_targets, read_pdf_notes
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions, reused_pages
@@ -357,6 +357,14 @@ def edit_contents(doc, version):
     return editable_office_blocks(record["extension"], record["content"])
 
 
+def odt_targets(doc, version):
+    with database(readonly=True) as db:
+        record = item(db, doc, version, "extension, content")
+    if record["extension"] != "odt":
+        raise ValueError("ODT 문서를 선택하세요.")
+    return odt_edit_targets(record["content"])
+
+
 def legacy_word_structure(doc, version):
     with database(readonly=True) as db:
         record = item(db, doc, version, "extension, content")
@@ -474,6 +482,7 @@ OPERATIONS = {
     "pdf_image_targets": pdf_image_targets, "save_pdf_image": save_pdf_image,
     "save_pdf_annotations": save_pdf_annotations,
     "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects, "docx_revision_targets": docx_revision_targets,
+    "odt_targets": odt_targets,
     "legacy_word_structure": legacy_word_structure,
     "browser": open_browser_view, "font_raster": font_raster,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
