@@ -189,3 +189,19 @@ On-demand processes keep their existing checkpoint directories. They stop
 after 90 seconds of inactivity once their server reports no busy run.
 The overview remains available from delivery and identifies parked workers.
 Disable legacy always-on launch jobs for these ports when switching ownership.
+
+### Recover previous runs
+
+The delivery server periodically checks configured handoff sources and its own
+checkpoints. It retries known transport failures at verified read/check nodes,
+or refreshes a delivery checkpoint when the exact main CI receipt passed.
+Cancellation, product decisions, and ambiguous checkpoints stay untouched.
+Recovery uses the existing thread and records a bounded retry receipt.
+Before parking implementation, delivery confirms that finished verified
+candidates were offered to handoff.
+
+Run `python -m gitdoc_dev_graph recover --legacy --preview` to locate old
+candidate commits. An old candidate can be handed off only if its scope is
+disjoint from changes on current main, open PRs, and peer candidates. Overlapping
+work remains available for integration review. After inspecting the preview,
+`recover --legacy` applies the same checks and submits eligible candidates.

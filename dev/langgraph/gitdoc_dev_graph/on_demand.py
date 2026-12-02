@@ -83,7 +83,7 @@ class Worker:
             await asyncio.to_thread(self.process.wait, timeout=15)
         self.process = None
 
-    async def park_if_idle(self):
+    async def park_if_idle(self, confirm=None):
         async with self.lock:
             if self.process is None:
                 return
@@ -101,7 +101,7 @@ class Worker:
                 return
             if active:
                 self.last_activity = monotonic()
-            else:
+            elif confirm is None or await confirm(self):
                 await self.stop()
 
 
