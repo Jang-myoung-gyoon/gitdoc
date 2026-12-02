@@ -296,6 +296,28 @@ def recovery(stage, sha, status, runs):
     return {"recovery": {"stage": stage, "sha": sha, "instruction": RECOVERY[stage], "checks": failed}}
 
 
+def gate_failed_from_unassigned_jobs(client, run, gate, upstream):
+    if (run.get("path") != ".github/workflows/document-objects.yml"
+            or gate.get("conclusion") != "failure"
+            or [step.get("name") for step in gate.get("steps", []) if step.get("conclusion") == "failure"]
+            != ["Verify every selected regression"]
+            or type(gate.get("id")) is not int or gate["id"] < 1):
+        return False
+    log = client.download(f"/actions/jobs/{gate['id']}/logs").decode("utf-8", errors="replace")
+    failures = re.findall(
+        r"^\S+Z (scope|document-objects|desktop-toolbar|browser-reader|development-graph)"
+        r" expected=true result=(?:abandoned|cancelled|failure)$", log, re.MULTILINE)
+    if len(failures) != 1:
+        return False
+    failing_dependency = failures[0]
+    return any(
+        job.get("name") == failing_dependency or (
+            failing_dependency == "document-objects"
+            and job.get("name", "").startswith("document-objects ("))
+        for job in upstream
+    )
+
+
 def unassigned_hosted_jobs(client, run):
     run_id, attempt = run.get("id"), run.get("run_attempt")
     if type(run_id) is not int or run_id < 1 or type(attempt) is not int or not 1 <= attempt < MAX_RUNNER_ATTEMPTS:
@@ -307,14 +329,19 @@ def unassigned_hosted_jobs(client, run):
             and job.get("status") == "completed" for job in jobs):
         return False
     failed = [job for job in jobs if job.get("conclusion") not in {"success", "skipped", "neutral"}]
-    return bool(failed) and all(
+    gates = [job for job in failed if job.get("name") == "required-regression" and job.get("steps")]
+    upstream = [job for job in failed if job not in gates]
+    if not upstream or len(gates) > 1:
+        return False
+    verified = all(
         job.get("conclusion") in {"cancelled", "failure"}
         and job.get("runner_id") in {None, 0} and not job.get("runner_name") and not job.get("steps")
         and type(job.get("id")) is int and job["id"] > 0
         and any(RUNNER_NOT_ACQUIRED in note.get("message", "") for note in
                 client.call(f"/check-runs/{job['id']}/annotations?per_page=100"))
-        for job in failed
+        for job in upstream
     )
+    return verified and (not gates or gate_failed_from_unassigned_jobs(client, run, gates[0], upstream))
 
 
 def retry_main_ci(root, receipt, *, enabled):

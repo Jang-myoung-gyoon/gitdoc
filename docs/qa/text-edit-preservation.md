@@ -111,3 +111,13 @@ python packaging/check-installed-text-qa.py --commit "$candidate_sha" --version 
 ```
 
 명령은 두 보고서를 실제 게시 후보 패키지에 대조한다. 형식별 결과 누락과 SHA·버전·설치 파일 해시 불일치는 실패한다. 합성 보고서 검사 2건이 전체 지원 확장자 일치, 두 보고서 통과, 잘못된 SHA·버전·설치 파일 해시 거부 및 형식 누락 거부를 확인했다. 로컬 `origin/main`과의 3방향 합성에서 보고서 검증 단계, 증거 업로드 및 `required-regression`이 유지됐다. 합성 결과는 `.build/text-pixel-ci-check.uWbstdxj`에 있다.
+
+## PR #62 Linux Office 재검증
+
+배정된 통합 커밋 `541c710e474a4f014f117656e753805912522210`의 두 번째 부모가 요청된 PR HEAD `6d236ed14795861a2457a49214fe861e9bfc1cfd`임을 편집 전에 확인했다. 원격 ref 재조회는 DNS 오류로 종료됐다. 이번 조사의 원격 기준은 Linux Office 실행 `46823242515`이다. [PR #62](https://github.com/Jang-myoung-gyoon/gitdoc/pull/62) [Actions 실행](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/46823242515)
+
+macOS arm64의 LibreOfficeDev 26.8에서 Word 표 두 셀의 텍스트가 PDFium 추출 결과에서 한 줄로 묶였다. 원래 비교기는 해당 줄 전체가 대상 셀 문구와 일치해야 한다고 가정했다. 셀 문구의 글자 순서와 기준선으로 대상 셀을 찾고, 모든 이력 단계에서 원래 글꼴·글자 경계·기준점과 RGB를 대조했다. 표 셀은 Enter와 Undo에서 대상 변화 0픽셀, 입력·Redo·재열기에서 대상 변화 1,452픽셀이었으며 보호 픽셀은 전 단계에서 0이었다.
+
+기존 합성 파일에 GitDoc을 거치지 않고 같은 구간 크기를 직접 작성해 LibreOffice로 변환했다. DOCX 본문은 기준선 Y가 0.1113에서 0.1122로 이동해 보호 1,472픽셀, PPTX 글상자는 0.1750에서 0.1899로 이동해 보호 2,964픽셀이 바뀌었다. 두 수치는 기존 픽스처를 GitDoc에서 편집했을 때와 같았다. 보호 글자의 Apple SD Gothic Neo 및 Arial과 선택 글자의 Courier New는 각 전후 프레임에서 같았다. 같은 줄 크기 렌더 픽스처에서는 선택 문자와 같은 글꼴의 편집되지 않는 36pt 글자가 줄 높이를 확보한다. 원본 좌표의 RGB 차이 0과 정확한 보호 글자 좌표를 요구하며, 원래 가변 줄 높이 픽스처는 OOXML 서식·이력·저장 검사에서 계속 사용한다.
+
+기본 macOS 진입점은 중첩 `sandbox-exec`에서 종료 코드 71을 반환했다. 로컬 렌더 증거는 합성 파일 전용 프로세스에서 변환기를 직접 호출해 수집했다. DOCX 크기 4개와 PPTX 크기·색 12개 조합에서 보호 변경 0픽셀과 대상 변경, Undo/Redo 및 저장 후 재열기를 검증했다. 보호 글자 한 개를 이동한 PPTX 대조군은 보호 변경 7픽셀을 검출했다. Linux 컨테이너 런타임과 해당 실행의 원본 아티팩트는 로컬에서 사용할 수 없었다. 기존 PR의 고정 Office 이미지에서 Word와 Slides 검사를 다시 실행하고, 원격에서 보고된 DOCX 보호 2,384픽셀 및 로컬에서 재현되지 않은 PPTX 색 변경을 글꼴·글자 좌표·before/after/diff로 확인해야 한다.
