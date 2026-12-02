@@ -12,7 +12,7 @@ from pptx.util import Inches, Pt
 
 from blank_documents import blank_bytes
 from desktop.paged_editor import PagedEditor
-from desktop.presentation import Deck, save
+from desktop.presentation import Deck, find_shape, frame_at, save
 from editing import WORD, office_blocks, open_package, parse_part, rewrite_package
 
 
@@ -130,12 +130,34 @@ class SlideRangePreservationTests(unittest.TestCase):
     def test_color_on_other_line(self):
         self.check_range("color", same_line=False)
 
-    def check_range(self, operation, *, same_line):
+    def test_grouped_frame_and_table_cell_ranges(self):
+        for unit in ("grouped-frame", "table-cell"):
+            for operation in ("size", "color"):
+                for same_line in (False, True):
+                    with self.subTest(unit=unit, operation=operation, same_line=same_line):
+                        self.check_range(operation, same_line=same_line, unit=unit)
+
+    def check_range(self, operation, *, same_line, unit="frame"):
         presentation = Presentation()
         slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-        box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(8), Inches(3))
-        reference = box.text_frame.paragraphs[0]
-        target = reference if same_line else box.text_frame.add_paragraph()
+        bounds = (Inches(1), Inches(1), Inches(8), Inches(3))
+        if unit == "table-cell":
+            shape = slide.shapes.add_table(2, 1, *bounds)
+            address = {"id": shape.shape_id, "cell": [1, 0]}
+            neighbor = {"id": shape.shape_id, "cell": [0, 0]}
+        else:
+            shapes = slide.shapes
+            if unit == "grouped-frame":
+                shapes = shapes.add_group_shape().shapes
+            other = shapes.add_textbox(Inches(1), Inches(5), Inches(8), Inches(1))
+            shape = shapes.add_textbox(*bounds)
+            address = {"id": shape.shape_id}
+            neighbor = {"id": other.shape_id}
+        frame = frame_at(shape, address)
+        neighbor_frame = frame_at(find_shape(slide.shapes, neighbor["id"]), neighbor)
+        neighbor_frame.text = "이웃 K89"
+        reference = frame.paragraphs[0]
+        target = reference if same_line else frame.add_paragraph()
         seed = (
             (reference, "기준 A12   ", "Arial", 14, "225CA0", False),
             (target, "대상 B34 / C56", "Courier New", 19, "452A61", True),
@@ -151,17 +173,24 @@ class SlideRangePreservationTests(unittest.TestCase):
         initial = save(presentation)
         working = Deck(initial)
         self.addCleanup(working.close)
-        start = box.text_frame.text.index("B34")
+        start = frame.text.index("B34")
         end = start + len("B34")
         if operation == "size":
-            working.edit_text(presentation, 0, {"id": box.shape_id}, box.text_frame.text,
-                              [(start, end, 27)])
+            working.edit_text(presentation, 0, address, frame.text, [(start, end, 27)])
         else:
-            working.apply(presentation, 0, "color", target={"id": box.shape_id},
+            working.apply(presentation, 0, "color", target=address,
                           value="C53140", selection=[start, end])
         reopened = Presentation(io.BytesIO(save(presentation)))
-        old_frame = Presentation(io.BytesIO(initial)).slides[0].shapes[0].text_frame
-        new_frame = reopened.slides[0].shapes[0].text_frame
+        original = Presentation(io.BytesIO(initial))
+
+        def frame_in(deck, target):
+            return frame_at(find_shape(deck.slides[0].shapes, target["id"]), target)
+
+        old_frame = frame_in(original, address)
+        new_frame = frame_in(reopened, address)
+        self.assertEqual(frame_in(reopened, neighbor).text, "이웃 K89")
+        self.assertEqual(etree.tostring(frame_in(reopened, neighbor)._txBody),
+                         etree.tostring(frame_in(original, neighbor)._txBody))
         self.assertEqual(old_frame.text, new_frame.text)
         self.assertEqual(new_frame.text[start:end], "B34")
 

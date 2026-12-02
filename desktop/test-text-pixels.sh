@@ -4,8 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 suite=${1:-all}
 case "$suite" in
-    all|engine-office|engine-pdf|native|hwp|hwpx|doc|docx|pptx) ;;
-    *) printf '%s\n' "Usage: $0 [all|engine-office|engine-pdf|native|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
+    all|engine-hangul|engine-office|engine-pdf|native|widget-rgb|hwp|hwpx|doc|docx|pptx) ;;
+    *) printf '%s\n' "Usage: $0 [all|engine-hangul|engine-office|engine-pdf|native|widget-rgb|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
 esac
 if [ "$#" -gt 1 ]; then
     printf '%s\n' 'Specify one suite per invocation.' >&2
@@ -74,7 +74,20 @@ canvas() {
 case "$suite" in
     all|native)
         run control native text_pixel_qa -- --nocapture
-        run line-end native line_end_enter -- --nocapture ;;
+        run line-end native line_end_enter_moves_the_caret -- --nocapture
+        run automatic-wrap native automatic_wrap_does_not_insert -- --nocapture ;;
+esac
+case "$suite" in
+    all|widget-rgb)
+        if [ "$(uname -s)" = Darwin ]; then
+            run widget-rgb native line_end_enter_preserves_protected_widget_rgb -- --nocapture
+        else
+            printf '%s\n' 'Widget RGB cases require macOS CGL.' | tee "$qa/widget-rgb.log"
+            failed=1
+        fi ;;
+esac
+case "$suite" in
+    all|engine-hangul) python_test test_hangul_text_edit_preservation ;;
 esac
 case "$suite" in
     all|engine-office)

@@ -40,8 +40,9 @@ pub(super) struct Offscreen {
 impl Offscreen {
     pub fn new(size: [u32; 2]) -> Self {
         unsafe {
-            // CGL virtual display with a core profile. No window or input focus is required.
-            let attributes = [99, 0x3200, 0];
+            // kCGLPFAOpenGLProfile / kCGLOGLPVersion_3_2_Core, then
+            // kCGLPFAAllowOfflineRenderers for test processes without a display.
+            let attributes = [99, 0x3200, 96, 0];
             let mut pixel_format = ptr::null_mut();
             let mut count = 0;
             assert_eq!(

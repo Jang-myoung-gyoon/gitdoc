@@ -1019,6 +1019,42 @@ mod tests {
     }
 
     #[test]
+    fn automatic_wrap_does_not_insert_a_source_line_break() {
+        let ctx = Context::default();
+        let area = vec2(1100.0, 940.0);
+        let mut editor = fixture(Format::Slides, &ctx);
+        let prefix = "A12 345";
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.20, 0.30, 0.37, 0.48], "text": prefix, "size": 20,
+        })).unwrap();
+        editor.start_text(editor.objects[0].target, Some(prefix.len()));
+        let (before, _) = frame(&ctx, &mut editor, area, vec![]);
+        let rows = |output: &FullOutput, value: &str| {
+            output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == value => {
+                    Some(text.galley.rows.iter().map(|row| {
+                        row.glyphs.iter().map(|glyph| glyph.chr).collect::<String>()
+                    }).collect::<Vec<_>>())
+                }
+                _ => None,
+            }).expect("editable text shape")
+        };
+        assert_eq!(rows(&before, prefix), [prefix]);
+        let value = "A12 345 MMMM";
+        let (edited, _) = frame(&ctx, &mut editor, area, vec![Event::Text(" MMMM".into())]);
+        assert_eq!(rows(&edited, value), ["A12 345 ", "MMMM"]);
+        assert_eq!(editor.text_edit().unwrap()["text"], value);
+        assert_eq!(editor.selection(&ctx), Some([value.len(), value.len()]));
+        assert!(editor.step_history(&ctx, false).is_none());
+        let (undone, _) = frame(&ctx, &mut editor, area, vec![]);
+        assert_eq!(rows(&undone, prefix), [prefix]);
+        assert!(editor.step_history(&ctx, true).is_none());
+        let (redone, _) = frame(&ctx, &mut editor, area, vec![]);
+        assert_eq!(rows(&redone, value), rows(&edited, value));
+        assert_eq!(editor.text_edit().unwrap()["text"], value);
+    }
+
+    #[test]
     fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
         let ctx = Context::default();
         let size = vec2(1080.0, 870.0);
@@ -2127,6 +2163,86 @@ mod tests {
             rect.right().ceil() as u32,
             rect.bottom().ceil() as u32,
         ]
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn line_end_enter_preserves_protected_widget_rgb() {
+        let artifacts = std::env::var_os("DOCVERS_QA_ARTIFACTS");
+        let directory = artifacts.as_ref().map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        let original = "기준 A12 English";
+        let entered = format!("{original}\n");
+        let typed = format!("{entered}Next B34");
+        let end = original.chars().count();
+        let size = vec2(1200.0, 960.0);
+        let row_region = |output: &FullOutput, value: &str, index: usize| {
+            let text = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(shape) if shape.galley.job.text == value => Some(shape),
+                _ => None,
+            }).expect("editable text shape");
+            let row = &text.galley.rows[index];
+            pixel_region(row.visuals.mesh_bounds.translate(text.pos.to_vec2() + row.pos.to_vec2()))
+        };
+        let mut passed = true;
+        for (format, label) in [
+            (Format::Hangul, "hangul-widget"),
+            (Format::Word, "word-widget"),
+            (Format::Slides, "slides-widget"),
+        ] {
+            let ctx = Context::default();
+            crate::configure(&ctx);
+            super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+            let mut editor = fixture(format, &ctx);
+            // Seed the draft through typing. An unchanged object intentionally shows
+            // the page raster, and the fixture's page texture has no rasterized text.
+            editor.objects[0].text = Some(String::new());
+            editor.start_text(editor.objects[0].target, Some(0));
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            raster.render(&ctx, output);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Text(original.into())]);
+            assert_eq!(editor.selection(&ctx), Some([end, end]));
+            let protected = row_region(&output, original, 0);
+            let before = raster.render(&ctx, output);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Key {
+                key: Key::Enter, physical_key: None, pressed: true, repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert_eq!(editor.text_edit().unwrap()["text"], entered);
+            assert_eq!(editor.selection(&ctx), Some([end + 1, end + 1]));
+            let after_enter = raster.render(&ctx, output);
+
+            let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Text("Next B34".into())]);
+            assert_eq!(editor.text_edit().unwrap()["text"], typed);
+            let target = row_region(&output, &typed, 1);
+            assert!(target[1] >= protected[3], "{label}: the new line overlaps the protected line");
+            let after_typing = raster.render(&ctx, output);
+            let check = crate::text_pixel_qa::Checkpoint {
+                directory: &directory,
+                format: label,
+                operation: "line-end-enter",
+                stage: "immediate-empty",
+                protected,
+                target,
+            };
+            passed &= check.check(&before, &after_enter, false);
+            passed &= crate::text_pixel_qa::Checkpoint { stage: "immediate-typed", ..check }
+                .check(&before, &after_typing, true);
+            for (redo, expected, expected_frame, stage) in [
+                (false, entered.as_str(), &after_enter, "undo-typing"),
+                (false, original, &before, "undo-enter"),
+                (true, entered.as_str(), &after_enter, "redo-enter"),
+                (true, typed.as_str(), &after_typing, "redo-typing"),
+            ] {
+                assert!(editor.can_step_history(redo), "{label}: {stage}");
+                assert!(editor.step_history(&ctx, redo).is_none(), "{label}: {stage}");
+                let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+                assert_eq!(editor.text_edit().unwrap()["text"], expected, "{label}: {stage}");
+                passed &= crate::text_pixel_qa::Checkpoint { stage, ..check }
+                    .check(expected_frame, &raster.render(&ctx, output), false);
+            }
+        }
+        assert!(passed, "widget RGB regression. Evidence in {}", directory.display());
     }
 
     #[cfg(target_os = "macos")]
