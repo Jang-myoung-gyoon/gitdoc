@@ -12,6 +12,7 @@ from langgraph.types import Command
 from langgraph_sdk import get_sync_client
 
 from .github_release import batch_fingerprint
+from .handoff import source_urls, sweep
 from .stages import build_graph, graph
 
 
@@ -75,8 +76,10 @@ def submit(task):
 
 def main():
     parser = argparse.ArgumentParser(description="Inspect or exercise the GitDoc development workflow.")
-    parser.add_argument("mode", choices=("diagram", "demo", "batch-fingerprint", "submit"))
+    parser.add_argument("mode", choices=("diagram", "demo", "batch-fingerprint", "submit", "handoff-pending"))
     parser.add_argument("file", nargs="?", type=Path)
+    parser.add_argument("--legacy", action="store_true", help="Include previously finished local candidates")
+    parser.add_argument("--preview", action="store_true", help="List candidates without creating delivery runs")
     args = parser.parse_args()
     if args.mode in ("batch-fingerprint", "submit"):
         if args.file is None:
@@ -88,6 +91,12 @@ def main():
             print(json.dumps(submit(raw), ensure_ascii=False))
         else:
             print(batch_fingerprint(raw.get("release_batch", raw)))
+    elif args.mode == "handoff-pending":
+        sources = source_urls()
+        if not sources:
+            parser.error("Configure GITDOC_DEV_HANDOFF_SOURCES first")
+        url = os.environ.get("GITDOC_DEV_DELIVERY_URL", "http://127.0.0.1:2029")
+        print(json.dumps(sweep(url, sources, legacy=args.legacy, preview=args.preview), ensure_ascii=False))
     elif args.mode == "diagram":
         print(graph.get_graph().draw_mermaid())
     else:

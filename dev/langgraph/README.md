@@ -11,7 +11,7 @@ Run the local graph in LangSmith Studio or the terminal. Each new run refreshes 
 | Verification | Check committed feature heads in separate snapshots. Integrate verified commits on a candidate branch, then check the combined commit with the selected profiles in parallel. Failed checks return the relevant assignments to implementation. Integration conflicts return the affected plan to implementation with the conflicting paths. |
 | Release preparation | Feature runs produce a verified candidate and can rehearse macOS packaging. A merge queue verifies and merges the selected feature PRs on GitHub. Batch runs then review an integration PR, merge it after its checks pass, check the merged SHA, build signed release artifacts, then publish and verify the release. |
 
-Feature implementation runs produce review candidates. Queue the reviewed PRs as they are ready, then release accumulated changes in a separate batch or continue into an approved batch from the same queue run. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
+Feature implementation runs produce review candidates. The configured delivery worker can queue verified candidates as they are ready, then release accumulated changes in a separate batch or continue into an approved batch from the same queue run. A batch reaches `released` only after GitHub shows the approved integration PR merged, the exact merge SHA has passed release checks, and the public release, platform assets and Sparkle feed can be reopened.
 
 ## Start locally
 
@@ -146,3 +146,29 @@ During manual implementation, use `{"action":"research","role":"ui","request":{"
 Run focused regression tests with `.venv/bin/python -m unittest discover -s tests -v`. The terminal demo creates and removes a separate synthetic repository. It models the worktree, verification and approval path without changing your GitDoc branches.
 
 [LangGraph parallel workers](https://docs.langchain.com/oss/python/langgraph/graph-api#send) · [LangSmith Studio](https://docs.langchain.com/langsmith/studio) · [REA JavaScript applications](https://github.com/morluto/rea)
+
+### Verified candidate handoff
+
+On the delivery Agent Server set `GITDOC_DEV_GITHUB_WRITES=1`, its
+`GITDOC_DEV_DELIVERY_URL`, and `GITDOC_DEV_HANDOFF_SOURCES` to the comma-separated
+loopback URLs of trusted implementation servers. All workers must share the Git
+objects for the local GitDoc checkout. The delivery server scans completed
+verified candidates every 30 seconds and creates one delivery thread per source
+thread and candidate SHA. The delivery thread uses the configured repository owner
+to publish a feature PR and enters the usual GitHub check and merge gate. It does
+not create a release batch, version tag, or release.
+
+For a request to update an existing PR, set `handoff_pr` to the PR number
+(`pull_request`) and verified `head_sha`. Record the original instruction's
+timestamp as `instruction_at` (ISO 8601 with time zone) when known. Git commit
+and PR update dates alone do not establish when an instruction was given.
+Conflict reconciliation runs in a detached worktree, compares the relevant
+instructions and changes, and repeats the candidate's local verification
+profiles before pushing. Unresolved conflicts and stale existing PR heads are
+recorded on the individual delivery card.
+
+Use `python -m gitdoc_dev_graph handoff-pending --legacy --preview` to inventory
+finished candidates from older servers. After reviewing the candidates for
+duplicate or superseded work, submit the relevant sources without `--preview`.
+For normal intake, omit `--legacy`. Existing PR and branch receipts allow safe
+retry after a lost response.
