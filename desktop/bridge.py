@@ -20,7 +20,7 @@ from document_render import use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
 from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
-from desktop.legacy_word import read_structure
+from desktop.legacy_word import open_doc, read_structure
 from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
 from editing import docx_tracked_changes, editable_office_blocks, odt_edit_targets, read_pdf_notes
 from extract import comparison_text
@@ -376,6 +376,8 @@ def legacy_word_structure(doc, version):
 def docx_revision_targets(doc, version):
     with database(readonly=True) as db:
         record = item(db, doc, version, "extension, content")
+    if record["extension"] == "doc":
+        return docx_tracked_changes(open_doc(record["content"]))
     if record["extension"] not in WORD_OOXML_EXTENSIONS:
         raise ValueError("DOCX 또는 DOCM 문서를 선택하세요.")
     return docx_tracked_changes(record["content"], extension=record["extension"])
