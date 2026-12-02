@@ -7,7 +7,7 @@ from unittest.mock import patch
 from PIL import Image, ImageChops
 
 import store
-from desktop.bridge import CanvasSession
+from desktop.bridge import CanvasSession, detail, register, save_file
 from desktop.document_objects import HANGUL
 from desktop.hangul_cell_appearance import HC
 from desktop.hangul_cells import HWP_UNITS_PER_MM, grid_cells, source_table, xml_signature
@@ -153,12 +153,15 @@ class HangulTableCellTests(unittest.TestCase):
         self.assertEqual(after["extension"], extension)
         self.assertTrue(matches_format(extension, after["content"]))
         saved = folder/f"saved.{extension}"
-        saved.write_bytes(after["content"])
+        save_file(doc, proposal["id"], str(saved), extension, overwrite=False)
+        self.assertEqual(saved.read_bytes(), after["content"])
         target = next(cell for cell in selected_native["cells"] if (cell["row"], cell["col"]) == (1, 1))
         target["text"] = action["text"]
         self.assertEqual(exported_tables(saved), native)
         review_revision(doc, proposal["id"], "approve", base)
-        reopened = canvas.open(doc, "main", proposal["id"], 1)
+        imported = register(str(saved), f"Reopened synthetic {extension} table")
+        imported_head = detail(imported, "main")["branch"]["head_id"]
+        reopened = canvas.open(imported, "main", imported_head, 1)
         checkpoint(reopened, "reopened", action["text"], changed=True, expected_frame=edited_frame)
         self.assertIn("표 주변 본문", [item["text"] for item in reopened["objects"]])
         self.assertIn(action["text"], [cell["text"] for table in reopened["tables"] for cell in table["cells"]])

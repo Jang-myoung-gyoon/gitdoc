@@ -299,6 +299,7 @@ class PdfTextBoxPreservationTests(unittest.TestCase):
             with Image.open(original["image"]) as image:
                 before = image.copy()
             protected = [line["box"] for line in edit_pdf_contents(doc, base, 1)]
+            self.assertEqual(len(protected), 2)
             # The blank box is in the lower half of a 440 × 270 point page.
             box = [0.1, 0.62, 0.9, 0.91]
             changed = {"kind": "text", "box": box, "text": "기준 A12\n대상 B34"}
@@ -317,18 +318,18 @@ class PdfTextBoxPreservationTests(unittest.TestCase):
                     self.assertEqual(result["objects"], [])
                 with Image.open(result["image"]) as image:
                     for index, row in enumerate(rows, 1):
-                        outside, visible, report = pixel_checkpoint(
-                            "pdf", before, image, protected, [row], f"textbox-line-{index}-{stage}",
-                            target_changed=active,
-                        )
-                        self.assertEqual(outside, 0, report)
-                        self.assertEqual(visible > 0, active, report)
-                        if expected is not None:
-                            outside, different, report = pixel_checkpoint(
-                                "pdf", expected, image, protected, [row], f"textbox-line-{index}-{stage}-match",
-                                target_changed=False,
+                        for line, body in enumerate(protected, 1):
+                            label = f"textbox-line-{index}-body-{line}-{stage}"
+                            outside, visible, report = pixel_checkpoint(
+                                "pdf", before, image, [body], [row], label, target_changed=active,
                             )
-                            self.assertEqual((outside, different), (0, 0), report)
+                            self.assertEqual((outside, visible > 0), (0, active), report)
+                            if expected is not None:
+                                outside, different, report = pixel_checkpoint(
+                                    "pdf", expected, image, [body], [row], f"{label}-match",
+                                    target_changed=False,
+                                )
+                                self.assertEqual((outside, different), (0, 0), report)
                     return image.copy()
 
             preview = check("preview", doc, base, objects=[changed])

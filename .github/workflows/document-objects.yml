@@ -58,6 +58,10 @@ jobs:
           python -m unittest discover -s tests -p test_bug_report.py -v
           python -m unittest discover -s tests -p 'test_branch_*.py' -v
 
+      - name: Verify the installed-editor QA report checker
+        if: ${{ !matrix.suite || matrix.suite == 'core' }}
+        run: python -m unittest discover -s tests -p test_installed_text_qa.py -v
+
       - name: Upload document pixel evidence
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
         uses: actions/upload-artifact@v4
