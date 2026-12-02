@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GitDoc SQLite 버전 저장 구현 보고서</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; background: #f3f5f8; color: #15263b; }
+    body { margin: 0; }
+    main { max-width: 66rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
+    header { background: #153a58; color: white; padding: clamp(1.25rem, 4vw, 2.5rem); border-radius: 1rem; }
+    h1 { margin: 0 0 .5rem; font-size: clamp(1.7rem, 4vw, 2.6rem); line-height: 1.25; }
+    header p { margin: 0; color: #e6f3ff; }
+    section { background: white; padding: clamp(1rem, 3vw, 1.75rem); border-radius: .75rem; margin-top: 1rem; }
+    h2 { font-size: 1.3rem; margin: 0 0 .65rem; }
+    p, li { line-height: 1.65; }
+    ul { padding-left: 1.5rem; }
+    li + li { margin-top: .35rem; }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { text-align: right; padding: .55rem .75rem; border-bottom: 1px solid #d8e0e9; white-space: nowrap; }
+    th:first-child { text-align: left; }
+    thead th { background: #edf4fb; }
+    pre { overflow-x: auto; border-radius: .5rem; padding: .75rem; background: #edf4fb; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>GitDoc SQLite 버전 저장</h1>
+    <p>합성 DOCX 160개를 원본과 바이트 단위로 대조했다. 공통 이미지가 있는 80개 버전의 SQLite 파일은 84.31% 줄었다.</p>
+  </header>
+  <section aria-labelledby="design">
+    <h2 id="design">저장과 복원</h2>
+    <ul>
+      <li>버전 메타데이터는 <code>versions</code>에 유지한다. 파일 바이트는 SHA-256을 키로 하는 <code>version_objects</code>에 저장해 문서나 브랜치가 달라도 동일한 파일은 한 번만 보관한다.</li>
+      <li>전체 스냅샷은 원본 또는 zlib으로 저장한다. 같은 브랜치의 같은 형식에서 최근 저장 객체를 델타 후보로 사용한다. 새 브랜치에 해당 후보가 없으면 분기점의 객체를 시도한다. 델타가 전체 스냅샷보다 96바이트와 약 5%를 모두 초과해 절약할 때 적용한다. 기준 객체의 깊이가 6이면 전체 스냅샷을 저장한다.</li>
+      <li>바이너리 델타는 원본에 있던 범위와 새 바이트로 구성한다. DOCX에서 위치가 달라진 ZIP 멤버도 압축 바이트가 일치하면 재사용한다. 복원 과정에서 각 객체의 연결 깊이, 길이, SHA-256을 확인한다. 잘못된 참조나 손상된 데이터는 오류로 처리한다.</li>
+      <li>객체 저장과 버전 및 브랜치 변경은 같은 SQLite 쓰기 트랜잭션으로 처리한다. 이전 BLOB을 최대 8개씩 이전하며, 정확히 복원되는지 대조한 뒤 기존 BLOB을 비운다. 실패한 묶음은 롤백되고 기존에 완료된 묶음은 재시도 시 건너뛴다. 분리한 브랜치는 검증된 객체를 공유하며 이전 스키마의 버전은 분리 트랜잭션에서 필요할 때 변환한다.</li>
+    </ul>
+  </section>
+  <section aria-labelledby="measurements">
+    <h2 id="measurements">합성 DOCX 벤치마크</h2>
+    <p>각 데이터셋은 한 브랜치의 고유 버전 80개다. 첫 번째는 버전 문자열만 바꾸고 동일한 256×256 RGB PNG를 공유한다. 두 번째는 버전별 독립 의사난수 픽셀로 PNG를 바꾼다. Python 3.12.14와 SQLite 3.53.1에서 측정했다. 같은 버전 메타데이터를 두 저장 방식에 사용했다.</p>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="두 데이터셋의 바이트 수와 객체 수">
+      <table>
+        <thead>
+          <tr><th scope="col">항목</th><th scope="col">공통 이미지</th><th scope="col">독립 이미지</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">원본 페이로드 (바이트)</th><td>15,874,775</td><td>15,870,046</td></tr>
+          <tr><th scope="row">최적화한 페이로드 (바이트)</th><td>2,404,516</td><td>15,861,733</td></tr>
+          <tr><th scope="row">인라인 SQLite 파일 (바이트)</th><td>16,105,472</td><td>16,105,472</td></tr>
+          <tr><th scope="row">이전 직후 SQLite 페이지 합계 (바이트)</th><td>16,318,464</td><td>16,490,496</td></tr>
+          <tr><th scope="row">이전 직후 재사용 가능 페이지 (바이트)</th><td>13,488,128</td><td>196,608</td></tr>
+          <tr><th scope="row">이전 및 VACUUM 후 SQLite 파일 (바이트)</th><td>2,527,232</td><td>15,990,784</td></tr>
+          <tr><th scope="row">처음부터 새 형식으로 저장하고 VACUUM한 파일 (바이트)</th><td>2,527,232</td><td>15,990,784</td></tr>
+          <tr><th scope="row">인라인 대비 최종 파일 절감</th><td>13,578,240 B (84.31%)</td><td>114,688 B (0.71%)</td></tr>
+          <tr><th scope="row">델타 / 전체 스냅샷</th><td>68 / 12</td><td>0 / 80</td></tr>
+          <tr><th scope="row">원본과 바이트가 일치한 버전</th><td>80 / 80</td><td>80 / 80</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>페이로드 수치에는 메타데이터와 인덱스를 포함하지 않는다. 파일 수치는 WAL을 체크포인트하고 VACUUM한 뒤 실제 파일 크기로 확인했다. 이전 직후에는 재사용할 페이지가 남아 파일이 일시적으로 커질 수 있다. 측정 범위는 SQLite 본체이며 WAL 최대 크기, 캐시, 처리 시간은 측정하지 않았다.</p>
+    <pre><code>PYTHONPATH=. python tests/benchmark_version_storage.py</code></pre>
+    <p>벤치마크는 임시 디렉터리의 합성 DB를 사용해 인라인 저장을 구성한 뒤 이전과 VACUUM을 수행한다. 복원 바이트, SQLite 무결성 검사, 외래 키 검사를 확인한다.</p>
+  </section>
+  <section aria-labelledby="verification">
+    <h2 id="verification">검증한 경로와 범위</h2>
+    <p>저장소, 브랜치, 웹, 데스크톱 검토, DOCX 편집 및 MCP 관련 회귀 테스트 28개를 통과했다.</p>
+    <ul>
+      <li>로컬 데스크톱 엔진의 표준 입출력으로 TSV를 편집하고 저장했다. 이전 버전 복원 뒤 원본 형식으로 내보낸 파일을 다시 열어 바이트를 대조했다.</li>
+      <li>저장소 코드의 로컬 MCP 서버를 표준 입출력으로 실행해 복원, 원본 파일 내보내기, 브랜치 분리를 확인했다. Flask 테스트 클라이언트에서 다운로드 바이트와 손상된 버전의 오류 응답을 확인했다.</li>
+      <li>CLI에서 이전 스키마의 읽기 전용 통계를 확인했다. 합성 트리거로 두 번째 묶음의 실패를 주입해 첫 번째 묶음의 8개 버전만 커밋된 상태를 확인했다. 따로 시작한 CLI가 남은 4개 버전을 이전했고 다시 실행했을 때 이전할 버전이 0개였다.</li>
+      <li>루프백 포트 바인딩은 실행 환경에서 거부됐다. 브라우저를 통한 실제 HTTP 접속, 네이티브 창, 설치 패키지, Windows와 실사용 DB는 검증 범위에 포함하지 않았다.</li>
+    </ul>
+  </section>
+  <section aria-labelledby="candidate-recheck">
+    <h2 id="candidate-recheck">현재 main 기준 독립 재검증</h2>
+    <p>후보 <code>42b6eace6a6c016d28cb6f7d22202de586324510</code>와 기준 <code>af65c468fc2837d981f33d09ab48f74e3431564a</code> 사이의 바이너리 패치를 <code>13cd701375c8243823bdec7f2abfbce73703cd11</code> 작업 트리에 적용했다. 구현과 기존 테스트는 후보와 동일하다.</p>
+    <ul>
+      <li>기준 커밋의 저장 코드로 합성 TSV 25개 버전을 만들었다. 쓰기 없이 이전 스키마에서 원본을 읽은 뒤, 이전 작업 두 개와 같은 파일을 쓰는 작업 두 개를 동시에 실행했다. 열린 읽기 트랜잭션에는 기존 상태가 유지됐고, 이전은 총 25개를 처리했다. 동시 저장 두 건은 저장 객체 하나를 공유했다.</li>
+      <li>같은 브랜치 HEAD에서 시작한 복원 두 건 중 한 건만 반영됐다. 최종 28개 버전의 바이트가 모두 일치했고, SQLite 무결성 및 외래 키 검사와 이전 재실행을 통과했다.</li>
+      <li>대상 회귀 테스트 28개를 통과했다. 브랜치 분리와 동시 재시도, 이전 중단 후 재개, 저장 객체 손상 시 복원 거부, 델타 깊이 제한, 데스크톱 엔진의 TSV 편집·저장·복원, 로컬 MCP 표준 입출력의 복원·내보내기·분리, Flask 다운로드를 확인했다. 독립 난수 데이터와 압축 가능한 데이터에서 각각 raw 및 zlib 전체 스냅샷의 바이트 일치도 확인했다.</li>
+      <li>같은 Python 및 SQLite 버전에서 벤치마크의 파일 크기와 객체 수를 재현했다. 두 데이터셋 모두 80개 버전이 바이트 단위로 일치했고, VACUUM 후 파일 크기는 각각 84.31%, 0.71% 줄었다.</li>
+    </ul>
+    <p>독립 재검증에는 합성 파일과 임시 SQLite DB만 사용했다. 네이티브 창 조작, 설치 패키지와 Windows는 검증 범위 밖이다.</p>
+  </section>
+</main>
+</body>
+</html>
