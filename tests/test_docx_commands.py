@@ -247,7 +247,9 @@ main()
 
             env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TMPDIR", "DOCVERS_SOFFICE",
                                                     "DOCVERS_FONT_DIRS", "SYSTEMROOT") if key in os.environ}
+            env["HOME"] = str(folder)
             env["DOCVERS_DB"] = str(folder / "synthetic.sqlite3")
+            self.assertEqual(env.get("HOME"), directory, "Bridge startup needs HOME for unmapped UIDs")
             with subprocess.Popen(
                 command,
                 env=env,
