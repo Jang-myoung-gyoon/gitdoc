@@ -65,7 +65,7 @@ The queue confirms that each merged PR is present in `main` and waits for the re
 
 Set `GITDOC_DEV_GITHUB_WRITES=1` on the trusted loopback server for live execution. Given the explicit queue and an exact passing HEAD, the graph retargets and merges automatically using the verified repository owner credential. On a read-only server, the same queue displays readiness and blockers.
 
-Live delivery uses that same verified owner credential while discovering and inspecting the queue. This keeps large queues and completion-triggered refreshes off GitHub's anonymous API quota. Read-only servers continue to use the public API.
+Live delivery uses that same verified owner credential while discovering and inspecting the queue. This keeps large queues and completion-triggered refreshes off GitHub's anonymous API quota. Read-only servers use the public API by default. A trusted loopback preview can set `GITDOC_DEV_GITHUB_OWNER_READ=1` to read with the verified owner identity while writes remain disabled.
 
 Add a separately approved `release_batch` to the same input to continue into packaging and publication once all queued features are merged. The batch PR must still pass its checks and contain the actual feature merge commits before its automatic merge. If preparing the batch PR requires those merge commits, run the merge-only queue first, then prepare the batch PR.
 
@@ -93,11 +93,15 @@ When GitHub reports that its hosted runner never acquired a required main job, t
 
 Process every ready PR in the delivery queue. After a merge, verify the exact main commit before continuing. Record the PR, SHA, failed jobs, and log URLs on a failure. For a code or configuration problem, send an implementation request through the workflow and verify the fix. Refresh the queue with the tested replacement PR head. Recover a failed main check before resuming the rest of the queue. If a repair PR fixes a failed main commit, start the refreshed queue with that item’s `main_recovery_sha` set to the tested repair commit. The graph requires it to be the current GitHub main tip, descend from the original merge, and have passing main checks. Retry the failed jobs on the same SHA only for an identified transient failure. Keep working through recoverable failures until the required checks pass. A release source fix uses a new validated batch and keeps existing tags immutable. The progress page shows failure receipts and the recovery action. Send Studio decision reports only when the owner must resolve permissions, signing, or release scope.
 
+## Read a deployment decision report
+
+Open the **판단 보고서** tab on a thread's GitDoc progress page for decisions only the repository owner can make. This includes changing a selected PR or target and choosing a different release version when an existing tag conflicts. Each report records the observed evidence, the links examined, and the remaining decision. Routine merges and publications, CI waits, and technical failures that the agent can investigate, retry or fix stay on the progress tab. Earlier reports are retained in the thread state for audit.
+
 ## Clean up after verified merges
 
 A live merge run cleans completed Codex worktrees and branches once GitHub confirms the merge and its exact `main` regressions pass. Local cleanup uses Git's regular worktree removal and keeps the local branch ref. It skips worktrees with tracked changes, untracked or ignored files, locks, an active process, or ambiguous history. A read-only preview has no cleanup side effects.
 
-GitHub cleanup considers `codex/` branches whose merged PR targets this repository's `main` and whose remote HEAD still matches the merged PR. Protected branches, branches used by open PRs or retained local worktrees, and release branches are kept. Mark a PR with the `keep-branch` label or list exact branch names in the server's comma-separated `GITDOC_DEV_KEEP_BRANCHES` setting. The progress page records removal counts and the reasons remote branches were retained.
+GitHub cleanup considers `codex/` branches whose merged PR targets this repository's `main` and whose remote HEAD still matches the merged PR. Protected branches and branches used by open PRs or retained local worktrees are kept. The graph preserves release branches and their local worktrees, including branches explicitly targeted by a GitHub release and branches whose HEAD matches a release tag. It skips cleanup if it cannot verify release retention. Mark a PR with the `keep-branch` label or list exact branch names in the server's comma-separated `GITDOC_DEV_KEEP_BRANCHES` setting. The progress page records removal counts and the reasons remote branches were retained.
 
 ## Release an accumulated batch
 
