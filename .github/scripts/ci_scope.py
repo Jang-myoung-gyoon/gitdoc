@@ -9,6 +9,12 @@ import subprocess
 
 SUITES = ("core", "office", "hangul", "pdf")
 CHECKS = (*SUITES, "desktop", "native_pdf", "browser", "graph")
+OFFICE_GROUPS = ("word", "slides", "spreadsheet", "shared")
+OFFICE_EXCLUSIVE_PATHS = {
+    "word": ("tests/test_docx_*.py", "tests/test_office_blocks.py"),
+    "slides": ("desktop/presentation.py", "tests/test_presentation_edit.py"),
+    "spreadsheet": ("workbook.py", "delimited.py"),
+}
 SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_ONLY = (
     ".github/workflows/desktop-updates.yml",
@@ -61,6 +67,23 @@ def select(paths):
     return selected
 
 
+def office_groups(paths):
+    if paths is None:
+        return OFFICE_GROUPS
+    groups = set()
+    for path in paths:
+        if not select([path])["office"]:
+            continue
+        area = next((name for name, patterns in OFFICE_EXCLUSIVE_PATHS.items() if matches(path, patterns)), None)
+        if area is None:
+            return OFFICE_GROUPS
+        groups.add(area)
+        if area == "spreadsheet":
+            # Shared fixtures cover round trips through CSV, XLS, XLSX and ODS.
+            groups.add("shared")
+    return tuple(group for group in OFFICE_GROUPS if group in groups)
+
+
 def changed_paths(event, payload):
     try:
         if event == "pull_request":
@@ -92,6 +115,7 @@ def main():
         suites = [suite for suite in SUITES if selected[suite]]
         print(f"engine={str(bool(suites)).lower()}", file=output)
         print(f"suites={json.dumps(suites)}", file=output)
+        print(f"office_groups={' '.join(office_groups(paths))}", file=output)
         for area in CHECKS[len(SUITES):]:
             print(f"{area}={str(selected[area]).lower()}", file=output)
     print(json.dumps({"checks": selected, "fallback": paths is None}, sort_keys=True))
