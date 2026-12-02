@@ -118,6 +118,31 @@ def set_repeated_header(data, table, enabled):
         return rewrite_package(archive, {part: root})
 
 
+TABLE_PAGE_MODES = {"NONE": 0, "TABLE": 1, "CELL": 2}
+TABLE_PAGINATION_ERROR = "쪽 경계를 바꿀 한글 표를 다시 선택하세요."
+
+
+def table_page_mode(native, table):
+    mode = native.get("pageBreak")
+    if mode in TABLE_PAGE_MODES and ordinary_table(native, table):
+        return mode
+    return None
+
+
+def set_table_page_mode(data, table, mode):
+    part = section_part(table["section"])
+    with open_package(data) as archive:
+        root = parse_part(archive, part)
+        native = source_table(root, table)
+        current = table_page_mode(native, table) if native is not None else None
+        if current is None or not isinstance(mode, str) or mode not in TABLE_PAGE_MODES:
+            raise ValueError(TABLE_PAGINATION_ERROR)
+        if current == mode:
+            return data
+        native.set("pageBreak", mode)
+        return rewrite_package(archive, {part: root})
+
+
 def cell_catalog(data, tables):
     catalog = {}
     with open_package(data) as archive:
@@ -141,6 +166,7 @@ def cell_catalog(data, tables):
                 catalog[(*address, table["control"])] = (
                     supported, grid, splittable_cells(native, table), layout_cells(native, table),
                     grid and native.get("cellSpacing", "0") == "0", repeated_header(native, table),
+                    table_page_mode(native, table),
                 )
     return catalog
 
