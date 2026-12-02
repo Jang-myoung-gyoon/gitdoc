@@ -27,7 +27,7 @@ The development graph's separate `browser` profile runs `tests/test_browser_scro
 
 ## Standalone desktop handoff
 
-After saving and reopening the synthetic first-slice DOCX, close the desktop test session. Give the runner a JSON manifest and the isolated synthetic database under the same directory. Include SQLite sidecars if the desktop process left them. The runner opens the DB read-only and uses SQLite backup so the web viewer and MCP share one disposable snapshot with the original document, branch and version IDs intact. All app state, downloads and generated DOCX files are discarded on exit.
+After saving and reopening the synthetic first-slice DOCX, close the desktop test session. Give the runner a JSON manifest and the isolated synthetic database under the same directory. Include SQLite sidecars if the desktop process left them. The runner opens the DB read-only and uses SQLite backup so the web viewer and MCP fixture reads share one disposable snapshot with the original document, branch and version IDs intact. The independent MCP edit and rejection checks use a separate synthetic database. A tool inventory or roundtrip failure therefore leaves the browser handoff available for verification. All app state, downloads and generated DOCX files are discarded on exit.
 
 ```json
 {
@@ -70,6 +70,6 @@ If the host blocks loopback or browser startup, use the socket-free route check 
 "$python" -E -s -B qa/release/web/check_routes.py "$python" "$installed/Contents/Resources/app"
 ```
 
-Use `<install>\app` for the installed engine on Windows, or pass the repository root to check source routes with the required Python dependencies. Add `--desktop-fixture` to exercise the controller handoff with an approved revision and a blank original. Add `--render-preview` on a host with the converters available to check page alignment and decode both PNG responses through Flask. The route check produces no release report. Browser interactions, screenshots and traces require the installed Playwright run.
+Use `<install>\app` for the installed engine on Windows, or pass the repository root to check source routes with the required Python dependencies. Add `--desktop-fixture` to exercise the controller handoff with an approved revision and a blank original. Add `--stdio` to check the complete observed tool list and both edit, reopen and rejection fixtures. Add `--render-preview` on a host with the converters available to check page alignment and decode both PNG responses through Flask. The route check produces no release report. Browser interactions, screenshots and traces require the installed Playwright run.
 
 Update the tool inventory when MCP tool registration changes. Follow-up coverage includes other formats and MCP operations, web write actions, other browsers and physical mobile devices. Hub and external services require separate QA.

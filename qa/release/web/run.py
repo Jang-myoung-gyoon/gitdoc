@@ -22,6 +22,11 @@ from zipfile import BadZipFile, ZipFile
 
 HERE = Path(__file__).resolve().parent
 WEB = ("web.docx.compare", "web.docx.preview", "web.docx.responsive")
+BROWSER_EVIDENCE = {
+    WEB[0]: {"compare-desktop.png", "compare-version-links.png"},
+    WEB[1]: {"compare-preview.png"},
+    WEB[2]: {"compare-390.png", "compare-320.png", "compare-menu-390.png", "compare-menu-320.png"},
+}
 MCP = ("mcp.stdio.tools", "mcp.docx.roundtrip", "mcp.docx.reject")
 MCP_CSV = (MCP[0], "mcp.csv.roundtrip", "mcp.csv.reject")
 PLATFORM = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
@@ -323,13 +328,25 @@ def verify_download_case(cases, case, scratch, fixture, spec, evidence):
         cases[case] = dict(status="pass", evidence=evidence, failure_kind=None)
 
 
-async def exercise_mcp(python, engine, env, scratch, output, spec, cases, *, rehearsal=False,
-                       csv_fixture=False):
+async def load_browser_fixture(python, engine, env, scratch, output, spec, cases, *, rehearsal):
+    log_name = "web-fixture-mcp-stderr.log"
+    with (output / log_name).open("w", encoding="utf-8") as log:
+        try:
+            async with mcp_session(python, engine, env, scratch, log) as (session, _):
+                if rehearsal:
+                    spec = await seed_web(session, scratch)
+                return await read_web_fixture(session, spec), spec
+        except Exception as error:
+            block(cases, WEB, "fixture", str(error))
+            for case in WEB:
+                cases[case]["evidence"]["stderr"] = log_name
+
+
+async def exercise_mcp(python, engine, env, scratch, output, cases, *, csv_fixture=False):
     tool_case, edit_case, reject_case = MCP_CSV if csv_fixture else MCP
     fixture_factory = csv_mcp_fixture if csv_fixture else docx_mcp_fixture
     tool_log = "mcp-stderr.log"
     stage = tool_case
-    fixture = None
     with (output / tool_log).open("w", encoding="utf-8") as log:
         try:
             async with mcp_session(python, engine, env, scratch, log) as (session, initialized):
@@ -338,17 +355,14 @@ async def exercise_mcp(python, engine, env, scratch, output, spec, cases, *, reh
                 evidence = dict(protocol=initialized.protocolVersion, server=initialized.serverInfo.name,
                                 tools=names, missing=sorted(set(expected) - set(names)),
                                 unexpected=sorted(set(names) - set(expected)), stderr=tool_log)
-                write_json(output / "mcp-tools-observed.json", evidence)
                 matches = names == expected
+                if not matches:
+                    evidence["error"] = (f"MCP tool inventory differs (missing: {evidence['missing']}, "
+                                         f"unexpected: {evidence['unexpected']}, duplicates: {len(names) - len(set(names))})")
+                write_json(output / "mcp-tools-observed.json", evidence)
                 cases[tool_case] = dict(status="pass" if matches else "fail",
                                         evidence={"tool_list": "mcp-tools-observed.json", **evidence},
                                         failure_kind=None if matches else "tool_inventory")
-                if spec is not None or rehearsal:
-                    try:
-                        web_spec = await seed_web(session, scratch) if rehearsal else spec
-                        fixture = await read_web_fixture(session, web_spec)
-                    except Exception as error:
-                        block(cases, WEB, "fixture", str(error))
                 stage = edit_case
                 doc, original, saved, texts = await edit_mcp(session, scratch, fixture_factory)
             async with mcp_session(python, engine, env, scratch, log) as (session, _):
@@ -366,7 +380,6 @@ async def exercise_mcp(python, engine, env, scratch, output, spec, cases, *, reh
         except Exception as error:
             cases[stage] = dict(status="fail", failure_kind="mcp_protocol" if stage == tool_case else "assertion",
                                 evidence=dict(stderr=tool_log, error=str(error)))
-    return (fixture, web_spec) if fixture is not None else None
 
 
 def block(cases, ids, kind, message):
@@ -517,6 +530,23 @@ def attach_browser_logs(cases, output):
                 cases[case]["evidence"][key] = filename
 
 
+def check_browser_evidence(cases, output):
+    for case, screenshots in BROWSER_EVIDENCE.items():
+        result = cases[case]
+        if result["status"] != "pass":
+            continue
+        evidence = result["evidence"]
+        reported = set(evidence.get("screenshots", []))
+        expected = screenshots | {"browser-trace.zip"}
+        if "trace" in evidence:
+            reported.add(evidence["trace"])
+        missing = sorted(name for name in expected
+                         if name not in reported or not (output / name).is_file() or not (output / name).stat().st_size)
+        if missing:
+            result.update(status="blocked", failure_kind="browser_evidence")
+            evidence["error"] = "Missing or empty Playwright evidence: " + ", ".join(missing)
+
+
 def preview_env(args, env):
     configured = dict(env)
     for option, key in (("soffice", "DOCVERS_SOFFICE"), ("pdftoppm", "DOCVERS_PDFTOPPM")):
@@ -570,15 +600,22 @@ def run_checks(args, load_fixture, *, csv_fixture=False):
                 spec = None
                 # A failed SQLite backup can leave a partially initialized destination.
                 db.unlink(missing_ok=True)
-            # Even an invalid desktop handoff leaves the independent synthetic MCP cases runnable.
-            result = asyncio.run(exercise_mcp(python, engine, env, scratch, output, spec, cases,
-                                              rehearsal=args.rehearsal, csv_fixture=csv_fixture))
-            if result is not None and not any(case in cases for case in WEB):
-                exercise_browser(args, python, engine, env, scratch, output, *result, cases)
+            # The edit/reject flow has its own store. The copied desktop store is used only by the viewer
+            # and the stdio reads that verify the same workspace and exact version IDs.
+            mcp_work = scratch / "mcp"
+            mcp_work.mkdir()
+            asyncio.run(exercise_mcp(python, engine, isolated_env(mcp_work, mcp_work / db.name),
+                                     mcp_work, output, cases, csv_fixture=csv_fixture))
+            if spec is not None or args.rehearsal:
+                result = asyncio.run(load_browser_fixture(python, engine, env, scratch, output, spec, cases,
+                                                          rehearsal=args.rehearsal))
+                if result is not None:
+                    exercise_browser(args, python, engine, env, scratch, output, *result, cases)
     except (OSError, ValueError) as error:
         block(cases, case_ids, "package_preflight", str(error))
     block(cases, case_ids, "dependency", "A prerequisite QA case did not complete")
     attach_browser_logs(cases, output)
+    check_browser_evidence(cases, output)
     mode = "rehearsal" if args.rehearsal else "desktop-handoff"
     for case in cases.values():
         case["evidence"]["mode"] = mode

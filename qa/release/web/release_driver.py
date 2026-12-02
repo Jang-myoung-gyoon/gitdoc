@@ -8,18 +8,9 @@ import subprocess
 import sys
 
 from run import (
-    HERE, MCP_CSV, PLATFORM, WEB, backup_database, browser_arguments,
+    BROWSER_EVIDENCE, HERE, MCP_CSV, PLATFORM, WEB, backup_database, browser_arguments,
     digest, package_paths, read_json, require, run_checks, write_json,
 )
-
-BROWSER_EVIDENCE = {
-    "web.docx.compare": {"compare-desktop.png", "compare-version-links.png", "browser-trace.zip"},
-    "web.docx.preview": {"compare-preview.png", "browser-trace.zip"},
-    "web.docx.responsive": {
-        "compare-390.png", "compare-320.png", "compare-menu-390.png", "compare-menu-320.png",
-        "browser-trace.zip",
-    },
-}
 
 
 def desktop_fixture(context, identity, destination):
@@ -77,8 +68,8 @@ def gate_case(case_id, ids, report, output, evidence_dir, build):
             if file.is_file() and (file.suffix == ".log" or file.stat().st_size > 0):
                 available.add(name)
         missing = recorded - available
-        if case["status"] == "pass":
-            missing |= BROWSER_EVIDENCE.get(case["case_id"], set()) - available
+        if case["status"] == "pass" and case["case_id"] in BROWSER_EVIDENCE:
+            missing |= (BROWSER_EVIDENCE[case["case_id"]] | {"browser-trace.zip"}) - available
         if missing:
             details.append(f'{case["case_id"]} missing evidence ({", ".join(sorted(missing))})')
             if status == "pass":

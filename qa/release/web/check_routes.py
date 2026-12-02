@@ -9,8 +9,8 @@ import sys
 import tempfile
 
 from run import (
-    call, check_downloads, digest, isolated_env, make_docx, mcp_session, preview_arguments, preview_env,
-    read_web_fixture, require, seed_web, snapshot, write_json,
+    MCP, MCP_CSV, call, check_downloads, digest, exercise_mcp, isolated_env, make_docx, mcp_session,
+    preview_arguments, preview_env, read_web_fixture, require, seed_web, snapshot, write_json,
 )
 from release_driver import desktop_fixture
 
@@ -75,7 +75,9 @@ if fixture["render_preview"]:
 
 
 async def check(args, scratch):
-    python, engine = (path.resolve(strict=True) for path in (args.python, args.engine))
+    # Python uses the executable's invocation path to discover pyvenv.cfg.
+    python, engine = args.python.absolute(), args.engine.resolve(strict=True)
+    require(python.is_file(), "The requested Python executable is missing")
     source = scratch / "desktop"
     runner = scratch / "runner"
     source.mkdir()
@@ -118,6 +120,14 @@ async def check(args, scratch):
     )
     check_downloads(runner, fixture, spec)
     require(digest(source_db) == before, "The desktop handoff database changed")
+    if args.stdio:
+        for csv_fixture, ids in ((False, MCP), (True, MCP_CSV)):
+            mcp_work = scratch / ids[1]
+            mcp_work.mkdir()
+            cases = {}
+            await exercise_mcp(python, engine, isolated_env(mcp_work, mcp_work / "documents.sqlite3"),
+                               mcp_work, mcp_work, cases, csv_fixture=csv_fixture)
+            require(all(cases.get(case, {}).get("status") == "pass" for case in ids), str(cases))
 
 
 def check_rejected(loader, source, identity, runner, message):
@@ -167,6 +177,7 @@ if __name__ == "__main__":
     parser.add_argument("engine", type=Path)
     parser.add_argument("--render-preview", action="store_true")
     parser.add_argument("--desktop-fixture", action="store_true", help="Validate the controller's desktop handoff shape")
+    parser.add_argument("--stdio", action="store_true", help="Also check tool inventory and both MCP editing fixtures")
     preview_arguments(parser)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="gitdoc-route-check-") as directory:
@@ -174,3 +185,5 @@ if __name__ == "__main__":
     print("Synthetic handoff, exact version routes and DOCX downloads passed")
     if args.render_preview:
         print("Paired page alignment and changed preview pixels passed")
+    if args.stdio:
+        print("Stdio tool inventory and DOCX and CSV edit, reopen and rejection passed")
