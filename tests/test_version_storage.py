@@ -174,7 +174,7 @@ class VersionStorageTests(unittest.TestCase):
         self.assertEqual(desktop_path.read_bytes(), first)
 
         async def mcp_roundtrip():
-            settings = StdioServerParameters(command=sys.executable, args=["mcp_server.py"], env=self.env)
+            settings = StdioServerParameters(command=sys.executable, args=["-B", "mcp_server.py"], env=self.env)
             async with stdio_client(settings) as streams, ClientSession(*streams) as session:
                 await session.initialize()
                 result = await session.call_tool("restore_document_version", {

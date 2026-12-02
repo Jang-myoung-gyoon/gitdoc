@@ -30,15 +30,18 @@ from desktop.hangul_cell_appearance import (
 )
 from desktop.hangul_cells import (
     CELL_LAYOUT_COMMANDS, GRID_MISMATCH, GRID_OPERATIONS, LAYOUT_MISMATCH, MAX_SUBDIVISION, SPAN_MISMATCH,
-    STALE_CELL, SUBDIVISION_MISMATCH, UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SUBDIVISION,
+    STALE_CELL, SUBDIVISION_MISMATCH, TABLE_PAGINATION_ERROR, TABLE_PAGE_MODES,
+    UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SUBDIVISION,
     cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, set_repeated_header,
+    set_table_page_mode,
     subdivision_axes, subdivision_children,
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
 from desktop.hangul_format import (
-    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, declared_font_reader, format_paragraph,
-    formatting_catalog, text_with_breaks,
+    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, PARTIAL_CHARACTER, declared_font_reader,
+    format_paragraph, formatting_catalog, text_with_breaks, verify_partial_character_format,
 )
+from desktop import legacy_word_text
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, edit_legacy_shape_color, prepare_legacy_shapes, shape_catalog,
@@ -472,6 +475,11 @@ class PagedEditor:
         self.hangul_formatting = set()
         self.hangul_paragraph_formatting = set()
         self.hangul_fonts = []
+        self.word_format_copied = None
+        self.word_text_copied = None
+        self.word_selection_history = {}
+        self.word_styles = []
+        self.word_headings = []
         self.hwp_shapes_allowed = True
         if extension == "hwp":
             with olefile.OleFileIO(io.BytesIO(data)) as document:
@@ -504,7 +512,7 @@ class PagedEditor:
     def close(self):
         self.directory.cleanup()
 
-    def render(self, data, number, *, keep_inline_shape=None, table_layout=None):
+    def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None):
         extension = self.source_extension
         key = hashlib.sha256(data).hexdigest()
         if extension in HANGUL_EXTENSIONS:
@@ -563,9 +571,10 @@ class PagedEditor:
                             pass
                 for table in tables:
                     address = tuple(table["address"])
-                    supported, grid, spans, layout, subdivision, repeat_header = (native_cells or {}).get(
-                        address, ({}, False, {}, {}, False, None))
+                    supported, grid, spans, layout, subdivision, repeat_header, page_mode = (native_cells or {}).get(
+                        address, ({}, False, {}, {}, False, None, None))
                     table["repeat_header"] = repeat_header
+                    table["page_mode"] = page_mode
                     cells = []
                     for coordinate, box in sorted(page_cells[address].items()):
                         if box is None or (coordinate not in supported and coordinate not in spans and coordinate not in layout):
@@ -611,6 +620,10 @@ class PagedEditor:
                     shapes = shape_catalog(data, hangul=False, binary_word=self.extension == "doc")
                 else:
                     tables = self.tables
+                if follow_word is not None:
+                    number = next((page for page, items in enumerate(locations, 1)
+                                   if any(item["id"] == follow_word for item in items)), number)
+                    width, height = sizes[number-1]
                 objects = locations[number-1]
         page_shapes = [
             dict(shape, inline_limits=inline_limits[tuple(shape["address"][:2])])
@@ -630,6 +643,8 @@ class PagedEditor:
             objects, pdf, number, Path(self.directory.name) / "fonts",
             declared_fonts=declared_font_reader(font_xml) if font_xml else None,
         )
+        if self.extension == "doc" and changed:
+            self.word_styles, self.word_headings = legacy_word_text.presentation_catalog(data, locations)
         self.current_key = key
         self.current_page = number
         self.page_objects = objects
@@ -643,6 +658,7 @@ class PagedEditor:
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
                 "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
                 "image": str(png), "fonts": fonts, "font_families": editor_font_families(),
+                "word_styles": self.word_styles, "word_headings": self.word_headings,
                 "hangul_font_families": editor_hangul_font_families(hangul_fonts)
                 if extension in HANGUL_EXTENSIONS else []}
 
@@ -651,6 +667,11 @@ class PagedEditor:
         source = self.data
         insertion_anchor = None
         found = {}
+        follow_word = None
+        expected = None
+        selection_change = None
+        copied = self.word_format_copied
+        copied_text = self.word_text_copied
         text_anchor = None
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             identity = (text_edit.get("target") or target or {}).get("id")
@@ -676,6 +697,42 @@ class PagedEditor:
         elif operation == "find":
             updated = self.apply(source, None, text_edit, target, None) if text_edit else source
             number, found = self.find_text(updated, number, value)
+        elif self.extension == "doc" and operation == "word_heading":
+            if text_edit or type(value) is not int or not any(item["id"] == value for item in self.word_headings):
+                raise ValueError("입력한 변경을 반영한 뒤 제목을 다시 선택하세요.")
+            follow_word = value
+            found = {"selected": {"id": value}, "text_selection": [0, 0], "text_selection_focus": True}
+            updated = source
+        elif self.extension == "doc" and operation == "word_defaults":
+            if text_edit:
+                raise ValueError("입력한 변경을 반영한 뒤 문서 기본 서식을 바꾸세요.")
+            updated = legacy_word_text.apply_defaults(source, value)
+            follow_word = (target or {}).get("id")
+        elif self.extension == "doc" and operation in (
+                "word_copy_format", "word_copy_text", "word_paste_text", "replace_current", "word_case"):
+            if text_edit:
+                raise ValueError("본문 변경을 반영한 뒤 글자 범위를 다시 선택하세요.")
+            identity = (target or {}).get("id")
+            item = next((item for item in self.page_objects if item["id"] == identity), None)
+            if item is None:
+                raise ValueError("글자 범위를 다시 선택하세요.")
+            updated = source
+            if operation == "word_copy_format":
+                copied = legacy_word_text.copy_format(source, identity, selection)
+            elif operation == "word_copy_text":
+                copied_text = legacy_word_text.copy_text(source, identity, selection)
+            else:
+                if operation == "replace_current":
+                    updated, span, expected = legacy_word_text.replace_current(source, identity, selection, value)
+                elif operation == "word_case":
+                    updated, span, expected = legacy_word_text.change_case(source, identity, selection, value)
+                else:
+                    updated, span, expected = legacy_word_text.paste_text(source, identity, selection, copied_text, value)
+                if expected.strip():
+                    follow_word = identity
+                    found = {"selected": target, "text_selection": span,
+                             "text_selection_focus": operation != "replace_current"}
+                    selection_change = ((item["text"], selection), (expected, span))
         elif operation == "replace_all":
             if self.track_changes:
                 raise ValueError("모두 바꾸려면 먼저 변경 추적을 끄세요.")
@@ -687,6 +744,9 @@ class PagedEditor:
             found = {"replace_applied": True}
         elif (text_edit or operation) and not (operation == "page" and not text_edit):
             updated = self.apply(source, operation, text_edit, target, value, selection)
+            if self.extension == "doc" and operation in (
+                    legacy_word_text.PARAGRAPH | legacy_word_text.CHARACTER | {legacy_word_text.PASTE_FORMAT}):
+                follow_word = (target or {}).get("id")
             if self.extension in HANGUL_EXTENSIONS and operation in ("table", "shape"):
                 identity = target["id"]
                 original = next(item["text"] for item in self.page_objects if item["id"] == identity)
@@ -711,6 +771,23 @@ class PagedEditor:
             updated = prepare_legacy_shapes(updated, preserve_rgb=True)
         if len(updated) > MAX_FILE:
             raise ValueError("문서가 최대 파일 크기를 초과했습니다.")
+        history_selection = None
+        if self.extension == "doc" and operation in ("undo", "redo") and index != self.position:
+            history_selection = self.word_selection_history.get(id(self.states[max(index, self.position)]))
+        if history_selection is not None:
+            identity, before, after = history_selection
+            expected, span = before if operation == "undo" else after
+            follow_word = identity
+            found = {"selected": {"id": identity}, "text_selection": span, "text_selection_focus": True}
+        elif self.extension == "doc" and operation in ("undo", "redo") and selection is not None:
+            identity = (target or {}).get("id")
+            selected = next((item for item in self.page_objects if item["id"] == identity), None)
+            if (selected is not None and isinstance(selection, list) and len(selection) == 2
+                    and all(type(offset) is int for offset in selection)
+                    and 0 <= selection[0] <= selection[1] <= len(selected["text"])
+                    and editable_office_blocks("docx", source) == editable_office_blocks("docx", updated)):
+                follow_word = identity
+                found = {"selected": target, "text_selection": selection, "text_selection_focus": True}
         selected_shape = None
         if operation in ("shape_up", "shape_down", "shape_size") and len(value["address"]) == 3:
             selected_shape = value["address"]
@@ -725,7 +802,12 @@ class PagedEditor:
                 coordinates.update(subdivision_children(start, counts))
             layout = {"address": value["address"], "coordinates": coordinates,
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
-        result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout)
+        result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout,
+                             follow_word=follow_word)
+        # A deletion can remove a block and renumber following blocks. Never select its successor.
+        if expected is not None and found and not any(
+                item["id"] == follow_word and item["text"] == expected for item in result["objects"]):
+            found = {}
         result.update(found)
         changed = index == self.position and updated != source
         if changed:
@@ -749,6 +831,16 @@ class PagedEditor:
                     for state in self.states}
             self.doc_object_checks = {key: check for key, check in self.doc_object_checks.items() if key in live}
         self.track_changes = track_changes
+        self.word_format_copied = copied
+        self.word_text_copied = copied_text
+        if self.extension == "doc":
+            result.update(word_format_copied=copied is not None, word_text_copied=copied_text is not None)
+            if self.word_selection_history and updated != source:
+                retained = {id(state) for state in self.states}
+                self.word_selection_history = {key: value for key, value in self.word_selection_history.items()
+                                               if key in retained}
+            if selection_change is not None and found:
+                self.word_selection_history[id(updated)] = (follow_word, *selection_change)
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS and selection:
             result["hangul_selection"] = selection
         if insertion_anchor is not None:
@@ -1121,10 +1213,28 @@ class PagedEditor:
                 selection = None
             if operation == "color" and selection is None:
                 raise ValueError("글자 색을 바꿀 범위를 먼저 선택하세요.")
+            if operation in PARTIAL_CHARACTER and selection is None:
+                raise ValueError("글자 서식을 바꿀 범위를 먼저 선택하세요.")
             changed = format_paragraph(data, section, paragraph, operation, value,
                                        selection=selection, original=text)
             if changed == data:
                 return source
+            if self.extension == "hwp" and operation in PARTIAL_CHARACTER:
+                if operation == "shade" and value == "none":
+                    raise ValueError("현재 HWP 편집기는 글자 음영 해제를 지원하지 않습니다.")
+                props = ({"shadeColor": "#" + value.upper()} if operation == "shade" else
+                         {"superscript": value == "super", "subscript": value == "sub"})
+                first, last = selection
+                with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                    folder = Path(work)
+                    document, output = folder / "source.hwp", folder / "changed.hwp"
+                    document.write_bytes(source)
+                    rhwp(["edit", "apply-char-format", str(document), "--section", str(section),
+                          "--para", str(paragraph), "--offset", str(first), "--count", str(last - first),
+                          "--props", json.dumps(props), "-o", str(output)], folder)
+                    verify_hwp_streams(source, output, section, doc_info=True)
+                    verify_partial_character_format(data, changed, hangul_xml(output), section)
+                    return output.read_bytes()
             return convert_format("hwpx", "hwp", changed) if self.extension == "hwp" else changed
         if operation in SHAPE_EDITS:
             address = value.get("address") if isinstance(value, dict) else None
@@ -1195,17 +1305,27 @@ class PagedEditor:
                       "-o", str(output)], Path(work))
                 verify_cell(expected, hangul_xml(output), native, tuple(coordinate))
                 return output.read_bytes()
-        if operation == "repeat_table_header":
+        if operation in ("repeat_table_header", "edit_table_pagination"):
             data = value if isinstance(value, dict) else {}
             address = data.get("address")
-            enabled = data.get("enabled")
             chosen = next((item for item in self.tables if item["address"] == address), None)
-            if (self.extension not in HANGUL_EXTENSIONS or text_edit or type(enabled) is not bool
-                    or data.get("digest") != self.current_key or chosen is None or chosen["repeat_header"] is None):
-                raise ValueError("쪽을 나눌 수 있고 제목 셀이 지정된 표를 다시 선택하세요.")
-            if chosen["repeat_header"] == enabled:
+            if operation == "repeat_table_header":
+                field, setting = "repeat_header", data.get("enabled")
+                valid = type(setting) is bool
+                edit, props = set_repeated_header, {"repeatHeader": setting}
+                prompt = "쪽을 나눌 수 있고 제목 셀이 지정된 표를 다시 선택하세요."
+                message = "제목 줄 반복과 주변 내용을 확인할 수 없어 변경을 적용하지 않았습니다."
+            else:
+                field, setting = "page_mode", data.get("mode")
+                valid = (isinstance(setting, str) and setting in TABLE_PAGE_MODES
+                         and isinstance(address, list) and all(type(index) is int for index in address))
+                edit, props = set_table_page_mode, {"pageBreak": TABLE_PAGE_MODES[setting] if valid else None}
+                prompt = message = TABLE_PAGINATION_ERROR
+            if (self.extension not in HANGUL_EXTENSIONS or text_edit or not valid
+                    or data.get("digest") != self.current_key or chosen is None or chosen.get(field) is None):
+                raise ValueError(prompt)
+            if chosen[field] == setting:
                 return source
-            message = "제목 줄 반복과 주변 내용을 확인할 수 없어 변경을 적용하지 않았습니다."
             with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
                 folder = Path(work)
                 document = folder / f"document.{self.extension}"
@@ -1215,11 +1335,11 @@ class PagedEditor:
                 if target is None:
                     raise ValueError(message)
                 if self.extension == "hwpx":
-                    return set_repeated_header(source, target, enabled)
-                expected = set_repeated_header(hangul_xml(document), target, enabled)
+                    return edit(source, target, setting)
+                expected = edit(hangul_xml(document), target, setting)
                 output = folder / "changed.hwp"
                 edit_native_table(document, output, address, "set-table-props",
-                                  ["--props", json.dumps({"repeatHeader": enabled})], message=message)
+                                  ["--props", json.dumps(props)], message=message)
                 verify_hwp_streams(source, output, target["section"], message)
                 verify_inline_hwp(expected, hangul_xml(output), target["section"], message=message)
                 return output.read_bytes()
@@ -1293,6 +1413,23 @@ class PagedEditor:
             ):
                 raise ValueError("편집할 한글 문단을 확인하세요.")
             return self.replace_hangul_text(source, identity, original, edited, text_edit.get("sizes", ()))
+        legacy_format = self.extension == "doc" and operation in (
+            legacy_word_text.CHARACTER | legacy_word_text.PARAGRAPH | {legacy_word_text.PASTE_FORMAT})
+        if legacy_format and text_edit and (target or {}).get("id") != identity:
+            raise ValueError("서식을 적용할 문단을 다시 선택하세요.")
+        if legacy_format:
+            item = next((item for item in self.page_objects if item["id"] == identity), None)
+            if item is None:
+                raise ValueError("서식을 적용할 본문 문단을 다시 선택하세요.")
+        if (legacy_format and operation not in ("font", "size")
+                and (item["text"] or operation not in legacy_word_text.EXISTING_FORMATS)):
+            if text_edit:
+                original = item["text"]
+                if edited is not None and (not edited.strip() or "\n" in edited):
+                    raise ValueError("입력한 문단 변경을 먼저 반영한 뒤 서식을 적용하세요.")
+                if original != edited or text_edit.get("sizes"):
+                    source = self.apply(source, None, text_edit, target, None)
+            return legacy_word_text.apply_format(source, identity, operation, value, selection, self.word_format_copied)
         with open_package(source) as archive:
             include_empty = self.source_extension == "docm"
             blocks = office_blocks(archive, self.source_extension, include_empty=include_empty)

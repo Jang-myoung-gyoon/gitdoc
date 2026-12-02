@@ -198,6 +198,8 @@ Click whitespace beside a body line in a Word or Hangul document, or inside a Po
 
 Click editable text and open **글꼴** to search available fonts. In HWP and HWPX, the menu is in **편집** and **서식** and includes fonts already registered in the document. The font applies to the selected characters. With a caret, it applies to the current paragraph in Hangul or Word and the active text box in PPTX. In a blank Hangul or Word paragraph, choose a font before typing. Applying a font keeps the selected range visible. Press Enter immediately afterward to continue from the end of the range in the chosen font. The HWP and HWPX font picker lists fonts with Hangul support first, including in search results.
 
+In the legacy DOC editor, select text to apply character formatting, change case, or copy its direct formatting. **서식 포함 클립보드** copies text within the current editing session and offers **원본 런 서식 유지**, **대상 서식과 병합**, and **텍스트만 붙여넣기**. **편집** also provides paragraph styles, single-level lists, spacing, indents, borders, shading, page-flow controls, and the default paragraph font. Use **찾기·바꾸기** to replace a selected match and **보기 → 제목 탐색** to navigate to an outlined heading. Saving keeps the original version and writes the revision as a Word 97–2003 DOC through LibreOffice.
+
 | Format | In-app edits |
 | --- | --- |
 | HWP, HWPX | Type in body paragraphs, insert tables and shapes, or find and replace text in the body and tables |
@@ -233,6 +235,8 @@ For existing standalone inline shapes, open **도형 선택** under **도형 서
 In HWP and HWPX, **도형 선택** also lists shapes placed between characters on the current page. The menu identifies each by section, paragraph, order and character position. Use **한 글자 앞** or **한 글자 뒤** to move a supported shape within its paragraph, or enter width and height in millimeters and choose **크기 적용**. The shape stays selected after a successful edit. Movement stops at other objects and complex character sequences. GitDoc checks the page layout and saves the edit in the original format.
 
 In Hangul documents, **편집**, **서식**, and **입력** give access to clipboard tools, formatting, and object insertion. In **서식**, use font, size, bold, italic, underline, strikethrough, color, character width, and character spacing on supported body text. Select text to change just that range. With a caret, character tools apply to the paragraph. **글자 색** requires a selection and supports custom colors. Paragraph tools set alignment, percentage or fixed or minimum line spacing, first-line indent, and spacing above and below the paragraph.
+
+The desktop canvas service also supports superscript, subscript, and shading on selected Hangul text and page-boundary settings on mapped tables. [Native-format editing and save checks](docs/hangul-ribbon-parity.md#common-editing-recovery)
 
 In the document and slide canvases, **Ctrl+Z** or **⌘Z** undoes consecutive typing in word and separator groups. Line breaks, pastes, deletions, and formatting changes undo separately. The editor keeps these steps when you move to another paragraph or page.
 

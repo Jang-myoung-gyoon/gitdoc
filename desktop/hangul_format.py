@@ -15,7 +15,8 @@ HH = "{http://www.hancom.co.kr/hwpml/2011/head}"
 ALIGNMENTS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT",
               "justify": "JUSTIFY", "distribute": "DISTRIBUTE"}
 TOGGLES = {"bold": "bold", "italic": "italic", "underline": "underline", "strike": "strikeout"}
-CHARACTER = {*TOGGLES, "size", "color", "font", "width", "tracking"}
+PARTIAL_CHARACTER = {"script", "shade"}
+CHARACTER = {*TOGGLES, *PARTIAL_CHARACTER, "size", "color", "font", "width", "tracking"}
 MARGINS = {"indent": "intent", "space_before": "prev", "space_after": "next"}
 PARAGRAPH = {"align", "spacing", *MARGINS}
 OPERATIONS = CHARACTER | PARAGRAPH
@@ -165,6 +166,45 @@ def property_signature(node):
     return (node.tag, dict(node.attrib), node.text, tuple(property_signature(child) for child in node))
 
 
+def verify_partial_character_format(original, expected, reopened, section):
+    from desktop.hangul_cells import xml_signature
+
+    part = f"Contents/section{section}.xml"
+    with open_package(original) as before, open_package(expected) as planned, open_package(reopened) as saved:
+        old_header, new_header = (parse_part(archive, HEADER) for archive in (before, saved))
+        _, old = property_nodes(old_header, "char")
+        group, new = property_nodes(new_header, "char")
+        if any(key not in new or property_signature(node) != property_signature(new[key])
+               for key, node in old.items()):
+            raise ValueError(UNSUPPORTED)
+        if xml_signature(old_header, skip={group.tag}) != xml_signature(new_header, skip={group.tag}):
+            raise ValueError(UNSUPPORTED)
+        _, wanted = property_nodes(parse_part(planned, HEADER), "char")
+        # Binary HWP allocates new character property IDs independently of the XML plan.
+        def style_signature(node):
+            clone = deepcopy(node)
+            clone.attrib.pop("id")
+            return etree.tostring(clone, method="c14n", exclusive=True)
+
+        expected_styles = {key: style_signature(prop) for key, prop in wanted.items()}
+        canonical_ids = {signature: key for key, signature in expected_styles.items()}
+
+        def section_signature(archive, styles):
+            root = parse_part(archive, part)
+            references = {key: canonical_ids.get(signature) for key, signature in styles.items()}
+            for run in root.iter(HANGUL + "run"):
+                ref = references.get(run.get("charPrIDRef"))
+                if ref is None:
+                    raise ValueError(UNSUPPORTED)
+                run.set("charPrIDRef", ref)
+            return xml_signature(root, skip={HANGUL + "linesegarray"}, synthetic_ids=True)
+
+        saved_styles = {key: expected_styles[key] if key in old else style_signature(prop)
+                        for key, prop in new.items()}
+        if section_signature(planned, expected_styles) != section_signature(saved, saved_styles):
+            raise ValueError(UNSUPPORTED)
+
+
 def clone_properties(group, nodes, targets, attribute, update):
     changed = False
     for target in targets:
@@ -269,6 +309,18 @@ def character_update(node, operation, value, active, fonts):
         node.set("height", str(value * 100))
     elif operation == "color" and isinstance(value, str) and re.fullmatch("[0-9A-Fa-f]{6}", value):
         node.set("textColor", "#" + value.upper())
+    elif operation == "shade" and isinstance(value, str) and (
+        value == "none" or re.fullmatch("[0-9A-Fa-f]{6}", value)
+    ):
+        node.set("shadeColor", value if value == "none" else "#" + value.upper())
+    elif operation == "script" and value in ("normal", "super", "sub"):
+        script = {"super": "supscript", "sub": "subscript"}.get(value)
+        for tag in ("supscript", "subscript"):
+            if tag != script:
+                for prop in node.findall(HH + tag):
+                    node.remove(prop)
+        if script is not None and node.find(HH + script) is None:
+            etree.SubElement(node, HH + script)
     elif operation == "font" and isinstance(value, str) and value in fonts:
         ref = node.find(HH + "fontRef")
         if ref is None:
@@ -336,6 +388,8 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
             changed = clone_properties(group, nodes, [paragraph], "paraPrIDRef",
                              lambda node: paragraph_update(node, operation, value))
         elif operation in CHARACTER:
+            if operation in PARTIAL_CHARACTER and selection is None:
+                raise ValueError(UNSUPPORTED)
             if not runs and operation == "font" and original == "" and selection is None:
                 runs = paragraph.findall(HANGUL + "run")
             if not runs:

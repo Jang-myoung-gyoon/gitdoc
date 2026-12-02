@@ -19,6 +19,7 @@ jobs:
       desktop: ${{ steps.scope.outputs.desktop }}
       native_pdf: ${{ steps.scope.outputs.native_pdf }}
       browser: ${{ steps.scope.outputs.browser }}
+      browser_image_changed: ${{ steps.scope.outputs.browser_image_changed }}
       graph: ${{ steps.scope.outputs.graph }}
     steps:
       - uses: actions/checkout@v4
@@ -137,7 +138,7 @@ jobs:
           if-no-files-found: error
       - if: matrix.suite == 'hangul'
         name: Install rhwp 0.9.0 for native Hangul tests
-        run: &install-rhwp |
+        run: |
           archive="$RUNNER_TEMP/rhwp.tar.gz"
           curl --fail --location --retry 3 -o "$archive" "https://github.com/edwardkim/rhwp/releases/download/v0.9.0/rhwp-v0.9.0-linux-x86_64.tar.gz"
           echo "837910d858162537f3f04b35ae8f5ad65fb42cc8e3582b1e174ce605b6ac7952  $archive" | sha256sum --check
@@ -259,36 +260,101 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Restore pinned browser-reader image
+        id: browser-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/gitdoc-browser-image.tar.zst
+          key: gitdoc-browser-v1-${{ runner.arch }}-${{ hashFiles('.github/ci/browser-reader.Dockerfile', '.github/ci/browser-reader.Dockerfile.dockerignore', '.github/ci/browser-reader.sh', '.github/scripts/install_converter_packages.sh', 'requirements.txt', 'requirements-mcp.txt') }}
+      - name: Load cached browser-reader image
+        if: steps.browser-cache.outputs.cache-hit == 'true'
+        run: |
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/gitdoc-browser-image.tar.zst" | docker load
+          docker image inspect gitdoc-browser-reader-ci:ci --format '{{.Id}}'
+      - name: Build browser-reader image for these dependencies
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 12
+        run: docker build --platform linux/amd64 --progress plain -t gitdoc-browser-reader-ci:ci -f .github/ci/browser-reader.Dockerfile .
+      - name: Test the current checkout in the browser-reader image
+        run: &test-browser-image |
+          docker run --rm --init --shm-size=1g --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-browser.sqlite3 \
+            -v "$PWD:/workspace:ro" gitdoc-browser-reader-ci:ci bash .github/ci/browser-reader.sh test
+      - name: Archive the verified browser-reader image
+        if: >-
+          steps.browser-cache.outputs.cache-hit != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+           (github.event_name == 'pull_request' && needs.scope.outputs.browser_image_changed == 'true'))
+        run: |
+          set -o pipefail
+          docker save gitdoc-browser-reader-ci:ci | zstd -T0 -3 -o "$RUNNER_TEMP/gitdoc-browser-image.tar.zst"
+      - name: Save browser-reader image for subsequent PRs
+        if: steps.browser-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/gitdoc-browser-image.tar.zst
+          key: ${{ steps.browser-cache.outputs.cache-primary-key }}
+      - name: Pass the exact verified image to the benchmark
+        if: github.event_name == 'pull_request' && needs.scope.outputs.browser_image_changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitdoc-browser-reader-image-benchmark
+          path: ${{ runner.temp }}/gitdoc-browser-image.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  browser-reader-benchmark:
+    needs: [scope, browser-reader]
+    if: github.event_name == 'pull_request' && needs.scope.outputs.browser_image_changed == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start prebuilt preparation timer
+        run: echo "PREBUILT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Download browser-reader image
+        uses: actions/download-artifact@v4
+        with:
+          name: gitdoc-browser-reader-image-benchmark
+          path: ${{ runner.temp }}
+      - name: Load prebuilt browser-reader image
+        run: |
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/gitdoc-browser-image.tar.zst" | docker load
+          echo "PREBUILT_PREPARATION_SECONDS=$(($(date +%s) - PREBUILT_STARTED))" >> "$GITHUB_ENV"
+      - name: Run identical browser tests using the image
+        run: *test-browser-image
+      - name: Start direct preparation timer
+        run: |
+          echo "GITDOC_BROWSER_DEPS=$RUNNER_TEMP/gitdoc-browser" >> "$GITHUB_ENV"
+          echo "DIRECT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-      - name: Refresh browser converter package lists
-        id: converter-lists
-        run: .github/scripts/install_converter_packages.sh update reader
-      - name: Install browser converter packages
-        id: converter-install
-        run: .github/scripts/install_converter_packages.sh install reader
-      - name: Save browser converter installation logs
-        if: ${{ failure() && (steps.converter-lists.outcome == 'failure' || steps.converter-install.outcome == 'failure') }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: converter-install-browser
-          path: ${{ runner.temp }}/gitdoc-converters/*.log
-          if-no-files-found: error
-      - name: Install browser test dependencies
+          node-version: "22.21.1"
+      - name: Install browser-reader dependencies directly
         run: |
-          python -m pip install -r requirements.txt -r requirements-mcp.txt openpyxl==3.1.5
-          npm install --prefix "$RUNNER_TEMP/gitdoc-browser" --no-save --no-package-lock playwright@1.63.0
-          node "$RUNNER_TEMP/gitdoc-browser/node_modules/playwright/cli.js" install --with-deps chromium
-      - name: Install rhwp 0.9.0 for browser Hangul tests
-        run: *install-rhwp
-      - name: Test local web routes
-        run: python -m unittest discover -s tests -p test_browser_workspace.py -v
-      - name: Test scroll ownership in the real document viewer
-        run: NODE_PATH="$RUNNER_TEMP/gitdoc-browser/node_modules" node tests/test_browser_scroll.cjs
+          .github/scripts/install_converter_packages.sh update reader
+          .github/scripts/install_converter_packages.sh install reader
+          bash .github/ci/browser-reader.sh install
+          echo "DIRECT_PREPARATION_SECONDS=$(($(date +%s) - DIRECT_STARTED))" >> "$GITHUB_ENV"
+      - name: Run identical browser tests on the runner
+        env:
+          DOCVERS_DB: ${{ runner.temp }}/gitdoc-browser-baseline.sqlite3
+        run: bash .github/ci/browser-reader.sh test
+      - name: Report comparable environment preparation times
+        run: |
+          {
+            echo '### Browser-reader environment preparation'
+            printf '\n| Method | Seconds |\n| --- | ---: |\n'
+            printf '| Download and load the prebuilt image | %s |\n' "$PREBUILT_PREPARATION_SECONDS"
+            printf '| Set up Python and Node and install dependencies | %s |\n' "$DIRECT_PREPARATION_SECONDS"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   development-graph:
     needs: scope
