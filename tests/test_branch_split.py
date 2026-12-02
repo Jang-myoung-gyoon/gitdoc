@@ -117,7 +117,7 @@ class BranchSplitTests(unittest.TestCase):
 
     def test_split_tool_through_mcp_stdio(self):
         async def exercise():
-            spec = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"],
+            spec = StdioServerParameters(command=sys.executable, args=["-B", "-m", "mcp_server"],
                                          env={"DOCVERS_DB": str(store.DATABASE)})
             async with stdio_client(spec) as (reader, writer), ClientSession(reader, writer) as session:
                 await session.initialize()

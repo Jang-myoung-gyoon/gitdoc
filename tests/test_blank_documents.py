@@ -178,7 +178,7 @@ class BlankDocumentTests(unittest.TestCase):
 
         async def create_through_mcp():
             repository = Path(__file__).resolve().parents[1]
-            params = StdioServerParameters(command=sys.executable, args=[str(repository/"mcp_server.py")],
+            params = StdioServerParameters(command=sys.executable, args=["-B", str(repository/"mcp_server.py")],
                                            cwd=str(repository), env=dict(os.environ, DOCVERS_DB=str(store.DATABASE),
                                                                          DOCVERS_RHWP=command))
             results = []
