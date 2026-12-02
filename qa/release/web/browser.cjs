@@ -21,7 +21,10 @@ function saveResults() {
 
 function matchesURL(url, expected, query) {
   return url.origin + url.pathname === expected &&
-    Object.entries(query).every(([key, value]) => url.searchParams.get(key) === String(value));
+    Object.entries(query).every(([key, value]) => {
+      const values = url.searchParams.getAll(key);
+      return values.length === 1 && values[0] === String(value);
+    });
 }
 
 async function clickAndNavigate(page, link, expected, query = {}) {
@@ -168,6 +171,11 @@ async function pairedPreview(page, capture) {
     const previews = page.locator(firstRow).locator('.viewer-sheet img');
     assert.deepEqual(await previews.evaluateAll(images => images.map(image => image.alt)),
       ['기준 버전 1쪽', '비교 버전 1쪽']);
+    for (const version of [original, saved]) {
+      const link = page.locator(`[data-preview][data-version-id="${version.id}"] [data-view-link]`);
+      const destination = new URL(await link.getAttribute('href'), page.url());
+      assert.ok(matchesURL(destination, documentURL, { version: version.id, page: 1 }), destination.href);
+    }
     for (const endpoint of pageURLs) {
       const response = pngResponses.get(endpoint);
       assert.equal(response?.status, 200, endpoint);
@@ -209,14 +217,17 @@ async function pairedPreview(page, capture) {
   }
 }
 
-async function responsive(page, capture) {
+async function responsive(page, capture, evidence, previewRendered) {
   const viewportWidths = [390, 320];
+  if (!matchesURL(new URL(page.url()), compareURL, compareQuery)) await loadComparison(page);
+  evidence.viewport_widths = [];
   for (const width of viewportWidths) {
     await page.setViewportSize({ width, height: 720 });
     await comparison(page);
     const layout = await page.locator('.reader-controls').evaluate(header => {
-      const controls = ['.reader-home', '.reader-history', '.reader-more summary', '[data-zoom]',
-        '[data-previous]', '[data-page]', '[data-next]', '[data-previous-change]', '[data-next-change]'];
+      const controls = ['.reader-home', '.screen-title', '.reader-history', '.reader-branch', '.reader-filename',
+        '.reader-more summary', '[data-zoom]', '[data-previous]', '[data-page]', '[data-next]',
+        '[data-previous-change]', '[data-next-change]'];
       return {
         overflow: document.documentElement.scrollWidth > innerWidth + 1,
         clipped: controls.filter(selector => {
@@ -237,21 +248,28 @@ async function responsive(page, capture) {
     const bounds = await menu.boundingBox();
     assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, `${width}px overflow menu`);
     await capture(`compare-menu-${width}.png`);
-    const highlight = menu.getByRole('checkbox', { name: '시각적 차이 표시' });
-    const overlays = page.locator(firstRow).locator('canvas.viewer-overlay');
-    assert.equal(await overlays.count(), 2);
-    for (const overlay of await overlays.all()) await visible(overlay);
-    await highlight.uncheck();
-    for (const overlay of await overlays.all()) await overlay.waitFor({ state: 'hidden' });
-    await highlight.check();
-    for (const overlay of await overlays.all()) await visible(overlay);
+    if (previewRendered) {
+      const highlight = menu.getByRole('checkbox', { name: '시각적 차이 표시' });
+      const overlays = page.locator(firstRow).locator('canvas.viewer-overlay');
+      await visible(overlays.nth(0));
+      await visible(overlays.nth(1));
+      assert.equal(await overlays.count(), 2);
+      await highlight.uncheck();
+      for (const overlay of await overlays.all()) await overlay.waitFor({ state: 'hidden' });
+      await highlight.check();
+      for (const overlay of await overlays.all()) await visible(overlay);
+    }
     await page.locator('.reader-more summary').click();
     await capture(`compare-${width}.png`);
+    evidence.viewport_widths.push(width);
   }
   await clickAndNavigate(page, page.getByRole('link', { name: '문서함' }), library);
   assert.equal(new URL(page.url()).search, '');
   await visible(documentRow(page));
-  return { viewport_widths: viewportWidths };
+  if (!previewRendered) {
+    return { status: 'blocked', failure_kind: 'preview_dependency',
+      error: 'Responsive layout and navigation passed. Overlay toggling requires the paired preview.' };
+  }
 }
 
 async function record(page, id, action) {
@@ -261,8 +279,14 @@ async function record(page, id, action) {
     evidence.screenshots.push(filename);
   };
   try {
-    Object.assign(evidence, await action(capture));
-    cases[id] = { status: 'pass', evidence };
+    const observed = await action(capture, evidence);
+    if (observed?.status === 'blocked') {
+      const { status, failure_kind, error } = observed;
+      cases[id] = { status, failure_kind, evidence: { ...evidence, error } };
+    } else {
+      Object.assign(evidence, observed);
+      cases[id] = { status: 'pass', evidence };
+    }
   } catch (error) {
     if (error.previewResponses) evidence.preview_responses = error.previewResponses;
     const screenshot = id + '-failure.png';
@@ -323,12 +347,9 @@ async function main() {
         ];
         return { comparison_url: comparisonURL, versions };
       });
-      if (await record(page, 'web.docx.preview', capture => pairedPreview(page, capture))) {
-        await record(page, 'web.docx.responsive', capture => responsive(page, capture));
-      } else {
-        cases['web.docx.responsive'] = { status: 'blocked', failure_kind: 'preview_dependency',
-          evidence: { error: 'Paired preview did not render. See web.docx.preview.' } };
-      }
+      const previewRendered = await record(page, 'web.docx.preview', capture => pairedPreview(page, capture));
+      await record(page, 'web.docx.responsive',
+        (capture, evidence) => responsive(page, capture, evidence, previewRendered));
     } finally {
       try {
         await context.tracing.stop({ path: path.join(output, 'browser-trace.zip') });
