@@ -53,28 +53,43 @@ def editor_executable():
 
 
 def edit_pdf_bytes(data, page, operation, note, source=None, *, destination=None):
+    request = dict(page=page, operation=operation, note=note)
+    if operation == "move":
+        request["destination"] = destination
+    output, (base, inserted_at, inserted, deleted_at) = run_editor(
+        data, request, source if operation == "insert" else None
+    )
+    return output, (base, inserted_at, inserted, deleted_at)
+
+
+def extract_pdf_pages(data, pages):
+    return run_editor(data, {"operation": "extract", "pages": pages})
+
+
+def extract_separate_pdf_pages(data, pages, staging):
+    _, numbers = run_editor(data, {"operation": "extract_separate", "pages": pages}, output_dir=staging)
+    return [staging / f"page-{number}.pdf" for number in numbers]
+
+
+def run_editor(data, request, source=None, *, output_dir=None):
     executable = editor_executable()
     with TemporaryDirectory(prefix="gitdoc-pdf-") as directory:
         work = Path(directory)
         original = work / "original.pdf"
-        output = work / "edited.pdf"
+        output = output_dir if output_dir is not None else work / "edited.pdf"
         original.write_bytes(data)
         arguments = [executable, original, output]
-        if operation == "insert" and source is not None:
+        if source is not None:
             incoming = work / "incoming.pdf"
             incoming.write_bytes(source)
             arguments.append(incoming)
-        request = dict(page=page, operation=operation, note=note)
-        if operation == "move":
-            request["destination"] = destination
         try:
             result = subprocess.run(arguments, input=json.dumps(request),
                                     encoding="utf-8", errors="replace", capture_output=True,
                                     timeout=60, creationflags=NO_WINDOW)
             if result.returncode:
                 raise ValueError(result.stderr.strip() or INVALID)
-            base, inserted_at, inserted, deleted_at = json.loads(result.stdout)
-            return output.read_bytes(), (base, inserted_at, inserted, deleted_at)
+            return (output.read_bytes() if output_dir is None else None), json.loads(result.stdout)
         except subprocess.TimeoutExpired as error:
             raise ValueError("PDF 편집 시간이 초과되었습니다.") from error
         except (OSError, json.JSONDecodeError) as error:

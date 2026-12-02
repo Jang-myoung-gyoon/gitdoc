@@ -150,6 +150,10 @@ def comparison_text(version):
     return "\n".join(line for line in text.splitlines() if not marker.fullmatch(line))
 
 
+def pdf_page_texts(reader):
+    return (page.extract_text() or "" for page in reader.pages)
+
+
 def extract(extension, data):
     if extension in ZIP_MARKERS:
         yield from office_lines(extension, data)
@@ -158,8 +162,8 @@ def extract(extension, data):
     elif extension in ODF_MIMETYPES:
         yield from odf_lines(data)
     elif extension == "pdf":
-        for number, page in enumerate(PdfReader(io.BytesIO(data)).pages, 1):
-            lines = (page.extract_text() or "").splitlines()
+        for number, text in enumerate(pdf_page_texts(PdfReader(io.BytesIO(data))), 1):
+            lines = text.splitlines()
             if any(line.strip() for line in lines):
                 yield f"[페이지 {number}]"
                 yield from lines

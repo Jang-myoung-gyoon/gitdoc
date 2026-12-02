@@ -1,6 +1,7 @@
 """Local JSON-lines interface for the native GitDoc window."""
 
 import json
+import os
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,7 @@ from document_render import use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
 from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
+from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
 from editing import docx_tracked_changes, editable_office_blocks, read_pdf_notes
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
@@ -32,6 +34,7 @@ from store import (
 )
 from uploads import load_local_file, prepare_upload
 from workbook import read_workbook
+from pdf_edit import extract_pdf_pages, extract_separate_pdf_pages
 from pdf_text_edit import pdf_text_targets
 from pdf_objects import edit_objects, open_objects
 from workflow import merge_revision, require, reset_branch, restore_revision, review_revision, save_document_edit, save_proposal, split_branch
@@ -229,9 +232,74 @@ def save_file(doc, version, path, format, overwrite=True):
         data = content(doc, version)
     elif format == "pdf":
         data = page_path(record).read_bytes()
+    elif format == "txt" and source == "pdf":
+        data = plain_text(content(doc, version))
     else:
         data = convert_format(source, format, content(doc, version))
     write_export(path, data, overwrite=overwrite)
+    return format
+
+
+def save_pdf_pages(doc, version, pages, path):
+    if Path(path).suffix.lower() != ".pdf":
+        raise ValueError(".pdf 확장자로 저장하세요.")
+    data, count = extract_pdf_pages(pdf_content(doc, version), pages)
+    write_pdf_export(path, data)
+    return count
+
+
+def save_separate_pdf_pages(doc, version, pages, path):
+    folder = Path(path).resolve()
+    data = pdf_content(doc, version)
+    with tempfile.TemporaryDirectory(prefix=".gitdoc-pdf-", dir=folder) as directory:
+        staged = extract_separate_pdf_pages(data, pages, Path(directory))
+        published = []
+        try:
+            for source in staged:
+                target = folder / source.name
+                os.link(source, target)
+                published.append((source, target))
+        except OSError as error:
+            for source, target in published:
+                if target.exists() and source.samefile(target):
+                    target.unlink(missing_ok=True)
+            if isinstance(error, FileExistsError):
+                raise ValueError("같은 이름의 파일이 있습니다. 다른 폴더를 선택하세요.") from error
+            raise
+    return len(staged)
+
+
+def pdf_content(doc, version):
+    with database() as db:
+        record = item(db, doc, version, "extension, content")
+    if record["extension"] != "pdf":
+        raise ValueError("PDF 버전을 선택하세요.")
+    return record["content"]
+
+
+def write_pdf_export(path, data):
+    try:
+        write_export(path, data, overwrite=False)
+    except FileExistsError as error:
+        raise ValueError("같은 이름의 파일이 있습니다. 새 파일 이름을 선택하세요.") from error
+
+
+def pdf_image_targets(doc, version, page):
+    return image_targets(pdf_content(doc, version), page)
+
+
+def save_pdf_image(doc, version, page, index, path):
+    if Path(path).suffix.lower() != ".png":
+        raise ValueError(".png 확장자로 저장하세요.")
+    write_pdf_export(path, embedded_image_png(pdf_content(doc, version), page, index))
+    return "png"
+
+
+def save_pdf_annotations(doc, version, path):
+    format = Path(path).suffix.lower().removeprefix(".")
+    if format not in ("txt", "html", "md"):
+        raise ValueError(".txt, .html 또는 .md 확장자로 저장하세요.")
+    write_pdf_export(path, annotation_summary(pdf_content(doc, version), format))
     return format
 
 
@@ -390,6 +458,9 @@ OPERATIONS = {
     "view": view, "page_notes": page_notes, "page_text": preview_text, "pdf_changes": pdf_changes, "register": register, "create_blank": create_blank,
     "branch": create_branch, "split_branch": split_branch, "submit": submit, "edit": edit, "edit_contents": edit_contents, "review": review,
     "restore": restore, "rewind": rewind, "save": save_file, "print": print_preview, "merge": merge,
+    "save_pdf_pages": save_pdf_pages, "save_separate_pdf_pages": save_separate_pdf_pages,
+    "pdf_image_targets": pdf_image_targets, "save_pdf_image": save_pdf_image,
+    "save_pdf_annotations": save_pdf_annotations,
     "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects, "docx_revision_targets": docx_revision_targets,
     "browser": open_browser_view, "font_raster": font_raster,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,

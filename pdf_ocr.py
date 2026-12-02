@@ -1,10 +1,10 @@
-"""Store a searchable text layer over a scanned PDF page without changing its image."""
+"""Store a searchable text layer over selected scanned PDF pages without changing their images."""
 
 import ctypes
 import io
 from contextlib import closing
+from hashlib import sha256
 
-from PIL import ImageChops
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
 from pypdf.generic import ArrayObject, DictionaryObject, NameObject
@@ -103,42 +103,62 @@ def add_layer(writer, page, layer, matrix):
 
 
 def searchable_pdf(data, number):
+    return searchable_pdf_pages(data, [number])
+
+
+def scan_page(data, number):
+    with PDFIUM_LOCK, PdfDocument(data) as document, closing(document[number - 1]) as canvas:
+        with closing(canvas.get_textpage()) as text:
+            if text.get_text_bounded().strip():
+                raise ValueError(HAS_TEXT)
+        return placement(canvas, (0, 0, 1, 1)), render(canvas)
+
+
+def image_fingerprint(image):
+    return image.size, image.mode, sha256(image.tobytes()).digest()
+
+
+def verify_search_layer(document, reader, number, lines, fingerprint):
+    extracted = " ".join(reader.pages[number - 1].extract_text().split())
+    with closing(document[number - 1]) as canvas:
+        with closing(canvas.get_textpage()) as text:
+            searchable = " ".join(text.get_text_bounded().split())
+        actual = image_fingerprint(render(canvas))
+    expected = [" ".join(value.split()) for value, _ in lines]
+    if actual != fingerprint or any(line not in extracted or line not in searchable for line in expected):
+        raise ValueError(INVALID)
+
+
+def searchable_pdf_pages(data, pages):
     try:
         reader = checked_reader(data)
-        original = selected_page(reader, number)
-        if original.extract_text().strip():
-            raise ValueError(HAS_TEXT)
+        if not isinstance(pages, list) or not pages:
+            raise ValueError("OCR할 PDF 페이지 번호를 확인하세요.")
+        for number in pages:
+            if selected_page(reader, number).extract_text().strip():
+                raise ValueError(HAS_TEXT)
 
-        with PDFIUM_LOCK, PdfDocument(data) as document, closing(document[number - 1]) as canvas:
-            with closing(canvas.get_textpage()) as text:
-                if text.get_text_bounded().strip():
-                    raise ValueError(HAS_TEXT)
-            matrix = placement(canvas, (0, 0, 1, 1))
-            before = render(canvas)
-
-        def read_png():
-            image = io.BytesIO()
-            before.save(image, format="PNG")
-            return image.getvalue()
-
-        lines = recognized_lines(read_png)
         writer = PdfWriter(clone_from=reader)
-        page = selected_page(writer, number)
-        add_layer(writer, page, text_layer(lines, writer), matrix)
+        verification = {}
+        for number in sorted(set(pages)):
+            matrix, before = scan_page(data, number)
+
+            def read_png():
+                image = io.BytesIO()
+                before.save(image, format="PNG")
+                return image.getvalue()
+
+            lines = recognized_lines(read_png)
+            add_layer(writer, writer.pages[number - 1], text_layer(lines, writer), matrix)
+            verification[number] = (lines, image_fingerprint(before))
+
         output = io.BytesIO()
         writer.write(output)
         updated = output.getvalue()
-
-        page = selected_page(PdfReader(output), number)
-        expected = [" ".join(value.split()) for value, _ in lines]
-        extracted = " ".join(page.extract_text().split())
-        with PDFIUM_LOCK, PdfDocument(updated) as document, closing(document[number - 1]) as canvas:
-            with closing(canvas.get_textpage()) as text:
-                searchable = " ".join(text.get_text_bounded().split())
-            after = render(canvas)
-        if (any(line not in extracted or line not in searchable for line in expected) or
-                before.size != after.size or ImageChops.difference(before, after).getbbox()):
-            raise ValueError(INVALID)
+        saved = PdfReader(output)
+        with PDFIUM_LOCK, PdfDocument(updated) as document:
+            for number, (lines, fingerprint) in verification.items():
+                verify_search_layer(document, saved, number, lines, fingerprint)
         return updated
     except (OSError, PyPdfError, PdfiumError, PreviewError, RuntimeError, KeyError, IndexError, TypeError) as error:
         raise ValueError(INVALID) from error
