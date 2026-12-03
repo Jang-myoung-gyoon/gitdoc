@@ -303,9 +303,16 @@ jobs:
       - name: Prepare the native desktop QA driver
         continue-on-error: true
         run: python -m pip install -r qa/release/desktop/requirements.txt
+      - name: Prepare Node for the installed browser QA driver
+        id: browser-node
+        continue-on-error: true
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
       - name: Execute installed QA against the uploaded package
         env:
           QA_TARGET: ${{ matrix.target }}
+          QA_NODE_SETUP: ${{ steps.browser-node.outcome }}
           QA_OFFICE_SETUP: ${{ matrix.target == 'macos' && steps.office-macos.outcome || steps.office-windows.outcome }}
           QA_SOFFICE: ${{ steps.office-macos.outputs.soffice || steps.office-windows.outputs.soffice }}
         run: |

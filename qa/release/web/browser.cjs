@@ -398,6 +398,7 @@ async function main() {
       args: ['--disable-background-networking', '--no-proxy-server'],
       timeout: 20000,
     });
+    console.log(`Node ${process.version}; Playwright ${require('playwright/package.json').version}; Chromium ${browser.version()}`);
     stage = 'browser_runtime';
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },

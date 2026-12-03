@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+from shutil import which
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -14,6 +15,8 @@ from tempfile import TemporaryDirectory
 from verify import CATALOG, PACKAGES, expected_build, read_json, require, required_cases, sha256, write_json
 
 ROOT = Path(__file__).resolve().parent
+# Keep this aligned with .github/ci/browser-reader.sh.
+PLAYWRIGHT_PACKAGE = "playwright@1.63.0"
 DRIVERS = {
     "desktop": ("desktop.docx.selection-save-reopen",),
     "web": ("web.docx.compare-saved", "mcp.stdio.edit-reopen"),
@@ -46,6 +49,36 @@ def command(log, args, *, cwd=None, env=None, timeout=300):
         out.write(("\n> " + subprocess.list2cmdline([str(arg) for arg in args]) + "\n").encode())
         out.flush()
         subprocess.run(args, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT, check=True, timeout=timeout)
+
+
+def provision_browser(work, log, env):
+    stage = "Node setup"
+    try:
+        outcome = os.environ.get("QA_NODE_SETUP")
+        require(outcome == "success", f"actions/setup-node outcome: {outcome or 'missing'}")
+        executable = which("node.exe" if os.name == "nt" else "node", path=env["PATH"])
+        require(executable, "Node executable is missing from the runner PATH")
+        node = Path(executable).resolve(strict=True)
+        # Invoke npm through Node to avoid shell parsing of Windows .cmd shims and paths with spaces.
+        npm = (node.parent / "node_modules/npm/bin/npm-cli.js" if os.name == "nt" else
+               node.parent.parent / "lib/node_modules/npm/bin/npm-cli.js")
+        command(log, [node, "--version"], cwd=work, env=env, timeout=15)
+        stage = "Playwright install"
+        deps = work / "browser dependencies"
+        deps.mkdir()
+        paths = {"NODE_PATH": str(deps / "node_modules"), "PLAYWRIGHT_BROWSERS_PATH": str(deps / "chromium")}
+        setup_env = {**env, **paths}
+        command(log, [node, npm, "install", "--prefix", deps, "--no-save", "--no-package-lock",
+                      "--ignore-scripts", PLAYWRIGHT_PACKAGE], cwd=deps, env=setup_env, timeout=180)
+        stage = "Chromium install"
+        cli = Path(paths["NODE_PATH"]) / "playwright/cli.js"
+        command(log, [node, cli, "install", "chromium"], cwd=deps, env=setup_env, timeout=300)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        message = f"{stage} failed: {error}"
+        with log.open("a", encoding="utf-8") as evidence:
+            print(message, file=evidence)
+        return {"browser_setup_error": message}, {}
+    return {"node": str(node)}, paths
 
 
 class EnvironmentBlocked(ValueError):
@@ -146,7 +179,7 @@ def run(args):
     require(names == {"install.identity", *(case for group in DRIVERS.values() for case in group)},
             "required cases and installed driver assignments differ")
     with TemporaryDirectory(prefix="gitdoc-installed-", dir=os.environ["RUNNER_TEMP"]) as scratch:
-        work = Path(scratch)
+        work = Path(scratch).resolve()
         home = work / "home"
         home.mkdir()
         for path in ("AppData/Roaming", "AppData/Local"):
@@ -182,6 +215,7 @@ def run(args):
             else:
                 results.append(record(build, "install.identity", "pass", None,
                                       f"Installed {build['package_name']} at version {build['version']}", log, output))
+                browser_context, browser_env = provision_browser(work, output / "browser-setup.log", env)
                 context = work / "context.json"
                 write_json(context, {
                     "build": build, "package": str(package.resolve()), "install_root": str(install_root),
@@ -190,9 +224,11 @@ def run(args):
                     "handoff": str(work / "desktop-handoff.json"), "catalog": str(CATALOG),
                     "office_setup": os.environ.get("QA_OFFICE_SETUP"),
                     "soffice": os.environ.get("QA_SOFFICE"),
+                    **browser_context,
                 })
                 for name, cases in DRIVERS.items():
-                    results.extend(drive(name, cases, context, output, env, build))
+                    driver_env = {**env, **browser_env} if name == "web" else env
+                    results.extend(drive(name, cases, context, output, driver_env, build))
         finally:
             uninstaller = work / "GitDoc/unins000.exe"
             if args.target == "windows" and uninstaller.is_file():
