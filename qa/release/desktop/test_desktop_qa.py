@@ -173,6 +173,44 @@ class WindowsControlTests(unittest.TestCase):
         self.api.click.assert_not_called()
 
 
+class PaperLocatorTests(unittest.TestCase):
+    def setUp(self):
+        # Windows installed QA 47041633939, after opening the blank DOCX.
+        self.bold = Control("Button", ("B",), "", (849, 373, 866, 396), False)
+        self.controls = [self.bold]
+        self.bounds = (0, 0, 1200, 950)
+        self.api = Mock(focused=Mock(return_value=True), capture=Mock(return_value=self.bounds),
+                        controls=Mock(side_effect=lambda _: iter(self.controls)))
+        self.driver = run.DesktopCase(self.api, 1, None, Path("."), Mock())
+        patcher = patch.object(run, "wait_for", probe_frames)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_disabled_bold_anchors_paper_but_cannot_be_clicked(self):
+        with patch.object(run, "paper_point", return_value=(740, 510)) as paper:
+            self.assertEqual(self.driver.locate_paper(), (740, 510))
+        paper.assert_called_once_with(Path("02-blank-docx.png"), self.bounds, 396)
+        with self.assertRaisesRegex(RuntimeError, "Timed out"):
+            self.driver.button("B")
+        self.api.click.assert_not_called()
+        self.bold.enabled = True
+        self.assertIs(self.driver.button("B"), self.bold)
+
+    def test_rejects_duplicate_bold_labels_and_invalid_roles_or_bounds(self):
+        for controls in (
+            [self.bold, Control("Button", ("B",), "", (875, 373, 892, 396), True)],
+            [Control("Text", ("B",), "", self.bold.bounds, True)],
+            [Control("Button", ("B",), "", (849, 373, 849, 396), True)],
+            [Control("Button", ("B",), "", (849, 396, 866, 373), True)],
+            [Control("Button", ("B",), "", (849, 373, 866, float("inf")), True)],
+        ):
+            with self.subTest(controls=controls):
+                self.controls = controls
+                with self.assertRaisesRegex(RuntimeError, "Timed out"):
+                    self.driver.locate_paper()
+        self.api.capture.assert_not_called()
+
+
 class SaveModalTests(unittest.TestCase):
     def setUp(self):
         # Control geometry from the macOS 0.1.9 save-modal capture.
