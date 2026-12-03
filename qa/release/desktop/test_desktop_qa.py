@@ -20,7 +20,16 @@ import installed
 import native
 import preview
 import store
+from native import Control
 from verify import verify_evidence
+
+
+def probe_frames(description, locate):
+    for _ in range(3):
+        node = locate()
+        if node:
+            return node
+    raise RuntimeError(f"Timed out waiting for {description}")
 
 
 class WindowsWindowTests(unittest.TestCase):
@@ -71,6 +80,174 @@ class WindowsWindowTests(unittest.TestCase):
         self.assertTrue(self.api.focused(123))
 
 
+class FakeCOMError(RuntimeError):
+    def __init__(self, hresult):
+        super().__init__(f"COM HRESULT {hresult & 0xFFFFFFFF:#010x}")
+        self.hresult = hresult
+
+
+class WindowsControlTests(unittest.TestCase):
+    def setUp(self):
+        self.api = object.__new__(native.Windows)
+        self.api.uia_error = FakeCOMError
+        self.api.log = Mock()
+        self.api.fixture_hwnd = 42
+        self.api.fixture_pid = 123
+        self.api.user32 = Mock()
+        self.api.user32.GetForegroundWindow.return_value = 42
+        self.api.owner_pid = Mock(return_value=123)
+        self.api.click = Mock()
+        self.initial = self.window(self.button())
+        self.api.window_from_handle = Mock(return_value=self.initial)
+        self.driver = run.DesktopCase(self.api, 123, self.initial, None, self.api.log)
+        self.stale = self.button()
+        self.stale.rectangle.side_effect = FakeCOMError(-2147220991)
+        modules = {"pywinauto.uia_defines": SimpleNamespace(NoPatternInterfaceError=LookupError)}
+        for patcher in (patch.dict(sys.modules, modules), patch.object(run, "wait_for", probe_frames),
+                        patch.object(run.time, "sleep")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def button(bounds=(30, 40, 80, 60)):
+        left, top, right, bottom = bounds
+        return Mock(element_info=SimpleNamespace(control_type="Button"),
+                    rectangle=Mock(return_value=SimpleNamespace(left=left, top=top, right=right, bottom=bottom)),
+                    window_text=Mock(return_value="편집 종료"), is_enabled=Mock(return_value=True),
+                    is_visible=Mock(return_value=True))
+
+    @staticmethod
+    def window(*nodes):
+        window = WindowsControlTests.button((0, 0, 200, 200))
+        window.element_info = SimpleNamespace(handle=42, process_id=123)
+        window.descendants.return_value = nodes
+        return window
+
+    def click_editor_exit(self):
+        self.driver.click(self.driver.button("편집 종료").center)
+
+    def test_clicks_only_the_fresh_match_after_stale_child(self):
+        self.initial.descendants.return_value += (self.stale,)
+        refreshed = self.window(self.button((50, 80, 100, 100)))
+        self.api.window_from_handle.side_effect = [self.initial, refreshed]
+        self.click_editor_exit()
+        self.assertEqual([call.args for call in self.api.window_from_handle.call_args_list], [(42,), (42,)])
+        refreshed.descendants.assert_called_once()
+        self.api.click.assert_called_once_with(75, 90)
+
+    def test_persistent_stale_child_fails_after_two_refreshes(self):
+        self.initial.descendants.return_value += (self.stale,)
+        self.api.window_from_handle.side_effect = [self.initial, self.window(self.stale), self.window(self.stale)]
+        with self.assertRaisesRegex(FakeCOMError, "0x80040201"):
+            self.click_editor_exit()
+        self.assertEqual(self.api.window_from_handle.call_count, 3)
+        self.api.click.assert_not_called()
+
+    def test_duplicate_matches_after_refresh_never_click(self):
+        duplicate = self.window(self.button(), self.button())
+        self.initial.descendants.return_value = (self.stale,)
+        self.api.window_from_handle.side_effect = [self.initial, duplicate, duplicate, duplicate]
+        with self.assertRaisesRegex(RuntimeError, "Timed out"):
+            self.click_editor_exit()
+        self.api.click.assert_not_called()
+
+    def test_unexpected_com_errors_propagate_without_clicking_or_refreshing(self):
+        for member, hresult in (("rectangle", -2147467259), ("window_text", -2147220991)):
+            with self.subTest(member=member):
+                button = self.button()
+                failure = FakeCOMError(hresult)
+                getattr(button, member).side_effect = failure
+                self.initial.descendants.return_value = [button]
+                with self.assertRaises(FakeCOMError) as error:
+                    self.click_editor_exit()
+                self.assertIs(error.exception, failure)
+        self.assertEqual(self.api.window_from_handle.call_count, 2)
+        self.api.click.assert_not_called()
+
+    def test_focus_loss_during_refresh_prevents_reattaching_or_clicking(self):
+        self.initial.descendants.return_value = (self.stale,)
+        self.api.user32.GetForegroundWindow.side_effect = [42, 42, 42, 43]
+        with self.assertRaises(run.Blocked):
+            self.click_editor_exit()
+        self.api.window_from_handle.assert_called_once_with(42)
+        self.api.click.assert_not_called()
+
+
+class SaveModalTests(unittest.TestCase):
+    def setUp(self):
+        # Control geometry from the macOS 0.1.9 save-modal capture.
+        control = native.Control
+        self.submit = control("AXButton", ("저장",), "", (332, 404, 362.25, 422), True)
+        self.controls = [
+            control("AXButton", ("수정안 저장",), "", (872.5, 110, 939.75, 128), True),
+            control("AXButton", ("저장",), "", (840, 110, 870, 128), True),
+            control("AXStaticText", ("수정안 저장",), "수정안 저장", (332, 337, 414.56, 359), True),
+            control("AXStaticText", ("변경 사유 (선택)",), "변경 사유 (선택)", (332, 362, 414.125, 378), True),
+            control("AXTextField", ("변경 사유 (선택)",), "", (332, 381, 680, 401), True),
+            control("AXButton", ("취소",), "", (370.25, 404, 400.5, 422), True),
+            self.submit,
+        ]
+        self.api = Mock(focused=Mock(return_value=True), bounds=Mock(return_value=(0, 25, 1024, 706)),
+                        controls=Mock(side_effect=lambda _: iter(self.controls)))
+        self.driver = run.DesktopCase(self.api, 1, None, None, Mock())
+        for patcher in (patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_duplicate_reason_label_and_background_save_click_only_modal_submit(self):
+        self.driver.submit_save_modal()
+        self.api.click.assert_called_once_with(*self.submit.center)
+
+    def test_ambiguous_modal_submit_never_clicks(self):
+        self.controls.append(native.Control("AXButton", ("저장",), "", (333, 404, 363, 422), True))
+        with self.assertRaisesRegex(RuntimeError, "save modal submit button"):
+            self.driver.submit_save_modal()
+        self.api.click.assert_not_called()
+
+    def test_disabled_or_missing_modal_submit_never_clicks_background(self):
+        self.submit.enabled = False
+        with self.assertRaisesRegex(RuntimeError, "save modal submit button"):
+            self.driver.submit_save_modal()
+        self.api.click.assert_not_called()
+
+
+class ReopenLocatorTests(unittest.TestCase):
+    def test_saved_version_and_find_input_are_identified_on_both_platforms(self):
+        for button, text, field, editor in (
+            ("AXButton", "AXStaticText", "AXTextField", "AXTextArea"),
+            ("Button", "Text", "Edit", "Document"),
+        ):
+            with self.subTest(platform=button):
+                def control(role, label, y, value=""):
+                    return Control(role, (label,), value, (20, y, 120, y + 10), True)
+
+                open_editor = control(button, "본문 편집", 20)
+                find = control(button, "찾기·바꾸기", 60)
+                query = control(field, "찾을 문구", 90)
+                find_next = control(button, "다음 찾기", 110)
+                close_find = control(button, "닫기", 130)
+                exit_editor = control(button, "편집 종료", 150)
+                api = Mock(bounds=Mock(return_value=(0, 0, 200, 200)))
+                api.controls.side_effect = [
+                    [open_editor],
+                    [control(text, "main  ·  v1.0.1", 40)],
+                    [find],
+                    [control(text, "찾을 문구", 75), query],
+                    [find_next],
+                    [control(editor, "", 170, fixture.AFTER)],
+                    [close_find],
+                    [exit_editor],
+                ]
+                driver = run.DesktopCase(api, 1, None, Path("."), Mock())
+                with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
+                    driver.open_saved_editor(SimpleNamespace(label="v1.0.1"), "reopen.png")
+                self.assertEqual([call.args for call in api.click.call_args_list], [
+                    node.center for node in (open_editor, find, query, find_next, close_find, exit_editor)
+                ])
+                self.assertEqual([call.args[0] for call in api.key.call_args_list], list(fixture.NEW))
+                api.capture.assert_called_once_with(1, None, Path("reopen.png"))
+
+
 class ConverterSandboxTests(unittest.TestCase):
     def test_macos_requires_network_deny_wrapper_even_when_unavailable(self):
         with patch.object(preview.sys, "platform", "darwin"), patch.object(
@@ -119,6 +296,57 @@ def docx(*runs):
 
 def upload(data, text):
     return fixture.TITLE + ".docx", "docx", len(data), sha256(data).hexdigest(), "", text, data
+
+
+class FormatPickerTest(unittest.TestCase):
+    def test_explicit_docx_selection_from_ax_and_uia_snapshots(self):
+        # Minimal extracts of the failed first-launch captures. Popup rows are
+        # simulated using the selectable button roles used by the native UI.
+        cases = (
+            ("macOS",
+             Control("AXStaticText", ["파일 형식"], "파일 형식", (317, 384, 365.25, 400), True),
+             Control("AXPopUpButton", [], "DOCX", (317, 403, 417, 421), True),
+             "AXCheckBox"),
+            ("Windows",
+             Control("Text", ["파일 형식"], "", (455, 550, 510, 567), True),
+             Control("ComboBox", [""], "", (455, 570, 555, 589), True),
+             "Button"),
+        )
+        for platform, label, picker, option_role in cases:
+            with self.subTest(platform=platform):
+                left, top, right, bottom = picker.bounds
+                unrelated = Control(picker.role, [], "", (left - 200, top, right - 200, bottom), True)
+                option = Control(option_role, ["DOCX · 문서"], "", (left, bottom + 4, right, bottom + 22), True)
+
+                class Popup:
+                    def __init__(self):
+                        self.clicks = []
+
+                    def focused(self, pid):
+                        return pid == 1
+
+                    def bounds(self, window):
+                        return (0, 25, 1024, 706)
+
+                    def controls(self, window):
+                        if self.clicks == [picker.center]:
+                            return [label, picker, option]
+                        return [label, unrelated, picker]
+
+                    def click(self, x, y):
+                        self.clicks.append((x, y))
+
+                popup = Popup()
+                driver = run.DesktopCase(popup, 1, None, None, lambda _: None)
+                # Probe each frame once so a failed locator fails immediately.
+                def probe(description, locate):
+                    result = locate()
+                    self.assertTrue(result, description)
+                    return result
+
+                with patch.object(run, "wait_for", side_effect=probe), patch.object(run.time, "sleep"):
+                    driver.select_docx()
+                self.assertEqual(popup.clicks, [picker.center, option.center])
 
 
 class FixtureTest(unittest.TestCase):
@@ -334,11 +562,7 @@ class ControllerTest(unittest.TestCase):
         verify_evidence(self.output, case["evidence"], "desktop")
         return stages, case
 
-    def test_macos_handoff_is_consumed_by_web_comparison(self):
-        self.context("macos")
-        stages, case = self.run_controller()
-        self.assertEqual((stages, case["status"], case["failure_kind"]), (["first-launch", "reopen"], "pass", None))
-        self.assertEqual(len(case["evidence"]), 3)
+    def assert_web_consumes_handoff(self):
         web_db = self.work / "web-copy.sqlite3"
         result = subprocess.run(
             [sys.executable, "-B", "-c", """
@@ -357,13 +581,23 @@ print(json.dumps(desktop_fixture(context, context["build"], Path(sys.argv[2]))))
         self.assertEqual(web["document_id"], original.document_id)
         self.assertEqual(web["original_version_id"], original.version_id)
         self.assertEqual(web["saved_version_id"], saved.version_id)
+        self.assertEqual(web["original_sha256"], original.digest)
         self.assertEqual(web["saved_sha256"], saved.digest)
+        self.assertEqual(fixture.verify(original, fixture.versions(web_db)), saved)
+
+    def test_macos_handoff_is_consumed_by_web_comparison(self):
+        self.context("macos")
+        stages, case = self.run_controller()
+        self.assertEqual((stages, case["status"], case["failure_kind"]), (["first-launch", "reopen"], "pass", None))
+        self.assertEqual(len(case["evidence"]), 3)
+        self.assert_web_consumes_handoff()
 
     def test_windows_uses_the_controller_executable_and_report_contract(self):
         self.context("windows")
         stages, case = self.run_controller()
         self.assertEqual((stages, case["status"]), (["first-launch", "reopen"], "pass"))
         self.assertTrue(self.handoff.is_file())
+        self.assert_web_consumes_handoff()
 
     def test_reopen_failure_preserves_reason_and_prevents_handoff(self):
         self.assert_blocked_handoff("reopen", "fail", "product", "reopen did not show the saved marker")
