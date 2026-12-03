@@ -18,7 +18,7 @@ from desktop import legacy_word_text
 from desktop.exporting import convert_format
 from desktop.paged_editor import PagedEditor
 from editing import WORD, XML_SPACE, editable_office_blocks, open_package, parse_part, rewrite_package
-from preview import BUNDLED_BIN, PreviewError, executable, office_profile, run_converter
+from preview import BUNDLED_BIN, PreviewError, executable, office_profile, run_office_converter
 
 W = f"{{{WORD}}}"
 NS = {"w": WORD}
@@ -165,9 +165,8 @@ class LegacyWordTextTests(unittest.TestCase):
         independent = self.folder / "independent"
         independent.mkdir()
         profile = office_profile(independent)
-        run_converter([self.soffice, f"-env:UserInstallation={profile.as_uri()}", "--headless",
-                       "--convert-to", "docx:Office Open XML Text", "--outdir", str(independent),
-                       str(path)], independent)
+        run_office_converter(self.soffice, ["--headless", "--convert-to", "docx:Office Open XML Text",
+                                            "--outdir", str(independent), str(path)], profile, independent)
         self.independent_docx = independent / "revision.docx"
         return properties(self.independent_docx)
 

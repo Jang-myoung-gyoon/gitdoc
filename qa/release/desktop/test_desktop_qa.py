@@ -9,15 +9,102 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import fixture
 import run
 import installed
+import native
+import preview
 import store
 from verify import verify_evidence
+
+
+class WindowsWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.api = object.__new__(native.Windows)
+        self.api.log = Mock()
+        self.api.last_candidates = None
+        self.api.native_windows = Mock(return_value=[
+            (40, "GitDoc", False, False), (41, "GitDoc", True, True), (42, "GitDoc", True, False),
+        ])
+        self.api.owner_pid = Mock(return_value=123)
+        self.api.uia_error = RuntimeError
+        self.info = SimpleNamespace(handle=42, process_id=123, control_type="Window",
+                                    element=SimpleNamespace(CurrentProviderDescription="Fixture provider"))
+        self.wrapper = SimpleNamespace(element_info=self.info)
+        self.api.window_from_handle = Mock(return_value=self.wrapper)
+
+    def test_connects_uia_by_unique_visible_unowned_fixture_hwnd(self):
+        self.assertIs(self.api.window(123), self.wrapper)
+        self.api.native_windows.assert_called_once_with(123)
+        self.api.window_from_handle.assert_called_once_with(42)
+        self.assertIn("Fixture provider", self.api.log.call_args.args[0])
+
+    def test_rejects_ambiguous_windows_without_uia_lookup(self):
+        self.api.native_windows.return_value.append((43, "GitDoc", True, False))
+        self.assertIsNone(self.api.window(123))
+        self.api.window_from_handle.assert_not_called()
+
+    def test_rejects_wrong_provider_pid_and_reused_native_handle(self):
+        self.info.process_id = 456
+        self.assertIsNone(self.api.window(123))
+        self.info.process_id = 123
+        self.api.owner_pid.return_value = 456
+        self.assertIsNone(self.api.window(123))
+
+    def test_retries_when_uia_cannot_resolve_the_fixture_handle(self):
+        self.api.window_from_handle.side_effect = [RuntimeError("provider initializing"), self.wrapper]
+        self.assertIsNone(self.api.window(123))
+        self.assertIn("RuntimeError", self.api.log.call_args.args[0])
+        self.assertIs(self.api.window(123), self.wrapper)
+
+    def test_foreground_must_be_the_verified_hwnd_even_for_the_right_pid(self):
+        self.assertIs(self.api.window(123), self.wrapper)
+        self.api.user32 = Mock()
+        self.api.user32.GetForegroundWindow.return_value = 41
+        self.assertFalse(self.api.focused(123))
+        self.api.user32.GetForegroundWindow.return_value = 42
+        self.assertTrue(self.api.focused(123))
+
+
+class ConverterSandboxTests(unittest.TestCase):
+    def test_macos_requires_network_deny_wrapper_even_when_unavailable(self):
+        with patch.object(preview.sys, "platform", "darwin"), patch.object(
+            preview.subprocess, "run", side_effect=FileNotFoundError
+        ) as spawn:
+            with self.assertRaises(preview.PreviewError):
+                preview.run_converter(["soffice", "--headless"], Path("/tmp"))
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], [
+            "/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", "soffice", "--headless",
+        ])
+
+    def test_macos_office_policy_allows_only_the_profile_socket_bind(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cwd = Path(folder)
+            profile = cwd / "office profile"
+            expected_url = profile.resolve().as_uri()
+            with patch.object(preview.sys, "platform", "darwin"), patch.object(
+                preview.os, "getuid", return_value=501, create=True
+            ), patch.object(preview.subprocess, "run") as spawn:
+                preview.run_office_converter("soffice", ["--headless"], profile, cwd)
+                expected_socket = preview.macos_office_socket(expected_url)
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], [
+            "/usr/bin/sandbox-exec", "-D", f"OFFICE_SOCKET={expected_socket}",
+            "-p", '(version 1) (allow default) (deny network*)'
+            ' (allow network-bind (local unix-socket (path-literal (param "OFFICE_SOCKET"))))',
+            "soffice", f"-env:UserInstallation={expected_url}", "--headless",
+        ])
+
+    def test_socket_name_uses_libreoffice_unpadded_utf16_digest(self):
+        with patch.object(preview.os, "getuid", return_value=501, create=True):
+            self.assertEqual(preview.macos_office_socket("file:///private/tmp/profile"),
+                             "/private/tmp/OSL_PIPE_501_SingleOfficeIPC_22b386dabc25f78e1d164b34b6b32a")
 
 
 def docx(*runs):
@@ -322,19 +409,44 @@ print(json.dumps(desktop_fixture(context, context["build"], Path(sys.argv[2]))))
         office.parent.mkdir()
         office.touch()
         env = run.fixture_env(self.work, self.database)
-        with patch.object(run, "run_command") as command:
-            command.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr="converter unavailable")
-            with self.assertRaisesRegex(run.Blocked, "converter unavailable") as error:
+        messages = []
+        with patch.object(run.subprocess, "run") as command:
+            command.return_value = subprocess.CompletedProcess(
+                [], 1, stdout=b"profile writable=True",
+                stderr=f"soffice stderr: could not load {office}\nsoffice command exit=1".encode(),
+            )
+            with self.assertRaisesRegex(run.Blocked, "soffice command exit=1") as error:
                 run.check_office({"office_setup": "success", "soffice": str(office)},
-                                 self.python, self.app, env, lambda _: None)
+                                 self.python, self.app, env, messages.append)
         self.assertEqual(error.exception.kind, "office_dependency")
         self.assertEqual(command.call_args.args[0][:5], [str(self.python), "-E", "-s", "-B", "-c"])
+        compile(command.call_args.args[0][5], "<installed office probe>", "exec")
         self.assertEqual(command.call_args.kwargs["env"]["DOCVERS_DB"], str(self.database))
         self.assertEqual(command.call_args.kwargs["env"]["DOCVERS_SOFFICE"], str(office))
+        self.assertNotIn("SAL_LOG", env)
+        self.assertIn("soffice stderr: could not load <fixture-path>", messages[-1])
+        self.assertNotIn(str(office), messages[-1])
+
+    def test_converter_timeout_retains_sanitized_partial_output(self):
+        self.context("macos")
+        office = self.work / "soffice"
+        office.touch()
+        env = run.fixture_env(self.work, self.database)
+        messages = []
+        error = subprocess.TimeoutExpired([], 75, output=b"preflight started",
+                                          stderr=self.database.as_uri().encode())
+        with patch.object(run.subprocess, "run", side_effect=error):
+            with self.assertRaises(run.Blocked):
+                run.check_office({"office_setup": "success", "soffice": str(office)},
+                                 self.python, self.app, env, messages.append)
+        self.assertIn("exit=timeout", messages[-1])
+        self.assertIn("stdout: preflight started", messages[-1])
+        self.assertIn("stderr: <fixture-path>", messages[-1])
+        self.assertNotIn(self.database.as_uri(), messages[-1])
 
     def test_failed_setup_cannot_fall_back_to_another_converter(self):
         self.context("windows")
-        with patch.object(run, "run_command") as command:
+        with patch.object(run.subprocess, "run") as command:
             with self.assertRaisesRegex(run.Blocked, "setup=failure") as error:
                 run.check_office({"office_setup": "failure"}, self.python, self.app, self.env, lambda _: None)
         self.assertEqual(error.exception.kind, "office_dependency")

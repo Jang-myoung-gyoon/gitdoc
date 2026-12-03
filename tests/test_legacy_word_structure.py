@@ -25,7 +25,7 @@ from desktop.document_objects import word_table
 from desktop.exporting import convert_format
 from desktop.legacy_word import OPERATION, W, apply_edits
 from editing import open_package, parse_part, rewrite_package
-from preview import BUNDLED_BIN, PreviewError, executable, run_converter
+from preview import BUNDLED_BIN, PreviewError, executable, run_office_converter
 
 DOCUMENT = "word/document.xml"
 NS = {"w": W[1:-1]}
@@ -95,10 +95,9 @@ class LegacyWordTests(unittest.TestCase):
         """Invoke an independent LibreOffice profile on the saved binary."""
         destination = self.case / f"independent-{extension}"
         destination.mkdir()
-        profile = (destination / "office-profile").as_uri()
-        run_converter([self.soffice, f"-env:UserInstallation={profile}", "--headless",
-                       "--convert-to", f"{extension}:{filter_name}", "--outdir", str(destination), str(file)],
-                      destination)
+        profile = destination / "office-profile"
+        run_office_converter(self.soffice, ["--headless", "--convert-to", f"{extension}:{filter_name}",
+                                            "--outdir", str(destination), str(file)], profile, destination)
         return destination / (file.stem + "." + extension)
 
     def export(self, revision, name="edited"):

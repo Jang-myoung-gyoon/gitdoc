@@ -29,6 +29,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSS
 objc2-pdf-kit = { version = "0.3", default-features = false, features = ["PDFDocument", "objc2-app-kit"] }
 
 [target.'cfg(windows)'.dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["wgpu"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["dx12"] }
 pdfium-render = { version = "0.9.6", default-features = false, features = ["pdfium_use_win32", "thread_safe"] }
 raw-window-handle = "0.6"
 windows = { version = "=0.61.3", features = ["Win32_Graphics_Gdi"] }
