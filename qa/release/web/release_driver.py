@@ -99,6 +99,8 @@ def main():
     args.commit, args.version, args.package_sha256 = (build[key] for key in ("commit", "version", "package_sha256"))
     args.output = output / "web-driver"
     args.rehearsal = False  # Even controller rehearsals require a real desktop handoff.
+    if context.get("office_setup") == "success" and context.get("soffice"):
+        args.soffice = Path(context["soffice"])
     python, engine = package_paths(args)
     require(python.resolve() == Path(context["python"]).resolve(strict=True)
             and engine.resolve() == Path(context["app"]).resolve(strict=True), "Controller runtime paths differ")
