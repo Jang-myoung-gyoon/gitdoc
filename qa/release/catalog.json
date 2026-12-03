@@ -92,6 +92,8 @@
       "expected_target": "선택 글자의 서식만 바뀐 DOCX 버전 확인",
       "expected_unchanged_neighbor": "인접 글자 서식과 기준본 파일",
       "evidence": [
+        "합성 DOCX의 PDF 변환과 텍스트 추출 로그",
+        "Windows GitDoc PID의 시작 로그와 기본 창 HWND·UIA 제공자",
         "조작 전후 로그 또는 화면",
         "원본 및 인접 대조 결과"
       ],

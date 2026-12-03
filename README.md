@@ -14,6 +14,8 @@ The [GitDoc Hub](hub/README.md) is a separate hosted workspace for shared text d
 
 The macOS and Windows desktop window uses Rust and [eframe](https://github.com/emilk/egui/tree/main/crates/eframe). It starts the Python document engine as a child process and talks to it over standard input and output. The desktop app and MCP share the engine and SQLite repository.
 
+On Windows, the desktop window uses Direct3D 12, with a system software adapter when available on a machine without a compatible GPU.
+
 ### Download
 
 Experimental packages are attached to each release on the [Releases page](../../releases). They include the Python engine and PDFium, so no Python or Rust installation is needed.

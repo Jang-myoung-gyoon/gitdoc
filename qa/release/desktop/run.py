@@ -12,7 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 import threading
 import time
 from contextlib import contextmanager
@@ -51,6 +51,24 @@ def run_command(args, log, timeout=90, **kwargs):
     return result
 
 
+def diagnostic_output(output, env, *paths):
+    # The child only receives a fixture environment. Collapse runner-specific
+    # paths and bound the text sent to the shared release report.
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", "replace")
+    roots = set()
+    for path in (*paths, Path.home(), env["HOME"], env["TMPDIR"]):
+        if path:
+            for variant in (Path(path).absolute(), Path(os.path.realpath(path))):
+                roots.update((str(variant), variant.as_posix(), variant.as_uri()))
+    for root in sorted(roots, key=len, reverse=True):
+        output = re.sub(re.escape(root), "<fixture-path>", output, flags=re.IGNORECASE if os.name == "nt" else 0)
+    output = "".join(c if c.isprintable() or c in "\n\t" else " " for c in output)
+    if len(output) > 4096:
+        output = output[:2048] + "\n<output truncated>\n" + output[-2048:]
+    return output.strip() or "<empty>"
+
+
 def windows_signature(path, log):
     powershell = str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
     env = dict(os.environ, GITDOC_QA_SIGNATURE_FILE=str(path))
@@ -65,17 +83,24 @@ def windows_signature(path, log):
 class ProcessTree:
     """Remember descendants while the root is alive and verify recorded identities at cleanup."""
 
-    def __init__(self, args, env, out, log, name):
+    def __init__(self, args, env, out, log, name, *, streams=None):
         import psutil
 
         self.ps = psutil
         self.log, self.name, self.seen = log, name, {}
         self.stop = threading.Event()
-        with (out / f"{name}.log").open("wb") as stream:
+        if streams is None:
+            with (out / f"{name}.log").open("wb") as stream:
+                self.child = subprocess.Popen(args, env=env, cwd=out, stdin=subprocess.DEVNULL,
+                                              stdout=stream, stderr=subprocess.STDOUT)
+        else:
             self.child = subprocess.Popen(args, env=env, cwd=out, stdin=subprocess.DEVNULL,
-                                          stdout=stream, stderr=subprocess.STDOUT,
+                                          stdout=streams[0], stderr=streams[1],
                                           start_new_session=sys.platform == "darwin")
-        self.root = psutil.Process(self.child.pid)
+        try:
+            self.root = psutil.Process(self.child.pid)
+        except psutil.NoSuchProcess:
+            raise RuntimeError(f"{name} exited during startup with status {self.child.wait()}") from None
         self.observe()
         self.monitor = threading.Thread(target=self.watch, daemon=True)
         self.monitor.start()
@@ -102,14 +127,19 @@ class ProcessTree:
         while not self.stop.wait(0.10):
             self.observe()
 
-    def desktop_pid(self, executable):
+    def desktop_pid(self, executable, *, root_only=False):
         expected = os.path.normcase(str(executable.resolve()))
-        for item in list(self.seen):
+        matches = []
+        for item in ((self.root,) if root_only else list(self.seen)):
             try:
                 if item.is_running() and os.path.normcase(str(Path(item.exe()).resolve())) == expected:
-                    return item.pid
+                    matches.append(item.pid)
             except (self.ps.NoSuchProcess, self.ps.AccessDenied):
                 pass
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise RuntimeError(f"Multiple fixture processes match the desktop executable: {matches}")
         if self.child.poll() is not None:
             raise RuntimeError(f"Installed launcher exited with status {self.child.returncode}")
         return None
@@ -140,7 +170,8 @@ class ProcessTree:
                         pass
                 _, alive = self.ps.wait_procs(alive, timeout=4)
             self.child.poll()
-            self.log(f"{self.name} PID exit check recorded={[p.pid for p in processes]} remaining={[p.pid for p in alive]}")
+            self.log(f"{self.name} PID exit check status={self.child.returncode} "
+                     f"recorded={[p.pid for p in processes]} remaining={[p.pid for p in alive]}")
             if alive:
                 raise RuntimeError(f"Fixture processes still alive: {[p.pid for p in alive]}")
             if forced:
@@ -400,11 +431,30 @@ def fixture_env(out, database):
 
 @contextmanager
 def desktop(api, launch, native, env, out, log, name):
-    process = ProcessTree([str(launch)], env, out, log, name)
+    with TemporaryFile(dir=env["TMPDIR"]) as stdout, TemporaryFile(dir=env["TMPDIR"]) as stderr:
+        try:
+            with desktop_process(api, launch, native, env, out, log, name, (stdout, stderr)) as case:
+                yield case
+        finally:
+            for label, stream in (("stdout", stdout), ("stderr", stderr)):
+                stream.seek(0)
+                log(f"{name} {label}: {diagnostic_output(stream.read(8192), env, native.parent, out)}")
+
+
+@contextmanager
+def desktop_process(api, launch, native, env, out, log, name, streams):
+    process = ProcessTree([str(launch)], env, out, log, name, streams=streams)
     window = None
     try:
-        pid = wait_for("native desktop fixture PID", lambda: process.desktop_pid(native))
-        window = wait_for("the GitDoc accessibility window", lambda: api.window(pid))
+        pid = wait_for("native desktop fixture PID", lambda: process.desktop_pid(native, root_only=(launch == native)))
+
+        def find_window():
+            status = process.child.poll()
+            if status is not None and (pid == process.child.pid or status != 0):
+                raise RuntimeError(f"GitDoc launcher PID {process.child.pid} exited with status {status}")
+            return api.window(pid)
+
+        window = wait_for("the GitDoc accessibility window", find_window)
         api.activate(pid, window)
         try:
             wait_for("fixture foreground", lambda: api.focused(pid), timeout=5)
@@ -554,36 +604,147 @@ def check_office(context, python, app, env, log):
         raise Blocked("office_dependency", f"Prepared LibreOffice executable is unavailable: {office}")
     env["DOCVERS_SOFFICE"] = str(office)
     probe = """
+import os
 from pathlib import Path
+import subprocess
 import sys
 
-from blank_documents import blank_bytes
-from preview import BUNDLED_BIN, PreviewError, convert, executable, read_page_dimensions
+from office_oxide import create_from_markdown
+from pypdf import PdfReader
+from preview import (BUNDLED_BIN, PreviewError, convert, executable, macos_office_socket,
+                     run_converter, run_office_converter)
 
+def sandbox_probe(label, args, folder):
+    try:
+        output = run_converter(args, folder, timeout=5)
+    except PreviewError as error:
+        cause = error.__cause__
+        status = getattr(cause, "returncode", type(cause).__name__)
+        data = getattr(cause, "stderr", None) or getattr(cause, "stdout", None) or b""
+    else:
+        status, data = 0, output
+    detail = data[:512].decode("utf-8", "replace").strip()
+    print(f"macOS sandbox {label} exit={status}: {detail or '<empty>'}", flush=True)
+
+def macos_diagnostics(converter, folder):
+    try:
+        signature = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--strict", converter], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"macOS converter signature check unavailable: {type(error).__name__}", flush=True)
+    else:
+        data = signature.stderr[:512].decode("utf-8", "replace").strip()
+        print(f"macOS converter signature exit={signature.returncode}: {data or '<empty>'}", flush=True)
+    profile = folder / "profile"
+    try:
+        version = run_office_converter(converter, ["--version"], profile, folder, timeout=5)
+    except PreviewError as error:
+        cause = error.__cause__
+        print(f"macOS soffice --version failed: {getattr(cause, 'returncode', type(cause).__name__)}", flush=True)
+    else:
+        print(f"macOS soffice version: {version[:128].decode('utf-8', 'replace').strip()}", flush=True)
+    check = '''
+import os, sys, tempfile
+for path in (os.environ["HOME"], os.environ["TMPDIR"], sys.argv[1]):
+    with tempfile.TemporaryFile(dir=path):
+        pass
+'''
+    sandbox_probe("HOME/TMPDIR/profile writes",
+                  [sys.executable, "-I", "-B", "-c", check, str(profile / "user")], folder)
+
+def check_macos_network_policy(folder):
+    # Keep this check on the real converter launcher and exercise only bind.
+    # Neither the IPv4 probe nor the AF_UNIX probes transmit data.
+    socket_path = macos_office_socket((folder / "policy-profile").resolve().as_uri())
+    check = '''
+import socket, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+with socket.socket(socket.AF_UNIX) as local:
+    local.bind(str(path))
+    try:
+        local.listen(1)
+    finally:
+        path.unlink()
+
+unrelated = path.with_name(path.name + "-denied")
+for family, address in ((socket.AF_UNIX, str(unrelated)), (socket.AF_INET, ("127.0.0.1", 0))):
+    with socket.socket(family) as candidate:
+        try:
+            candidate.bind(address)
+        except PermissionError:
+            continue
+        if family == socket.AF_UNIX:
+            unrelated.unlink()
+        raise RuntimeError(f"Sandbox allowed an unexpected bind for {family.name}")
+'''
+    run_converter([sys.executable, "-I", "-B", "-c", check, socket_path], folder, timeout=5,
+                  macos_socket=socket_path)
+    print("macOS sandbox: Office socket bind passed; unrelated AF_UNIX and IPv4 binds denied", flush=True)
+
+folder = Path(sys.argv[1])
+source, pdf = folder / "sample.docx", folder / "sample.pdf"
+marker = "GitDoc synthetic converter preflight"
+converter = None
+stage = "soffice"
 try:
     converter = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-    print(f"LibreOffice converter: {converter}", flush=True)
-    folder = Path(sys.argv[1])
-    source, pdf = folder / "sample.docx", folder / "sample.pdf"
-    source.write_bytes(blank_bytes("docx"))
+    print(f"LibreOffice executable={os.access(converter, os.X_OK)} "
+          f"macOS_sandbox={sys.platform == 'darwin'}", flush=True)
+    for key in ("HOME", "TMPDIR"):
+        path = Path(os.environ[key])
+        print(f"{key} directory={path.is_dir()} writable={os.access(path, os.W_OK)}", flush=True)
+    create_from_markdown(marker, "docx", str(source))
     convert(source, pdf, "docx")
-    if len(read_page_dimensions(pdf)) != 1:
-        raise PreviewError("LibreOffice did not produce a one-page PDF from the synthetic DOCX")
+    if not pdf.is_file():
+        raise PreviewError("LibreOffice exited without producing a PDF")
+    pages = PdfReader(pdf).pages
+    if len(pages) != 1 or marker not in pages[0].extract_text():
+        raise PreviewError("LibreOffice did not preserve the synthetic marker on one PDF page")
+    print("LibreOffice exit=0; extracted the synthetic PDF marker", flush=True)
+    if sys.platform == "darwin":
+        stage = "macOS network policy probe"
+        check_macos_network_policy(folder)
 except PreviewError as error:
     cause = error.__cause__
-    output = getattr(cause, "stderr", None) or getattr(cause, "stdout", None)
-    detail = output.decode("utf-8", "replace").strip() if output else str(cause or error)
-    sys.exit(detail)
+    profile = folder / "profile" / "user"
+    print(f"profile directory={profile.is_dir()} writable={os.access(profile, os.W_OK)} "
+          f"registry={(profile / 'registrymodifications.xcu').is_file()}", flush=True)
+    if isinstance(cause, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+        status = getattr(cause, "returncode", "timeout")
+        for label in ("stdout", "stderr"):
+            data = getattr(cause, label, None) or b""
+            print(f"{stage} {label}: {data[:2048].decode('utf-8', 'replace').strip() or '<empty>'}",
+                  file=sys.stderr, flush=True)
+        if stage == "soffice" and converter and sys.platform == "darwin" and not isinstance(cause, subprocess.TimeoutExpired):
+            macos_diagnostics(converter, folder)
+            try:
+                check_macos_network_policy(folder)
+            except PreviewError as policy_error:
+                policy_cause = policy_error.__cause__
+                detail = (getattr(policy_cause, "stderr", None) or b"")[:512].decode("utf-8", "replace").strip()
+                print(f"macOS network policy probe exit={getattr(policy_cause, 'returncode', type(policy_cause).__name__)}: "
+                      f"{detail or '<empty>'}", flush=True)
+        sys.exit(f"{stage} command exit={status}")
+    sys.exit(str(cause or error))
 """
     try:
         with TemporaryDirectory(prefix="office-probe-", dir=env["TMPDIR"]) as folder:
-            result = run_command([str(python), "-E", "-s", "-B", "-c", probe, folder], log,
-                                 timeout=60, cwd=app, env=env, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise Blocked("office_dependency", f"LibreOffice probe failed (setup={setup}): {error}") from error
+            probe_env = dict(env, SAL_LOG="+WARN.sal.osl.pipe+WARN.desktop.app")
+            result = subprocess.run([str(python), "-E", "-s", "-B", "-c", probe, folder],
+                                    capture_output=True, timeout=75, cwd=app, env=probe_env, stdin=subprocess.DEVNULL)
+    except OSError as error:
+        raise Blocked("office_dependency", f"LibreOffice probe failed (setup={setup}): {error.strerror}") from None
+    except subprocess.TimeoutExpired as error:
+        result = subprocess.CompletedProcess([], "timeout", error.stdout or b"", error.stderr or b"")
+    paths = (app, office, python, Path(env["DOCVERS_DB"]).parent)
+    stdout = diagnostic_output(result.stdout, env, *paths)
+    stderr = diagnostic_output(result.stderr, env, *paths)
+    log(f"LibreOffice preflight exit={result.returncode}\nstdout: {stdout}\nstderr: {stderr}")
     if result.returncode:
-        cause = result.stderr.strip().splitlines()[-1:] or [f"exit {result.returncode}"]
-        raise Blocked("office_dependency", f"LibreOffice probe failed (setup={setup}): {cause[0]}")
+        detail = "installed Python timed out" if result.returncode == "timeout" else stderr.splitlines()[-1]
+        raise Blocked("office_dependency", f"LibreOffice probe failed (setup={setup}): {detail}")
 
 
 def controller_main(argv):
