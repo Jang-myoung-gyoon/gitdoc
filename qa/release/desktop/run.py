@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import time
 from contextlib import contextmanager
@@ -545,27 +546,39 @@ def controller_fixture(context, context_file):
 def check_office(context, python, app, env, log):
     setup = context.get("office_setup")
     log(f"LibreOffice preparation outcome={setup}")
+    if setup != "success":
+        raise Blocked("office_dependency", f"LibreOffice setup did not succeed (setup={setup}). "
+                      "See the platform's LibreOffice preparation step for the original error.")
+    office = Path(context.get("soffice") or "")
+    if not office.is_absolute() or not office.is_file():
+        raise Blocked("office_dependency", f"Prepared LibreOffice executable is unavailable: {office}")
+    env["DOCVERS_SOFFICE"] = str(office)
     probe = """
-import os
 from pathlib import Path
 import sys
 
-from preview import BUNDLED_BIN, PreviewError, executable, run_converter
+from blank_documents import blank_bytes
+from preview import BUNDLED_BIN, PreviewError, convert, executable, read_page_dimensions
 
 try:
     converter = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-    profile = (Path(os.environ["TMPDIR"]) / "office-probe").as_uri()
-    version = run_converter([converter, "-env:UserInstallation=" + profile, "--version"], Path.home())
-    print(version.decode("utf-8", "replace").strip())
+    print(f"LibreOffice converter: {converter}", flush=True)
+    folder = Path(sys.argv[1])
+    source, pdf = folder / "sample.docx", folder / "sample.pdf"
+    source.write_bytes(blank_bytes("docx"))
+    convert(source, pdf, "docx")
+    if len(read_page_dimensions(pdf)) != 1:
+        raise PreviewError("LibreOffice did not produce a one-page PDF from the synthetic DOCX")
 except PreviewError as error:
     cause = error.__cause__
-    stderr = getattr(cause, "stderr", None)
-    detail = stderr.decode("utf-8", "replace").strip() if stderr else str(cause or error)
+    output = getattr(cause, "stderr", None) or getattr(cause, "stdout", None)
+    detail = output.decode("utf-8", "replace").strip() if output else str(cause or error)
     sys.exit(detail)
 """
     try:
-        result = run_command([str(python), "-E", "-s", "-B", "-c", probe], log,
-                             timeout=60, cwd=app, env=env, stdin=subprocess.DEVNULL)
+        with TemporaryDirectory(prefix="office-probe-", dir=env["TMPDIR"]) as folder:
+            result = run_command([str(python), "-E", "-s", "-B", "-c", probe, folder], log,
+                                 timeout=60, cwd=app, env=env, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Blocked("office_dependency", f"LibreOffice probe failed (setup={setup}): {error}") from error
     if result.returncode:
