@@ -19,8 +19,13 @@ from contextlib import contextmanager
 import fixture
 from native import Blocked, Mac, Windows
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from installed import record, runtime_paths
+from verify import read_json, require, verify_evidence
+
 APPLE_DEVELOPER_ID = "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
 CASE_ID = "desktop.docx.create-format-save-reopen"
+RELEASE_CASE_ID = "desktop.docx.selection-save-reopen"
 WORKSPACE = "gitdoc-ui-qa"
 
 
@@ -310,10 +315,13 @@ class DesktopCase:
         self.log(f"Screenshot {filename}")
         return self.api.capture(self.pid, self.window, self.out / filename)
 
-    def exercise(self, version, database):
+    def workspace(self, version, database):
         self.label(f"GitDoc v{version}")
-        self.find("isolated workspace", lambda node: any(label.startswith(WORKSPACE + " · ")
+        self.find("isolated workspace", lambda node: any(label.startswith(database.stem + " · ")
                                                          for label in node.labels))
+
+    def exercise(self, version, database):
+        self.workspace(version, database)
         self.shot("01-installed-workspace.png")
         self.click(self.button("＋ 새 문서").center)
         title = self.label("문서 제목")
@@ -351,10 +359,8 @@ class DesktopCase:
         self.shot("04-saved-version.png")
         return original, saved
 
-    def reopen(self, version, saved):
-        self.label(f"GitDoc v{version}")
-        self.find("isolated workspace", lambda node: any(label.startswith(WORKSPACE + " · ")
-                                                         for label in node.labels))
+    def reopen(self, version, database, saved):
+        self.workspace(version, database)
         self.click(self.button(f"{fixture.TITLE}  {saved.label}").center)
         self.click(self.button("본문 편집").center)
         self.click(self.button("찾기·바꾸기").center)
@@ -399,7 +405,10 @@ def desktop(api, launch, native, env, out, log, name):
         pid = wait_for("native desktop fixture PID", lambda: process.desktop_pid(native))
         window = wait_for("the GitDoc accessibility window", lambda: api.window(pid))
         api.activate(pid, window)
-        wait_for("fixture foreground", lambda: api.focused(pid), timeout=5)
+        try:
+            wait_for("fixture foreground", lambda: api.focused(pid), timeout=5)
+        except RuntimeError as error:
+            raise Blocked("fixture_focus_lost", str(error)) from error
         case = DesktopCase(api, pid, window, out, log)
         try:
             yield case
@@ -413,7 +422,35 @@ def desktop(api, launch, native, env, out, log, name):
                     log(f"Could not collect fixture window diagnostics: {error}")
             raise
     finally:
-        process.finish((lambda: api.close(window)) if window is not None else None)
+        original_error = sys.exc_info()[1]
+        try:
+            process.finish((lambda: api.close(window)) if window is not None else None)
+        except Exception as error:
+            if original_error is None:
+                raise
+            log(f"{name} cleanup also failed: {error}")
+
+
+def desktop_api(target, log):
+    try:
+        import PIL
+        import psutil
+
+        return Mac(log) if target == "macos" else Windows(log)
+    except ImportError as error:
+        raise Blocked("runner_dependencies", f"Install the desktop QA requirements: {error}") from error
+
+
+def save_and_reopen(api, launch, native, version, database, env, out, log):
+    with desktop(api, launch, native, env, out, log, "first-launch") as case:
+        original, saved = case.exercise(version, database)
+    with desktop(api, launch, native, env, out, log, "reopen") as case:
+        case.reopen(version, database, saved)
+    if fixture.verify(original, fixture.versions(database)) != saved:
+        raise ValueError("Saved revision changed while reopening")
+    handoff = fixture.handoff(database, original, saved)
+    log("Read-only SQLite and OOXML verification " + json.dumps(handoff))
+    return handoff
 
 
 def execute(args, out, log, result):
@@ -442,31 +479,174 @@ def execute(args, out, log, result):
         raise ValueError("Staged installer SHA-256 differs from the supplied release identity")
     if args.target == "windows":
         windows_signature(package, log)
-    try:
-        api = Mac(log) if args.target == "macos" else Windows(log)
-        import PIL
-        import psutil
-    except ImportError as error:
-        raise Blocked("runner_dependencies", f"Install the desktop QA requirements: {error}") from error
+    api = desktop_api(args.target, log)
 
     database = out / (WORKSPACE + ".sqlite3")
     env = fixture_env(out, database)
     log(f"Synthetic database {database}")
     with installed(args, package, out, env, log) as (launch, native):
-        with desktop(api, launch, native, env, out, log, "first-launch") as case:
-            original, saved = case.exercise(args.version, database)
-        with desktop(api, launch, native, env, out, log, "reopen") as case:
-            case.reopen(args.version, saved)
-        if fixture.verify(original, fixture.versions(database)) != saved:
-            raise ValueError("Saved revision changed while reopening")
+        handoff = save_and_reopen(api, launch, native, args.version, database, env, out, log)
     if digest(package) != args.package_sha256 or digest(args.package) != args.package_sha256:
         raise ValueError("Installer digest changed during QA")
-    handoff = fixture.handoff(database, original, saved)
-    log("Read-only SQLite and OOXML verification " + json.dumps(handoff))
     write_json(out / "web-handoff.json", handoff)
 
 
-def main():
+def context_path(context, key, *, exists=True):
+    path = Path(context[key])
+    require(path.is_absolute(), f"Controller {key} must be an absolute path")
+    return path.resolve(strict=exists)
+
+
+def controller_fixture(context, context_file):
+    build = context["build"]
+    target = build["target"]
+    host = {"darwin": "macos", "win32": "windows"}.get(sys.platform)
+    if target != host or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise Blocked("interactive_session", "An isolated Actions desktop on the target OS is required")
+
+    work = context_path(context, "workspace")
+    scratch = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    require(work.parent == scratch and work.name.startswith("gitdoc-installed-")
+            and context_file.resolve(strict=True).parent == work,
+            "Expected the controller's disposable Actions workspace")
+    root = context_path(context, "install_root")
+    require(root == work / ("GitDoc.app" if target == "macos" else "GitDoc") and root.is_dir(),
+            "Installed root differs from the controller's fixture installation")
+    *expected, native = runtime_paths(root, target)
+    app, python, launch = (context_path(context, key) for key in ("app", "python", "executable"))
+    require((app, python, launch) == tuple(path.resolve(strict=True) for path in expected)
+            and all(root in path.parents for path in (app, python, launch))
+            and app.is_dir() and python.is_file() and launch.is_file()
+            and native.is_file() and native.resolve().is_relative_to(root),
+            "Desktop executable or engine paths differ from the candidate installation")
+    require((app / "PACKAGED").read_text(encoding="ascii").strip() == build["version"],
+            "Installed engine version differs from the candidate")
+    package = context_path(context, "package")
+    require(package.name == build["package_name"] and digest(package) == build["package_sha256"],
+            "Candidate package name or SHA-256 differs from the controller build")
+
+    database, handoff = (context_path(context, key, exists=False) for key in ("database", "handoff"))
+    for key, path in (("database", database), ("handoff", handoff)):
+        require(path.parent == work and not path.exists() and not Path(context[key]).is_symlink(),
+                f"Controller {key} must be a fresh path in the synthetic workspace")
+    sidecars = [database.with_name(database.name + suffix) for suffix in ("-wal", "-shm", "-journal")]
+    require(handoff not in (database, *sidecars) and not any(path.exists() or path.is_symlink() for path in sidecars),
+            "Synthetic database or its SQLite sidecars overlap the handoff or already exist")
+    require(Path(os.environ["DOCVERS_DB"]).resolve() == database,
+            "Inherited DOCVERS_DB differs from the synthetic database")
+    env = fixture_env(work, database)
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+        path = Path(os.environ[key]).resolve(strict=True)
+        require(path.is_dir() and work in path.parents, f"Inherited {key} is outside the synthetic workspace")
+        env[key] = str(path)
+    return package, app, python, launch, native, database, handoff, env
+
+
+def check_office(context, python, app, env, log):
+    setup = context.get("office_setup")
+    log(f"LibreOffice preparation outcome={setup}")
+    probe = """
+import os
+from pathlib import Path
+import sys
+
+from preview import BUNDLED_BIN, PreviewError, executable, run_converter
+
+try:
+    converter = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+    profile = (Path(os.environ["TMPDIR"]) / "office-probe").as_uri()
+    version = run_converter([converter, "-env:UserInstallation=" + profile, "--version"], Path.home())
+    print(version.decode("utf-8", "replace").strip())
+except PreviewError as error:
+    cause = error.__cause__
+    stderr = getattr(cause, "stderr", None)
+    detail = stderr.decode("utf-8", "replace").strip() if stderr else str(cause or error)
+    sys.exit(detail)
+"""
+    try:
+        result = run_command([str(python), "-E", "-s", "-B", "-c", probe], log,
+                             timeout=60, cwd=app, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Blocked("office_dependency", f"LibreOffice probe failed (setup={setup}): {error}") from error
+    if result.returncode:
+        cause = result.stderr.strip().splitlines()[-1:] or [f"exit {result.returncode}"]
+        raise Blocked("office_dependency", f"LibreOffice probe failed (setup={setup}): {cause[0]}")
+
+
+def controller_main(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--context", required=True, type=Path)
+    parser.add_argument("--result", required=True, type=Path)
+    args = parser.parse_args(argv)
+    context = read_json(args.context)
+    build = context["build"]
+    output = context_path(context, "output")
+    work = context_path(context, "workspace")
+    require(not (work.is_relative_to(output) or output.is_relative_to(work)),
+            "Evidence directory must be separate from the install and synthetic workspace")
+    result = args.result.resolve()
+    require(result.parent == output and not result.exists() and not args.result.is_symlink(),
+            "Controller result must be a new file in the evidence directory")
+    out = output / "desktop-driver"
+    out.mkdir()
+    actions = out / "actions.log"
+    status, kind = "pass", None
+    captures = []
+    with actions.open("w", encoding="utf-8") as stream:
+        lock = threading.Lock()
+
+        def log(message):
+            with lock:
+                print(message, file=stream, flush=True)
+
+        try:
+            log(f"Installed desktop QA target={build['target']} commit={build['commit']} "
+                f"version={build['version']} package_sha256={build['package_sha256']}")
+            package, app, python, launch, native, database, handoff, env = controller_fixture(context, args.context)
+            check_office(context, python, app, env, log)
+            api = desktop_api(build["target"], log)
+            manifest = save_and_reopen(api, launch, native, build["version"], database, env, out, log)
+            require(digest(package) == build["package_sha256"], "Installer digest changed during desktop QA")
+            from PIL import Image
+
+            for name in ("04-saved-version.png", "05-reopened-docx.png"):
+                shot = out / name
+                try:
+                    require(shot.resolve(strict=True).is_relative_to(out), "screenshot escapes evidence directory")
+                    with Image.open(shot, formats=["PNG"]) as image:
+                        image.verify()
+                    captures.append({"path": shot.relative_to(output).as_posix(), "sha256": digest(shot)})
+                except (OSError, ValueError, SyntaxError) as error:
+                    raise Blocked("desktop_evidence", f"{name}: {error}") from error
+            observed = "Saved and reopened the revised DOCX with its bold marker and unchanged adjacent text."
+        except (Exception, KeyboardInterrupt) as error:
+            import traceback
+
+            status, kind = ("blocked", "environment") if isinstance(error, (Blocked, KeyboardInterrupt)) else (
+                "fail", "product")
+            reason = error.kind if isinstance(error, Blocked) else type(error).__name__
+            observed = f"{reason}: {error}"
+            log(traceback.format_exc())
+
+    case = record(build, RELEASE_CASE_ID, status, kind, observed, actions, output)
+    if status == "pass":
+        case["evidence"].extend(captures)
+        verify_evidence(output, case["evidence"], RELEASE_CASE_ID)
+    write_json(result, [case])
+    if status == "pass":
+        try:
+            write_json(handoff, {**manifest, "synthetic": True, **{
+                key: build[key] for key in ("commit", "version", "package_sha256")
+            }})
+        except OSError as error:
+            with actions.open("a", encoding="utf-8") as stream:
+                print(f"Could not write desktop handoff: {error}", file=stream)
+            write_json(result, [record(build, RELEASE_CASE_ID, "blocked", "environment",
+                                       f"Could not write desktop handoff: {error}", actions, output)])
+    return 0
+
+
+def local_main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, choices=("macos", "windows"))
     parser.add_argument("--commit", required=True)
@@ -476,7 +656,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="New evidence directory")
     parser.add_argument("--isolated-session", action="store_true",
                         help="Confirm this is an exclusively reserved, disposable interactive desktop")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     for field, pattern in (("commit", r"[0-9a-f]{40}"), ("version", r"\d+\.\d+\.\d+"),
                            ("package_sha256", r"[0-9a-f]{64}")):
         value = getattr(args, field)
@@ -487,10 +667,6 @@ def main():
     result = {"case_id": CASE_ID, "target": args.target, "status": "pass", "commit": args.commit,
               "version": args.version, "package_sha256": None, "evidence": [], "failure_kind": None}
 
-    def interrupted(signum, _frame):
-        raise KeyboardInterrupt(f"Received signal {signum}")
-
-    signal.signal(signal.SIGTERM, interrupted)
     with (out / "actions.log").open("w", encoding="utf-8") as stream:
         lock = threading.Lock()
 
@@ -513,6 +689,17 @@ def main():
     write_json(out / "result.json", result)
     print(json.dumps(result))
     return {"pass": 0, "fail": 1, "blocked": 2}[result["status"]]
+
+
+def main():
+    def interrupted(signum, _frame):
+        raise KeyboardInterrupt(f"Received signal {signum}")
+
+    signal.signal(signal.SIGTERM, interrupted)
+    argv = sys.argv[1:]
+    if any(arg.split("=", 1)[0] in {"--context", "--result"} for arg in argv):
+        return controller_main(argv)
+    return local_main(argv)
 
 
 if __name__ == "__main__":
