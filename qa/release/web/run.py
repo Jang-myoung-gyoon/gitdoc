@@ -388,16 +388,120 @@ def block(cases, ids, kind, message):
         cases.setdefault(case, dict(status="blocked", evidence={"error": message}, failure_kind=kind))
 
 
+def windows_process_snapshot(env, log):
+    powershell = Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    command = """
+        $ErrorActionPreference = 'Stop'
+        Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object {
+            $created = 0
+            if ($null -ne $_.CreationDate) { $created = $_.CreationDate.ToUniversalTime().Ticks }
+            '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $created
+        }
+    """
+    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
+                            env=env, capture_output=True, timeout=5)
+    log.write(result.stderr)
+    result.check_returncode()
+    snapshot = {}
+    for line in result.stdout.splitlines():
+        if not re.fullmatch(rb"[0-9]+ [0-9]+ [0-9]+", line):
+            raise ValueError("Invalid Windows process snapshot")
+        pid, parent, created = map(int, line.split())
+        if pid in snapshot:
+            raise ValueError(f"Duplicate PID {pid} in Windows process snapshot")
+        snapshot[pid] = (parent, created)
+    if os.getpid() not in snapshot or result.stderr.strip():
+        raise ValueError("Incomplete Windows process snapshot")
+    return snapshot
+
+
+def windows_tree_identities(snapshot, root):
+    tree = {}
+    pending = [root]
+    while pending:
+        pid = pending.pop()
+        _, created = snapshot[pid]
+        if not created or pid in tree:
+            raise ValueError(f"Cannot identify Windows test process PID {pid}")
+        tree[pid] = created
+        for child, (parent, child_created) in snapshot.items():
+            if parent == pid:
+                if child_created < created:
+                    raise ValueError(f"Cannot establish Windows test process ancestry for PID {child}")
+                pending.append(child)
+    return tree
+
+
+def taskkill_exit_race(result, exited):
+    # Only accept the observed taskkill diagnostic for an identified, exited process.
+    if result.returncode != 255:
+        return False
+    lines = iter(line.strip() for line in result.stdout.splitlines() if line.strip())
+    errors = set()
+    for line in lines:
+        if re.fullmatch(
+            rb"SUCCESS: The process with PID [0-9]+(?: \(child process of PID [0-9]+\))? has been terminated\.",
+            line,
+        ):
+            continue
+        error = re.fullmatch(
+            rb"ERROR: The process with PID ([0-9]+)(?: \(child process of PID [0-9]+\))? could not be terminated\.",
+            line,
+        )
+        if not error or next(lines, None) != b"Reason: There is no running instance of the task.":
+            return False
+        errors.add(int(error[1]))
+    return bool(errors) and errors <= exited
+
+
 def terminate_windows_tree(process, env, log):
     taskkill = Path(env["SYSTEMROOT"]) / "System32/taskkill.exe"
     try:
-        subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"],
-                       stdout=log, stderr=subprocess.STDOUT, check=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+        before = windows_process_snapshot(env, log)
+        # Popen owns the original process handle. Ensure the enumerated root is still that live process.
+        if process.poll() is not None or process.pid not in before:
+            raise RuntimeError(f"Cannot identify Windows test process root PID {process.pid}")
+        tree = windows_tree_identities(before, process.pid)
+        log.write(f"Windows test process identities (PID: creation ticks): {tree}\n".encode())
+        log.flush()
+
+        command_error = None
+        try:
+            result = subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        except (OSError, subprocess.SubprocessError) as error:
+            command_error = error
+            log.write(f"taskkill did not complete: {error}\n".encode())
+        else:
+            log.write(result.stdout)
+            log.write(f"taskkill exit status: {result.returncode}\n".encode())
+        log.flush()
+        after = windows_process_snapshot(env, log)
+        exited = tree.keys() - after.keys()
+        alive = [pid for pid in tree.keys() & after.keys() if after[pid][1] == tree[pid]]
+        reused = [pid for pid in tree.keys() & after.keys() if after[pid][1] not in (0, tree[pid])]
+        unknown = [pid for pid in tree.keys() & after.keys() if not after[pid][1]]
+        new_children = [pid for pid, (parent, _) in after.items() if pid not in tree and parent in tree]
+        log.write(f"Windows test process exit check: exited={sorted(exited)} alive={sorted(alive)} "
+                  f"reused={sorted(reused)} unknown={sorted(unknown)} new_children={sorted(new_children)}\n".encode())
+        if command_error is not None:
+            raise command_error
+        if len(exited) != len(tree) or new_children:
+            result.check_returncode()
+            raise RuntimeError("Windows test process exit could not be verified. See the process exit log.")
+        if result.returncode and taskkill_exit_race(result, exited):
+            log.write(b"Confirmed taskkill race: all observed Windows test processes exited.\n")
+        else:
+            result.check_returncode()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        log.write(f"Windows test process cleanup failed: {error}\n".encode())
+        log.flush()
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
         raise
+    finally:
+        log.flush()
 
 
 @contextmanager
