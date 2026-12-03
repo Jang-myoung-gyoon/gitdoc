@@ -15,6 +15,7 @@ pub(super) enum Tab {
     View,
     Table,
     Shape,
+    Layout,
 }
 
 impl Editor {
@@ -43,6 +44,7 @@ impl Editor {
                 true,
             ),
             (Tab::Slide, "슬라이드", self.format == Format::Slides),
+            (Tab::Layout, "페이지 설정", self.extension == "DOCX"),
             (Tab::View, "보기", true),
             (Tab::Review, "검토", matches!(self.extension.as_str(), "DOC" | "DOCX" | "DOCM")),
             (Tab::Table, "표 레이아웃", table),
@@ -107,6 +109,9 @@ impl Editor {
                         self.hangul_format_tools(ui, &mut action, false);
                     } else if self.expand_tools(ui, compact) {
                         self.office_paragraph_tools(ui, &mut action);
+                        if self.extension == "DOCX" {
+                            self.docx_format_tools(ui, &mut action);
+                        }
                     }
                 }
                 Tab::Format => {
@@ -115,6 +120,9 @@ impl Editor {
                 }
                 Tab::Insert => {
                     self.insertion_tools(ui, &mut action);
+                    if self.extension == "DOCX" {
+                        self.docx_insert_tools(ui, &mut action);
+                    }
                     if self.format == Format::Slides && self.expand_tools(ui, compact) {
                         ui.horizontal_wrapped(|ui| self.slide_insert_tools(ui, &mut action));
                     } else if self.format != Format::Slides && !self.page_shapes.is_empty() {
@@ -126,6 +134,20 @@ impl Editor {
                     ui.horizontal_wrapped(|ui| self.slide_tools(ui, &mut action, expanded));
                 }
                 Tab::View => self.view_tools(ui),
+                Tab::Layout => {
+                    ui.add_enabled_ui(self.docx_commands_ready(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            self.docx_menu(ui, &mut action, "방향", &[
+                                ("세로", "portrait"), ("가로", "landscape"),
+                            ]);
+                            self.docx_menu(ui, &mut action, "용지 크기", &[("A4", "a4"), ("Letter", "letter")]);
+                            self.docx_menu(ui, &mut action, "여백", &[
+                                ("표준 (1인치)", "normal_margins"), ("좁게 (0.5인치)", "narrow_margins"),
+                            ]);
+                            self.docx_menu(ui, &mut action, "단", &[("한 단", "one_column"), ("두 단", "two_columns")]);
+                        });
+                    }).response.on_hover_text("여러 구역이 있는 문서는 편집할 구역의 본문 문단을 선택하세요.");
+                }
                 Tab::Review => {
                     if matches!(self.extension.as_str(), "DOC" | "DOCX") && ui
                         .selectable_label(self.track_changes, "변경 추적")
@@ -145,6 +167,10 @@ impl Editor {
                     {
                         action = Some(("review_docx", Value::Null));
                     }
+                    let range = self.selection(ui.ctx()).is_some_and(|[a, b]| a < b);
+                    ui.add_enabled_ui(range && self.has_selected_text() && self.docx_commands_ready(), |ui| {
+                        self.docx_named_tools(ui, &mut action, "본문 메모", &[("메모 추가", "comment")], 500);
+                    });
                 }
                 Tab::Table => {
                     if slide_table {
@@ -177,6 +203,91 @@ impl Editor {
             }
         });
         action
+    }
+
+    fn docx_menu(&self, ui: &mut Ui, action: &mut Option<Action>, title: &str, options: &[(&str, &str)]) {
+        ui.menu_button(title, |ui| {
+            for (label, command) in options {
+                if ui.button(*label).clicked() {
+                    *action = Some(("docx_command", json!({"command": command, "digest": self.edit_digest})));
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    fn docx_format_tools(&self, ui: &mut Ui, action: &mut Option<Action>) {
+        ui.add_enabled_ui(self.has_selected_text() && self.docx_commands_ready(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(self.selection(ui.ctx()).is_some_and(|[a, b]| a < b), |ui| {
+                    self.docx_menu(ui, action, "글자 효과", &[
+                        ("취소선", "strike"), ("취소선 없애기", "no_strike"),
+                        ("노란색 강조", "highlight"), ("강조 없애기", "no_highlight"),
+                        ("위 첨자", "superscript"), ("아래 첨자", "subscript"), ("기준선", "baseline"),
+                    ]);
+                    self.docx_named_tools(ui, action, "책갈피와 내부 링크", &[
+                        ("책갈피 만들기", "bookmark"), ("기존 책갈피에 링크", "bookmark_link"),
+                    ], 40);
+                });
+                self.docx_menu(ui, action, "문단 스타일", &[
+                    ("표준", "normal"), ("제목 1", "heading1"), ("제목 2", "heading2"),
+                ]);
+                self.docx_menu(ui, action, "목록", &[
+                    ("글머리표", "bullet_list"), ("번호 목록", "numbered_list"),
+                    ("1부터 다시 시작", "restart_numbered_list"), ("목록 해제", "remove_list"),
+                ]);
+                self.docx_menu(ui, action, "줄 간격", &[
+                    ("1줄", "single"), ("1.5줄", "one_and_half"), ("2줄", "double"),
+                ]);
+                self.docx_menu(ui, action, "들여쓰기·장식", &[
+                    ("첫 줄 들여쓰기", "first_line_indent"), ("첫 줄 들여쓰기 없애기", "no_first_line_indent"),
+                    ("문단 음영", "shading"), ("음영 없애기", "no_shading"),
+                    ("아래쪽 테두리", "bottom_border"), ("아래쪽 테두리 없애기", "no_bottom_border"),
+                ]);
+                self.docx_menu(ui, action, "페이지 흐름", &[
+                    ("다음 문단과 함께", "keep_next"), ("다음 문단과 분리 허용", "release_next"),
+                    ("문단의 줄을 함께", "keep_lines"), ("문단 줄 분리 허용", "release_lines"),
+                    ("한 줄만 남기지 않음", "widow_control"), ("한 줄만 남기기 허용", "no_widow_control"),
+                ]);
+            });
+        }).response.on_hover_text("입력 중인 본문을 먼저 반영하세요. 글자 효과는 범위를 선택하세요.");
+    }
+
+    fn docx_insert_tools(&self, ui: &mut Ui, action: &mut Option<Action>) {
+        ui.add_enabled_ui(self.has_insertion_caret(ui.ctx()) && self.docx_commands_ready(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.docx_menu(ui, action, "나누기", &[("페이지 나누기", "page_break"), ("단 나누기", "column_break")]);
+                self.docx_menu(ui, action, "페이지 필드", &[("현재 페이지", "page_number"), ("전체 페이지 수", "page_count")]);
+                self.docx_named_tools(ui, action, "병합 필드", &[("삽입", "merge_field")], 64);
+                self.docx_named_tools(ui, action, "각주와 미주", &[
+                    ("각주 삽입", "footnote"), ("미주 삽입", "endnote"),
+                ], 500);
+                if ui.button("로컬 그림").clicked()
+                    && let Some(path) = rfd::FileDialog::new().add_filter("PNG · JPEG", &["png", "jpg", "jpeg"]).pick_file()
+                {
+                    *action = Some(("docx_command", json!({"command": "image", "value": path, "digest": self.edit_digest})));
+                }
+            });
+        }).response.on_hover_text("입력 내용을 반영한 뒤 DOCX 본문에 커서를 놓으세요.");
+    }
+
+    fn docx_named_tools(
+        &self, ui: &mut Ui, action: &mut Option<Action>, title: &str, options: &[(&str, &str)], limit: usize,
+    ) {
+        ui.menu_button(title, |ui| {
+            let id = ui.id().with(title);
+            let mut name = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+            ui.label(if limit == 500 { "내용" } else { "이름" });
+            ui.add(TextEdit::singleline(&mut name).char_limit(limit));
+            for (label, command) in options {
+                if ui.add_enabled(!name.is_empty(), Button::new(*label)).clicked() {
+                    *action = Some(("docx_command", json!({"command": command, "value": name, "digest": self.edit_digest})));
+                    name.clear();
+                    ui.close();
+                }
+            }
+            ui.data_mut(|data| data.insert_temp(id, name));
+        });
     }
 
     fn expand_tools(&mut self, ui: &mut Ui, compact: bool) -> bool {
