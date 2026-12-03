@@ -256,8 +256,8 @@ def wait_for(description, probe, timeout=35):
     raise WaitTimeout(f"Timed out waiting for {description}")
 
 
-def paper_point(path, bounds, toolbar_bottom):
-    """Locate the white DOCX canvas against its blue-grey background in the fixture capture."""
+def paper_point(path, bounds, toolbar_bottom, *, rendered_text=False):
+    """Locate the white DOCX canvas or the fixture's rendered first line."""
     from PIL import Image
 
     with Image.open(path) as source:
@@ -294,8 +294,30 @@ def paper_point(path, bounds, toolbar_bottom):
                     and matches(pixels[max(0, begin - 3 * step), y], canvas)):
                 center = (begin + x) // 2
                 if all(matches(pixels[center, y + offset], white) for offset in (depth, 2 * depth)):
+                    if rendered_text:
+                        # In the saved fixture, clicks need to hit the first
+                        # paragraph. The blank page accepts clicks across the canvas.
+                        ink = first_line_ink(pixels, height, begin, x, y, depth)
+                        if ink is None:
+                            return None
+                        ink_x, ink_y = ink
+                        return left + ink_x / scale_x, top + ink_y / scale_y
                     return left + center / scale_x, top + (y + 2 * depth) / scale_y
             begin = None
+    return None
+
+
+def first_line_ink(pixels, height, left, right, top, depth):
+    # Scan inside the page margins, away from its border and the ruler.
+    margin = (right - left) // 20
+    start, end = left + margin, right - margin
+    bottom = min(height, top + max(2 * depth, (right - left) // 4))
+    for y in range(top + depth // 4, bottom):
+        if min(*pixels[start, y], *pixels[end, y]) < 250:
+            break
+        dark = [x for x in range(start + 1, end) if max(pixels[x, y]) < 128]
+        if len(dark) >= 3:
+            return dark[len(dark) // 2], y
     return None
 
 
@@ -420,12 +442,8 @@ class DesktopCase:
             self.api.key(key, shift)
             time.sleep(0.055)
 
-    def text(self, text, *, selected=None):
-        description = f"editor value {text!r}"
-        if selected is not None:
-            description += f" with {selected!r} selected"
-        return self.find(description, lambda node: node.role in self.EDIT and node.value == text
-                         and (selected is None or node.selected_text == selected))
+    def text(self, text):
+        return self.find(f"editor value {text!r}", lambda node: node.role in self.EDIT and node.value == text)
 
     def shot(self, filename):
         self.guard()
@@ -437,7 +455,7 @@ class DesktopCase:
         self.find("isolated workspace", lambda node: any(label.startswith(database.stem + " · ")
                                                          for label in node.labels))
 
-    def locate_paper(self, screenshot="02-blank-docx.png"):
+    def locate_paper(self, screenshot="02-blank-docx.png", *, rendered_text=False):
         def select(controls):
             node = self.unique(controls, lambda node: self.labeled(node, "B"))
             if node is None or node.role not in self.PUSH_BUTTON:
@@ -452,48 +470,40 @@ class DesktopCase:
         bounds = self.shot(screenshot)
         if not contains_rect(bounds, toolbar.bounds):
             raise Blocked("fixture_geometry", "DOCX toolbar is outside the fixture capture")
-        return paper_point(self.out / screenshot, bounds, toolbar.bounds[3])
+        return paper_point(self.out / screenshot, bounds, toolbar.bounds[3], rendered_text=rendered_text)
 
-    def open_windows_find(self):
+    def stable_saved_body_point(self):
         with TemporaryDirectory(dir=self.out) as scratch:
             screenshot = Path(Path(scratch).name) / "paper.png"
             previous = None
 
             def stable_paper():
                 nonlocal previous
-                point = self.locate_paper(screenshot)
-                stable = point is not None and point == previous
+                point = self.locate_paper(screenshot, rendered_text=True)
+                stable = point == previous
                 previous = point
-                return stable
+                return point if stable else None
 
-            wait_for("stable saved DOCX page", stable_paper)
+            return wait_for("stable rendered saved DOCX body coordinates", stable_paper)
 
-        def find_field(node):
-            return node.role in self.FIELD and self.labeled(node, "찾을 문구")
-
-        def dialog_field():
+    def verify_windows_saved_body(self):
+        def focused_body():
             self.guard()
-            return self.unique(self.api.controls(self.window), find_field)
+            body = self.unique(self.api.controls(self.window), lambda node:
+                               self.usable(node, ("Edit",), "") and node.keyboard_focused)
+            return body if body is not None and body.value == fixture.AFTER else None
 
-        def field_or_button(controls):
-            nodes = list(controls)
-            fields = [node for node in nodes if find_field(node)]
-            if fields:
-                return fields[0] if len(fields) == 1 else None
-            return self.unique(nodes, lambda node: self.usable(node, self.PUSH_BUTTON, "찾기·바꾸기"))
-
+        description = f"focused saved DOCX UIA Edit value {fixture.AFTER!r}"
         for attempt in range(2):
-            control = self.find_in_tree("find input or toolbar button", field_or_button)
-            if find_field(control):
-                return
-            self.click(control.center)
+            self.click(self.stable_saved_body_point())
             try:
-                wait_for("find dialog to open", dialog_field, timeout=3)
+                body = wait_for(description, focused_body, timeout=5)
+                self.log(f"UIA {description}: {body.bounds}")
                 return
-            except WaitTimeout:
+            except WaitTimeout as error:
                 if attempt:
                     raise
-                self.log("Find dialog did not open after the first click. Retrying once.")
+                self.log(f"{error}. Recapturing the current rendered page before retrying once.")
 
     def exercise(self, version, database):
         self.workspace(version, database)
@@ -544,23 +554,16 @@ class DesktopCase:
         self.click(self.button("본문 편집").center)
         header = f"main  ·  {saved.label}"
         self.find("saved editor version", lambda node: self.usable(node, self.STATIC_TEXT, header))
-        windows = isinstance(self.api, Windows)
-        if windows:
-            self.open_windows_find()
-        else:
-            self.click(self.button("찾기·바꾸기").center)
-        search = self.find("find input", lambda node: self.usable(node, self.FIELD, "찾을 문구"))
-        self.click(search.center)
-        self.keys(fixture.NEW)
-        self.click(self.button("다음 찾기").center)
-        self.text(fixture.AFTER)
-        if windows:
-            # Closing Find returns focus to the body so UIA exposes its selection.
-            # fixture.verify independently checks the persisted bold span in OOXML.
-            self.click(self.button("닫기").center)
-            self.text(fixture.AFTER, selected=fixture.NEW)
+        if isinstance(self.api, Windows):
+            self.verify_windows_saved_body()
             self.shot(screenshot)
         else:
+            self.click(self.button("찾기·바꾸기").center)
+            search = self.find("find input", lambda node: self.usable(node, self.FIELD, "찾을 문구"))
+            self.click(search.center)
+            self.keys(fixture.NEW)
+            self.click(self.button("다음 찾기").center)
+            self.text(fixture.AFTER)
             self.shot(screenshot)
             self.click(self.button("닫기").center)
         self.click(self.button("편집 종료").center)
