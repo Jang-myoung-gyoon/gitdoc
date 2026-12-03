@@ -142,6 +142,9 @@ class Mac:
 
 
 class Windows:
+    STALE_RECTANGLE_HRESULT = 0x80040201
+    CONTROL_SNAPSHOT_ATTEMPTS = 3
+
     def __init__(self, log):
         from ctypes import wintypes as wt
 
@@ -245,12 +248,44 @@ class Windows:
         rect = window.rectangle()
         return rect.left, rect.top, rect.right, rect.bottom
 
-    def controls(self, window):
+    def controls(self, _window):
+        # A partial tree could hide a second matching control. Retry the
+        # snapshot from the verified foreground HWND before exposing any rows.
+        for attempt in range(self.CONTROL_SNAPSHOT_ATTEMPTS):
+            window = self.fresh_focused_window()
+            controls = []
+            stale = self.collect_controls(window, controls)
+            if stale is None:
+                return controls
+            if attempt + 1 == self.CONTROL_SNAPSHOT_ATTEMPTS:
+                raise stale
+            self.log(f"Windows child rectangle became stale (0x80040201); refreshing UIA tree "
+                     f"({attempt + 1}/{self.CONTROL_SNAPSHOT_ATTEMPTS - 1})")
+            time.sleep(0.15)
+
+    def fresh_focused_window(self):
+        pid, hwnd = self.fixture_pid, self.fixture_hwnd
+        if not self.focused(pid):
+            raise Blocked("fixture_focus_lost", "Fixture window lost foreground focus during UIA refresh")
+        window = self.window_from_handle(hwnd)
+        info = window.element_info
+        if info.handle != hwnd or info.process_id != pid or not self.focused(pid):
+            raise Blocked("fixture_focus_lost", "Refreshed UIA window does not match the foreground fixture")
+        return window
+
+    def collect_controls(self, window, controls):
         from pywinauto.uia_defines import NoPatternInterfaceError
 
         for node in window.descendants():
+            try:
+                bounds = self.bounds(node)
+            except self.uia_error as error:
+                if error.hresult & 0xFFFFFFFF != self.STALE_RECTANGLE_HRESULT:
+                    raise
+                return error
+            role = node.element_info.control_type
             value = ""
-            if node.element_info.control_type in ("Edit", "Document"):
+            if role in ("Edit", "Document"):
                 try:
                     value = node.iface_value.CurrentValue
                 except NoPatternInterfaceError:
@@ -258,8 +293,8 @@ class Windows:
                         value = node.iface_text.DocumentRange.GetText(-1)
                     except NoPatternInterfaceError:
                         pass
-            yield Control(node.element_info.control_type, (node.window_text(),), value,
-                          self.bounds(node), node.is_enabled() and node.is_visible())
+            controls.append(Control(role, (node.window_text(),), value, bounds,
+                                    node.is_enabled() and node.is_visible()))
 
     def focused(self, pid):
         hwnd = self.user32.GetForegroundWindow()
