@@ -612,13 +612,16 @@ except PreviewError as error:
 def check_preview_host(python, engine, env, output):
     """Identify known host limitations while keeping navigation checks runnable."""
     with (output / "preview-preflight.log").open("wb") as log:
+        log.write(b"Starting preview host preflight\n")
+        log.flush()
         try:
             result = subprocess.run([str(python), "-E", "-s", "-B", "-c", PREVIEW_HOST_CHECK],
                                     cwd=engine, env=env, stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=subprocess.STDOUT, timeout=10, check=False)
         except subprocess.TimeoutExpired:
-            log.write(b"Preview host preflight timed out\n")
+            log.write(b"\nPreview host preflight timed out\n")
             return None  # The browser's actual preview request determines the result.
+        log.write(f"\nPreview host preflight exit code: {result.returncode}\n".encode("ascii"))
     if result.returncode == 3:
         return "LibreOffice or the converter sandbox is unavailable. See preview-preflight.log"
     return None
