@@ -100,11 +100,14 @@ async def check(args, scratch):
                 # Nontrivial IDs make accidental fixture re-registration detectable.
                 await seed_web(session, source)
                 manifest = await seed_desktop_handoff(session, source, source_db.name)
+                manifest.update(identity, synthetic=True)
             else:
                 spec = await seed_web(session, source)
         before = digest(source_db)
         if args.desktop_fixture:
             context = dict(workspace=str(source), database=str(source_db), handoff=str(handoff))
+            write_json(handoff, dict(manifest, commit=None))
+            check_rejected(desktop_fixture, context, identity, runner, "commit differs")
             write_json(handoff, dict(manifest, database="wrong.sqlite3"))
             check_rejected(desktop_fixture, context, identity, runner, "database differs")
             write_json(handoff, manifest)

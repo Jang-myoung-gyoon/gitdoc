@@ -452,6 +452,8 @@ def exercise_browser(args, python, engine, env, scratch, output, fixture, spec, 
                   saved_version_id=spec["saved_version_id"], workspace_id=fixture["workspace"],
                   original_sha256=fixture["original"]["sha256"], saved_sha256=fixture["saved"]["sha256"])
     try:
+        if error := getattr(args, "browser_setup_error", None):
+            raise BrowserBlocked("browser_provisioning", error)
         collect_browser(args, python, engine, env, scratch, output, fixture, spec, cases)
     except BrowserBlocked as error:
         block(cases, WEB, error.kind, str(error))

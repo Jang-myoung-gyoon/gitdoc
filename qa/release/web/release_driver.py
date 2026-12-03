@@ -22,13 +22,11 @@ def desktop_fixture(context, identity, destination):
     require(database.is_file(), "The synthetic desktop database is missing")
     manifest = read_json(handoff)
     require(isinstance(manifest, dict), "Desktop handoff must be a JSON object")
-    require(manifest.get("synthetic", True) is True, "Desktop handoff does not identify a synthetic fixture")
+    require(manifest.get("synthetic") is True, "Desktop handoff does not identify a synthetic fixture")
     for key in ("commit", "version", "package_sha256"):
-        if key in manifest:
-            require(manifest[key] == identity[key], f"Desktop handoff {key} differs from candidate")
-    if "database" in manifest:
-        require((handoff.parent / manifest["database"]).resolve() == database,
-                "Desktop handoff database differs from the controller database")
+        require(manifest.get(key) == identity[key], f"Desktop handoff {key} differs from candidate")
+    require((handoff.parent / manifest["database"]).resolve() == database,
+            "Desktop handoff database differs from the controller database")
     for key in ("document_id", "base_version_id", "target_version_id"):
         require(type(manifest[key]) is int and manifest[key] > 0, f"Invalid desktop handoff {key}")
     require(manifest["base_version_id"] != manifest["target_version_id"], "Desktop versions must differ")
@@ -75,12 +73,16 @@ def gate_case(case_id, ids, report, output, evidence_dir, build):
             if status == "pass":
                 status = "blocked"
         paths.update(available)
+    files = [evidence_dir / name for name in sorted(paths)]
+    setup_log = output / "browser-setup.log"
+    if ids == WEB and setup_log.is_file():
+        files.append(setup_log)
     return dict(case_id=case_id, **{key: build[key] for key in ("target", "commit", "version", "package_sha256")},
                 status=status, failure_kind={"pass": None, "fail": "product", "blocked": "environment"}[status],
                 observed="See web-driver/report.json for " + ", ".join(details),
                 recorded_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                 evidence=[{"path": file.relative_to(output).as_posix(), "sha256": digest(file)}
-                          for file in sorted(evidence_dir / name for name in paths)])
+                          for file in files])
 
 
 def main():
@@ -99,6 +101,8 @@ def main():
     args.commit, args.version, args.package_sha256 = (build[key] for key in ("commit", "version", "package_sha256"))
     args.output = output / "web-driver"
     args.rehearsal = False  # Even controller rehearsals require a real desktop handoff.
+    args.node = args.node or context.get("node")
+    args.browser_setup_error = context.get("browser_setup_error")
     if context.get("office_setup") == "success" and context.get("soffice"):
         args.soffice = Path(context["soffice"])
     python, engine = package_paths(args)
