@@ -1,11 +1,11 @@
 # GitDoc 출시 QA
 
-[기능 목록](catalog.json)은 `origin/main`의 `e7a0b531187f42df0ee5d3e9835b5f84856f7948`을 기준으로 작성했다. 보조 소스 인벤토리를 읽고 한국어 README, 실제 조작 지침, 편집기 동등성 문서, Python의 실제 등록 목록과 Rust의 메뉴·형식 분기를 대조했다. Flask의 정적 파일 경로와 자동 HEAD·OPTIONS는 웹 기능 경로 집계에서 제외했다. 총 57개 케이스의 설치본 실행 상태는 `unverified`로 기록했다. 외부 Hub는 별도 저장소·권한을 사용하는 `external.hub.collaboration`에 기록했다. [한국어 README](../../README.ko.md) · [실제 조작 지침](../../docs/desktop-interaction-qa.md) · [편집기 동등성 문서](../../docs/editor-feature-parity.md)
+[기능 목록](catalog.json)은 `origin/main`의 `e7a0b531187f42df0ee5d3e9835b5f84856f7948`을 기준으로 작성했다. 보조 소스 인벤토리를 읽고 한국어 README, 실제 조작 지침, 편집기 동등성 문서, Python의 실제 등록 목록과 Rust의 메뉴·형식 분기를 대조했다. DOC 검토와 호환 저장 케이스에는 PR #77의 병합 커밋 `f090f00473442ddb608347e18466b67b59f1c225`을 반영했다. Flask의 정적 파일 경로와 자동 HEAD·OPTIONS는 웹 기능 경로 집계에서 제외했다. 총 59개 케이스의 설치본 실행 상태는 `unverified`로 기록했다. 외부 Hub는 별도 저장소·권한을 사용하는 `external.hub.collaboration`에 기록했다. [한국어 README](../../README.ko.md) · [실제 조작 지침](../../docs/desktop-interaction-qa.md) · [편집기 동등성 문서](../../docs/editor-feature-parity.md)
 
 ## 기능 목록 읽기
 
 - `cases`에는 안정적인 기능 ID, 진입점·플랫폼·형식, 합성 픽스처, 절차, 변경 대상의 기대값, 보존할 인접 데이터와 원본, 증거, 자동화 상태가 있다. 여러 단계가 있는 케이스는 지원 형식과 조건을 바꿔 반복한다.
-- `format_profiles`는 등록 확장자 17개별 빈 문서 생성, 빈 문서 직후 캔버스 진입, 직접 편집 서비스 및 내보내기 형식을 기록한다. DOC는 등록과 캔버스 편집을 지원하며 빈 문서 생성은 제공하지 않는다. ODT는 본문 편집 폼을 사용한다. DOCX는 새 텍스트 변경 추적을, DOCX와 DOCM은 기존의 지원되는 텍스트 삽입·삭제 표시 검토를 제공한다. `requires_edit_converter`는 해당 형식 편집에 사용하는 변환기를 뜻한다. 예를 들어 ODT 편집은 원래 형식에서 처리하며 페이지 미리보기와 PDF 내보내기에 LibreOffice가 필요하다.
+- `format_profiles`는 등록 확장자 17개별 빈 문서 생성, 빈 문서 직후 캔버스 진입, 직접 편집 서비스 및 내보내기 형식을 기록한다. DOC는 등록과 캔버스 편집을 지원하며 빈 문서 생성은 제공하지 않는다. ODT는 본문 편집 폼을 사용한다. `requires_edit_converter`는 해당 형식 편집에 사용하는 변환기를 뜻한다. 예를 들어 ODT 편집은 원래 형식에서 처리하며 페이지 미리보기와 PDF 내보내기에 LibreOffice가 필요하다.
 - `coverage`는 실제 Flask 경로, MCP 도구, 데스크톱 브리지 작업, CLI 하위 명령을 해당 케이스에 연결한다. `ui_mappings`는 형식에 따라 노출되는 대표 Rust 리본 명령과 소스 위치를 기록한다.
 - `release_required`는 현재 공통 게이트의 필수 케이스다. `source_regression`은 연결된 소스 회귀가 있으나 설치본 절차는 미확인인 케이스다. `manual`은 목록에 명시한 절차를 실행해야 하는 케이스다. 두 상태 모두 케이스별 담당 역할과 자동화 후속 작업을 `backlog`에 기록했다.
 
@@ -16,6 +16,13 @@ python -B -m unittest discover -s qa/release -p 'test_*.py'
 ```
 
 기능을 바꾸는 PR에서는 같은 변경에 해당 케이스와 테스트를 갱신한다. 신규 기능에는 안정적인 ID를 부여하고, 기존 동작을 확장하는 경우 포맷·조건·실패 케이스를 함께 기록한다.
+
+## Word 변경 추적과 DOC 호환 저장
+
+- 데스크톱 검토 탭에서 DOC와 DOCX의 본문 및 본문 표 일반 텍스트 삽입·삭제를 기록한다. DOC는 추적 설정을 바이너리에 저장하고, DOCX의 켜기·끄기는 편집 세션 설정이다. DOC에서 추적 중 기존 변경 표시나 필드를 가로지르는 입력과 서식·구조 편집은 제한된다.
+- DOC·DOCX·DOCM의 **변경 추적 검토**는 브랜치 확정본의 지원 텍스트 삽입·삭제만 한 항목씩 수락하거나 거절한다. 캔버스에 저장할 변경이 있으면 먼저 저장하고, 작업 공간 정책상 필요한 경우 수정안을 승인한다. 다음 변경 번호는 새 확정본에서 다시 조회한다. DOCM은 기존 변경 검토를 제공하며 재열기에서 VBA 파트를 대조한다.
+- MCP의 `list_docx_tracked_changes`는 DOC·DOCX·DOCM의 지정 버전에서 지원 변경을 읽는다. `edit_revision`의 `resolve_docx_tracked_change`는 DOCX·DOCM에 제공되며 DOC 요청은 형식 검사에서 거부된다. DOC의 수락·거절은 데스크톱 경로로 검증한다.
+- DOC 호환 저장은 Word 97–2003 바이너리와 대응 OLE 테이블 스트림을 확인한다. 추적을 끈 상태에서 보호되지 않은 `FORMTEXT`의 표시값을 편집하고, 재열어 가져오기에서 인식된 양식 값과 필드 메타데이터, 지원 변경 표시, 인접 본문과 참조를 비교한다. 체크박스·드롭다운은 변환기가 인식한 필드의 보존 범위에 해당하며, UI 값 조작 검증은 `FORMTEXT`에 한정한다. 활성 편집·쓰기 보호는 편집을 차단하고, 인식된 복합 변경 표시나 재열기 불일치는 저장을 중단한다. [DOC 검토·호환 저장 근거](../../docs/doc-review-compatibility.ko.md)
 
 ## 후보 빌드와 격리 리허설
 

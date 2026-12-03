@@ -5,7 +5,8 @@
   "sources": [
     "README.ko.md",
     "docs/desktop-interaction-qa.md",
-    "docs/editor-feature-parity.md"
+    "docs/editor-feature-parity.md",
+    "docs/doc-review-compatibility.ko.md"
   ],
   "formats": [
     "hwp",
@@ -2548,16 +2549,19 @@
         "windows"
       ],
       "formats": [
+        "doc",
         "docx"
       ],
       "entry_point": "검토 → 변경 추적",
-      "fixture": "일반 문단과 표 셀",
+      "fixture": "본문 일반 문단과 본문 표 셀이 있는 합성 DOC 및 DOCX",
       "steps": [
-        "추적 켜기",
-        "대상 문구 삽입·삭제",
-        "세션 저장·재열기"
+        "캔버스 검토 탭에서 변경 추적 켜기",
+        "본문 일반 문단과 본문 표 셀의 인라인 텍스트 삽입·삭제",
+        "DOC에서 기존 변경 표시나 필드를 가로지르는 입력과 추적 중 서식·구조 편집이 제한되는지 확인",
+        "저장하고 필요하면 수정안을 승인한 뒤 재열어 변경 표시 확인",
+        "DOC에서 추적을 끄고 다시 저장한 뒤 켜기·끄기 각각의 재열기 상태 확인"
       ],
-      "expected_target": "DOCX에 삽입·삭제 표시가 기록됨",
+      "expected_target": "DOC·DOCX에 텍스트 삽입·삭제 표시가 기록되고 DOC 바이너리에 추적 켜기·끄기 설정이 유지됨",
       "expected_unchanged_neighbor": "다른 문단·표 셀과 기준본",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -2565,12 +2569,17 @@
       ],
       "source_evidence": [
         "desktop/native/src/presentation/toolbar.rs",
-        "desktop/paged_editor.py"
+        "desktop/paged_editor.py",
+        "desktop/legacy_word.py#set_tracking"
       ],
-      "automation": "manual",
+      "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
+      "regression_sources": [
+        "tests/test_legacy_word_review.py",
+        "tests/test_docx_tracked_changes.py"
+      ],
       "backlog": {
         "owner": "ui",
         "automation_task": "격리 합성 픽스처에서 검토 → 변경 추적 경로를 구동하고 대상과 인접값을 단언한 뒤 결과 증거를 보관한다."
@@ -2579,7 +2588,59 @@
     {
       "id": "editor.word.track-resolve",
       "surface": [
-        "desktop",
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "doc",
+        "docx",
+        "docm"
+      ],
+      "entry_point": "캔버스 검토 탭 또는 버전 화면 → 변경 추적 검토",
+      "fixture": "지원되는 본문 텍스트 삽입·삭제 표시가 있는 합성 DOC 및 서식 변경 표시를 함께 담은 DOCX·DOCM",
+      "steps": [
+        "캔버스에서 수정안 저장 전 검토 버튼 비활성 확인 또는 버전 화면에서 브랜치 확정본 선택",
+        "현재 확정본의 지원되는 변경 목록과 문구·작성자 확인",
+        "한 항목 수락 후 필요하면 수정안 승인, 새 확정본에서 변경을 다시 조회해 별개 항목 거절",
+        "같은 형식으로 재열어 결과를 확인하고 이전 확정본을 대상으로 한 제출이 거부되는지 확인"
+      ],
+      "expected_target": "본문과 본문 표에 있는 지원 텍스트 삽입·삭제 표시를 개별 처리하고 문서 형식 유지",
+      "expected_unchanged_neighbor": "다른 지원 변경 표시·인접 문단·DOCX와 DOCM의 기타 변경 표시·DOCM의 VBA 파트·기준본과 원본",
+      "evidence": [
+        "조작 전후 로그 또는 화면",
+        "원본 및 인접 대조 결과"
+      ],
+      "source_evidence": [
+        "editing.py#tracked_body_changes",
+        "editing.py#modify_document",
+        "desktop/native/src/screen.rs",
+        "desktop/bridge.py#OPERATIONS:docx_revision_targets"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {
+        "bridge": [
+          "docx_revision_targets"
+        ]
+      },
+      "regression_sources": [
+        "tests/test_legacy_word_review.py",
+        "tests/test_docx_tracked_changes.py",
+        "tests/test_office_docm_editing.py",
+        "desktop/native/src/presentation/workspace.rs"
+      ],
+      "backlog": {
+        "owner": "ui",
+        "automation_task": "합성 DOC·DOCX·DOCM을 실제 데스크톱에서 검토하고 확정본 조회, 한 항목씩 수락·거절, 원래 형식과 이웃 데이터 보존을 기록한다."
+      }
+    },
+    {
+      "id": "mcp.word.track-review",
+      "surface": [
         "mcp"
       ],
       "platforms": [
@@ -2588,42 +2649,94 @@
         "linux"
       ],
       "formats": [
+        "doc",
         "docx",
         "docm"
       ],
-      "entry_point": "변경 추적 검토 / resolve_docx_tracked_change",
-      "fixture": "삽입·삭제·서식 revision이 섞인 DOCX/DOCM",
+      "entry_point": "list_docx_tracked_changes / edit_revision의 resolve_docx_tracked_change",
+      "fixture": "지원 텍스트 삽입·삭제 표시가 있는 합성 DOC·DOCX·DOCM",
       "steps": [
-        "항목 조회",
-        "한 항목 수락·별개 항목 거절",
-        "stale ID 거부 확인"
+        "list_docx_tracked_changes로 각 형식의 지정 버전에서 지원 변경 목록과 문구·작성자·시각 조회",
+        "get_document_capabilities에서 DOCX·DOCM에만 resolve_docx_tracked_change가 표시되는지 확인",
+        "DOCX·DOCM의 확정본에서 edit_revision으로 한 항목을 처리하고 결과 버전을 재조회",
+        "이전 확정본을 지정하거나 현재 버전에 없는 변경 번호를 제출하면 거부되는지 확인",
+        "DOC에 같은 API로 수락·거절을 요청하면 형식 불일치로 거부되는지 확인"
       ],
-      "expected_target": "지원하는 텍스트 revision만 처리",
-      "expected_unchanged_neighbor": "기타 revision·VBA·원본",
+      "expected_target": "조회는 DOC·DOCX·DOCM, MCP 수락·거절은 DOCX·DOCM에서 지원",
+      "expected_unchanged_neighbor": "대상 외 변경 표시·DOCM의 VBA 파트·기준본과 원본",
       "evidence": [
-        "조작 전후 로그 또는 화면",
-        "원본 및 인접 대조 결과"
+        "버전별 도구 결과와 DOC 편집 거부 응답",
+        "결과 파일과 원본 대조"
       ],
       "source_evidence": [
-        "editing.py",
-        "desktop/native/src/screen.rs",
-        "desktop/bridge.py#OPERATIONS:docx_revision_targets",
-        "mcp_server.py#list_docx_tracked_changes"
+        "mcp_server.py#list_docx_tracked_changes",
+        "mcp_server.py#edit_revision",
+        "mcp_server.py#get_document_capabilities",
+        "desktop/bridge.py#docx_revision_targets",
+        "editing.py#MODES",
+        "workflow.py#save_document_edit"
       ],
-      "automation": "manual",
+      "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {
-        "bridge": [
-          "docx_revision_targets"
-        ],
         "mcp": [
           "list_docx_tracked_changes"
         ]
       },
+      "regression_sources": [
+        "tests/test_docx_tracked_changes.py"
+      ],
       "backlog": {
-        "owner": "ui",
-        "automation_task": "격리 합성 픽스처에서 변경 추적 검토 / resolve_docx_tracked_change 경로를 구동하고 대상과 인접값을 단언한 뒤 결과 증거를 보관한다."
+        "owner": "mcp_skill",
+        "automation_task": "격리 합성 픽스처에서 형식별 stdio 조회·수락·거절 응답과 저장된 결과를 대조한다."
+      }
+    },
+    {
+      "id": "editor.doc.form-compatibility",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "doc"
+      ],
+      "entry_point": "DOC 캔버스 → 수정안 저장 → DOC로 재열기",
+      "fixture": "본문 텍스트 양식 필드(FORMTEXT), 지원 변경 표시 및 인접 서식이 있는 합성 DOC와 보호·복합 변경 대조본",
+      "steps": [
+        "LibreOffice가 인식한 보호되지 않은 FORMTEXT의 표시값을 추적을 끈 상태에서 편집",
+        "수정안을 저장하고 Word 97–2003 DOC 바이너리로 내보내 독립 변환으로 재열기",
+        "값·필드 코드·이름·길이 설정, 지원 변경 표시와 추적 설정, 인접 문단·참조를 대조",
+        "활성 양식 보호·쓰기 제한 문서의 편집 거부, 변환 후 인식된 복합 변경 표시 또는 강제 왕복 불일치 시 버전 미생성 확인"
+      ],
+      "expected_target": "저장본이 Word 97–2003 바이너리이며 인식된 지원 양식 값과 메타데이터가 재열기 후 유지됨. 왕복 검증 실패 시 저장이 중단됨",
+      "expected_unchanged_neighbor": "다른 필드·문단 서식·참조·원본과 기준본. 저장 실패 시 브랜치 HEAD와 편집 세션",
+      "evidence": [
+        "WordDocument FIB 및 대응 OLE 테이블 스트림 검사",
+        "양식 값과 메타데이터의 독립 재열기 대조",
+        "보호 및 변환 손실 거부 응답과 버전 이력"
+      ],
+      "source_evidence": [
+        "desktop/legacy_word.py#validate_doc",
+        "desktop/legacy_word.py#review_signature",
+        "desktop/legacy_word.py#verified_roundtrip",
+        "desktop/paged_editor.py#final_data",
+        "desktop/native/src/presentation/workspace.rs",
+        "docs/doc-review-compatibility.ko.md"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_legacy_word_review.py"
+      ],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "설치본의 합성 DOC 편집 세션에서 지원 양식의 값과 메타데이터를 저장하고 독립 재열기 결과를 대조한다."
       }
     },
     {
@@ -3105,7 +3218,7 @@
       "case_id": "editor.word.track-create",
       "source": "desktop/native/src/presentation/toolbar.rs",
       "tokens": [
-        "self.extension == \"DOCX\"",
+        "if matches!(self.extension.as_str(), \"DOC\" | \"DOCX\") && ui",
         "\"변경 추적\"",
         "(\"track_changes\","
       ]
@@ -3114,9 +3227,27 @@
       "case_id": "editor.word.track-resolve",
       "source": "desktop/native/src/presentation/toolbar.rs",
       "tokens": [
-        "matches!(self.extension.as_str(), \"DOCX\" | \"DOCM\")",
-        "\"변경 추적 검토\"",
+        "(Tab::Review, \"검토\", matches!(self.extension.as_str(), \"DOC\" | \"DOCX\" | \"DOCM\"))",
+        ".add_enabled(!self.changed(), Button::new(\"변경 추적 검토\"))",
         "(\"review_docx\","
+      ]
+    },
+    {
+      "case_id": "editor.word.track-resolve",
+      "source": "desktop/native/src/screen.rs",
+      "tokens": [
+        "if matches!(extension.as_str(), \"doc\" | \"docx\" | \"docm\")",
+        "ui.add_enabled(selected > 0 && selected == self.head(), Button::new(\"변경 추적 검토\"))",
+        "\"변경 수락\"",
+        "\"변경 거절\""
+      ]
+    },
+    {
+      "case_id": "editor.doc.form-compatibility",
+      "source": "desktop/native/src/presentation/workspace.rs",
+      "tokens": [
+        "self.engine_ready() && self.changed(),",
+        "Button::new(RichText::new(\"수정안 저장\").color(Color32::WHITE))"
       ]
     },
     {
