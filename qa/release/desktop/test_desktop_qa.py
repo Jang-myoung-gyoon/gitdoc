@@ -318,13 +318,27 @@ print(json.dumps(desktop_fixture(context, context["build"], Path(sys.argv[2]))))
 
     def test_converter_preflight_uses_the_installed_python_and_reports_failure(self):
         self.context("macos")
+        office = self.work / "LibreOffice.app" / "soffice"
+        office.parent.mkdir()
+        office.touch()
+        env = run.fixture_env(self.work, self.database)
         with patch.object(run, "run_command") as command:
             command.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr="converter unavailable")
             with self.assertRaisesRegex(run.Blocked, "converter unavailable") as error:
-                run.check_office({"office_setup": "failure"}, self.python, self.app, self.env, lambda _: None)
+                run.check_office({"office_setup": "success", "soffice": str(office)},
+                                 self.python, self.app, env, lambda _: None)
         self.assertEqual(error.exception.kind, "office_dependency")
         self.assertEqual(command.call_args.args[0][:5], [str(self.python), "-E", "-s", "-B", "-c"])
         self.assertEqual(command.call_args.kwargs["env"]["DOCVERS_DB"], str(self.database))
+        self.assertEqual(command.call_args.kwargs["env"]["DOCVERS_SOFFICE"], str(office))
+
+    def test_failed_setup_cannot_fall_back_to_another_converter(self):
+        self.context("windows")
+        with patch.object(run, "run_command") as command:
+            with self.assertRaisesRegex(run.Blocked, "setup=failure") as error:
+                run.check_office({"office_setup": "failure"}, self.python, self.app, self.env, lambda _: None)
+        self.assertEqual(error.exception.kind, "office_dependency")
+        command.assert_not_called()
 
 
 if __name__ == "__main__":
