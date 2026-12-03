@@ -3,6 +3,8 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager, closing, contextmanager
+import ctypes
+from ctypes import wintypes
 import hashlib
 import http.client
 import json
@@ -388,47 +390,92 @@ def block(cases, ids, kind, message):
         cases.setdefault(case, dict(status="blocked", evidence={"error": message}, failure_kind=kind))
 
 
-def windows_process_snapshot(env, log):
-    powershell = Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    command = """
-        $ErrorActionPreference = 'Stop'
-        Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object {
-            $created = 0
-            if ($null -ne $_.CreationDate) { $created = $_.CreationDate.ToUniversalTime().Ticks }
-            '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $created
-        }
-    """
-    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
-                            env=env, capture_output=True, timeout=5)
-    log.write(result.stderr)
-    result.check_returncode()
-    snapshot = {}
-    for line in result.stdout.splitlines():
-        if not re.fullmatch(rb"[0-9]+ [0-9]+ [0-9]+", line):
-            raise ValueError("Invalid Windows process snapshot")
-        pid, parent, created = map(int, line.split())
-        if pid in snapshot:
-            raise ValueError(f"Duplicate PID {pid} in Windows process snapshot")
-        snapshot[pid] = (parent, created)
-    if os.getpid() not in snapshot or result.stderr.strip():
-        raise ValueError("Incomplete Windows process snapshot")
-    return snapshot
+class WindowsProcessEntry(ctypes.Structure):
+    """The Win32 PROCESSENTRY32W layout, including the pointer-sized heap ID."""
+
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * wintypes.MAX_PATH),
+    ]
 
 
-def windows_tree_identities(snapshot, root):
+class WindowsProcesses:
+    def __init__(self):
+        api = ctypes.WinDLL("kernel32", use_last_error=True)
+        entry = ctypes.POINTER(WindowsProcessEntry)
+        filetime = ctypes.POINTER(wintypes.FILETIME)
+        api.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+        api.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        for step in (api.Process32FirstW, api.Process32NextW):
+            step.argtypes = (wintypes.HANDLE, entry)
+            step.restype = wintypes.BOOL
+        api.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        api.OpenProcess.restype = wintypes.HANDLE
+        api.GetProcessTimes.argtypes = (wintypes.HANDLE, filetime, filetime, filetime, filetime)
+        api.GetProcessTimes.restype = wintypes.BOOL
+        api.CloseHandle.argtypes = (wintypes.HANDLE,)
+        api.CloseHandle.restype = wintypes.BOOL
+        self.api = api
+
+    def parents(self):
+        snapshot = self.api.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+        if snapshot == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        parents = {}
+        try:
+            entry = WindowsProcessEntry(dwSize=ctypes.sizeof(WindowsProcessEntry))
+            found = self.api.Process32FirstW(snapshot, ctypes.byref(entry))
+            while found:
+                pid = entry.th32ProcessID
+                if pid in parents:
+                    raise ValueError(f"Duplicate PID {pid} in Windows process snapshot")
+                parents[pid] = entry.th32ParentProcessID
+                found = self.api.Process32NextW(snapshot, ctypes.byref(entry))
+            error = ctypes.get_last_error()
+            if error != 18:  # ERROR_NO_MORE_FILES
+                raise ctypes.WinError(error)
+        finally:
+            self.api.CloseHandle(snapshot)
+        if os.getpid() not in parents:
+            raise ValueError("Incomplete Windows process snapshot")
+        return parents
+
+    def creation_time(self, pid):
+        handle = self.api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return 0
+        try:
+            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+            if not self.api.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                            ctypes.byref(kernel), ctypes.byref(user)):
+                return 0
+            return (created.dwHighDateTime << 32) | created.dwLowDateTime
+        finally:
+            self.api.CloseHandle(handle)
+
+
+def windows_tree_identities(parents, root, creation_time):
     tree = {}
-    pending = [root]
+    pending = [(root, 0)]
     while pending:
-        pid = pending.pop()
-        _, created = snapshot[pid]
-        if not created or pid in tree:
-            raise ValueError(f"Cannot identify Windows test process PID {pid}")
+        pid, parent_created = pending.pop()
+        if pid in tree:
+            raise ValueError(f"Cycle in Windows test process ancestry for PID {pid}")
+        created = creation_time(pid)
+        if not created or created < parent_created:
+            raise ValueError(f"Cannot establish Windows test process identity and ancestry for PID {pid}")
         tree[pid] = created
-        for child, (parent, child_created) in snapshot.items():
+        for child, parent in parents.items():
             if parent == pid:
-                if child_created < created:
-                    raise ValueError(f"Cannot establish Windows test process ancestry for PID {child}")
-                pending.append(child)
+                pending.append((child, created))
     return tree
 
 
@@ -457,11 +504,14 @@ def taskkill_exit_race(result, exited):
 def terminate_windows_tree(process, env, log):
     taskkill = Path(env["SYSTEMROOT"]) / "System32/taskkill.exe"
     try:
-        before = windows_process_snapshot(env, log)
-        # Popen owns the original process handle. Ensure the enumerated root is still that live process.
-        if process.poll() is not None or process.pid not in before:
+        processes = WindowsProcesses()
+        before = processes.parents()
+        if before.get(process.pid) != os.getpid():
             raise RuntimeError(f"Cannot identify Windows test process root PID {process.pid}")
-        tree = windows_tree_identities(before, process.pid)
+        tree = windows_tree_identities(before, process.pid, processes.creation_time)
+        # Popen owns the original process handle. Ensure the queried root is still that live process.
+        if process.poll() is not None:
+            raise RuntimeError(f"Windows test process root PID {process.pid} exited before cleanup")
         log.write(f"Windows test process identities (PID: creation ticks): {tree}\n".encode())
         log.flush()
 
@@ -476,12 +526,13 @@ def terminate_windows_tree(process, env, log):
             log.write(result.stdout)
             log.write(f"taskkill exit status: {result.returncode}\n".encode())
         log.flush()
-        after = windows_process_snapshot(env, log)
+        after = processes.parents()
         exited = tree.keys() - after.keys()
-        alive = [pid for pid in tree.keys() & after.keys() if after[pid][1] == tree[pid]]
-        reused = [pid for pid in tree.keys() & after.keys() if after[pid][1] not in (0, tree[pid])]
-        unknown = [pid for pid in tree.keys() & after.keys() if not after[pid][1]]
-        new_children = [pid for pid, (parent, _) in after.items() if pid not in tree and parent in tree]
+        remaining = {pid: processes.creation_time(pid) for pid in tree.keys() & after.keys()}
+        alive = [pid for pid, created in remaining.items() if created == tree[pid]]
+        reused = [pid for pid, created in remaining.items() if created not in (0, tree[pid])]
+        unknown = [pid for pid, created in remaining.items() if not created]
+        new_children = [pid for pid, parent in after.items() if pid not in tree and parent in tree]
         log.write(f"Windows test process exit check: exited={sorted(exited)} alive={sorted(alive)} "
                   f"reused={sorted(reused)} unknown={sorted(unknown)} new_children={sorted(new_children)}\n".encode())
         if command_error is not None:
