@@ -6,6 +6,10 @@ The runner captures app windows and checks both the displayed app version and in
 
 ## Candidate CI invocation
 
+The release controller invokes this driver with `--context PATH --result PATH` on its disposable Actions runner. It uses the already installed candidate and the controller's isolated profile and synthetic database. The driver records `desktop.docx.selection-save-reopen` in the result array and writes `desktop-handoff.json` after the saved DOCX, reopen, and required screenshots pass verification. See [the installed QA contract](../CONTRACT.ko.md).
+
+## Standalone invocation
+
 Run after downloading the exact candidate artifact onto a dedicated, disposable desktop runner. Use a clean runner account, an unlocked interactive session, and the US keyboard layout. Allow one QA input driver per desktop. On macOS, the runner process already needs Accessibility and Screen Recording access. The runner checks access without requesting it. Use a Windows runner started from the active desktop rather than a service in session 0. The Inno installer registers GitDoc in the runner account, so the Windows fixture VM or account must start fresh and be discarded after the job.
 
 Use Python 3.11 or newer on the runner and install `qa/release/desktop/requirements.txt`. Pass the commit, version, and expected SHA-256 from the candidate's build evidence. The same command works in PowerShell with the platform-specific arguments.

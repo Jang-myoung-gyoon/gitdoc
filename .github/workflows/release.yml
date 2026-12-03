@@ -299,6 +299,9 @@ jobs:
             office="$(cygpath -u "$ProgramFiles")/LibreOffice/program/soffice.exe"
             test -f "$office" || choco install libreoffice-fresh --no-progress -y
           fi
+      - name: Prepare the native desktop QA driver
+        continue-on-error: true
+        run: python -m pip install -r qa/release/desktop/requirements.txt
       - name: Execute installed QA against the uploaded package
         env:
           QA_TARGET: ${{ matrix.target }}

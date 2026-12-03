@@ -69,6 +69,15 @@ def check_host(target):
         pass
 
 
+def runtime_paths(install_root, target):
+    if target == "macos":
+        contents = install_root / "Contents"
+        return (contents / "Resources/app", contents / "Resources/python/bin/python3",
+                contents / "MacOS/GitDoc", contents / "MacOS/gitdoc-desktop")
+    desktop = install_root / "gitdoc-desktop.exe"
+    return install_root / "app", install_root / "python/python.exe", desktop, desktop
+
+
 def install(package, build, work, log):
     check_host(build["target"])
     install_root = work / "GitDoc"
@@ -89,19 +98,14 @@ def install(package, build, work, log):
         with (install_root / "Contents/Info.plist").open("rb") as source:
             require(plistlib.load(source)["CFBundleShortVersionString"] == build["version"],
                     "macOS bundle version differs")
-        app = install_root / "Contents/Resources/app"
-        python = install_root / "Contents/Resources/python/bin/python3"
-        executable = install_root / "Contents/MacOS/GitDoc"
-        native = install_root / "Contents/MacOS/gitdoc-desktop"
     else:
         command(log, ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                       "if ((Get-AuthenticodeSignature -LiteralPath $env:GITDOC_QA_SETUP).Status "
                       "-ne 'NotSigned') { exit 1 }"],
                 env={**os.environ, "GITDOC_QA_SETUP": str(package)})
         command(log, [package, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={install_root}"])
-        app = install_root / "app"
-        python = install_root / "python/python.exe"
-        executable = native = install_root / "gitdoc-desktop.exe"
+    app, python, executable, native = runtime_paths(install_root, build["target"])
+    if build["target"] == "windows":
         require(not (app / "WINDOWS_UPDATE_SIGNERS").exists(), "unsigned build enables automatic updates")
     marker = app / "PACKAGED"
     require(marker.is_file() and marker.read_text(encoding="ascii").strip() == build["version"],
