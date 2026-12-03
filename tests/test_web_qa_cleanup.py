@@ -3,14 +3,17 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from qa.release.web import run
 
 
 class WindowsWebQaCleanupTests(unittest.TestCase):
-    BEFORE = {6820: (6112, 100), 3636: (6820, 200), 5548: (3636, 300)}
+    BEFORE = {6820: (os.getpid(), 100), 3636: (6820, 200), 5548: (3636, 300),
+              7000: (os.getpid(), 400)}
     SUCCESS = (b"SUCCESS: The process with PID 3636 (child process of PID 6820) has been terminated.\r\n"
                b"SUCCESS: The process with PID 6820 (child process of PID 6112) has been terminated.\r\n")
     RACE = (b"ERROR: The process with PID 5548 (child process of PID 3636) could not be terminated.\r\n"
@@ -22,8 +25,23 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
         self.log = BytesIO()
         self.env = {"SYSTEMROOT": r"C:\Windows"}
 
+    def snapshots(self, before, after):
+        self.snapshots_to_query = iter((before, after))
+
+        def parents():
+            self.snapshot = next(self.snapshots_to_query)
+            if isinstance(self.snapshot, Exception):
+                raise self.snapshot
+            return {pid: parent for pid, (parent, _) in self.snapshot.items()}
+
+        native = Mock(spec=run.WindowsProcesses)
+        native.parents.side_effect = parents
+        native.creation_time.side_effect = lambda pid: self.snapshot[pid][1]
+        return native
+
     def terminate(self, status, stdout, after):
-        with patch.object(run, "windows_process_snapshot", side_effect=[self.BEFORE, after]), \
+        native = self.snapshots(self.BEFORE, after)
+        with patch.object(run, "WindowsProcesses", return_value=native), \
              patch.object(run.subprocess, "run",
                           return_value=subprocess.CompletedProcess("taskkill", status, stdout)) as taskkill:
             try:
@@ -33,6 +51,7 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
                 self.assertEqual(taskkill.call_args.args[0][1:], ["/PID", "6820", "/T", "/F"])
                 self.assertEqual(taskkill.call_args.kwargs["timeout"], 10)
                 self.process.kill.assert_not_called()
+                self.assertNotIn(call(7000), native.creation_time.call_args_list)
 
     def test_success_records_observed_termination(self):
         self.terminate(0, self.SUCCESS, {7000: (6112, 400)})
@@ -76,32 +95,82 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
             self.terminate(0, self.SUCCESS, {5548: (3636, 300)})
 
     def test_taskkill_timeout_remains_a_failure_after_exit_check(self):
-        with patch.object(run, "windows_process_snapshot", side_effect=[self.BEFORE, {}]), \
+        with patch.object(run, "WindowsProcesses", return_value=self.snapshots(self.BEFORE, {})), \
              patch.object(run.subprocess, "run", side_effect=subprocess.TimeoutExpired("taskkill", 10)):
             with self.assertRaises(subprocess.TimeoutExpired):
                 run.terminate_windows_tree(self.process, self.env, self.log)
         self.assertIn(b"exited=[3636, 5548, 6820]", self.log.getvalue())
 
     def test_identity_check_failure_only_cleans_up_the_owned_root(self):
-        self.process.poll.side_effect = [None, None]
-        with patch.object(run, "windows_process_snapshot", return_value={6820: (6112, 100), 3636: (6820, 0)}), \
-             patch.object(run.subprocess, "run") as taskkill:
-            with self.assertRaisesRegex(ValueError, "ancestry"):
-                run.terminate_windows_tree(self.process, self.env, self.log)
-        taskkill.assert_not_called()
-        self.process.kill.assert_called_once_with()
-        self.process.wait.assert_called_once_with(timeout=5)
+        for created in (0, 99):
+            with self.subTest(created=created):
+                self.process.reset_mock()
+                self.process.poll.return_value = None
+                self.process.poll.side_effect = None
+                native = self.snapshots({6820: (os.getpid(), 100), 3636: (6820, created)}, {})
+                with patch.object(run, "WindowsProcesses", return_value=native), \
+                     patch.object(run.subprocess, "run") as taskkill:
+                    with self.assertRaisesRegex(ValueError, "ancestry"):
+                        run.terminate_windows_tree(self.process, self.env, self.log)
+                taskkill.assert_not_called()
+                self.process.kill.assert_called_once_with()
+                self.process.wait.assert_called_once_with(timeout=5)
 
-    @unittest.skipUnless(os.name == "nt", "requires Windows PowerShell and taskkill")
-    def test_real_windows_process(self):
-        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as process:
-            try:
-                run.terminate_windows_tree(process, {"SYSTEMROOT": os.environ["SYSTEMROOT"]}, self.log)
-                process.wait(timeout=5)
-                self.assertIn(f"exited=[{process.pid}]".encode(), self.log.getvalue())
-            finally:
-                if process.poll() is None:
-                    process.kill()
+    @unittest.skipUnless(os.name == "nt", "requires Win32 process APIs and taskkill")
+    def test_real_windows_tree_preserves_unrelated_process(self):
+        wait_for_eof = "import sys; sys.stdin.buffer.read()"
+        root_program = """
+import subprocess
+import sys
+from pathlib import Path
+
+with subprocess.Popen([sys.executable, "-c", sys.argv[2]], stdin=subprocess.PIPE) as child:
+    ready = Path(sys.argv[1])
+    pending = ready.with_suffix(".tmp")
+    pending.write_text(str(child.pid), encoding="ascii")
+    pending.rename(ready)
+    sys.stdin.buffer.read()
+    child.stdin.close()
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            ready = Path(scratch) / "child.pid"
+            with subprocess.Popen([sys.executable, "-c", wait_for_eof], stdin=subprocess.PIPE) as sibling, \
+                 subprocess.Popen([sys.executable, "-c", root_program, str(ready), wait_for_eof],
+                                  stdin=subprocess.PIPE) as process:
+                try:
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(ready.exists(), "Windows cleanup fixture did not start")
+                    child_pid = int(ready.read_text(encoding="ascii"))
+                    native = run.WindowsProcesses()
+                    started = time.monotonic()
+                    parents = native.parents()
+                    tree = run.windows_tree_identities(parents, process.pid, native.creation_time)
+                    self.assertLess(time.monotonic() - started, 5)
+                    self.assertEqual(set(tree), {process.pid, child_pid})
+                    self.assertGreaterEqual(tree[child_pid], tree[process.pid])
+                    self.assertGreater(tree[process.pid], 0)
+                    sibling_creation = native.creation_time(sibling.pid)
+                    self.assertGreater(sibling_creation, 0)
+                    with patch.object(run.subprocess, "run", wraps=subprocess.run) as command:
+                        run.terminate_windows_tree(process, {"SYSTEMROOT": os.environ["SYSTEMROOT"]}, self.log)
+                    command.assert_called_once()
+                    self.assertEqual(Path(command.call_args.args[0][0]).name.lower(), "taskkill.exe")
+                    process.wait(timeout=5)
+                    self.assertIn(f"exited={sorted(tree)}".encode(), self.log.getvalue())
+                    self.assertIn(f"{child_pid}: {tree[child_pid]}".encode(), self.log.getvalue())
+                    self.assertIsNone(sibling.poll())
+                    self.assertEqual(native.creation_time(sibling.pid), sibling_creation)
+                finally:
+                    process.stdin.close()
+                    sibling.stdin.close()
+                    for fixture in (process, sibling):
+                        try:
+                            fixture.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            fixture.kill()
+                            fixture.wait(timeout=5)
 
 
 if __name__ == "__main__":
