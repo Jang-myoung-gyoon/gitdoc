@@ -189,6 +189,7 @@ def run(args):
                     "database": str(database), "workspace": str(work), "output": str(output),
                     "handoff": str(work / "desktop-handoff.json"), "catalog": str(CATALOG),
                     "office_setup": os.environ.get("QA_OFFICE_SETUP"),
+                    "soffice": os.environ.get("QA_SOFFICE"),
                 })
                 for name, cases in DRIVERS.items():
                     results.extend(drive(name, cases, context, output, env, build))
