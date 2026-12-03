@@ -29,6 +29,19 @@ jobs:
       - name: Check catalog coverage and release gate contracts
         run: python -B -m unittest discover -s qa/release -p 'test_*.py'
 
+  windows-web-qa-cleanup:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify cleanup of an isolated Windows process tree
+        run: python -B -m unittest discover -s tests -p test_web_qa_cleanup.py -v
+
   scope:
     runs-on: ubuntu-24.04
     outputs:
