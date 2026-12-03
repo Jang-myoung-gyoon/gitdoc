@@ -25,12 +25,12 @@ from native import Control
 from verify import verify_evidence
 
 
-def probe_frames(description, locate):
+def probe_frames(description, locate, timeout=35):
     for _ in range(3):
         node = locate()
         if node:
             return node
-    raise RuntimeError(f"Timed out waiting for {description}")
+    raise run.WaitTimeout(f"Timed out waiting for {description}")
 
 
 class MacActivationTests(unittest.TestCase):
@@ -365,6 +365,18 @@ class WindowsControlTests(unittest.TestCase):
         self.api.window_from_handle.assert_called_once_with(42)
         self.api.click.assert_not_called()
 
+    def test_selected_body_range_is_read_from_uia(self):
+        body = self.button()
+        body.element_info.control_type = "Edit"
+        body.iface_value.CurrentValue = fixture.AFTER
+        ranges = body.iface_text.GetSelection.return_value
+        ranges.Length = 1
+        ranges.GetElement.return_value.GetText.return_value = fixture.NEW
+        self.initial.descendants.return_value = [body]
+        result, = self.api.controls(self.initial)
+        self.assertEqual((result.value, result.selected_text), (fixture.AFTER, fixture.NEW))
+        ranges.GetElement.assert_called_once_with(0)
+
 
 class PaperLocatorTests(unittest.TestCase):
     def setUp(self):
@@ -485,6 +497,62 @@ class ReopenLocatorTests(unittest.TestCase):
                 ])
                 self.assertEqual([call.args[0] for call in api.key.call_args_list], list(fixture.NEW))
                 api.capture.assert_called_once_with(1, None, Path("reopen.png"))
+
+    def test_windows_reopen_retries_lost_click_and_requires_body_selection(self):
+        for opened_on, selection in ((1, "new"), (2, "new"), (None, "new"), (1, "right")):
+            with self.subTest(opened_on=opened_on, selection=selection), tempfile.TemporaryDirectory() as root:
+                def control(role, label, y, value="", selected=""):
+                    return Control(role, (label,), value, (20, y, 120, y + 10), True, selected)
+
+                opening = control("Button", "본문 편집", 10)
+                header = control("Text", "main  ·  v1.0.1", 25)
+                find = control("Button", "찾기·바꾸기", 40)
+                field = control("Edit", "찾을 문구", 55)
+                find_next = control("Button", "다음 찾기", 70)
+                close = control("Button", "닫기", 85)
+                exit_editor = control("Button", "편집 종료", 100)
+                body = control("Edit", "", 120, fixture.AFTER)
+                controls = [opening]
+                clicks = 0
+
+                def click(x, y):
+                    nonlocal controls, clicks
+                    if (x, y) == opening.center:
+                        controls = [header, find]
+                    elif (x, y) == find.center:
+                        clicks += 1
+                        if clicks == opened_on:
+                            controls += [field, find_next, close]
+                    elif (x, y) == find_next.center:
+                        controls += [body]
+                    elif (x, y) == close.center:
+                        body.selected_text = selection
+                        controls = [header, body, exit_editor]
+
+                api = Mock(spec=native.Windows)
+                api.bounds.return_value = (0, 0, 200, 200)
+                api.controls.side_effect = lambda _: controls
+                api.click.side_effect = click
+                out = Path(root)
+                driver = run.DesktopCase(api, 1, None, out, Mock())
+                with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"), \
+                        patch.object(driver, "locate_paper", side_effect=[None, (160, 150), (160, 150)]) as paper:
+                    if opened_on is not None and selection == fixture.NEW:
+                        driver.open_saved_editor(SimpleNamespace(label="v1.0.1"), "reopen.png")
+                    else:
+                        expected = "find dialog" if opened_on is None else "with 'new' selected"
+                        with self.assertRaisesRegex(run.WaitTimeout, expected):
+                            driver.open_saved_editor(SimpleNamespace(label="v1.0.1"), "reopen.png")
+                self.assertEqual(paper.call_count, 3)
+                self.assertEqual(clicks, opened_on or 2)
+                if opened_on is not None and selection == fixture.NEW:
+                    api.capture.assert_called_once_with(1, None, out / "reopen.png")
+                    self.assertEqual(api.click.call_args.args, exit_editor.center)
+                else:
+                    api.capture.assert_not_called()
+                    self.assertNotIn(exit_editor.center, [call.args for call in api.click.call_args_list])
+                if opened_on is None:
+                    api.key.assert_not_called()
 
 
 class ConverterSandboxTests(unittest.TestCase):

@@ -420,9 +420,12 @@ class DesktopCase:
             self.api.key(key, shift)
             time.sleep(0.055)
 
-    def text(self, text):
-        return self.find(f"editor value {text!r}",
-                         lambda node: node.role in self.EDIT and node.value == text)
+    def text(self, text, *, selected=None):
+        description = f"editor value {text!r}"
+        if selected is not None:
+            description += f" with {selected!r} selected"
+        return self.find(description, lambda node: node.role in self.EDIT and node.value == text
+                         and (selected is None or node.selected_text == selected))
 
     def shot(self, filename):
         self.guard()
@@ -434,7 +437,7 @@ class DesktopCase:
         self.find("isolated workspace", lambda node: any(label.startswith(database.stem + " · ")
                                                          for label in node.labels))
 
-    def locate_paper(self):
+    def locate_paper(self, screenshot="02-blank-docx.png"):
         def select(controls):
             node = self.unique(controls, lambda node: self.labeled(node, "B"))
             if node is None or node.role not in self.PUSH_BUTTON:
@@ -446,10 +449,51 @@ class DesktopCase:
 
         # The blank editor can disable Bold until the body is focused.
         toolbar = self.find_in_tree("B ribbon anchor", select)
-        bounds = self.shot("02-blank-docx.png")
+        bounds = self.shot(screenshot)
         if not contains_rect(bounds, toolbar.bounds):
             raise Blocked("fixture_geometry", "DOCX toolbar is outside the fixture capture")
-        return paper_point(self.out / "02-blank-docx.png", bounds, toolbar.bounds[3])
+        return paper_point(self.out / screenshot, bounds, toolbar.bounds[3])
+
+    def open_windows_find(self):
+        with TemporaryDirectory(dir=self.out) as scratch:
+            screenshot = Path(Path(scratch).name) / "paper.png"
+            previous = None
+
+            def stable_paper():
+                nonlocal previous
+                point = self.locate_paper(screenshot)
+                stable = point is not None and point == previous
+                previous = point
+                return stable
+
+            wait_for("stable saved DOCX page", stable_paper)
+
+        def find_field(node):
+            return node.role in self.FIELD and self.labeled(node, "찾을 문구")
+
+        def dialog_field():
+            self.guard()
+            return self.unique(self.api.controls(self.window), find_field)
+
+        def field_or_button(controls):
+            nodes = list(controls)
+            fields = [node for node in nodes if find_field(node)]
+            if fields:
+                return fields[0] if len(fields) == 1 else None
+            return self.unique(nodes, lambda node: self.usable(node, self.PUSH_BUTTON, "찾기·바꾸기"))
+
+        for attempt in range(2):
+            control = self.find_in_tree("find input or toolbar button", field_or_button)
+            if find_field(control):
+                return
+            self.click(control.center)
+            try:
+                wait_for("find dialog to open", dialog_field, timeout=3)
+                return
+            except WaitTimeout:
+                if attempt:
+                    raise
+                self.log("Find dialog did not open after the first click. Retrying once.")
 
     def exercise(self, version, database):
         self.workspace(version, database)
@@ -500,14 +544,25 @@ class DesktopCase:
         self.click(self.button("본문 편집").center)
         header = f"main  ·  {saved.label}"
         self.find("saved editor version", lambda node: self.usable(node, self.STATIC_TEXT, header))
-        self.click(self.button("찾기·바꾸기").center)
+        windows = isinstance(self.api, Windows)
+        if windows:
+            self.open_windows_find()
+        else:
+            self.click(self.button("찾기·바꾸기").center)
         search = self.find("find input", lambda node: self.usable(node, self.FIELD, "찾을 문구"))
         self.click(search.center)
         self.keys(fixture.NEW)
         self.click(self.button("다음 찾기").center)
         self.text(fixture.AFTER)
-        self.shot(screenshot)
-        self.click(self.button("닫기").center)
+        if windows:
+            # Closing Find returns focus to the body so UIA exposes its selection.
+            # fixture.verify independently checks the persisted bold span in OOXML.
+            self.click(self.button("닫기").center)
+            self.text(fixture.AFTER, selected=fixture.NEW)
+            self.shot(screenshot)
+        else:
+            self.shot(screenshot)
+            self.click(self.button("닫기").center)
         self.click(self.button("편집 종료").center)
 
 

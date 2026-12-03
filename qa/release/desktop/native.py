@@ -25,6 +25,7 @@ class Control:
     value: str
     bounds: tuple
     enabled: bool
+    selected_text: str = ""
 
     @property
     def center(self):
@@ -354,6 +355,7 @@ class Windows:
                 return error
             role = node.element_info.control_type
             value = ""
+            selected_text = ""
             if role in ("Edit", "Document"):
                 try:
                     value = node.iface_value.CurrentValue
@@ -362,8 +364,18 @@ class Windows:
                         value = node.iface_text.DocumentRange.GetText(-1)
                     except NoPatternInterfaceError:
                         pass
+                try:
+                    ranges = node.iface_text.GetSelection()
+                    if ranges and ranges.Length == 1:
+                        selected_text = ranges.GetElement(0).GetText(-1)
+                except NoPatternInterfaceError:
+                    pass
+                except self.uia_error as error:
+                    if error.hresult & 0xFFFFFFFF != self.STALE_RECTANGLE_HRESULT:
+                        raise
+                    return error
             controls.append(Control(role, (node.window_text(),), value, bounds,
-                                    node.is_enabled() and node.is_visible()))
+                                    node.is_enabled() and node.is_visible(), selected_text))
 
     def focused(self, pid):
         hwnd = self.user32.GetForegroundWindow()
