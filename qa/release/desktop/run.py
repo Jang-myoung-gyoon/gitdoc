@@ -261,6 +261,7 @@ def paper_point(path, bounds, toolbar_bottom):
 class DesktopCase:
     EDIT = ("AXTextField", "AXTextArea", "Edit", "Document")
     BUTTON = ("AXButton", "AXCheckBox", "Button", "CheckBox")
+    FORMAT_PICKER = ("AXPopUpButton", "ComboBox")
 
     def __init__(self, api, pid, window, out, log):
         self.api, self.pid, self.window, self.out, self.log = api, pid, window, out, log
@@ -289,6 +290,28 @@ class DesktopCase:
     def button(self, label):
         return self.find(label, lambda node: node.role in self.BUTTON and node.enabled
                          and self.labeled(node, label))
+
+    def select_docx(self):
+        label = self.label("파일 형식")
+        left, top, _, bottom = label.bounds
+        tolerance = max(1, bottom - top)
+
+        def below_label(node):
+            x, y, right, lower = node.bounds
+            return (node.role in self.FORMAT_PICKER and node.enabled
+                    and abs(x - left) < tolerance and 0 <= y - bottom < tolerance
+                    and right > x and lower > y)
+
+        self.click(self.find("document format picker below 파일 형식", below_label).center)
+        # egui selectable buttons can be exposed as checkboxes on macOS.
+        option = "DOCX · 문서"
+        self.click(self.button(option).center)
+
+        def popup_closed():
+            self.guard()
+            return not any(self.labeled(node, option) for node in self.api.controls(self.window))
+
+        wait_for("document format popup to close", popup_closed)
 
     def click(self, point):
         self.guard()
@@ -331,11 +354,14 @@ class DesktopCase:
         self.click(field.center)
         self.keys(fixture.TITLE)
         self.text(fixture.TITLE)
-        self.label("DOCX")
+        self.select_docx()
         self.click(self.button("만들기").center)
         self.button("편집 종료")
-        original = wait_for("new DOCX in the isolated DB",
-                            lambda: fixture.versions(database) if database.is_file() else None)[0]
+        created = wait_for("new DOCX in the isolated DB",
+                           lambda: fixture.versions(database) if database.is_file() else None)
+        original, = created
+        fixture.blank_paragraphs(original)
+        self.log(f"Created blank OOXML DOCX version {original.version_id} ({original.digest})")
 
         def locate_paper():
             toolbar = self.label("B")

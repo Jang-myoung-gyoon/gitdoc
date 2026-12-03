@@ -17,6 +17,7 @@ import fixture
 import run
 import installed
 import store
+from native import Control
 from verify import verify_evidence
 
 
@@ -32,6 +33,57 @@ def docx(*runs):
 
 def upload(data, text):
     return fixture.TITLE + ".docx", "docx", len(data), sha256(data).hexdigest(), "", text, data
+
+
+class FormatPickerTest(unittest.TestCase):
+    def test_explicit_docx_selection_from_ax_and_uia_snapshots(self):
+        # Minimal extracts of the failed first-launch captures. Popup rows are
+        # simulated using the selectable button roles used by the native UI.
+        cases = (
+            ("macOS",
+             Control("AXStaticText", ["파일 형식"], "파일 형식", (317, 384, 365.25, 400), True),
+             Control("AXPopUpButton", [], "DOCX", (317, 403, 417, 421), True),
+             "AXCheckBox"),
+            ("Windows",
+             Control("Text", ["파일 형식"], "", (455, 550, 510, 567), True),
+             Control("ComboBox", [""], "", (455, 570, 555, 589), True),
+             "Button"),
+        )
+        for platform, label, picker, option_role in cases:
+            with self.subTest(platform=platform):
+                left, top, right, bottom = picker.bounds
+                unrelated = Control(picker.role, [], "", (left - 200, top, right - 200, bottom), True)
+                option = Control(option_role, ["DOCX · 문서"], "", (left, bottom + 4, right, bottom + 22), True)
+
+                class Popup:
+                    def __init__(self):
+                        self.clicks = []
+
+                    def focused(self, pid):
+                        return pid == 1
+
+                    def bounds(self, window):
+                        return (0, 25, 1024, 706)
+
+                    def controls(self, window):
+                        if self.clicks == [picker.center]:
+                            return [label, picker, option]
+                        return [label, unrelated, picker]
+
+                    def click(self, x, y):
+                        self.clicks.append((x, y))
+
+                popup = Popup()
+                driver = run.DesktopCase(popup, 1, None, None, lambda _: None)
+                # Probe each frame once so a failed locator fails immediately.
+                def probe(description, locate):
+                    result = locate()
+                    self.assertTrue(result, description)
+                    return result
+
+                with patch.object(run, "wait_for", side_effect=probe), patch.object(run.time, "sleep"):
+                    driver.select_docx()
+                self.assertEqual(popup.clicks, [picker.center, option.center])
 
 
 class FixtureTest(unittest.TestCase):
