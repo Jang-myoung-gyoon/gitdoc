@@ -290,8 +290,12 @@ def paper_point(path, bounds, toolbar_bottom):
 
 
 class DesktopCase:
-    EDIT = ("AXTextField", "AXTextArea", "Edit", "Document")
-    BUTTON = ("AXButton", "AXCheckBox", "Button", "CheckBox")
+    STATIC_TEXT = ("AXStaticText", "AXHeading", "Text")
+    FIELD = ("AXTextField", "Edit")
+    EDIT = (*FIELD, "AXTextArea", "Document")
+    PUSH_BUTTON = ("AXButton", "Button")
+    BUTTON = (*PUSH_BUTTON, "AXCheckBox", "CheckBox")
+    FORMAT_PICKER = ("AXPopUpButton", "ComboBox")
 
     def __init__(self, api, pid, window, out, log):
         self.api, self.pid, self.window, self.out, self.log = api, pid, window, out, log
@@ -300,26 +304,89 @@ class DesktopCase:
         if not self.api.focused(self.pid):
             raise Blocked("fixture_focus_lost", "Fixture window lost foreground focus")
 
-    def find(self, description, predicate):
+    def find_in_tree(self, description, select):
         def locate():
             self.guard()
-            controls = list(self.api.controls(self.window))
-            matches = [node for node in controls if predicate(node)]
-            return matches[0] if len(matches) == 1 else None
+            return select(self.api.controls(self.window))
         node = wait_for(description, locate)
         self.log(f"AX/UIA {description}: {node.role} {node.bounds}")
         return node
+
+    def find(self, description, predicate):
+        return self.find_in_tree(description, lambda controls: self.unique(controls, predicate))
+
+    @staticmethod
+    def unique(controls, predicate):
+        matches = [node for node in controls if predicate(node)]
+        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def labeled(node, label):
         return label in node.labels
 
+    @classmethod
+    def usable(cls, node, roles, label):
+        left, top, right, bottom = node.bounds
+        return (node.role in roles and node.enabled and cls.labeled(node, label)
+                and right > left and bottom > top)
+
     def label(self, label):
         return self.find(label, lambda node: self.labeled(node, label))
 
     def button(self, label):
-        return self.find(label, lambda node: node.role in self.BUTTON and node.enabled
-                         and self.labeled(node, label))
+        return self.find(label, lambda node: self.usable(node, self.BUTTON, label))
+
+    def select_docx(self):
+        label = self.label("파일 형식")
+        left, top, _, bottom = label.bounds
+        tolerance = max(1, bottom - top)
+
+        def below_label(node):
+            x, y, right, lower = node.bounds
+            return (node.role in self.FORMAT_PICKER and node.enabled
+                    and abs(x - left) < tolerance and 0 <= y - bottom < tolerance
+                    and right > x and lower > y)
+
+        self.click(self.find("document format picker below 파일 형식", below_label).center)
+        # egui selectable buttons can be exposed as checkboxes on macOS.
+        option = "DOCX · 문서"
+        self.click(self.button(option).center)
+
+        def popup_closed():
+            self.guard()
+            return not any(self.labeled(node, option) for node in self.api.controls(self.window))
+
+        wait_for("document format popup to close", popup_closed)
+
+    def submit_save_modal(self):
+        def select(controls):
+            # egui exposes the contents without a named dialog in the macOS
+            # capture. Its heading and reason field anchor the submit row.
+            nodes = list(controls)
+            heading = self.unique(nodes, lambda node: self.usable(
+                node, self.STATIC_TEXT, "수정안 저장"))
+            reason = self.unique(nodes, lambda node: self.usable(
+                node, self.FIELD, "변경 사유 (선택)"))
+            if heading is None or reason is None:
+                return None
+            left, top, right, bottom = reason.bounds
+            spacing = bottom - top
+            if abs(left - heading.bounds[0]) >= spacing or not 0 <= top - heading.bounds[3] < 3 * spacing:
+                return None
+
+            def in_submit_row(node):
+                x, y, r, _ = node.bounds
+                return left - 1 <= x < r <= right + 1 and 0 <= y - bottom < spacing
+
+            submit = self.unique(nodes, lambda node: in_submit_row(node)
+                                 and self.usable(node, self.PUSH_BUTTON, "저장"))
+            cancel = self.unique(nodes, lambda node: in_submit_row(node)
+                                 and self.usable(node, self.PUSH_BUTTON, "취소"))
+            if submit and cancel and submit.bounds[2] <= cancel.bounds[0]:
+                return submit
+            return None
+
+        self.click(self.find_in_tree("save modal submit button", select).center)
 
     def click(self, point):
         self.guard()
@@ -328,6 +395,7 @@ class DesktopCase:
         if not (left < x < right and top < y < bottom):
             raise RuntimeError("Refusing to click outside the fixture window")
         self.log(f"Click {round(x)},{round(y)}")
+        self.guard()
         self.api.click(x, y)
         time.sleep(0.18)
 
@@ -362,14 +430,17 @@ class DesktopCase:
         self.click(field.center)
         self.keys(fixture.TITLE)
         self.text(fixture.TITLE)
-        self.label("DOCX")
+        self.select_docx()
         self.click(self.button("만들기").center)
         self.button("편집 종료")
-        original = wait_for("new DOCX in the isolated DB",
-                            lambda: fixture.versions(database) if database.is_file() else None)[0]
+        created = wait_for("new DOCX in the isolated DB",
+                           lambda: fixture.versions(database) if database.is_file() else None)
+        original, = created
+        fixture.blank_paragraphs(original)
+        self.log(f"Created blank OOXML DOCX version {original.version_id} ({original.digest})")
 
         def locate_paper():
-            toolbar = self.label("B")
+            toolbar = self.button("B")
             bounds = self.shot("02-blank-docx.png")
             return paper_point(self.out / "02-blank-docx.png", bounds, toolbar.bounds[3])
 
@@ -384,25 +455,32 @@ class DesktopCase:
         self.shot("03-marker-selection.png")
         self.click(self.button("B").center)
         self.click(self.button("수정안 저장").center)
-        self.label("변경 사유 (선택)")
-        self.click(self.button("저장").center)
+        self.submit_save_modal()
         self.button("본문 편집")
         saved = fixture.verify(original, fixture.versions(database))
-        self.shot("04-saved-version.png")
+        self.open_saved_editor(saved, "04-saved-version.png")
+        if fixture.verify(original, fixture.versions(database)) != saved:
+            raise ValueError("Saved revision changed while reopening in the same session")
+        self.log(f"Same-session reopen preserved original and saved DOCX version {saved.version_id} "
+                 f"({saved.digest}), with only {fixture.NEW!r} bold")
         return original, saved
 
     def reopen(self, version, database, saved):
         self.workspace(version, database)
         self.click(self.button(f"{fixture.TITLE}  {saved.label}").center)
+        self.open_saved_editor(saved, "05-reopened-docx.png")
+
+    def open_saved_editor(self, saved, screenshot):
         self.click(self.button("본문 편집").center)
+        header = f"main  ·  {saved.label}"
+        self.find("saved editor version", lambda node: self.usable(node, self.STATIC_TEXT, header))
         self.click(self.button("찾기·바꾸기").center)
-        search = self.find("find input", lambda node: node.role in self.EDIT and node.enabled
-                           and self.labeled(node, "찾을 문구"))
+        search = self.find("find input", lambda node: self.usable(node, self.FIELD, "찾을 문구"))
         self.click(search.center)
         self.keys(fixture.NEW)
         self.click(self.button("다음 찾기").center)
         self.text(fixture.AFTER)
-        self.shot("05-reopened-docx.png")
+        self.shot(screenshot)
         self.click(self.button("닫기").center)
         self.click(self.button("편집 종료").center)
 
@@ -500,7 +578,7 @@ def save_and_reopen(api, launch, native, version, database, env, out, log):
     if fixture.verify(original, fixture.versions(database)) != saved:
         raise ValueError("Saved revision changed while reopening")
     handoff = fixture.handoff(database, original, saved)
-    log("Read-only SQLite and OOXML verification " + json.dumps(handoff))
+    log("Post-restart read-only SQLite and OOXML verification " + json.dumps(handoff))
     return handoff
 
 

@@ -70,15 +70,20 @@ def characters(content):
     return paragraphs
 
 
+def blank_paragraphs(original):
+    initial = characters(original.content)
+    if not initial or any(initial):
+        raise ValueError("The new DOCX original was not blank")
+    return initial
+
+
 def verify(original, saved):
     if len(saved) != 2 or saved[0] != original:
         raise ValueError("The original version changed or an unexpected version was saved")
     revised = saved[1]
     if revised.base_id != original.version_id or revised.digest == original.digest:
         raise ValueError("Expected a distinct revision of the initial DOCX")
-    initial = characters(original.content)
-    if not initial or any(initial):
-        raise ValueError("The new DOCX original was not blank")
+    initial = blank_paragraphs(original)
     expected = [(char, bold) for text, bold in ((LEFT, False), (NEW, True), (RIGHT, False))
                 for char in text]
     if characters(revised.content) != [expected, *initial[1:]]:
