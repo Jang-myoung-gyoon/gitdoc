@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 from qa.release.web import run
 
@@ -22,14 +22,17 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
     def setUp(self):
         self.process = Mock(pid=6820)
         self.process.poll.side_effect = [None, 1]
+        self.process.wait.return_value = 1
+        self.elapsed = 0.0
         self.log = BytesIO()
         self.env = {"SYSTEMROOT": r"C:\Windows"}
 
-    def snapshots(self, before, after):
-        self.snapshots_to_query = iter((before, after))
+    def snapshots(self, *snapshots):
+        self.snapshot = snapshots[0]
+        snapshots_to_query = iter(snapshots)
 
         def parents():
-            self.snapshot = next(self.snapshots_to_query)
+            self.snapshot = next(snapshots_to_query, self.snapshot)
             if isinstance(self.snapshot, Exception):
                 raise self.snapshot
             return {pid: parent for pid, (parent, _) in self.snapshot.items()}
@@ -39,14 +42,25 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
         native.creation_time.side_effect = lambda pid: self.snapshot[pid][1]
         return native
 
-    def terminate(self, status, stdout, after):
-        native = self.snapshots(self.BEFORE, after)
+    def advance_clock(self, seconds):
+        self.elapsed += seconds
+
+    def terminate(self, status, stdout, *after):
+        native = self.snapshots(self.BEFORE, *after)
+        events = Mock()
+        events.attach_mock(native.parents, "snapshot")
+        events.attach_mock(self.process.wait, "wait")
         with patch.object(run, "WindowsProcesses", return_value=native), \
+             patch.object(run, "time", monotonic=lambda: self.elapsed, sleep=self.advance_clock), \
              patch.object(run.subprocess, "run",
                           return_value=subprocess.CompletedProcess("taskkill", status, stdout)) as taskkill:
+            events.attach_mock(taskkill, "taskkill")
             try:
                 run.terminate_windows_tree(self.process, self.env, self.log)
             finally:
+                self.assertEqual(events.mock_calls[:3],
+                                 [call.snapshot(), call.taskkill(ANY, stdout=ANY, stderr=ANY, timeout=10),
+                                  call.wait(timeout=5)])
                 taskkill.assert_called_once()
                 self.assertEqual(taskkill.call_args.args[0][1:], ["/PID", "6820", "/T", "/F"])
                 self.assertEqual(taskkill.call_args.kwargs["timeout"], 10)
@@ -58,6 +72,18 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
         self.assertIn(b"6820: 100", self.log.getvalue())
         self.assertIn(b"exited=[3636, 5548, 6820]", self.log.getvalue())
 
+    def test_taskkill_success_waits_for_original_root_handle_and_lagging_child(self):
+        def signal_handle(*, timeout):
+            self.advance_clock(0.25)
+            return 1
+
+        self.process.wait.side_effect = signal_handle
+        self.terminate(0, self.SUCCESS, {3636: (6820, 200)}, {})
+        log = self.log.getvalue()
+        self.assertIn(b"handle signaled after 0.250s (exit status: 1)", log)
+        self.assertIn(b"after 0.250s: exited=[5548, 6820] alive=[3636]", log)
+        self.assertIn(b"after 0.350s: exited=[3636, 5548, 6820] alive=[]", log)
+
     def test_already_exited_grandchild_race(self):
         self.terminate(255, self.RACE, {})
         self.assertIn(self.RACE, self.log.getvalue())
@@ -65,17 +91,18 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
 
     def test_race_is_rejected_if_exit_cannot_be_verified(self):
         for after, message in (
-            ({3636: (6820, 200)}, b"alive=[3636]"),
+            ({6820: (os.getpid(), 100)}, b"alive=[6820]"),
             ({5548: (7654, 400)}, b"reused=[5548]"),
             ({5548: (3636, 0)}, b"unknown=[5548]"),
             ({7777: (3636, 400)}, b"new_children=[7777]"),
             (ValueError("Incomplete Windows process snapshot"), b"Incomplete Windows process snapshot"),
+            (PermissionError("Access is denied"), b"Access is denied"),
         ):
             with self.subTest(after=after):
                 self.process.poll.side_effect = [None, 1]
                 self.log.seek(0)
                 self.log.truncate()
-                with self.assertRaises((subprocess.CalledProcessError, ValueError)):
+                with self.assertRaises((subprocess.CalledProcessError, ValueError, PermissionError)):
                     self.terminate(255, self.RACE, after)
                 self.assertIn(message, self.log.getvalue())
                 self.assertNotIn(b"Confirmed taskkill race", self.log.getvalue())
@@ -91,8 +118,28 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
                     self.terminate(255, stdout, {})
 
     def test_success_status_cannot_hide_a_live_child(self):
-        with self.assertRaisesRegex(RuntimeError, "exit could not be verified"):
+        with self.assertRaisesRegex(RuntimeError, "verification timed out"):
             self.terminate(0, self.SUCCESS, {5548: (3636, 300)})
+        self.assertEqual(self.elapsed, 5)
+        self.assertIn(b"alive=[5548]", self.log.getvalue())
+
+    def test_handle_timeout_cannot_pass_even_if_a_snapshot_would_show_all_pids_exited(self):
+        self.process.wait.side_effect = subprocess.TimeoutExpired("web server", 5)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.terminate(0, self.SUCCESS, {})
+        self.assertIn(b"handle wait failed", self.log.getvalue())
+        self.assertNotIn(b"exit check", self.log.getvalue())
+
+    def test_handle_wait_and_final_snapshot_share_one_deadline(self):
+        def signal_handle(*, timeout):
+            self.advance_clock(timeout)
+            return 1
+
+        self.process.wait.side_effect = signal_handle
+        with self.assertRaisesRegex(RuntimeError, "verification timed out"):
+            self.terminate(0, self.SUCCESS, {})
+        self.assertEqual(self.elapsed, 5)
+        self.assertNotIn(b"exit check", self.log.getvalue())
 
     def test_taskkill_timeout_remains_a_failure_after_exit_check(self):
         with patch.object(run, "WindowsProcesses", return_value=self.snapshots(self.BEFORE, {})), \
