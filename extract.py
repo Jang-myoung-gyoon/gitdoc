@@ -231,14 +231,13 @@ def extract(extension, data):
                 else:
                     yield from result.stdout.decode("utf-8").splitlines()
             else:
-                from preview import BUNDLED_BIN, executable, office_profile, run_converter
+                from preview import BUNDLED_BIN, executable, office_profile, run_office_converter
 
                 command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
                 profile = office_profile(folder)
                 target = {"doc": "docx", "ppt": "pptx"}[extension]
-                run_converter([command, f"-env:UserInstallation={profile.as_uri()}",
-                               "--headless", "--convert-to", target, "--outdir", directory,
-                               str(source)], folder)
+                run_office_converter(command, ["--headless", "--convert-to", target, "--outdir", directory,
+                                               str(source)], profile, folder)
                 yield from office_lines(target, (folder / f"document.{target}").read_bytes())
 
 

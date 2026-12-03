@@ -145,6 +145,10 @@ class Windows:
     def __init__(self, log):
         from ctypes import wintypes as wt
 
+        self.log = log
+        self.last_candidates = None
+        self.fixture_hwnd = None
+        self.fixture_pid = None
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         self.user32.OpenInputDesktop.restype = wt.HANDLE
@@ -157,6 +161,12 @@ class Windows:
         self.user32.GetKeyboardLayout.restype = wt.HANDLE
         self.user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
         self.user32.GetWindowThreadProcessId.restype = wt.DWORD
+        self.enum_callback = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        self.user32.EnumWindows.argtypes = [self.enum_callback, wt.LPARAM]
+        self.user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+        self.user32.IsWindowVisible.argtypes = [wt.HWND]
+        self.user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
+        self.user32.GetWindow.restype = wt.HWND
         self.user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         session = wt.DWORD()
@@ -171,15 +181,65 @@ class Windows:
             f"input_desktop_accessible={bool(desktop)}")
         if not got_session or not session.value or name.value != "Default" or not self.user32.GetForegroundWindow():
             raise Blocked("interactive_session", "An unlocked interactive Windows fixture desktop is required")
-        from pywinauto import Desktop, keyboard, mouse
+        from comtypes import COMError
+        from pywinauto import keyboard, mouse
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        from pywinauto.uia_element_info import UIAElementInfo
 
-        self.ui = Desktop(backend="uia")
+        def window_from_handle(hwnd):
+            return UIAWrapper(UIAElementInfo(hwnd))
+
+        self.window_from_handle = window_from_handle
+        self.uia_error = COMError
         self.keyboard, self.mouse = keyboard, mouse
         self.wt = wt
 
     def window(self, pid):
-        matches = self.ui.windows(process=pid, title="GitDoc", visible_only=True)
-        return matches[0] if len(matches) == 1 else None
+        candidates = self.native_windows(pid)
+        matches = [hwnd for hwnd, title, visible, owned in candidates if title == "GitDoc" and visible and not owned]
+        window, provider = None, None
+        if len(matches) == 1:
+            hwnd = matches[0]
+            try:
+                candidate = self.window_from_handle(hwnd)
+                info = candidate.element_info
+                handle, owner = info.handle, info.process_id
+                if handle == hwnd and owner == pid and self.owner_pid(hwnd) == pid:
+                    window = candidate
+                    self.fixture_hwnd = hwnd
+                    self.fixture_pid = pid
+                # Provider metadata is diagnostic. Identity comes from the
+                # native owner and the UIA element's handle and process ID.
+                provider = (handle, owner, info.control_type, info.element.CurrentProviderDescription)
+            except self.uia_error as error:
+                provider = type(error).__name__, getattr(error, "hresult", None)
+        snapshot = pid, candidates, provider
+        if snapshot != self.last_candidates:
+            self.last_candidates = snapshot
+            self.log(f"Windows fixture PID {pid} HWND/title/visible/owned={candidates!r} "
+                     f"UIA HWND/PID/type/provider={provider!r}")
+        return window
+
+    def native_windows(self, pid):
+        candidates = []
+
+        @self.enum_callback
+        def visit(hwnd, _):
+            if self.owner_pid(hwnd) == pid:
+                title = ctypes.create_unicode_buffer(256)
+                self.user32.GetWindowTextW(hwnd, title, len(title))
+                candidates.append((hwnd, title.value, bool(self.user32.IsWindowVisible(hwnd)),
+                                   bool(self.user32.GetWindow(hwnd, 4))))  # GW_OWNER
+            return True
+
+        if not self.user32.EnumWindows(visit, 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return sorted(candidates)
+
+    def owner_pid(self, hwnd):
+        owner = self.wt.DWORD()
+        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        return owner.value
 
     def bounds(self, window):
         rect = window.rectangle()
@@ -202,11 +262,12 @@ class Windows:
                           self.bounds(node), node.is_enabled() and node.is_visible())
 
     def focused(self, pid):
-        owner = self.wt.DWORD()
-        self.user32.GetWindowThreadProcessId(self.user32.GetForegroundWindow(), ctypes.byref(owner))
-        return owner.value == pid
+        hwnd = self.user32.GetForegroundWindow()
+        return bool(hwnd and hwnd == self.fixture_hwnd and self.owner_pid(hwnd) == pid)
 
     def activate(self, pid, window):
+        if self.owner_pid(window.handle) != pid:
+            raise RuntimeError("GitDoc fixture window changed owner before activation")
         window.set_focus()
 
     def click(self, x, y):
@@ -228,5 +289,7 @@ class Windows:
         return bounds
 
     def close(self, window):
+        if self.owner_pid(window.handle) != self.fixture_pid:
+            return
         if not self.user32.PostMessageW(window.handle, 0x0010, 0, 0):  # WM_CLOSE
             raise OSError(ctypes.get_last_error(), "Could not close the fixture window")

@@ -4,6 +4,8 @@
 
 The runner captures app windows and checks both the displayed app version and installed metadata against the candidate version. The saved DOCX's OOXML must contain exactly `left new right`, with bold applied to `new` alone. The original DOCX bytes must still match the blank version captured before editing.
 
+The installed controller first uses the packaged engine to convert a synthetic DOCX to PDF and extract its marker. Its report links to `desktop-driver/actions.log`, which includes the converter's exit status and path-redacted output streams. On macOS, the sandbox permits LibreOffice to bind the one Unix socket derived from its temporary profile. The probe also checks that unrelated Unix socket and IPv4 binds are denied. A failed conversion records the converter signature check, profile writes and the same socket checks when the child exits with an error. Windows logs the launched process's startup streams and the HWND and UI Automation provider for its main window. The driver connects to a unique visible, unowned GitDoc window from the fixture PID, then performs the desktop case through native input. [LibreOffice profile socket naming](https://github.com/LibreOffice/core/blob/master/desktop/source/deployment/misc/dp_misc.cxx)
+
 ## Candidate CI invocation
 
 The release controller invokes this driver with `--context PATH --result PATH` on its disposable Actions runner. It uses the already installed candidate and the controller's isolated profile and synthetic database. The driver records `desktop.docx.selection-save-reopen` in the result array and writes `desktop-handoff.json` after the saved DOCX, reopen, and required screenshots pass verification. See [the installed QA contract](../CONTRACT.ko.md).
