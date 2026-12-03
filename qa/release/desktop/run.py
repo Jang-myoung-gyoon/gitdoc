@@ -505,16 +505,100 @@ class DesktopCase:
                     raise
                 self.log(f"{error}. Recapturing the current rendered page before retrying once.")
 
-    def exercise(self, version, database):
-        self.workspace(version, database)
-        self.shot("01-installed-workspace.png")
-        self.click(self.button("＋ 새 문서").center)
+    def windows_title_input(self):
+        hwnd = self.window.element_info.handle
+
+        def locate():
+            if (self.api.fixture_pid, self.api.fixture_hwnd) != (self.pid, hwnd):
+                raise Blocked("fixture_focus_lost", "New document title fixture PID or HWND changed")
+            self.guard()
+            nodes = self.api.controls(self.window)
+            visible = self.api.visible_bounds()
+            heading, label, format_label = [
+                self.unique(nodes, lambda node: self.usable(node, ("Text",), name)
+                            and contains_rect(visible, node.bounds))
+                for name in ("새 문서", "문서 제목", "파일 형식")
+            ]
+            if heading is None or label is None or format_label is None:
+                return None
+
+            # The egui provider exposes an unnamed Edit between the two
+            # labels. Anchor it to the new-document modal in this snapshot.
+            left, top, _, bottom = label.bounds
+            spacing = bottom - top
+            if (abs(heading.bounds[0] - left) > 1 or abs(format_label.bounds[0] - left) > 1
+                    or not 0 <= top - heading.bounds[3] < spacing):
+                return None
+            field = self.unique(nodes, lambda node: self.usable(node, ("Edit",), "")
+                                and abs(node.bounds[0] - left) <= 1
+                                and 0 <= node.bounds[1] - bottom < spacing
+                                and 0 <= format_label.bounds[1] - node.bounds[3] < spacing)
+            if field is not None and contains_rect(visible, field.bounds):
+                return label, field
+            return None
+
+        description = "unique visible 새 문서 modal Edit below 문서 제목"
+        self.log(f"Windows new document title: UIA modal branch PID={self.pid} HWND={hwnd}")
+        for attempt in range(1, 3):
+            label, field = wait_for(description, locate)
+            if field.value != "":
+                raise RuntimeError("Expected an empty new document modal title before typing")
+            self.log(f"UIA new document title click {attempt}/2: label={label.bounds} Edit={field.bounds}")
+            self.click(field.center)
+            reason = "no fresh modal snapshot"
+
+            def focused():
+                nonlocal reason
+                modal = locate()
+                if modal is None:
+                    reason = "unique visible modal title Edit missing"
+                    return None
+                current_label, current_field = modal
+                if (current_label.bounds, current_field.bounds) != (label.bounds, field.bounds):
+                    reason = "modal title label or Edit moved since click"
+                    return None
+                if current_field.value != "":
+                    raise RuntimeError("New document modal title changed before typing")
+                if not current_field.keyboard_focused:
+                    reason = "modal title Edit keyboard_focused=false"
+                    return None
+                return current_field
+
+            try:
+                wait_for("focused new document modal title Edit", focused, timeout=2)
+            except WaitTimeout:
+                self.log(f"UIA new document title click {attempt}/2 failed: {reason}")
+                if attempt == 2:
+                    raise
+            else:
+                break
+
+        def typed_title():
+            modal = locate()
+            return modal is not None and modal[1].value == fixture.TITLE
+
+        self.log("UIA new document modal title Edit keyboard_focused=true")
+        self.keys(fixture.TITLE)
+        wait_for(f"new document modal title Edit value {fixture.TITLE!r}", typed_title)
+        self.log(f"UIA new document modal title Edit value verified: {fixture.TITLE!r}")
+
+    def enter_new_document_title(self):
+        if isinstance(self.api, Windows):
+            self.windows_title_input()
+            return
+        self.log("macOS new document title: AX modal branch")
         title = self.label("문서 제목")
         field = self.find("new document title input", lambda node: node.role in self.EDIT and node.enabled
                           and abs(node.bounds[1] - title.bounds[3]) < max(16, title.bounds[3] - title.bounds[1]))
         self.click(field.center)
         self.keys(fixture.TITLE)
         self.text(fixture.TITLE)
+
+    def exercise(self, version, database):
+        self.workspace(version, database)
+        self.shot("01-installed-workspace.png")
+        self.click(self.button("＋ 새 문서").center)
+        self.enter_new_document_title()
         self.select_docx()
         self.click(self.button("만들기").center)
         self.button("편집 종료")

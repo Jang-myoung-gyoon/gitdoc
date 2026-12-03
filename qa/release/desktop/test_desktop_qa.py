@@ -618,6 +618,124 @@ def upload(data, text):
     return fixture.TITLE + ".docx", "docx", len(data), sha256(data).hexdigest(), "", text, data
 
 
+class NewDocumentTitleTests(unittest.TestCase):
+    def setUp(self):
+        self.visible = (0, 0, 1024, 720)
+        self.window = SimpleNamespace(element_info=SimpleNamespace(handle=42))
+        self.api = Mock(spec=native.Windows)
+        self.api.fixture_pid, self.api.fixture_hwnd = 123, 42
+        self.api.focused.return_value = True
+        self.api.bounds.return_value = self.api.visible_bounds.return_value = self.visible
+        self.log = Mock()
+        self.driver = run.DesktopCase(self.api, 123, self.window, None, self.log)
+        self.typed = []
+
+    def frame(self, offset=0, *, focused=False, modal="새 문서"):
+        # UIA geometry from the first-launch failure in 47056229265.
+        def control(role, label, bounds):
+            left, top, right, bottom = bounds
+            return Control(role, (label,), "", (left, top + offset, right, bottom + offset), True)
+
+        search = Control("Edit", ("",), fixture.TITLE, (8, 115, 282, 136), True,
+                         keyboard_focused=not focused)
+        field = control("Edit", "", (317, 352, 605, 373))
+        field.value = "".join(self.typed)
+        field.keyboard_focused = focused
+        return [search, control("Text", modal, (317, 305, 376, 329)),
+                control("Text", "문서 제목", (317, 332, 372, 349)), field,
+                control("Text", "파일 형식", (317, 376, 372, 393))]
+
+    def test_recovers_missed_click_using_redrawn_modal_and_types_once(self):
+        clicks = []
+        self.api.click.side_effect = lambda x, y: clicks.append((x, y))
+
+        def controls(_):
+            return self.frame(8 if clicks else 0, focused=len(clicks) == 2)
+
+        def key(character, shift):
+            self.assertEqual(clicks, [(461, 362.5), (461, 370.5)])
+            self.assertFalse(shift)
+            self.typed.append(character)
+
+        self.api.controls.side_effect = controls
+        self.api.key.side_effect = key
+        with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
+            self.driver.enter_new_document_title()
+        self.assertEqual(self.typed, list(fixture.TITLE))
+        self.assertIn("moved since click", str(self.log.call_args_list))
+
+    def test_sustained_unfocused_title_sends_no_keys(self):
+        self.api.controls.side_effect = lambda _: self.frame()
+        with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
+            with self.assertRaisesRegex(run.WaitTimeout, "focused new document modal title Edit"):
+                self.driver.enter_new_document_title()
+        self.assertEqual(self.api.click.call_count, 2)
+        self.api.key.assert_not_called()
+        self.assertIn("keyboard_focused=false", str(self.log.call_args_list))
+
+    def test_rejects_wrong_modal_ambiguous_field_and_clipped_field(self):
+        wrong_modal = self.frame(modal="문서 등록")
+        ambiguous = self.frame()
+        ambiguous.append(Control("Edit", ("",), "", (317, 353, 600, 374), True))
+        clipped = self.frame()
+        clipped[3].bounds = (317, 352, 1025, 373)
+        for frame in (wrong_modal, ambiguous, clipped):
+            with self.subTest(frame=frame):
+                self.api.controls.return_value = frame
+                with patch.object(run, "wait_for", probe_frames):
+                    with self.assertRaisesRegex(run.WaitTimeout, "unique visible"):
+                        self.driver.enter_new_document_title()
+                self.api.click.assert_not_called()
+                self.api.key.assert_not_called()
+
+    def test_fixture_identity_or_foreground_change_after_click_sends_no_keys(self):
+        for change in ("PID", "HWND", "foreground"):
+            with self.subTest(change=change):
+                self.setUp()
+                self.api.controls.side_effect = lambda _: self.frame(focused=True)
+
+                def click(*_):
+                    if change == "PID":
+                        self.api.fixture_pid = 124
+                    elif change == "HWND":
+                        self.api.fixture_hwnd = 43
+                    else:
+                        self.api.focused.return_value = False
+
+                self.api.click.side_effect = click
+                with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
+                    with self.assertRaises(run.Blocked) as error:
+                        self.driver.enter_new_document_title()
+                self.assertEqual(error.exception.kind, "fixture_focus_lost")
+                self.api.click.assert_called_once()
+                self.api.key.assert_not_called()
+
+    def test_exact_value_must_come_from_the_modal_edit(self):
+        # The background search already exposes the expected title. A missing
+        # character in the actual title must still fail without retyping.
+        self.api.controls.side_effect = lambda _: self.frame(focused=self.api.click.called)
+        self.api.key.side_effect = lambda character, _: self.typed.append(character) if character != "a" else None
+        with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
+            with self.assertRaisesRegex(run.WaitTimeout, "modal title Edit value"):
+                self.driver.enter_new_document_title()
+        self.api.click.assert_called_once()
+        self.assertEqual([call.args[0] for call in self.api.key.call_args_list], list(fixture.TITLE))
+
+    def test_macos_retains_ax_title_entry(self):
+        api = Mock(spec=native.Mac)
+        api.bounds.return_value = self.visible
+        title = Control("AXStaticText", ("문서 제목",), "", (317, 332, 372, 349), True)
+        field = Control("AXTextField", (), "", (317, 352, 605, 373), True)
+        api.controls.side_effect = [[title], [field], [
+            Control("AXTextField", (), fixture.TITLE, field.bounds, True),
+        ]]
+        driver = run.DesktopCase(api, 123, self.window, None, self.log)
+        with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
+            driver.enter_new_document_title()
+        api.click.assert_called_once_with(*field.center)
+        self.assertEqual([call.args[0] for call in api.key.call_args_list], list(fixture.TITLE))
+
+
 class FormatPickerTest(unittest.TestCase):
     def test_explicit_docx_selection_from_ax_and_uia_snapshots(self):
         # Minimal extracts of the failed first-launch captures. Popup rows are
