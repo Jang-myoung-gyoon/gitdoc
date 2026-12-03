@@ -292,6 +292,32 @@ fn configure(ctx: &egui::Context) {
     });
 }
 
+fn native_options(icon: std::sync::Arc<egui::IconData>) -> eframe::NativeOptions {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
+            .with_inner_size([1360.0, 920.0])
+            .with_min_inner_size([800.0, 570.0]),
+        ..Default::default()
+    };
+    #[cfg(windows)]
+    let options = {
+        // Direct3D can use the system software adapter in sessions without a
+        // hardware OpenGL driver.
+        let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
+        setup.instance_descriptor.backends = wgpu::Backends::DX12;
+        eframe::NativeOptions {
+            renderer: eframe::Renderer::Wgpu,
+            wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+                wgpu_setup: setup.into(),
+                ..Default::default()
+            },
+            ..options
+        }
+    };
+    options
+}
+
 fn main() -> eframe::Result {
     let root = root();
     let shared = shared_checkout(&root);
@@ -314,14 +340,16 @@ fn main() -> eframe::Result {
     );
     eframe::run_native(
         "GitDoc",
-        eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_icon(icon.clone())
-                .with_inner_size([1360.0, 920.0])
-                .with_min_inner_size([800.0, 570.0]),
-            ..Default::default()
-        },
+        native_options(icon.clone()),
         Box::new(move |creation| {
+            #[cfg(windows)]
+            if let Some(render_state) = &creation.wgpu_render_state {
+                let adapter = render_state.adapter.get_info();
+                eprintln!(
+                    "GitDoc renderer: {:?} ({:?})",
+                    adapter.backend, adapter.device_type
+                );
+            }
             configure(&creation.egui_ctx);
             let updates = updates::Updates::new(&root, &python, &creation.egui_ctx);
             let bridge = bridge::Bridge::start(root, python, shared, creation.egui_ctx.clone());

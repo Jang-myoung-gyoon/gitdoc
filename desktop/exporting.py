@@ -12,7 +12,7 @@ from extract import OLE, matches_format
 from formats import ODF_MIMETYPES
 from preview import (
     BUNDLED_BIN, MAX_PREVIEW, WORKERS, PreviewError, executable, office_profile,
-    rhwp_command, run_converter,
+    rhwp_command, run_converter, run_office_converter,
 )
 
 OFFICE_FORMATS = {
@@ -52,8 +52,8 @@ def convert_format(extension, target, data, *, recalculate_xlsx=False):
             command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
             profile = office_profile(folder, recalculate_xlsx=recalculate_xlsx)
             options = OFFICE_FORMATS[extension][target]
-            run_converter([command, f"-env:UserInstallation={profile.as_uri()}", "--headless",
-                           "--convert-to", f"{target}:{options}", "--outdir", str(folder), str(source)], folder)
+            run_office_converter(command, ["--headless", "--convert-to", f"{target}:{options}",
+                                           "--outdir", str(folder), str(source)], profile, folder)
         if not destination.is_file() or not 0 < destination.stat().st_size <= MAX_PREVIEW:
             raise PreviewError("변환한 문서를 만들 수 없거나 파일 크기 한도를 초과했습니다.")
         output = destination.read_bytes()
