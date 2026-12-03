@@ -3,6 +3,7 @@
 import argparse
 from hashlib import sha256
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import platform
@@ -420,6 +421,21 @@ class DesktopCase:
         self.find("isolated workspace", lambda node: any(label.startswith(database.stem + " · ")
                                                          for label in node.labels))
 
+    def locate_paper(self):
+        def select(controls):
+            node = self.unique(controls, lambda node: self.labeled(node, "B"))
+            if node is None or node.role not in self.PUSH_BUTTON:
+                return None
+            left, top, right, bottom = node.bounds
+            if all(map(isfinite, node.bounds)) and right > left and bottom > top:
+                return node
+            return None
+
+        # The blank editor can disable Bold until the body is focused.
+        toolbar = self.find_in_tree("B ribbon anchor", select)
+        bounds = self.shot("02-blank-docx.png")
+        return paper_point(self.out / "02-blank-docx.png", bounds, toolbar.bounds[3])
+
     def exercise(self, version, database):
         self.workspace(version, database)
         self.shot("01-installed-workspace.png")
@@ -439,12 +455,7 @@ class DesktopCase:
         fixture.blank_paragraphs(original)
         self.log(f"Created blank OOXML DOCX version {original.version_id} ({original.digest})")
 
-        def locate_paper():
-            toolbar = self.button("B")
-            bounds = self.shot("02-blank-docx.png")
-            return paper_point(self.out / "02-blank-docx.png", bounds, toolbar.bounds[3])
-
-        self.click(wait_for("rendered blank DOCX page", locate_paper))
+        self.click(wait_for("rendered blank DOCX page", self.locate_paper))
         self.keys(fixture.BEFORE)
         self.text(fixture.BEFORE)
         self.keys(["left"] * len(fixture.RIGHT))
