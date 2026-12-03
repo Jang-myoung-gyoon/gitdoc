@@ -379,6 +379,20 @@ class WindowsControlTests(unittest.TestCase):
         self.assertTrue(result.keyboard_focused)
         ranges.GetElement.assert_called_once_with(0)
 
+    def test_creation_controls_read_uia_identity_and_selected_format(self):
+        button = self.button()
+        button.window_text.return_value = "만들기"
+        button.element_info.element = Mock()
+        button.element_info.element.GetRuntimeId.return_value = [42, 10]
+        picker = self.button()
+        picker.window_text.return_value = ""
+        picker.element_info.control_type = "ComboBox"
+        picker.iface_value.CurrentValue = "DOCX"
+        self.initial.descendants.return_value = [button, picker]
+        submit, selected_format = self.api.controls(self.initial)
+        self.assertEqual(submit.runtime_id, (42, 10))
+        self.assertEqual(selected_format.value, "DOCX")
+
 
 class PaperLocatorTests(unittest.TestCase):
     def setUp(self):
@@ -734,6 +748,148 @@ class NewDocumentTitleTests(unittest.TestCase):
             driver.enter_new_document_title()
         api.click.assert_called_once_with(*field.center)
         self.assertEqual([call.args[0] for call in api.key.call_args_list], list(fixture.TITLE))
+
+
+class WindowsCreateTests(unittest.TestCase):
+    def setUp(self):
+        visible = (0, 0, 1024, 720)
+        self.api = Mock(spec=native.Windows)
+        self.api.fixture_pid, self.api.fixture_hwnd = 123, 42
+        self.api.focused.return_value = True
+        self.api.bounds.return_value = self.api.visible_bounds.return_value = visible
+        self.log = Mock()
+        window = SimpleNamespace(element_info=SimpleNamespace(handle=42))
+        self.driver = run.DesktopCase(self.api, 123, window, None, self.log)
+        scratch = self.enterContext(tempfile.TemporaryDirectory())
+        self.database = Path(scratch) / "gitdoc-ui-qa.sqlite3"
+        self.enterContext(patch.object(store, "DATABASE", self.database))
+        self.enterContext(patch.object(run, "wait_for", probe_frames))
+        self.enterContext(patch.object(run.time, "sleep"))
+        store.initialize()
+        self.initial = None
+
+    def create(self):
+        with store.database(write=True) as db:
+            store.create_document(db, fixture.TITLE, upload(docx(), ""))
+        if self.initial is None:
+            self.initial, = fixture.versions(self.database)
+
+    @staticmethod
+    def modal():
+        return [
+            Control("Text", ("새 문서",), "", (317, 305, 376, 329), True, runtime_id=(42, 1)),
+            Control("Text", ("문서 제목",), "", (317, 332, 372, 349), True),
+            Control("Edit", ("",), fixture.TITLE, (317, 352, 605, 373), True),
+            Control("Text", ("파일 형식",), "", (317, 376, 372, 393), True),
+            Control("ComboBox", ("",), "DOCX", (317, 396, 417, 415), True),
+            Control("Button", ("만들기",), "", (317, 418, 364, 437), True, runtime_id=(42, 2)),
+            Control("Button", ("취소",), "", (372, 418, 406, 437), True),
+        ]
+
+    def editor(self, *, label=None):
+        return [
+            Control("Button", ("편집 종료",), "", (900, 50, 980, 70), True),
+            Control("Text", (fixture.TITLE,), "", (310, 50, 500, 70), True),
+            Control("Text", ("DOCX",), "", (510, 50, 560, 70), True),
+            Control("Text", (f"main  ·  {label or self.initial.label}",), "", (580, 50, 740, 70), True),
+        ]
+
+    def test_missed_click_recovers_once_when_original_modal_and_db_are_unchanged(self):
+        def click(*_):
+            if self.api.click.call_count == 2:
+                self.create()
+
+        self.api.click.side_effect = click
+        self.api.controls.side_effect = lambda _: self.editor() if self.initial else self.modal()
+        self.assertEqual(self.driver.windows_create_docx(self.database), self.initial)
+        self.assertEqual([call.args for call in self.api.click.call_args_list], [(340.5, 427.5)] * 2)
+        self.assertEqual(fixture.versions(self.database), [self.initial])
+
+    def test_pending_request_prevents_retry_even_if_idle_frame_returns_before_commit(self):
+        busy = self.modal()
+        busy[-2].enabled = False
+        busy.append(Control("Text", ("수정안을 저장하는 중…",), "", (340, 440, 505, 459), True))
+
+        def eventually_ready():
+            if self.initial is None:
+                self.create()
+            return self.editor()
+
+        frames = iter([self.modal(), busy, busy, self.modal(), self.modal()])
+        self.api.controls.side_effect = lambda _: next(frames, None) or eventually_ready()
+        self.assertEqual(self.driver.windows_create_docx(self.database), self.initial)
+        self.api.click.assert_called_once()
+
+    def test_registered_document_blocks_retry_until_matching_editor_is_ready(self):
+        self.api.click.side_effect = lambda *_: self.create()
+
+        def controls(_):
+            if self.api.controls.call_count <= 5:
+                return self.modal()
+            if self.api.controls.call_count == 6:
+                return self.editor(label="v9.9.9")
+            return self.editor()
+
+        self.api.controls.side_effect = controls
+        self.assertEqual(self.driver.windows_create_docx(self.database), self.initial)
+        self.assertEqual(self.api.controls.call_count, 7)
+        self.api.click.assert_called_once()
+
+    def test_changed_modal_button_title_or_format_never_retriggers_creation(self):
+        for index, prop, value in ((0, "runtime_id", (42, 10)), (5, "runtime_id", (42, 20)),
+                                   (2, "value", "different title"), (4, "value", "PDF")):
+            with self.subTest(index=index, prop=prop):
+                changed = self.modal()
+                setattr(changed[index], prop, value)
+                self.api.click.reset_mock()
+                self.api.controls.side_effect = [self.modal(), *([changed] * 7)]
+                with self.assertRaises(run.WaitTimeout):
+                    self.driver.windows_create_docx(self.database)
+                self.api.click.assert_called_once()
+                self.assertEqual(fixture.versions(self.database, allow_empty=True), [])
+
+    def test_commit_between_retry_snapshot_and_final_db_check_prevents_retry(self):
+        def controls(_):
+            if self.api.controls.call_count == 5:
+                self.create()
+                return self.modal()
+            return self.editor() if self.initial else self.modal()
+
+        self.api.controls.side_effect = controls
+        self.assertEqual(self.driver.windows_create_docx(self.database), self.initial)
+        self.api.click.assert_called_once()
+
+    def test_same_pid_with_different_hwnd_blocks_retry(self):
+        def click(*_):
+            self.api.fixture_hwnd = 43
+
+        self.api.click.side_effect = click
+        self.api.controls.return_value = self.modal()
+        with self.assertRaisesRegex(run.Blocked, "PID or HWND changed"):
+            self.driver.windows_create_docx(self.database)
+        self.api.click.assert_called_once()
+
+    def test_duplicate_at_retry_fails_before_reading_another_ui_snapshot(self):
+        snapshots_at_retry = []
+
+        def click(*_):
+            if self.api.click.call_count == 2:
+                snapshots_at_retry.append(self.api.controls.call_count)
+                self.create()
+                self.create()
+
+        self.api.click.side_effect = click
+        self.api.controls.return_value = self.modal()
+        with self.assertRaisesRegex(ValueError, "exactly one document"):
+            self.driver.windows_create_docx(self.database)
+        self.assertEqual(self.api.click.call_count, 2)
+        self.assertEqual(snapshots_at_retry, [self.api.controls.call_count])
+
+    def test_second_missed_click_times_out_without_more_input(self):
+        self.api.controls.return_value = self.modal()
+        with self.assertRaisesRegex(run.WaitTimeout, "ready Windows editor"):
+            self.driver.windows_create_docx(self.database)
+        self.assertEqual(self.api.click.call_count, 2)
 
 
 class FormatPickerTest(unittest.TestCase):
