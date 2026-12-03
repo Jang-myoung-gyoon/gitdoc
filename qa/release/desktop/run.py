@@ -505,37 +505,49 @@ class DesktopCase:
                     raise
                 self.log(f"{error}. Recapturing the current rendered page before retrying once.")
 
+    def windows_creation_controls(self, hwnd):
+        def guard():
+            if (self.api.fixture_pid, self.api.fixture_hwnd) != (self.pid, hwnd):
+                raise Blocked("fixture_focus_lost", "New document fixture PID or HWND changed")
+            self.guard()
+
+        guard()
+        nodes = self.api.controls(self.window)
+        visible = self.api.visible_bounds()
+        guard()
+        return nodes, visible
+
+    def windows_creation_fields(self, nodes, visible):
+        heading, label, format_label = [
+            self.unique(nodes, lambda node: self.usable(node, ("Text",), name)
+                        and contains_rect(visible, node.bounds))
+            for name in ("새 문서", "문서 제목", "파일 형식")
+        ]
+        if heading is None or label is None or format_label is None:
+            return None
+
+        # The egui provider exposes an unnamed Edit between the two labels.
+        left, top, _, bottom = label.bounds
+        spacing = bottom - top
+        if (abs(heading.bounds[0] - left) > 1 or abs(format_label.bounds[0] - left) > 1
+                or not 0 <= top - heading.bounds[3] < spacing):
+            return None
+        field = self.unique(nodes, lambda node: self.usable(node, ("Edit",), "")
+                            and abs(node.bounds[0] - left) <= 1
+                            and 0 <= node.bounds[1] - bottom < spacing
+                            and 0 <= format_label.bounds[1] - node.bounds[3] < spacing)
+        if field is not None and contains_rect(visible, field.bounds):
+            return heading, label, field, format_label
+        return None
+
     def windows_title_input(self):
         hwnd = self.window.element_info.handle
 
         def locate():
-            if (self.api.fixture_pid, self.api.fixture_hwnd) != (self.pid, hwnd):
-                raise Blocked("fixture_focus_lost", "New document title fixture PID or HWND changed")
-            self.guard()
-            nodes = self.api.controls(self.window)
-            visible = self.api.visible_bounds()
-            heading, label, format_label = [
-                self.unique(nodes, lambda node: self.usable(node, ("Text",), name)
-                            and contains_rect(visible, node.bounds))
-                for name in ("새 문서", "문서 제목", "파일 형식")
-            ]
-            if heading is None or label is None or format_label is None:
-                return None
-
-            # The egui provider exposes an unnamed Edit between the two
-            # labels. Anchor it to the new-document modal in this snapshot.
-            left, top, _, bottom = label.bounds
-            spacing = bottom - top
-            if (abs(heading.bounds[0] - left) > 1 or abs(format_label.bounds[0] - left) > 1
-                    or not 0 <= top - heading.bounds[3] < spacing):
-                return None
-            field = self.unique(nodes, lambda node: self.usable(node, ("Edit",), "")
-                                and abs(node.bounds[0] - left) <= 1
-                                and 0 <= node.bounds[1] - bottom < spacing
-                                and 0 <= format_label.bounds[1] - node.bounds[3] < spacing)
-            if field is not None and contains_rect(visible, field.bounds):
+            fields = self.windows_creation_fields(*self.windows_creation_controls(hwnd))
+            if fields is not None:
+                _, label, field, _ = fields
                 return label, field
-            return None
 
         description = "unique visible 새 문서 modal Edit below 문서 제목"
         self.log(f"Windows new document title: UIA modal branch PID={self.pid} HWND={hwnd}")
@@ -594,17 +606,107 @@ class DesktopCase:
         self.keys(fixture.TITLE)
         self.text(fixture.TITLE)
 
+    def windows_create_target(self, nodes, visible):
+        fields = self.windows_creation_fields(nodes, visible)
+        if fields is None or any(
+                self.labeled(node, label) for node in nodes
+                for label in ("DOCX · 문서", "수정안을 저장하는 중…")):
+            return None
+        heading, _, field, format_label = fields
+        left, top, _, bottom = format_label.bounds
+        spacing = bottom - top
+        picker = self.unique(nodes, lambda node: self.usable(node, ("ComboBox",), "")
+                             and abs(node.bounds[0] - left) <= 1
+                             and 0 <= node.bounds[1] - bottom < spacing
+                             and contains_rect(visible, node.bounds))
+        if field.value != fixture.TITLE or picker is None or picker.value != "DOCX":
+            return None
+
+        def submit_row(label):
+            return self.unique(nodes, lambda node: self.usable(node, ("Button",), label)
+                               and 0 <= node.bounds[1] - picker.bounds[3] < spacing
+                               and field.bounds[0] <= node.bounds[0] < node.bounds[2] <= field.bounds[2]
+                               and contains_rect(visible, node.bounds))
+
+        submit, cancel = submit_row("만들기"), submit_row("취소")
+        if submit is None or cancel is None or submit.bounds[2] > cancel.bounds[0]:
+            return None
+        # The provider flattens the modal. Compare the anchored controls and
+        # visible text so an error below the row also disqualifies a retry.
+        controls = tuple((node.runtime_id, node.bounds, node.value)
+                         for node in (*fields, picker, submit, cancel))
+        labels = tuple(sorted((node.labels, node.bounds) for node in nodes
+                              if node.role == "Text" and contains_rect(visible, node.bounds)))
+        return submit, (controls, labels), bool(heading.runtime_id and submit.runtime_id)
+
+    def windows_create_docx(self, database):
+        hwnd = self.window.element_info.handle
+
+        def initial_version():
+            versions = fixture.versions(database, allow_empty=True)
+            if len(versions) > 1:
+                raise ValueError("Expected one initial DOCX version after creation")
+            return versions[0] if versions else None
+
+        submit, original_target, identifiable = wait_for(
+            "active Windows new document modal with the synthetic title and DOCX",
+            lambda: self.windows_create_target(*self.windows_creation_controls(hwnd)))
+        if initial_version() is not None:
+            raise ValueError("Expected an empty isolated DB before clicking 만들기")
+        self.log(f"Windows 만들기 click 1/2: PID={self.pid} HWND={hwnd} button={submit.bounds}")
+        self.click(submit.center)
+
+        retry_eligible = identifiable
+        retry_button = None
+
+        def created_editor():
+            nonlocal retry_eligible, retry_button
+            version = initial_version()
+            nodes, visible = self.windows_creation_controls(hwnd)
+            target = self.windows_create_target(nodes, visible)
+            if version is not None or target is None or target[1] != original_target:
+                retry_eligible = False
+            retry_button = target[0] if retry_eligible else None
+            if version is None or any(self.labeled(node, "새 문서") for node in nodes):
+                return None
+            required = ((self.PUSH_BUTTON, "편집 종료"), (self.STATIC_TEXT, fixture.TITLE),
+                        (self.STATIC_TEXT, "DOCX"), (self.STATIC_TEXT, f"main  ·  {version.label}"))
+            if all(self.unique(nodes, lambda node: self.usable(node, roles, label)
+                               and contains_rect(visible, node.bounds)) for roles, label in required):
+                return version if initial_version() == version else None
+            return None
+
+        description = "one initial DOCX in the isolated DB and its ready Windows editor"
+        try:
+            return wait_for(description, created_editor, timeout=5)
+        except WaitTimeout:
+            # Refresh both observations at the retry boundary. Once the DB or
+            # modal has shown any transition, keep waiting for the first click.
+            version = created_editor()
+            if version is not None:
+                return version
+            if retry_button is not None and initial_version() is None:
+                self.log(f"Windows 만들기 click 2/2: unchanged idle DOCX modal and empty DB; "
+                         f"PID={self.pid} HWND={hwnd} button={retry_button.bounds}")
+                self.click(retry_button.center)
+            else:
+                self.log("Windows 만들기 retry skipped: original idle modal or empty DB could not be confirmed")
+        return wait_for(description, created_editor, timeout=30)
+
     def exercise(self, version, database):
         self.workspace(version, database)
         self.shot("01-installed-workspace.png")
         self.click(self.button("＋ 새 문서").center)
         self.enter_new_document_title()
         self.select_docx()
-        self.click(self.button("만들기").center)
-        self.button("편집 종료")
-        created = wait_for("new DOCX in the isolated DB",
-                           lambda: fixture.versions(database) if database.is_file() else None)
-        original, = created
+        if isinstance(self.api, Windows):
+            original = self.windows_create_docx(database)
+        else:
+            self.click(self.button("만들기").center)
+            self.button("편집 종료")
+            created = wait_for("new DOCX in the isolated DB",
+                               lambda: fixture.versions(database) if database.is_file() else None)
+            original, = created
         fixture.blank_paragraphs(original)
         self.log(f"Created blank OOXML DOCX version {original.version_id} ({original.digest})")
 

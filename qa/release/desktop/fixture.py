@@ -35,10 +35,13 @@ class Version:
         return sha256(self.content).hexdigest()
 
 
-def versions(database):
+def versions(database, *, allow_empty=False):
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         documents = db.execute("SELECT id, title, current_id FROM documents").fetchall()
+        count = db.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
+        if allow_empty and not documents and count == 0:
+            return []
         if len(documents) != 1 or documents[0][1] != TITLE:
             raise ValueError("Expected exactly one document with the synthetic title")
         document_id, _, current_id = documents[0]
@@ -48,7 +51,6 @@ def versions(database):
             WHERE v.document_id = ? AND b.name = 'main' AND v.status = 'approved'
               AND v.extension = 'docx' AND v.filename = ? ORDER BY v.number
         """, (document_id, TITLE + ".docx")).fetchall()
-        count = db.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
         if not rows or rows[-1][0] != current_id or len(rows) != count:
             raise ValueError("Unexpected branch, filename, version status or current version")
         return [Version(document_id, version, base, label, read_version_content(db, version))
