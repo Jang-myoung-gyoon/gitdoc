@@ -1,6 +1,6 @@
 # Installed GitDoc desktop QA
 
-`desktop.docx.create-format-save-reopen` runs once per candidate OS. It locates controls through macOS Accessibility or Windows UI Automation, then clicks them and types through the OS. It creates a blank DOCX, types `left old right`, selects and replaces `old` with `new`, selects the replacement, and clicks **B**. After saving the revision, it closes the fixture app. A second launch opens the saved version by its library row and uses the editor's Find control to load the matching text.
+`desktop.docx.create-format-save-reopen` runs once per candidate OS. It locates controls through macOS Accessibility or Windows UI Automation, then clicks them and types through the OS. It creates a blank DOCX, types `left old right`, selects and replaces `old` with `new`, selects the replacement, and clicks **B**. It reopens the saved version in the same session and from its library row in a fresh process. For both reopens, Windows waits for stable coordinates from the rendered page, clicks the body text, and checks the focused UI Automation Edit value for an exact match. macOS uses the editor's Find control before checking the editor value.
 
 The runner captures app windows and checks both the displayed app version and installed metadata against the candidate version. The saved DOCX's OOXML must contain exactly `left new right`, with bold applied to `new` alone. The original DOCX bytes must still match the blank version captured before editing.
 

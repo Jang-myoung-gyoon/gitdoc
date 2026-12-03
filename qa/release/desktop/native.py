@@ -26,6 +26,7 @@ class Control:
     bounds: tuple
     enabled: bool
     selected_text: str = ""
+    keyboard_focused: bool = False
 
     @property
     def center(self):
@@ -353,9 +354,11 @@ class Windows:
                 if error.hresult & 0xFFFFFFFF != self.STALE_RECTANGLE_HRESULT:
                     raise
                 return error
-            role = node.element_info.control_type
+            info = node.element_info
+            role = info.control_type
             value = ""
             selected_text = ""
+            keyboard_focused = False
             if role in ("Edit", "Document"):
                 try:
                     value = node.iface_value.CurrentValue
@@ -365,6 +368,7 @@ class Windows:
                     except NoPatternInterfaceError:
                         pass
                 try:
+                    keyboard_focused = bool(info.element.CurrentHasKeyboardFocus)
                     ranges = node.iface_text.GetSelection()
                     if ranges and ranges.Length == 1:
                         selected_text = ranges.GetElement(0).GetText(-1)
@@ -375,7 +379,7 @@ class Windows:
                         raise
                     return error
             controls.append(Control(role, (node.window_text(),), value, bounds,
-                                    node.is_enabled() and node.is_visible(), selected_text))
+                                    node.is_enabled() and node.is_visible(), selected_text, keyboard_focused))
 
     def focused(self, pid):
         hwnd = self.user32.GetForegroundWindow()

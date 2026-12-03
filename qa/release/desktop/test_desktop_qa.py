@@ -368,6 +368,7 @@ class WindowsControlTests(unittest.TestCase):
     def test_selected_body_range_is_read_from_uia(self):
         body = self.button()
         body.element_info.control_type = "Edit"
+        body.element_info.element = SimpleNamespace(CurrentHasKeyboardFocus=True)
         body.iface_value.CurrentValue = fixture.AFTER
         ranges = body.iface_text.GetSelection.return_value
         ranges.Length = 1
@@ -375,6 +376,7 @@ class WindowsControlTests(unittest.TestCase):
         self.initial.descendants.return_value = [body]
         result, = self.api.controls(self.initial)
         self.assertEqual((result.value, result.selected_text), (fixture.AFTER, fixture.NEW))
+        self.assertTrue(result.keyboard_focused)
         ranges.GetElement.assert_called_once_with(0)
 
 
@@ -394,7 +396,7 @@ class PaperLocatorTests(unittest.TestCase):
     def test_disabled_bold_anchors_paper_but_cannot_be_clicked(self):
         with patch.object(run, "paper_point", return_value=(740, 510)) as paper:
             self.assertEqual(self.driver.locate_paper(), (740, 510))
-        paper.assert_called_once_with(Path("02-blank-docx.png"), self.bounds, 396)
+        paper.assert_called_once_with(Path("02-blank-docx.png"), self.bounds, 396, rendered_text=False)
         with self.assertRaisesRegex(RuntimeError, "Timed out"):
             self.driver.button("B")
         self.api.click.assert_not_called()
@@ -463,96 +465,107 @@ class SaveModalTests(unittest.TestCase):
 
 
 class ReopenLocatorTests(unittest.TestCase):
-    def test_saved_version_and_find_input_are_identified_on_both_platforms(self):
-        for button, text, field, editor in (
-            ("AXButton", "AXStaticText", "AXTextField", "AXTextArea"),
-            ("Button", "Text", "Edit", "Document"),
-        ):
-            with self.subTest(platform=button):
-                def control(role, label, y, value=""):
-                    return Control(role, (label,), value, (20, y, 120, y + 10), True)
+    def test_macos_saved_version_and_find_input(self):
+        def control(role, label, y, value=""):
+            return Control(role, (label,), value, (20, y, 120, y + 10), True)
 
-                open_editor = control(button, "본문 편집", 20)
-                find = control(button, "찾기·바꾸기", 60)
-                query = control(field, "찾을 문구", 90)
-                find_next = control(button, "다음 찾기", 110)
-                close_find = control(button, "닫기", 130)
-                exit_editor = control(button, "편집 종료", 150)
-                api = Mock(bounds=Mock(return_value=(0, 0, 200, 200)))
-                api.controls.side_effect = [
-                    [open_editor],
-                    [control(text, "main  ·  v1.0.1", 40)],
-                    [find],
-                    [control(text, "찾을 문구", 75), query],
-                    [find_next],
-                    [control(editor, "", 170, fixture.AFTER)],
-                    [close_find],
-                    [exit_editor],
-                ]
-                driver = run.DesktopCase(api, 1, None, Path("."), Mock())
-                with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
-                    driver.open_saved_editor(SimpleNamespace(label="v1.0.1"), "reopen.png")
-                self.assertEqual([call.args for call in api.click.call_args_list], [
-                    node.center for node in (open_editor, find, query, find_next, close_find, exit_editor)
-                ])
-                self.assertEqual([call.args[0] for call in api.key.call_args_list], list(fixture.NEW))
-                api.capture.assert_called_once_with(1, None, Path("reopen.png"))
+        opening = control("AXButton", "본문 편집", 20)
+        find = control("AXButton", "찾기·바꾸기", 60)
+        query = control("AXTextField", "찾을 문구", 90)
+        find_next = control("AXButton", "다음 찾기", 110)
+        close = control("AXButton", "닫기", 130)
+        exit_editor = control("AXButton", "편집 종료", 150)
+        api = Mock(bounds=Mock(return_value=(0, 0, 200, 200)))
+        api.controls.side_effect = [
+            [opening],
+            [control("AXStaticText", "main  ·  v1.0.1", 40)],
+            [find],
+            [control("AXStaticText", "찾을 문구", 75), query],
+            [find_next],
+            [control("AXTextArea", "", 170, fixture.AFTER)],
+            [close],
+            [exit_editor],
+        ]
+        driver = run.DesktopCase(api, 1, None, Path("."), Mock())
+        with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
+            driver.open_saved_editor(SimpleNamespace(label="v1.0.1"), "reopen.png")
+        self.assertEqual([call.args for call in api.click.call_args_list], [
+            node.center for node in (opening, find, query, find_next, close, exit_editor)
+        ])
+        self.assertEqual([call.args[0] for call in api.key.call_args_list], list(fixture.NEW))
+        api.capture.assert_called_once_with(1, None, Path("reopen.png"))
 
-    def test_windows_reopen_retries_lost_click_and_requires_body_selection(self):
-        for opened_on, selection in ((1, "new"), (2, "new"), (None, "new"), (1, "right")):
-            with self.subTest(opened_on=opened_on, selection=selection), tempfile.TemporaryDirectory() as root:
-                def control(role, label, y, value="", selected=""):
-                    return Control(role, (label,), value, (20, y, 120, y + 10), True, selected)
+    def test_windows_uses_stable_rendered_body_and_requires_exact_focused_edit(self):
+        from PIL import Image, ImageDraw
 
-                opening = control("Button", "본문 편집", 10)
-                header = control("Text", "main  ·  v1.0.1", 25)
-                find = control("Button", "찾기·바꾸기", 40)
-                field = control("Edit", "찾을 문구", 55)
-                find_next = control("Button", "다음 찾기", 70)
-                close = control("Button", "닫기", 85)
-                exit_editor = control("Button", "편집 종료", 100)
-                body = control("Edit", "", 120, fixture.AFTER)
-                controls = [opening]
-                clicks = 0
+        # Synthetic frames use ribbon and page placement from Windows QA 47047809924.
+        bounds = (0, 0, 1024, 720)
+        opening = Control("Button", ("본문 편집",), "", (730, 106, 793, 125), True)
+        header = Control("Text", ("main  ·  v1.0.1",), "", (660, 85, 738, 102), True)
+        find = Control("Button", ("찾기·바꾸기",), "", (482, 126, 559, 149), True)
+        bold = Control("Button", ("B",), "", (685, 209, 702, 232), False)
+        exit_editor = Control("Button", ("편집 종료",), "", (941, 80, 1004, 99), True)
+        for result in ("first click", "retry", "unfocused", "wrong value", "wrong version"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as root:
+                # The first frame has no paragraph ink. A missed click shifts the
+                # page so the retry has to derive its new target from fresh frames.
+                ink_rows = iter([None, 420, 420, 444, 444])
+                events = []
+                body = Control("Edit", ("",), fixture.AFTER, (485, 416, 915, 456), True)
+
+                def capture(pid, window, path):
+                    if path.name != "paper.png":
+                        events.append(path.name)
+                        return bounds
+                    y = next(ink_rows)
+                    events.append(("capture", y))
+                    image = Image.new("RGB", (1024, 720), (232, 236, 242))
+                    draw = ImageDraw.Draw(image)
+                    draw.rectangle((414, 347, 1003, 631), fill="white")
+                    if y is not None:
+                        for x in range(486, 545, 4):
+                            draw.rectangle((x, y, x + 1, y + 6), fill="black")
+                    image.save(path)
+                    return bounds
+
+                def controls(_):
+                    if not events:
+                        return [opening]
+                    version = header if result != "wrong version" else Control(
+                        "Text", ("main  ·  v1.0.0",), "", header.bounds, True)
+                    if events[-1] == opening.center:
+                        return [version, find, bold, exit_editor]
+                    return [version, find, bold, exit_editor, body]
 
                 def click(x, y):
-                    nonlocal controls, clicks
-                    if (x, y) == opening.center:
-                        controls = [header, find]
-                    elif (x, y) == find.center:
-                        clicks += 1
-                        if clicks == opened_on:
-                            controls += [field, find_next, close]
-                    elif (x, y) == find_next.center:
-                        controls += [body]
-                    elif (x, y) == close.center:
-                        body.selected_text = selection
-                        controls = [header, body, exit_editor]
+                    events.append((x, y))
+                    if y in (420, 444):
+                        body.keyboard_focused = result != "unfocused" and (result != "retry" or y == 444)
+                        body.value = fixture.BEFORE if result == "wrong value" else fixture.AFTER
 
                 api = Mock(spec=native.Windows)
-                api.bounds.return_value = (0, 0, 200, 200)
-                api.controls.side_effect = lambda _: controls
+                api.bounds.return_value = bounds
+                api.controls.side_effect = controls
+                api.capture.side_effect = capture
                 api.click.side_effect = click
-                out = Path(root)
-                driver = run.DesktopCase(api, 1, None, out, Mock())
-                with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"), \
-                        patch.object(driver, "locate_paper", side_effect=[None, (160, 150), (160, 150)]) as paper:
-                    if opened_on is not None and selection == fixture.NEW:
+                driver = run.DesktopCase(api, 1, None, Path(root), Mock())
+                with patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep"):
+                    if result in ("first click", "retry"):
                         driver.open_saved_editor(SimpleNamespace(label="v1.0.1"), "reopen.png")
                     else:
-                        expected = "find dialog" if opened_on is None else "with 'new' selected"
-                        with self.assertRaisesRegex(run.WaitTimeout, expected):
+                        reason = "saved editor version" if result == "wrong version" else "focused saved DOCX UIA Edit"
+                        with self.assertRaisesRegex(run.WaitTimeout, reason):
                             driver.open_saved_editor(SimpleNamespace(label="v1.0.1"), "reopen.png")
-                self.assertEqual(paper.call_count, 3)
-                self.assertEqual(clicks, opened_on or 2)
-                if opened_on is not None and selection == fixture.NEW:
-                    api.capture.assert_called_once_with(1, None, out / "reopen.png")
-                    self.assertEqual(api.click.call_args.args, exit_editor.center)
-                else:
-                    api.capture.assert_not_called()
-                    self.assertNotIn(exit_editor.center, [call.args for call in api.click.call_args_list])
-                if opened_on is None:
-                    api.key.assert_not_called()
+
+                expected = [opening.center]
+                if result != "wrong version":
+                    expected += [("capture", None), ("capture", 420), ("capture", 420), (515, 420)]
+                    if result != "first click":
+                        expected += [("capture", 444), ("capture", 444), (515, 444)]
+                    if result in ("first click", "retry"):
+                        expected += ["reopen.png", exit_editor.center]
+                self.assertEqual(events, expected)
+                api.key.assert_not_called()
 
 
 class ConverterSandboxTests(unittest.TestCase):
