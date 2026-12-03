@@ -10,7 +10,7 @@
 | `package`, `install_root`, `app`, `python`, `executable` | 검증한 패키지와 설치 경로, 엔진 루트, 내장 Python, 앱 실행 파일 |
 | `database`, `workspace`, `output`, `catalog` | 절대 경로의 합성 DB, 임시 작업 폴더, 증거 출력, 기능 목록 |
 | `handoff` | 데스크톱 단계가 웹 단계에 넘길 JSON 경로 |
-| `office_setup` | Actions의 LibreOffice 준비 결과. 드라이버는 변환기 실행 가능 여부를 확인하고 의존성이 없으면 환경 차단을 기록한다. |
+| `office_setup`, `soffice` | Actions의 LibreOffice 준비 결과와 준비된 실행 파일의 절대 경로. 데스크톱 드라이버는 준비가 성공하면 후보 내장 Python의 미리보기 경로로 합성 DOCX를 PDF로 변환한다. 준비나 변환이 실패하면 환경 차단을 기록한다. |
 
 데스크톱 드라이버는 문서와 두 버전이 저장된 후 `handoff`에 `document_id`, `base_version_id`, `target_version_id`를 양의 정수로 기록한다. 웹 드라이버는 컨텍스트의 DB와 해당 ID를 사용해 비교한다. 데스크톱 인계가 없으면 비교 케이스를 환경 차단으로 기록하고 독립적인 MCP 케이스는 진행할 수 있다. 앱을 열 수 있는 대화형 시험 세션과 필요한 변환기·브라우저가 필요하다. 드라이버는 자신이 시작한 시험 앱과 보조 프로세스를 정상 종료하고 PID 종료를 확인한다. 사용한 내장 Python은 `-E -s -B`로 실행한다. 일시적인 IPC, DB, 프로필과 인계 파일은 작업 폴더에 두고, 배포된 앱에는 증거를 쓰지 않는다.
 
