@@ -27,6 +27,7 @@ class Control:
     enabled: bool
     selected_text: str = ""
     keyboard_focused: bool = False
+    runtime_id: tuple = ()
 
     @property
     def center(self):
@@ -356,9 +357,23 @@ class Windows:
                 return error
             info = node.element_info
             role = info.control_type
+            label = node.window_text()
             value = ""
             selected_text = ""
             keyboard_focused = False
+            runtime_id = ()
+            try:
+                if (role, label) in (("Text", "새 문서"), ("Button", "만들기")):
+                    runtime_id = tuple(info.element.GetRuntimeId() or ())
+                if role == "ComboBox":
+                    try:
+                        value = node.iface_value.CurrentValue
+                    except NoPatternInterfaceError:
+                        pass
+            except self.uia_error as error:
+                if error.hresult & 0xFFFFFFFF != self.STALE_RECTANGLE_HRESULT:
+                    raise
+                return error
             if role in ("Edit", "Document"):
                 try:
                     value = node.iface_value.CurrentValue
@@ -378,8 +393,9 @@ class Windows:
                     if error.hresult & 0xFFFFFFFF != self.STALE_RECTANGLE_HRESULT:
                         raise
                     return error
-            controls.append(Control(role, (node.window_text(),), value, bounds,
-                                    node.is_enabled() and node.is_visible(), selected_text, keyboard_focused))
+            controls.append(Control(role, (label,), value, bounds,
+                                    node.is_enabled() and node.is_visible(), selected_text, keyboard_focused,
+                                    runtime_id))
 
     def focused(self, pid):
         hwnd = self.user32.GetForegroundWindow()
