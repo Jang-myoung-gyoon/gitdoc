@@ -1,0 +1,6 @@
+Pillow>=11,<13
+psutil>=6,<8
+pyobjc-framework-Cocoa>=11,<13 ; sys_platform == "darwin"
+pyobjc-framework-ApplicationServices>=11,<13 ; sys_platform == "darwin"
+pyobjc-framework-Quartz>=11,<13 ; sys_platform == "darwin"
+pywinauto==0.6.9 ; sys_platform == "win32"
