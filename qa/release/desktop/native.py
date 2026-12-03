@@ -13,6 +13,11 @@ class Blocked(RuntimeError):
         self.kind = kind
 
 
+def contains_rect(outer, inner):
+    left, top, right, bottom = inner
+    return outer[0] <= left < right <= outer[2] and outer[1] <= top < bottom <= outer[3]
+
+
 @dataclass
 class Control:
     role: str
@@ -34,6 +39,7 @@ class Mac:
         import Quartz as q
 
         self.appkit, self.ax, self.q = AppKit, ax, q
+        self.log = log
         session = q.CGSessionCopyCurrentDictionary() or {}
         console = bool(session.get("kCGSSessionOnConsoleKey"))
         logged_in = bool(session.get("kCGSSessionLoginDoneKey") or session.get("kCGSessionLoginDoneKey"))
@@ -61,8 +67,18 @@ class Mac:
         app = self.ax.AXUIElementCreateApplication(pid)
         self.ax.AXUIElementSetMessagingTimeout(app, 1.0)
         windows = self.attr(app, "AXWindows", [])
-        matches = [win for win in windows if self.attr(win, "AXTitle") == "GitDoc"]
+        matches = [win for win in windows if self.owns_window(pid, win) and self.attr(win, "AXTitle") == "GitDoc"]
         return matches[0] if len(matches) == 1 else None
+
+    def owns_window(self, pid, window):
+        status, owner = self.ax.AXUIElementGetPid(window, None)
+        return status == 0 and owner == pid
+
+    def running_app(self, pid):
+        app = self.appkit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if app is not None and app.processIdentifier() == pid and not app.isTerminated():
+            return app
+        return None
 
     def bounds(self, obj):
         position, size = self.attr(obj, "AXPosition"), self.attr(obj, "AXSize")
@@ -94,10 +110,22 @@ class Mac:
         return app is not None and app.processIdentifier() == pid
 
     def activate(self, pid, window):
-        app = self.appkit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-        if app is not None:
-            app.activateWithOptions_(self.appkit.NSApplicationActivateIgnoringOtherApps)
-            self.ax.AXUIElementPerformAction(window, "AXRaise")
+        # AppKit updates running application state on the main run loop.
+        self.appkit.NSRunLoop.currentRunLoop().runUntilDate_(
+            self.appkit.NSDate.dateWithTimeIntervalSinceNow_(0.25))
+        app = self.running_app(pid)
+        ready = app is not None and app.isFinishedLaunching()
+        owned = self.owns_window(pid, window)
+        if not (ready and owned):
+            self.log(f"macOS fixture PID {pid} activation pending ready={ready} AX_owned={owned}")
+            return False
+        if not self.focused(pid):
+            activated = app.activateWithOptions_(self.appkit.NSApplicationActivateIgnoringOtherApps)
+            if not self.owns_window(pid, window):
+                return False
+            raised = self.ax.AXUIElementPerformAction(window, "AXRaise")
+            self.log(f"macOS fixture PID {pid} activate={bool(activated)} AXRaise={raised}")
+        return self.focused(pid) and self.owns_window(pid, window)
 
     def click(self, x, y):
         q = self.q
@@ -135,10 +163,15 @@ class Mac:
                        check=True, timeout=10)
         return bounds
 
-    def close(self, window):
-        button = self.attr(window, "AXCloseButton")
-        if button is not None:
-            self.ax.AXUIElementPerformAction(button, "AXPress")
+    def close(self, pid, window):
+        if window is not None and self.owns_window(pid, window):
+            button = self.attr(window, "AXCloseButton")
+            if button is not None and self.owns_window(pid, button):
+                if self.ax.AXUIElementPerformAction(button, "AXPress") == 0:
+                    return
+        app = self.running_app(pid)
+        if app is not None:
+            self.log(f"macOS fixture PID {pid} normal terminate={bool(app.terminate())}")
 
 
 class Windows:
@@ -152,8 +185,14 @@ class Windows:
         self.last_candidates = None
         self.fixture_hwnd = None
         self.fixture_pid = None
+        self.fixture_monitor = None
+        self.last_geometry = None
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        self.dwm = ctypes.WinDLL("dwmapi")
+        self.configure_geometry(wt)
+        self.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
+        if not self.physical_coordinates():
+            raise Blocked("fixture_geometry", "Per-monitor DPI awareness v2 is required for fixture coordinates")
         self.user32.OpenInputDesktop.restype = wt.HANDLE
         self.user32.CloseDesktop.argtypes = [wt.HANDLE]
         self.user32.GetUserObjectInformationW.argtypes = [
@@ -197,6 +236,34 @@ class Windows:
         self.keyboard, self.mouse = keyboard, mouse
         self.wt = wt
 
+    def configure_geometry(self, wt):
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT),
+                        ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+        self.monitor_info = MonitorInfo
+        for function, args, result in (
+            ("SetProcessDpiAwarenessContext", [wt.HANDLE], wt.BOOL),
+            ("GetThreadDpiAwarenessContext", [], wt.HANDLE),
+            ("AreDpiAwarenessContextsEqual", [wt.HANDLE, wt.HANDLE], wt.BOOL),
+            ("MonitorFromWindow", [wt.HWND, wt.DWORD], wt.HMONITOR),
+            ("GetMonitorInfoW", [wt.HMONITOR, ctypes.POINTER(MonitorInfo)], wt.BOOL),
+            ("GetWindowRect", [wt.HWND, ctypes.POINTER(wt.RECT)], wt.BOOL),
+            ("ShowWindowAsync", [wt.HWND, ctypes.c_int], wt.BOOL),
+            ("SetForegroundWindow", [wt.HWND], wt.BOOL),
+            ("IsZoomed", [wt.HWND], wt.BOOL),
+            ("WindowFromPoint", [wt.POINT], wt.HWND),
+            ("GetAncestor", [wt.HWND, wt.UINT], wt.HWND),
+        ):
+            call = getattr(self.user32, function)
+            call.argtypes, call.restype = args, result
+        self.dwm.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+        self.dwm.DwmGetWindowAttribute.restype = wt.LONG
+
+    def physical_coordinates(self):
+        return self.user32.AreDpiAwarenessContextsEqual(
+            self.user32.GetThreadDpiAwarenessContext(), ctypes.c_void_p(-4))
+
     def window(self, pid):
         candidates = self.native_windows(pid)
         matches = [hwnd for hwnd, title, visible, owned in candidates if title == "GitDoc" and visible and not owned]
@@ -209,6 +276,8 @@ class Windows:
                 handle, owner = info.handle, info.process_id
                 if handle == hwnd and owner == pid and self.owner_pid(hwnd) == pid:
                     window = candidate
+                    if (pid, hwnd) != (self.fixture_pid, self.fixture_hwnd):
+                        self.fixture_monitor = self.last_geometry = None
                     self.fixture_hwnd = hwnd
                     self.fixture_pid = pid
                 # Provider metadata is diagnostic. Identity comes from the
@@ -301,30 +370,102 @@ class Windows:
         return bool(hwnd and hwnd == self.fixture_hwnd and self.owner_pid(hwnd) == pid)
 
     def activate(self, pid, window):
-        if self.owner_pid(window.handle) != pid:
-            raise RuntimeError("GitDoc fixture window changed owner before activation")
-        window.set_focus()
+        hwnd = self.fixture_hwnd
+        if (window.element_info.handle != hwnd or window.element_info.process_id != pid
+                or self.fixture_pid != pid or self.owner_pid(hwnd) != pid):
+            raise Blocked("fixture_focus_lost", "GitDoc fixture window changed identity before activation")
+        if self.fixture_monitor is None:
+            monitor = self.user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+            if not monitor or self.owner_pid(hwnd) != pid or not self.user32.ShowWindowAsync(hwnd, 3):  # SW_MAXIMIZE
+                raise Blocked("fixture_geometry", "Could not maximize the native fixture window")
+            self.fixture_monitor = monitor
+        if not self.user32.IsZoomed(hwnd):
+            return False
+        if not self.focused(pid):
+            if self.owner_pid(hwnd) != pid:
+                raise Blocked("fixture_focus_lost", "GitDoc fixture window changed owner after maximize")
+            self.user32.SetForegroundWindow(hwnd)
+        if not self.focused(pid):
+            return False
+        try:
+            self.visible_bounds()
+        except Blocked as error:
+            if error.kind != "fixture_geometry":
+                raise
+            self.log(str(error))
+            return False
+        return True
+
+    def window_geometry(self, hwnd):
+        monitor = self.user32.MonitorFromWindow(hwnd, 0)  # MONITOR_DEFAULTTONULL
+        info = self.monitor_info(cbSize=ctypes.sizeof(self.monitor_info))
+        outer, frame = self.wt.RECT(), self.wt.RECT()
+        if (not self.physical_coordinates() or not self.user32.IsZoomed(hwnd)
+                or not monitor or monitor != self.fixture_monitor
+                or not self.user32.GetMonitorInfoW(monitor, ctypes.byref(info))
+                or not self.user32.GetWindowRect(hwnd, ctypes.byref(outer))
+                or self.dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(frame), ctypes.sizeof(frame)) != 0):
+            raise Blocked("fixture_geometry", "Could not verify maximized fixture geometry on its original monitor")
+        return tuple((rect.left, rect.top, rect.right, rect.bottom)
+                     for rect in (info.rcMonitor, info.rcWork, outer, frame))
+
+    def visible_bounds(self):
+        window = self.fresh_focused_window()
+        hwnd = self.fixture_hwnd
+        screen, work, outer, frame = self.window_geometry(hwnd)
+        uia = self.bounds(window)
+        geometry = screen, work, outer, frame, uia
+        if geometry != self.last_geometry:
+            self.log(f"Windows fixture HWND {hwnd} physical screen/work/window/visible/UIA={geometry!r}")
+            self.last_geometry = geometry
+        # GetWindowRect and UIA may include invisible resize borders. DWM
+        # supplies the visible frame in physical pixels for the capture.
+        if not (contains_rect(screen, work) and contains_rect(work, frame)
+                and contains_rect(outer, uia) and contains_rect(uia, frame)):
+            raise Blocked("fixture_geometry", "Fixture frame, UIA window and monitor work area disagree")
+        if not self.focused(self.fixture_pid):
+            raise Blocked("fixture_focus_lost", "Fixture lost foreground focus during geometry validation")
+        return frame
 
     def click(self, x, y):
-        self.mouse.click(coords=(round(x), round(y)))
+        x, y = round(x), round(y)
+        l, t, r, b = self.visible_bounds()
+        if not (l <= x < r and t <= y < b):
+            raise Blocked("fixture_geometry", "Click is outside the visible fixture window")
+        hit = self.user32.WindowFromPoint(self.wt.POINT(x, y))
+        if (not hit or self.owner_pid(hit) != self.fixture_pid
+                or self.user32.GetAncestor(hit, 2) != self.fixture_hwnd  # GA_ROOT
+                or not self.focused(self.fixture_pid)):
+            raise Blocked("fixture_geometry", "Click does not target the visible foreground fixture window")
+        self.mouse.click(coords=(x, y))
 
     def key(self, name, shift=False):
-        thread = self.user32.GetWindowThreadProcessId(self.user32.GetForegroundWindow(), None)
+        self.visible_bounds()
+        thread = self.user32.GetWindowThreadProcessId(self.fixture_hwnd, None)
         layout = self.user32.GetKeyboardLayout(thread)
         if not layout or layout & 0xffff != 0x0409:
             raise Blocked("keyboard_layout", "Select the US keyboard layout in the fixture session")
         token = {"left": "{LEFT}", "right": "{RIGHT}"}.get(name, name)
+        if not self.focused(self.fixture_pid):
+            raise Blocked("fixture_focus_lost", "Fixture lost foreground focus before keyboard input")
         self.keyboard.send_keys(("+" if shift else "") + token, with_spaces=True, vk_packet=False)
 
     def capture(self, pid, window, path):
         from PIL import ImageGrab
 
-        bounds = self.bounds(window)
-        ImageGrab.grab(bbox=bounds, all_screens=True).save(path)
+        if pid != self.fixture_pid or window.element_info.handle != self.fixture_hwnd:
+            raise Blocked("fixture_focus_lost", "Capture requested for a different fixture window")
+        bounds = self.visible_bounds()
+        l, t, r, b = bounds
+        with ImageGrab.grab(bbox=bounds, all_screens=True) as image:
+            if image.size != (r - l, b - t) or self.visible_bounds() != bounds:
+                raise Blocked("fixture_geometry", "Fixture capture geometry changed during screen capture")
+            image.save(path)
         return bounds
 
-    def close(self, window):
-        if self.owner_pid(window.handle) != self.fixture_pid:
+    def close(self, pid, window):
+        hwnd = self.fixture_hwnd
+        if window is None or window.element_info.handle != hwnd or self.owner_pid(hwnd) != pid:
             return
-        if not self.user32.PostMessageW(window.handle, 0x0010, 0, 0):  # WM_CLOSE
+        if not self.user32.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
             raise OSError(ctypes.get_last_error(), "Could not close the fixture window")

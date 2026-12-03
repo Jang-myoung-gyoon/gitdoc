@@ -19,7 +19,7 @@ import time
 from contextlib import contextmanager
 
 import fixture
-from native import Blocked, Mac, Windows
+from native import Blocked, Mac, Windows, contains_rect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from installed import record, runtime_paths
@@ -128,7 +128,7 @@ class ProcessTree:
         while not self.stop.wait(0.10):
             self.observe()
 
-    def desktop_pid(self, executable, *, root_only=False):
+    def desktop_pid(self, executable, *, root_only=False, allow_exited=False):
         expected = os.path.normcase(str(executable.resolve()))
         matches = []
         for item in ((self.root,) if root_only else list(self.seen)):
@@ -141,7 +141,7 @@ class ProcessTree:
             return matches[0]
         if matches:
             raise RuntimeError(f"Multiple fixture processes match the desktop executable: {matches}")
-        if self.child.poll() is not None:
+        if self.child.poll() is not None and not allow_exited:
             raise RuntimeError(f"Installed launcher exited with status {self.child.returncode}")
         return None
 
@@ -237,6 +237,15 @@ def installed(args, package, out, env, log):
     yield launch, native
 
 
+class WaitTimeout(RuntimeError):
+    pass
+
+
+class StartupFocusBlocked(Blocked):
+    def __init__(self, message):
+        super().__init__("fixture_focus_lost", message)
+
+
 def wait_for(description, probe, timeout=35):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
@@ -244,7 +253,7 @@ def wait_for(description, probe, timeout=35):
         if value:
             return value
         time.sleep(0.15)
-    raise RuntimeError(f"Timed out waiting for {description}")
+    raise WaitTimeout(f"Timed out waiting for {description}")
 
 
 def paper_point(path, bounds, toolbar_bottom):
@@ -387,7 +396,11 @@ class DesktopCase:
                 return submit
             return None
 
-        self.click(self.find_in_tree("save modal submit button", select).center)
+        submit = self.find_in_tree("save modal submit button", select)
+        bounds = self.shot("03-save-dialog.png")
+        if not contains_rect(bounds, submit.bounds):
+            raise Blocked("fixture_geometry", "Save control is outside the fixture capture")
+        self.click(submit.center)
 
     def click(self, point):
         self.guard()
@@ -434,6 +447,8 @@ class DesktopCase:
         # The blank editor can disable Bold until the body is focused.
         toolbar = self.find_in_tree("B ribbon anchor", select)
         bounds = self.shot("02-blank-docx.png")
+        if not contains_rect(bounds, toolbar.bounds):
+            raise Blocked("fixture_geometry", "DOCX toolbar is outside the fixture capture")
         return paper_point(self.out / "02-blank-docx.png", bounds, toolbar.bounds[3])
 
     def exercise(self, version, database):
@@ -519,10 +534,10 @@ def fixture_env(out, database):
 
 
 @contextmanager
-def desktop(api, launch, native, env, out, log, name):
+def desktop(api, launch, native, env, out, log, name, used_pids):
     with TemporaryFile(dir=env["TMPDIR"]) as stdout, TemporaryFile(dir=env["TMPDIR"]) as stderr:
         try:
-            with desktop_process(api, launch, native, env, out, log, name, (stdout, stderr)) as case:
+            with desktop_process(api, launch, native, env, out, log, name, (stdout, stderr), used_pids) as case:
                 yield case
         finally:
             for label, stream in (("stdout", stdout), ("stderr", stderr)):
@@ -531,24 +546,35 @@ def desktop(api, launch, native, env, out, log, name):
 
 
 @contextmanager
-def desktop_process(api, launch, native, env, out, log, name, streams):
+def desktop_process(api, launch, native, env, out, log, name, streams, used_pids):
     process = ProcessTree([str(launch)], env, out, log, name, streams=streams)
-    window = None
+    pid, window = None, None
     try:
-        pid = wait_for("native desktop fixture PID", lambda: process.desktop_pid(native, root_only=(launch == native)))
+        def native_pid():
+            return process.desktop_pid(native, root_only=(launch == native))
 
-        def find_window():
+        pid = wait_for("native desktop fixture PID", native_pid)
+        if pid in used_pids:
+            raise Blocked("fixture_process_identity", f"Native PID {pid} was already used by this run")
+        used_pids.add(pid)
+
+        def foreground_window():
+            nonlocal window
             status = process.child.poll()
             if status is not None and (pid == process.child.pid or status != 0):
                 raise RuntimeError(f"GitDoc launcher PID {process.child.pid} exited with status {status}")
-            return api.window(pid)
+            if native_pid() != pid:
+                raise Blocked("fixture_process_identity", f"Native fixture PID {pid} changed during startup")
+            if window is None or isinstance(api, Mac):
+                window = api.window(pid)
+            if window is not None and api.activate(pid, window):
+                return window
 
-        window = wait_for("the GitDoc accessibility window", find_window)
-        api.activate(pid, window)
         try:
-            wait_for("fixture foreground", lambda: api.focused(pid), timeout=5)
-        except RuntimeError as error:
-            raise Blocked("fixture_focus_lost", str(error)) from error
+            window = wait_for(f"ready foreground GitDoc window for PID {pid}", foreground_window, timeout=20)
+        except WaitTimeout as error:
+            raise StartupFocusBlocked(str(error)) from error
+        log(f"{name} verified foreground window for native PID {pid}")
         case = DesktopCase(api, pid, window, out, log)
         try:
             yield case
@@ -563,9 +589,16 @@ def desktop_process(api, launch, native, env, out, log, name, streams):
             raise
     finally:
         original_error = sys.exc_info()[1]
+
+        def close_fixture():
+            if process.desktop_pid(native, root_only=(launch == native), allow_exited=True) == pid:
+                api.close(pid, window)
+
         try:
-            process.finish((lambda: api.close(window)) if window is not None else None)
+            process.finish(close_fixture if pid is not None and (window is not None or isinstance(api, Mac)) else None)
         except Exception as error:
+            if isinstance(original_error, StartupFocusBlocked):
+                raise Blocked("fixture_cleanup", f"{name} could not exit normally before retry: {error}") from error
             if original_error is None:
                 raise
             log(f"{name} cleanup also failed: {error}")
@@ -582,10 +615,18 @@ def desktop_api(target, log):
 
 
 def save_and_reopen(api, launch, native, version, database, env, out, log):
-    with desktop(api, launch, native, env, out, log, "first-launch") as case:
+    used_pids = set()
+    with desktop(api, launch, native, env, out, log, "first-launch", used_pids) as case:
         original, saved = case.exercise(version, database)
-    with desktop(api, launch, native, env, out, log, "reopen") as case:
-        case.reopen(version, database, saved)
+    try:
+        with desktop(api, launch, native, env, out, log, "reopen", used_pids) as case:
+            case.reopen(version, database, saved)
+    except StartupFocusBlocked:
+        if not isinstance(api, Mac):
+            raise
+        log("macOS reopen activation timed out and the fixture exited normally. Retrying once.")
+        with desktop(api, launch, native, env, out, log, "reopen-retry", used_pids) as case:
+            case.reopen(version, database, saved)
     if fixture.verify(original, fixture.versions(database)) != saved:
         raise ValueError("Saved revision changed while reopening")
     handoff = fixture.handoff(database, original, saved)
@@ -872,7 +913,7 @@ def controller_main(argv):
             require(digest(package) == build["package_sha256"], "Installer digest changed during desktop QA")
             from PIL import Image
 
-            for name in ("04-saved-version.png", "05-reopened-docx.png"):
+            for name in ("02-blank-docx.png", "03-save-dialog.png", "04-saved-version.png", "05-reopened-docx.png"):
                 shot = out / name
                 try:
                     require(shot.resolve(strict=True).is_relative_to(out), "screenshot escapes evidence directory")

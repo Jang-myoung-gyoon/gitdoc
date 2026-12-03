@@ -1,6 +1,7 @@
 """Targeted checks for evidence and storage assertions without an interactive desktop."""
 
 from contextlib import contextmanager
+from ctypes import wintypes
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -32,11 +33,98 @@ def probe_frames(description, locate):
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
+class MacActivationTests(unittest.TestCase):
+    def setUp(self):
+        self.api = object.__new__(native.Mac)
+        self.api.appkit = Mock()
+        self.api.ax = Mock()
+        self.api.log = Mock()
+        self.app = self.api.appkit.NSRunningApplication.runningApplicationWithProcessIdentifier_.return_value
+        self.app.processIdentifier.return_value = 123
+        self.app.isTerminated.return_value = False
+        self.app.isFinishedLaunching.return_value = True
+        self.front = self.api.appkit.NSWorkspace.sharedWorkspace.return_value.frontmostApplication
+        self.front.return_value.processIdentifier.return_value = 456
+        self.api.ax.AXUIElementGetPid.return_value = (0, 123)
+        self.window = object()
+
+    def test_delayed_readiness_and_foreground_retries(self):
+        self.app.isFinishedLaunching.side_effect = [False, True, True]
+        self.front.return_value.processIdentifier.side_effect = [456, 456, 456, 123]
+        self.assertFalse(self.api.activate(123, self.window))
+        self.app.activateWithOptions_.assert_not_called()
+        self.assertFalse(self.api.activate(123, self.window))
+        self.assertTrue(self.api.activate(123, self.window))
+        self.assertEqual(self.app.activateWithOptions_.call_count, 2)
+        self.assertEqual(self.api.ax.AXUIElementPerformAction.call_count, 2)
+        self.api.ax.AXUIElementPerformAction.assert_called_with(self.window, "AXRaise")
+
+    def test_mismatched_application_or_ax_owner_never_activates(self):
+        self.app.processIdentifier.return_value = 456
+        self.assertFalse(self.api.activate(123, self.window))
+        self.app.processIdentifier.return_value = 123
+        for status in ((0, 456), (-25202, 123)):
+            self.api.ax.AXUIElementGetPid.return_value = status
+            self.assertFalse(self.api.activate(123, self.window))
+        self.app.activateWithOptions_.assert_not_called()
+        self.api.ax.AXUIElementPerformAction.assert_not_called()
+
+    def test_ax_owner_is_rechecked_before_raising(self):
+        self.api.ax.AXUIElementGetPid.side_effect = [(0, 123), (0, 456)]
+        self.assertFalse(self.api.activate(123, self.window))
+        self.app.activateWithOptions_.assert_called_once()
+        self.api.ax.AXUIElementPerformAction.assert_not_called()
+
+    def test_foreground_mismatch_prevents_input_and_capture(self):
+        driver = run.DesktopCase(self.api, 123, self.window, Path("."), Mock())
+        with patch.object(self.api, "click") as click, patch.object(self.api, "key") as key, \
+                patch.object(self.api, "capture") as capture:
+            for action in (lambda: driver.click((50, 50)), lambda: driver.keys("a"),
+                           lambda: driver.shot("wrong.png")):
+                with self.assertRaisesRegex(run.Blocked, "foreground"):
+                    action()
+            click.assert_not_called()
+            key.assert_not_called()
+            capture.assert_not_called()
+
+    def test_startup_timeout_requires_normal_exit_before_retry(self):
+        self.api.window = Mock(return_value=self.window)
+        self.api.activate = Mock(return_value=False)
+        self.api.close = Mock()
+        process = Mock(desktop_pid=Mock(return_value=123))
+        process.child.poll.return_value = None
+
+        def wait(description, locate, timeout=35):
+            for _ in range(3):
+                if value := locate():
+                    return value
+            raise run.WaitTimeout(description)
+
+        def finish(close):
+            close()
+            if forced:
+                raise RuntimeError("Fixture required forced termination")
+
+        process.finish.side_effect = finish
+        for forced in (False, True):
+            with self.subTest(forced=forced), patch.object(run, "ProcessTree", return_value=process), \
+                    patch.object(run, "wait_for", wait):
+                used_pids = {122}
+                with self.assertRaises(run.Blocked) as caught, run.desktop_process(
+                        self.api, "launcher", "native", {}, None, Mock(), "reopen", None, used_pids):
+                    self.fail("Unfocused fixture yielded a desktop case")
+                self.assertEqual(used_pids, {122, 123})
+                self.assertEqual(caught.exception.kind, "fixture_cleanup" if forced else "fixture_focus_lost")
+                self.api.close.assert_called_with(123, self.window)
+                self.assertIsInstance(caught.exception, run.StartupFocusBlocked if not forced else run.Blocked)
+
+
 class WindowsWindowTests(unittest.TestCase):
     def setUp(self):
         self.api = object.__new__(native.Windows)
         self.api.log = Mock()
         self.api.last_candidates = None
+        self.api.fixture_hwnd = self.api.fixture_pid = self.api.fixture_monitor = None
         self.api.native_windows = Mock(return_value=[
             (40, "GitDoc", False, False), (41, "GitDoc", True, True), (42, "GitDoc", True, False),
         ])
@@ -78,6 +166,111 @@ class WindowsWindowTests(unittest.TestCase):
         self.assertFalse(self.api.focused(123))
         self.api.user32.GetForegroundWindow.return_value = 42
         self.assertTrue(self.api.focused(123))
+
+
+class WindowsGeometryTests(unittest.TestCase):
+    # 150% secondary monitor above and left of the primary, with a bottom taskbar.
+    screen = (-1800, -900, 0, 300)
+    work = (-1800, -900, 0, 240)
+    outer = (-1812, -912, 12, 252)
+
+    def setUp(self):
+        self.api = object.__new__(native.Windows)
+        self.api.log = Mock()
+        self.api.wt = wintypes
+        self.api.user32 = Mock()
+        self.api.dwm = Mock()
+        self.api.configure_geometry(wintypes)
+        self.api.fixture_pid, self.api.fixture_hwnd = 123, 42
+        self.api.fixture_monitor = self.api.last_geometry = None
+        self.api.owner_pid = Mock(return_value=123)
+        u32 = self.api.user32
+        u32.AreDpiAwarenessContextsEqual.return_value = True
+        u32.MonitorFromWindow.return_value = 7
+        u32.GetMonitorInfoW.side_effect = self.monitor_info
+        u32.GetWindowRect.side_effect = self.window_rect
+        self.api.dwm.DwmGetWindowAttribute.side_effect = self.frame_rect
+        u32.GetForegroundWindow.return_value = 42
+        u32.WindowFromPoint.return_value = 43
+        u32.GetAncestor.return_value = 42
+        self.api.mouse = Mock()
+        self.wrapper = Mock(element_info=SimpleNamespace(handle=42, process_id=123))
+        self.api.window_from_handle = Mock(return_value=self.wrapper)
+        self.api.bounds = Mock(return_value=self.outer)
+        self.frame = self.work
+
+    def monitor_info(self, monitor, info):
+        info._obj.rcMonitor = wintypes.RECT(*self.screen)
+        info._obj.rcWork = wintypes.RECT(*self.work)
+        return True
+
+    def window_rect(self, hwnd, rect):
+        return self.write_rect(rect, self.outer)
+
+    def frame_rect(self, hwnd, attribute, rect, size):
+        self.write_rect(rect, self.frame)
+        return 0
+
+    @staticmethod
+    def write_rect(rect, bounds):
+        rect._obj.left, rect._obj.top, rect._obj.right, rect._obj.bottom = bounds
+        return True
+
+    def test_maximizes_once_and_crops_in_physical_work_area_coordinates(self):
+        from PIL import Image
+
+        self.api.user32.IsZoomed.side_effect = [False, True, True, True, True]
+        self.assertFalse(self.api.activate(123, self.wrapper))
+        self.assertTrue(self.api.activate(123, self.wrapper))
+        self.api.user32.ShowWindowAsync.assert_called_once_with(42, 3)
+        with tempfile.TemporaryDirectory() as directory, patch("PIL.ImageGrab.grab") as grab:
+            path = Path(directory) / "window.png"
+            grab.return_value = Image.new("RGB", (1800, 1140), "white")
+            self.assertEqual(self.api.capture(123, self.wrapper, path), self.work)
+            grab.assert_called_once_with(bbox=self.work, all_screens=True)
+            with Image.open(path) as saved:
+                self.assertEqual(saved.size, (1800, 1140))
+
+    def test_wrong_screen_dpi_frame_or_uia_prevents_capture_and_click(self):
+        self.assertTrue(self.api.activate(123, self.wrapper))
+        for member, value in (
+            (self.api.user32.MonitorFromWindow, 8),
+            (self.api.user32.AreDpiAwarenessContextsEqual, False),
+            (self.api.bounds, (0, 0, 1800, 1200)),
+        ):
+            with self.subTest(value=value), patch.object(member, "return_value", value), \
+                    patch("PIL.ImageGrab.grab") as grab:
+                with self.assertRaises(native.Blocked):
+                    self.api.capture(123, self.wrapper, Path("invalid.png"))
+                with self.assertRaises(native.Blocked):
+                    self.api.click(-100, 100)
+                grab.assert_not_called()
+        self.frame = (-1800, -900, 0, 250)  # overlaps the taskbar
+        with self.assertRaises(native.Blocked):
+            self.api.click(-100, 100)
+        self.api.mouse.click.assert_not_called()
+
+    def test_rounded_click_outside_work_area_or_on_another_window_is_blocked(self):
+        self.assertTrue(self.api.activate(123, self.wrapper))
+        with self.assertRaises(native.Blocked):
+            self.api.click(-100, 239.9)
+        self.api.user32.GetAncestor.return_value = 44
+        with self.assertRaises(native.Blocked):
+            self.api.click(-100, 100)
+        self.api.mouse.click.assert_not_called()
+        self.api.user32.GetAncestor.return_value = 42
+        self.api.click(-100, 100)
+        self.api.mouse.click.assert_called_once_with(coords=(-100, 100))
+
+    def test_wrong_hwnd_or_owner_never_maximizes(self):
+        self.wrapper.element_info.handle = 44
+        with self.assertRaises(native.Blocked):
+            self.api.activate(123, self.wrapper)
+        self.wrapper.element_info.handle = 42
+        self.api.owner_pid.return_value = 456
+        with self.assertRaises(native.Blocked):
+            self.api.activate(123, self.wrapper)
+        self.api.user32.ShowWindowAsync.assert_not_called()
 
 
 class FakeCOMError(RuntimeError):
@@ -226,15 +419,23 @@ class SaveModalTests(unittest.TestCase):
             self.submit,
         ]
         self.api = Mock(focused=Mock(return_value=True), bounds=Mock(return_value=(0, 25, 1024, 706)),
+                        capture=Mock(return_value=(0, 25, 1024, 706)),
                         controls=Mock(side_effect=lambda _: iter(self.controls)))
-        self.driver = run.DesktopCase(self.api, 1, None, None, Mock())
+        self.driver = run.DesktopCase(self.api, 1, None, Path("."), Mock())
         for patcher in (patch.object(run, "wait_for", probe_frames), patch.object(run.time, "sleep")):
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def test_duplicate_reason_label_and_background_save_click_only_modal_submit(self):
         self.driver.submit_save_modal()
+        self.api.capture.assert_called_once_with(1, None, Path("03-save-dialog.png"))
         self.api.click.assert_called_once_with(*self.submit.center)
+
+    def test_save_control_clipped_by_capture_is_not_clicked(self):
+        self.api.capture.return_value = (0, 25, 1024, 410)
+        with self.assertRaisesRegex(run.Blocked, "Save control is outside"):
+            self.driver.submit_save_modal()
+        self.api.click.assert_not_called()
 
     def test_ambiguous_modal_submit_never_clicks(self):
         self.controls.append(native.Control("AXButton", ("저장",), "", (333, 404, 363, 422), True))
@@ -575,20 +776,26 @@ class ControllerTest(unittest.TestCase):
                         db.execute("UPDATE versions SET version_label='v9.9.9' WHERE id=?", (saved.version_id,))
 
         @contextmanager
-        def desktop(api, launch, native, env, evidence, log, name):
+        def desktop(api, launch, native, env, evidence, log, name, used_pids):
             self.assertEqual((launch, native), (self.launch, self.native))
             self.assertEqual(env["DOCVERS_DB"], str(self.database))
             self.assertEqual(env["HOME"], self.env["HOME"])
             self.assertFalse(self.handoff.exists())
             stages.append(name)
+            if failure == "startup timeout" and name == "reopen":
+                raise run.StartupFocusBlocked("Timed out waiting for foreground")
             yield SyntheticDesktop()
-            if name == "first-launch" or failure != "missing screenshot":
-                shot = "04-saved-version.png" if name == "first-launch" else "05-reopened-docx.png"
+            if name == "first-launch":
+                shots = ("02-blank-docx.png", "03-save-dialog.png", "04-saved-version.png")
+            else:
+                shots = () if failure == "missing screenshot" else ("05-reopened-docx.png",)
+            for shot in shots:
                 Image.new("RGB", (8, 8)).save(evidence / shot)
 
+        api = object.__new__(native.Mac if self.platform == "darwin" else native.Windows)
         with patch.object(run.sys, "platform", self.platform), patch.dict(os.environ, self.env), \
                 patch.object(store, "DATABASE", self.database), patch.object(run, "desktop", desktop), \
-                patch.object(run, "desktop_api"), patch.object(run, "check_office"), \
+                patch.object(run, "desktop_api", return_value=api), patch.object(run, "check_office"), \
                 patch.object(run, "installed") as installer:
             self.assertEqual(run.controller_main(["--context", str(self.context_file),
                                                   "--result", str(self.result)]), 0)
@@ -627,7 +834,14 @@ print(json.dumps(desktop_fixture(context, context["build"], Path(sys.argv[2]))))
         self.context("macos")
         stages, case = self.run_controller()
         self.assertEqual((stages, case["status"], case["failure_kind"]), (["first-launch", "reopen"], "pass", None))
-        self.assertEqual(len(case["evidence"]), 3)
+        self.assertEqual(len(case["evidence"]), 5)
+        self.assert_web_consumes_handoff()
+
+    def test_macos_startup_timeout_retries_only_reopen_and_preserves_handoff(self):
+        self.context("macos")
+        stages, case = self.run_controller("startup timeout")
+        self.assertEqual(stages, ["first-launch", "reopen", "reopen-retry"])
+        self.assertEqual(case["status"], "pass")
         self.assert_web_consumes_handoff()
 
     def test_windows_uses_the_controller_executable_and_report_contract(self):
