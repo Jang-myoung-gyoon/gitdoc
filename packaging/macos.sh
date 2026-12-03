@@ -2,6 +2,7 @@
 # Build the self-contained GitDoc.app and its disk image for Apple Silicon.
 #   GITDOC_NATIVE_DIR      folder with prebuilt gitdoc-desktop and gitdoc-pdf (skips Cargo)
 #   GITDOC_PYTHON_ARCHIVE  local copy of the pinned Python archive (skips the download)
+#   GITDOC_RHWP_ARCHIVE     local copy of the pinned rhwp CLI archive
 # Use --assemble-only and --package-only to separate dependency installation from signing.
 set -eu
 cd "$(dirname "$0")/.."
@@ -83,6 +84,7 @@ print(base64.b64encode(key).decode("ascii"))
     python="$runtime/bin/python3"
     "$python" -m pip install --disable-pip-version-check --no-cache-dir --no-warn-script-location \
         -r requirements.txt -r requirements-desktop.txt -r requirements-mcp.txt
+    "$python" -B packaging/bundle-rhwp.py macos-arm64 "$bundle/Contents/MacOS" "$bundle/Contents/Resources/licenses/rhwp"
 
     # Drop what the engine never loads; installed entry scripts point at the build folder.
     library="$runtime/lib/python3.12"
@@ -158,7 +160,9 @@ package() {
 
     stage=$(mktemp -d dist/.dmg.XXXXXX)
     trap 'rm -rf "$stage"' 0
+    /usr/bin/python3 -B packaging/bundle-rhwp.py macos-arm64 "$bundle/Contents/MacOS" "$bundle/Contents/Resources/licenses/rhwp" --verify-stage
     sign_bundle
+    codesign --verify --strict "$bundle/Contents/MacOS/rhwp"
     mkdir "$stage/image"
     ditto "$bundle" "$stage/image/GitDoc.app"
     ln -s /Applications "$stage/image/Applications"

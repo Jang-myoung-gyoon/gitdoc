@@ -170,6 +170,22 @@ class BlankDocumentTests(unittest.TestCase):
                 with self.assertRaises(PreviewError):
                     rhwp_command(require_current=True)
 
+    def test_packaged_rhwp_precedes_path_and_data_tools_but_respects_override(self):
+        root = store.DATABASE.parent / "GitDoc 설치"
+        engine = root / "app" if os.name == "nt" else root / "Contents/Resources/app"
+        binary = root / ("rhwp.exe" if os.name == "nt" else "Contents/MacOS/rhwp")
+        binary.parent.mkdir(parents=True)
+        binary.touch()
+        with patch.object(store, "ROOT", engine), patch.object(store, "PACKAGED", True), \
+                patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("preview.executable") as fallback:
+            self.assertEqual(rhwp_command(), str(binary))
+            self.assertEqual(rhwp_command(require_current=True), str(binary))
+            fallback.assert_not_called()
+            with patch.dict(os.environ, {"DOCVERS_RHWP": "explicit-rhwp"}):
+                self.assertEqual(rhwp_command(), "explicit-rhwp")
+                with self.assertRaises(PreviewError):
+                    rhwp_command(require_current=True)
+
     def test_hangul_desktop_canvas_and_mcp_protocol_round_trip(self):
         try:
             command = rhwp_command()

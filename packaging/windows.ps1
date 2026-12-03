@@ -1,6 +1,7 @@
 # Build the self-contained GitDoc folder and its Inno Setup installer for Windows x64.
 #   GITDOC_NATIVE_DIR      folder with prebuilt gitdoc-desktop.exe and gitdoc-pdf.exe (skips Cargo)
 #   GITDOC_PYTHON_ARCHIVE  local copy of the pinned Python archive (skips the download)
+#   GITDOC_RHWP_ARCHIVE     local copy of the pinned rhwp CLI archive
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -10,6 +11,30 @@ $pythonUrl = "https://github.com/astral-sh/python-build-standalone/releases/down
 $pythonSha256 = "8152ff5b6c6c044ddbbaa3531dda59cb9ce5bd6cb670d4c9ac2e3ab91afa8778"
 
 function Check($message) { if ($LASTEXITCODE -ne 0) { throw $message } }
+
+function Install-RhwpRuntime($destination) {
+    # rhwp 0.9.0 imports MSVCP140 and VCRUNTIME140. Use the licensed Visual Studio
+    # app-local redistributables, including the x64 runtime's companion DLL.
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Redist.14.Latest -property installationPath
+    Check "Could not locate the Visual C++ Redistributable component"
+    if (-not $vs) { throw "Install the stable Visual Studio C++ x64 Redistributable build component to package rhwp." }
+    $versionFile = Join-Path $vs "VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt"
+    $redistVersion = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+    if ($redistVersion -notmatch '^14\.\d+\.\d+$') { throw "Unexpected Visual C++ Redistributable version: $redistVersion" }
+    $redist = @(Get-ChildItem -LiteralPath (Join-Path $vs "VC\Redist\MSVC\$redistVersion\x64") -Directory |
+        Where-Object Name -Match '^Microsoft\.VC14\d\.CRT$')
+    if ($redist.Count -ne 1) { throw "Expected one Visual C++ x64 CRT folder for $redistVersion." }
+    foreach ($name in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+        $file = Join-Path $redist[0].FullName $name
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(?:,|$)') {
+            throw "Invalid Microsoft signature on rhwp dependency $file"
+        }
+        Copy-Item -LiteralPath $file -Destination $destination
+        Write-Host "rhwp: app-local $name from Visual C++ Redistributable $redistVersion"
+    }
+}
 
 $project = "desktop\native"
 $version = (Select-String -Path "$project\Cargo.toml" -Pattern '^version = "(.*)"$' | Select-Object -First 1).Matches.Groups[1].Value
@@ -70,6 +95,10 @@ $python = "$runtime\python.exe"
 & $python -m pip install --disable-pip-version-check --no-cache-dir --no-warn-script-location `
     -r requirements.txt -r requirements-desktop.txt -r requirements-mcp.txt
 Check "pip install failed"
+Install-RhwpRuntime $stage
+& $python -B packaging/bundle-rhwp.py windows-x64 $stage "$stage\app\licenses\rhwp"
+Check "rhwp bundle verification failed"
+Copy-Item packaging\rhwp-windows-runtime.txt "$stage\app\licenses\rhwp"
 
 # Drop what the engine never loads; installed entry scripts point at the build folder.
 $library = "$runtime\Lib"
