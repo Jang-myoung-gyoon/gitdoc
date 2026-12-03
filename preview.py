@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 from functools import lru_cache
+from hashlib import md5
 from io import BytesIO
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -31,6 +32,8 @@ WORKERS = BoundedSemaphore(2)
 PDFIUM_LOCK = Lock()
 MAX_PREVIEW = 100 * 1024 * 1024
 RHWP_CURRENT = (0, 9, 0)
+MACOS_CONVERTER_SANDBOX = "(version 1) (allow default) (deny network*)"
+MACOS_OFFICE_BIND = ' (allow network-bind (local unix-socket (path-literal (param "OFFICE_SOCKET"))))'
 
 
 class PreviewError(Exception):
@@ -58,16 +61,40 @@ def executable(name, env_name, alternative):
     return path
 
 
-def run_converter(args, cwd, env=None):
-    if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file():
-        args = ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", *args]
+def run_converter(args, cwd, env=None, *, timeout=45, macos_socket=None):
+    if sys.platform == "darwin":
+        sandbox = MACOS_CONVERTER_SANDBOX
+        parameters = []
+        if macos_socket is not None:
+            sandbox += MACOS_OFFICE_BIND
+            parameters = ["-D", f"OFFICE_SOCKET={macos_socket}"]
+        args = ["/usr/bin/sandbox-exec", *parameters, "-p", sandbox, *args]
     try:
-        return subprocess.run(args, cwd=cwd, env=env, timeout=45, check=True,
+        return subprocess.run(args, cwd=cwd, env=env, timeout=timeout, check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
     except subprocess.TimeoutExpired as error:
         raise PreviewError("미리보기 변환 시간이 초과되었습니다.") from error
     except (OSError, subprocess.CalledProcessError) as error:
         raise PreviewError("문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.") from error
+
+
+def macos_office_socket(profile_url):
+    # LibreOffice's generateOfficePipeId hashes the canonical profile URL
+    # as native UTF-16 and formats each digest byte without zero padding.
+    digest = md5(profile_url.encode("utf-16-le"), usedforsecurity=False).digest()
+    pipe_id = "".join(format(byte, "x") for byte in digest)
+    return f"/private/tmp/OSL_PIPE_{os.getuid()}_SingleOfficeIPC_{pipe_id}"
+
+
+def run_office_converter(command, args, profile, cwd, env=None, *, timeout=45):
+    if sys.platform == "darwin":
+        profile_url = profile.resolve().as_uri()
+        macos_socket = macos_office_socket(profile_url)
+    else:
+        profile_url = profile.as_uri()
+        macos_socket = None
+    return run_converter([command, f"-env:UserInstallation={profile_url}", *args],
+                         cwd, env, timeout=timeout, macos_socket=macos_socket)
 
 
 def office_profile(folder, replacements=None, *, recalculate_xlsx=False, disable_active_content=False):
@@ -180,11 +207,13 @@ def convert(source, destination, extension, *, page_range=None, hidden_slides=Fa
             properties["ExportHiddenSlides"] = {"type": "boolean", "value": "true"}
         if properties:
             options += ":" + json.dumps(properties, separators=(",", ":"))
-        args = [command, f"-env:UserInstallation={profile.as_uri()}", "--headless"]
+        args = ["--headless"]
         if extension in DELIMITED_EXTENSIONS:
             separator = ord(SEPARATORS[extension])
             args.append(f"--infilter=Text - txt - csv (StarCalc):{separator},34,76,1,,0,true,false,false,false,false,0,false")
         args.extend(["--convert-to", f"pdf:{options}", "--outdir", str(folder), str(source)])
+        run_office_converter(command, args, profile, folder, env)
+        return
     run_converter(args, folder, env)
 
 

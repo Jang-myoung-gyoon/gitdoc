@@ -14,6 +14,8 @@
 
 GitDoc은 Rust의 [eframe](https://github.com/emilk/egui/tree/main/crates/eframe)으로 macOS와 Windows에서 네이티브 창을 엽니다. Python 문서 엔진을 자식 프로세스로 시작해 표준 입출력으로 연결합니다. 데스크톱 앱과 MCP가 이 엔진과 SQLite 저장소를 공유합니다.
 
+Windows 창은 Direct3D 12를 사용합니다. 호환 GPU가 없는 환경에서는 시스템 소프트웨어 어댑터가 있으면 이를 사용합니다.
+
 ### 다운로드
 
 [Releases 페이지](../../releases)의 각 릴리스에 실험용 패키지가 첨부됩니다. Python 엔진과 PDFium이 들어 있어 Python이나 Rust를 설치하지 않아도 됩니다.

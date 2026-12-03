@@ -19,7 +19,7 @@ from desktop.paged_editor import PagedEditor, hangul_insert_order, rhwp
 from editing import open_package, parse_part
 from extract import matches_format
 from mcp_server import get_preview_info, register_document, render_document_page
-from preview import BUNDLED_BIN, PreviewError, executable, office_profile, preview_path, rhwp_command, run_converter
+from preview import BUNDLED_BIN, PreviewError, executable, office_profile, preview_path, rhwp_command, run_office_converter
 from workflow import review_revision
 
 
@@ -329,8 +329,8 @@ class WordDocumentObjectTests(DocumentObjectChecks, unittest.TestCase):
         source = folder / "sample.txt"
         source.write_text("GitDoc object demo\nSecond paragraph\n", encoding="utf-8")
         profile = office_profile(folder)
-        run_converter([soffice, f"-env:UserInstallation={profile.as_uri()}", "--headless",
-                       "--convert-to", "docx", "--outdir", str(folder), str(source)], folder)
+        run_office_converter(soffice, ["--headless", "--convert-to", "docx",
+                                       "--outdir", str(folder), str(source)], profile, folder)
         docx = (folder / "sample.docx").read_bytes()
         (folder / "sample.doc").write_bytes(convert_format("docx", "doc", docx))
 
