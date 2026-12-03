@@ -1027,12 +1027,11 @@ mod tests {
         let size = vec2(560.0, 720.0);
         let mut editor = fixture(Format::Word, &ctx);
         editor.extension = "DOC".into();
-        let (doc, _) = frame(&ctx, &mut editor, size, vec![]);
-        assert!(!doc.shapes.iter().any(|entry| matches!(&entry.shape, Shape::Text(text)
-            if text.galley.job.text == "검토")));
-        editor.extension = "DOCX".into();
         frame(&ctx, &mut editor, size, vec![]);
         assert!(press_control(&ctx, &mut editor, size, "검토").is_none());
+        assert!(matches!(press_control(&ctx, &mut editor, size, "변경 추적"),
+            Some(Command::Page(params)) if params["operation"] == "track_changes" && params["value"] == true));
+        editor.waiting = false;
         editor.dirty = true;
         assert!(press_control(&ctx, &mut editor, size, "변경 추적 검토").is_none());
         editor.dirty = false;
@@ -1937,6 +1936,37 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             if params["operation"] == "shape_size"
                 && params["value"] == json!({"address":[0,0,1], "digest":"after-move", "size":[22,10]}))
         );
+    }
+
+    #[test]
+    fn docx_layout_and_inline_menus_send_native_canvas_requests() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 820.0);
+        let mut editor = fixture(Format::Word, &ctx);
+        editor.extension = "DOCX".into();
+        editor.edit_digest = "docx-page".into();
+        editor.objects[0].glyph_boxes = vec![(2, [0.20, 0.26, 0.22, 0.28])];
+        let target = editor.objects[0].target;
+        editor.start_text(target, Some(2));
+        editor.text.as_mut().unwrap().rendered_range =
+            Some(text::CCursorRange::one(text::CCursor::new(2)));
+
+        assert!(press_control(&ctx, &mut editor, size, "페이지 설정").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "방향").is_none());
+        assert!(matches!(press_control(&ctx, &mut editor, size, "가로"), Some(Command::Page(params))
+            if params["operation"] == "docx_command"
+                && params["target"]["id"] == target.id
+                && params["value"] == json!({"command":"landscape","digest":"docx-page"})));
+
+        editor.waiting = false;
+        assert!(press_control(&ctx, &mut editor, size, "삽입").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "나누기").is_none());
+        assert!(matches!(press_control(&ctx, &mut editor, size, "페이지 나누기"), Some(Command::Page(params))
+            if params["operation"] == "docx_command"
+                && params["target"]["id"] == target.id
+                && params["selection"] == json!([2, 2])
+                && params["value"] == json!({"command":"page_break","digest":"docx-page"})));
+        assert!(editor.pending_target.is_none());
     }
 
     #[test]

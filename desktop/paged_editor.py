@@ -19,11 +19,15 @@ from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
 )
+from desktop.docx_commands import SHAPE as DOCX_SHAPE_COMMANDS, TABLE as DOCX_TABLE_COMMANDS, apply_docx_command
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
 from desktop.find_replace import find_next, replace_all
-from desktop.legacy_word import OPERATION as LEGACY_WORD_OPERATION, apply_edits, validate_doc, verified_roundtrip
+from desktop.legacy_word import (
+    OPERATION as LEGACY_WORD_OPERATION, apply_edits, open_doc, preserve_review, set_tracking, tracking_enabled,
+    verified_roundtrip,
+)
 from desktop.hangul_cell_appearance import (
     PAINT_MISMATCH, paint_references, paint_request, plan_cell_paint, verify_cell_paint,
 )
@@ -49,6 +53,7 @@ from desktop.shape_editor import (
 from editing import (
     DOCM_STRUCTURE, WORD, WORD_HIGHLIGHTS, editable_office_blocks, multiline_insertions, office_blocks,
     office_parts, open_package, parse_part, record_docx_block_edit, replace_office_blocks, valid_text,
+    word_mark_active,
 )
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, rhwp_command, run_converter
@@ -449,14 +454,12 @@ class PagedEditor:
                         raise ValueError(DOCM_STRUCTURE)
             except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError, NotImplementedError) as error:
                 raise ValueError(DOCM_STRUCTURE) from error
-        if extension == "doc":
-            validate_doc(data)
-        self.data = convert_format("doc", "docx", data) if extension == "doc" else data
+        self.data = open_doc(data) if extension == "doc" else data
         self.structured_word_states = set()
         self.structured_word_export = None
         self.states = [self.data]
         self.position = 0
-        self.track_changes = False
+        self.track_changes = extension == "doc" and tracking_enabled(self.data)
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-document-")
         self.current_key = None
         self.current_page = None
@@ -505,7 +508,7 @@ class PagedEditor:
             return self.structured_word_export[1]
         if digest in self.structured_word_states:
             return verified_roundtrip(self.data)[0]
-        return convert_format("docx", "doc", self.data)
+        return verified_roundtrip(self.data, structure=False)[0]
 
     def close(self):
         self.directory.cleanup()
@@ -677,14 +680,22 @@ class PagedEditor:
                 text_anchor = self.texts.get((identity >> 32, (identity & 0xffffffff) - 1))
         track_changes = self.track_changes
         structured_export = None
+        if self.extension == "doc" and track_changes and operation not in (
+                None, "page", "find", "track_changes", "undo", "redo", "word_heading",
+                "word_copy_format", "word_copy_text"):
+            raise ValueError("일반 텍스트 입력 이외의 편집은 DOC 변경 추적을 끈 뒤 사용하세요.")
         if operation == LEGACY_WORD_OPERATION:
             if self.extension != "doc" or text_edit is not None:
                 raise ValueError("DOC 구조를 편집하려면 DOC의 본문 입력을 먼저 완료하세요.")
-            structured_export, updated = verified_roundtrip(apply_edits(source, value))
+            candidate = apply_edits(source, value)
+            preserve_review(source, candidate)
+            structured_export, updated = verified_roundtrip(candidate)
         elif operation == "track_changes":
-            if self.extension != "docx" or type(value) is not bool:
-                raise ValueError("DOCX의 변경 추적 설정을 확인하세요.")
+            if self.extension not in ("doc", "docx") or type(value) is not bool:
+                raise ValueError("Word의 변경 추적 설정을 확인하세요.")
             updated = self.apply(source, None, text_edit, target, None) if text_edit else source
+            if self.extension == "doc" and value != track_changes:
+                updated = set_tracking(updated, value)
             track_changes = value
         elif operation == "undo":
             index = max(0, index-1)
@@ -767,6 +778,9 @@ class PagedEditor:
         previous_object_check = self.doc_object_check() if self.extension == "doc" else None
         if new_doc_object_edit and updated != source:
             updated = prepare_legacy_shapes(updated, preserve_rgb=True)
+        if (self.extension == "doc" and not self.track_changes and updated != source
+                and operation not in ("undo", "redo", LEGACY_WORD_OPERATION)):
+            preserve_review(source, updated)
         if len(updated) > MAX_FILE:
             raise ValueError("문서가 최대 파일 크기를 초과했습니다.")
         history_selection = None
@@ -828,7 +842,8 @@ class PagedEditor:
             live = {hashlib.sha256(state.source if isinstance(state, TextCheckpoint) else state).digest()
                     for state in self.states}
             self.doc_object_checks = {key: check for key, check in self.doc_object_checks.items() if key in live}
-        self.track_changes = track_changes
+        self.track_changes = (tracking_enabled(updated) if self.extension == "doc"
+                              and operation in ("undo", "redo") else track_changes)
         self.word_format_copied = copied
         self.word_text_copied = copied_text
         if self.extension == "doc":
@@ -1155,6 +1170,28 @@ class PagedEditor:
             if text_edit or not isinstance(value, dict) or value.get("digest") != self.current_key:
                 raise ValueError(legacy_word_tables.UNSAFE)
             return legacy_word_tables.apply(source, operation, value)
+        if operation == "docx_command":
+            if (self.extension != "docx" or not isinstance(value, dict)
+                    or value.get("digest") != self.current_key):
+                raise ValueError("현재 DOCX 페이지에서 편집 명령을 다시 실행하세요.")
+            if text_edit:
+                raise ValueError("입력 중인 본문을 먼저 반영하세요.")
+            identity = (target or {}).get("id")
+            if identity is not None and (type(identity) is not int or not any(
+                    item["id"] == identity for item in self.page_objects)):
+                raise ValueError("편집할 DOCX 본문을 다시 선택하세요.")
+            if self.track_changes:
+                raise ValueError("이 명령을 실행하려면 먼저 변경 추적을 끄세요.")
+            command = value.get("command")
+            if not isinstance(command, str):
+                raise ValueError("DOCX 편집 명령을 확인하세요.")
+            if command in DOCX_SHAPE_COMMANDS and not any(
+                    shape["address"] == value.get("address") for shape in self.page_shapes):
+                raise ValueError("편집할 DOCX 도형을 다시 선택하세요.")
+            if command in DOCX_TABLE_COMMANDS and not any(
+                    table["address"] == value.get("address") for table in self.tables):
+                raise ValueError("편집할 DOCX 표를 다시 선택하세요.")
+            return apply_docx_command(source, value, identity, selection, blank_word_block)
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS:
             identity = (target or {}).get("id")
             selected = next((item for item in self.page_objects if item["id"] == identity), None)
@@ -1431,6 +1468,8 @@ class PagedEditor:
                 toggle.update({"strike": "strike", "superscript": "vertAlign", "subscript": "vertAlign"})
                 character_operations.update(toggle)
                 character_operations.update(("color", "highlight"))
+            elif self.extension == "docx":
+                character_operations.update(("bold", "italic", "underline", "color"))
             content = original if edited is None else edited
             character_selection = None
             if operation in character_operations and selection is not None:
@@ -1440,7 +1479,13 @@ class PagedEditor:
                     raise ValueError("서식을 적용할 글자 범위를 다시 선택하세요.")
                 if selection[0] != selection[1]:
                     character_selection = selection
-            if operation in toggle:
+            toggle_word_mark = None
+            if operation in toggle and self.source_extension != "docm":
+                if character_selection is None:
+                    style[operation] = not word_mark_active(operation, runs)
+                else:
+                    toggle_word_mark = operation
+            elif operation in toggle:
                 properties = []
                 offset = 0
                 for run in runs:
@@ -1456,9 +1501,7 @@ class PagedEditor:
                     active = all(
                         prop is not None and prop.get(tag + "val", "1") not in ("0", "false", "off", "none")
                         for prop in properties)
-                    if self.source_extension == "docm" and not properties:
-                        active = False
-                    style[operation] = not active
+                    style[operation] = not properties or not active
             elif operation in ("font", "size", "color", "align"):
                 style[operation] = value
             elif operation == "highlight" and self.source_extension == "docm":
@@ -1468,10 +1511,10 @@ class PagedEditor:
             elif operation == "word_paragraph" and self.source_extension == "docm":
                 style["paragraph"] = value
         sizes = valid_size_runs(text_edit.get("sizes", ()), content) if text_edit else ()
-        if not style and not sizes and content == original:
+        if not style and not toggle_word_mark and not sizes and content == original:
             return source
         return replace_office_blocks(
             self.source_extension, source, [{"id": identity, "text": content, "style": style}],
             allow_line_breaks=True, include_empty=include_empty, font_selection=character_selection,
-            character_sizes=sizes,
+            character_sizes=sizes, toggle_word_mark=toggle_word_mark,
         )

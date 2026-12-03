@@ -200,6 +200,8 @@ Click editable text and open **글꼴** to search available fonts. In HWP and HW
 
 In the legacy DOC editor, select text to apply character formatting, change case, or copy its direct formatting. **서식 포함 클립보드** copies text within the current editing session and offers **원본 런 서식 유지**, **대상 서식과 병합**, and **텍스트만 붙여넣기**. **편집** also provides paragraph styles, single-level lists, spacing, indents, borders, shading, page-flow controls, and the default paragraph font. Use **찾기·바꾸기** to replace a selected match and **보기 → 제목 탐색** to navigate to an outlined heading. Saving keeps the original version and writes the revision as a Word 97–2003 DOC through LibreOffice.
 
+In DOC, use **검토 → 변경 추적** to record plain inline insertions and deletions in the body, including table cells. The tracking setting is stored in the DOC. Save the edit, then use **변경 추적 검토** on the branch head to accept or reject one supported change at a time. With tracking off, you can edit the visible value of a simple unprotected legacy text form field. GitDoc reopens the binary to check the tracking setting, supported change marks, and legacy form fields before saving. DOCs with enforced form protection or write restrictions remain available for viewing. See [DOC review and compatibility coverage](docs/doc-review-compatibility.ko.md).
+
 | Format | In-app edits |
 | --- | --- |
 | HWP, HWPX | Type in body paragraphs, insert tables and shapes, or find and replace text in the body and tables |
@@ -223,6 +225,8 @@ Open **본문 편집** in DOC, DOCX, DOCM, HWP, or HWPX. Use **표** to select 1
 In **본문 편집** or **슬라이드 편집**, open **찾기·바꾸기**. Press **Ctrl+F** or **⌘F** to find text, and **Ctrl+H** or **⌘⇧H** to replace it. **다음 찾기** selects the next match in editable canvas text, including on a later page or slide. **모두 바꾸기** updates matching text in the document and can be undone before saving.
 
 In HWP and HWPX, click a table or select it from **기존 표**. GitDoc outlines the selection. In DOC and DOCX, use **문서 표** to select a top-level body table by its order, dimensions, and text. **표 전체 삭제** removes the selected table and its contents. Undo is available before saving.
+
+In DOCX, use **편집** for character effects, existing paragraph styles, single-level lists, spacing, borders and shading, page flow, and bookmarks or links to bookmarks in the same document. Select a text range for character effects and bookmark commands. Place the caret in a plain body paragraph and use **삽입** to embed a local PNG or JPEG, insert a page or column break, or add a page field, merge field, footnote, or endnote. Use **페이지 설정** to change orientation, paper size, margins, or column count. In a document with multiple sections, select a body paragraph in the section you want to edit. The table menu can append a blank row to a rectangular table, repeat its first row, or set row splitting across pages and add alternative text. Standalone DrawingML shapes with solid RGB colors offer fill and outline presets. Select a text range and use **검토** to add a Word comment. Apply pending text and turn off change tracking to use these commands. Use **수정안 저장** to save the result as DOCX.
 
 In DOC, open **문서 표** and choose a cell by its row and column. Edit its text, paste a tab-separated range, or use the row, column, merge, and split controls. **DOC 표 속성** fits column widths to the current content, distributes columns, repeats header rows, controls page splitting, shades a cell, sorts rows, or splits the table.
 

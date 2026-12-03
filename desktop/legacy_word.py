@@ -52,6 +52,8 @@ def validate_doc(data, *, exported=False):
                                      "\x05digitalsignature"}
                     for path in container.listdir(storages=True) for part in path)):
             raise ValueError("암호, 매크로 또는 서명으로 보호된 DOC는 편집할 수 없습니다.")
+        if int.from_bytes(fib[10:12], "little") & 0x0C00:
+            raise ValueError("쓰기 제한 또는 읽기 전용 권장이 설정된 DOC는 편집할 수 없습니다.")
         if exported:
             version = int.from_bytes(fib[2:4], "little")
             table = "1Table" if int.from_bytes(fib[10:12], "little") & 0x0200 else "0Table"
@@ -812,6 +814,120 @@ def story_text(paragraph):
     return "".join(ordinary), fields
 
 
+def review_settings(package):
+    from editing import office_parts, parse_part
+
+    _, stories = office_parts(package, "docx", reviewing=True)
+    settings = parse_part(package, SETTINGS) if SETTINGS in package.namelist() else etree.Element(W + "settings")
+    if next(settings.iter(W + "writeProtection"), None) is not None:
+        raise ValueError("쓰기 보호가 설정된 DOC는 편집할 수 없습니다.")
+    return settings, stories
+
+
+def tracking_enabled(data):
+    from editing import open_package
+
+    with open_package(data) as package:
+        settings, _ = review_settings(package)
+        return enabled(settings.find(W + "trackRevisions"))
+
+
+def set_tracking(data, value):
+    from editing import open_package, rewrite_package
+
+    with open_package(data) as package:
+        settings, _ = review_settings(package)
+        if SETTINGS not in package.namelist():
+            raise ValueError("DOC의 변경 추적 설정을 찾을 수 없습니다.")
+        set_property(settings, "trackRevisions", {"val": "1" if value else "0"})
+        return rewrite_package(package, {SETTINGS: settings})
+
+
+def open_doc(data):
+    validate_doc(data)
+    working = convert_for_edit("doc", "docx", data)
+    tracking_enabled(working)  # Inspect imported protection before permitting an edit.
+    return working
+
+
+FORM_CODES = {"FORMTEXT", "FORMCHECKBOX", "FORMDROPDOWN"}
+OTHER_REVISIONS = {
+    "moveFrom", "moveTo", "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd",
+    "pPrChange", "rPrChange", "sectPrChange", "tblPrChange", "tblGridChange", "trPrChange", "tcPrChange",
+    "tblPrExChange", "cellIns", "cellDel", "cellMerge", "numberingChange",
+}
+
+
+def review_signature(package):
+    from editing import parse_part, tracked_body_changes
+
+    def form_properties(node):
+        return (node.tag, tuple(sorted(node.attrib.items())), tuple(map(form_properties, node)))
+
+    other_revisions = {W + tag for tag in OTHER_REVISIONS}
+    settings, paths = review_settings(package)
+    revisions, forms = [], []
+    for path in paths:
+        root = parse_part(package, path)
+        # The round trip may renumber stories and revisions. Compare locations and values,
+        # including revision style, before publishing any bytes to the version store.
+        story = root.find(W + "body") if path == DOCUMENT else root
+        if story is None:
+            raise ValueError("DOC의 검토 본문을 읽을 수 없습니다.")
+        supported = {change for _, _, _, _, change in tracked_body_changes(story)}
+        for node in root.iter():
+            if node.tag in other_revisions or node.tag in (W + "ins", W + "del") and node not in supported:
+                raise ValueError("이 DOC의 복합 변경 표시를 안전하게 저장할 수 없습니다.")
+        for index, paragraph in enumerate(root.iter(W + "p"), 1):
+            changes, offset = [], 0
+            for node in paragraph.iterdescendants():
+                if next(node.iterancestors(W + "p"), None) is not paragraph:
+                    continue
+                if node in supported:
+                    runs = []
+                    for run in node:
+                        style = tuple(name for name in ("b", "i", "strike")
+                                      if enabled(run.find(f"{W}rPr/{W}{name}")))
+                        underline = run.find(f"{W}rPr/{W}u")
+                        if enabled(underline) and underline.get(W + "val") != "none":
+                            style += (underline.get(W + "val", "single"),)
+                        text = "".join(item.text or "" for item in run.iter(W + "t", W + "delText"))
+                        if runs and runs[-1][0] == style:
+                            runs[-1] = (style, runs[-1][1] + text)
+                        else:
+                            runs.append((style, text))
+                    changes.append((offset, node.tag, node.get(W + "author", ""),
+                                    node.get(W + "date", "")[:16], tuple(runs)))
+                if node.tag == W + "t":
+                    offset += len(node.text or "")
+            if changes:
+                revisions.append((path, index, tuple(changes)))
+            fields = tuple((code, value) for code, value in story_text(paragraph)[1]
+                           if code.partition(" ")[0].upper() in FORM_CODES)
+            metadata = tuple(map(form_properties, paragraph.iter(W + "ffData")))
+            if fields or metadata:
+                forms.append((path, index, fields, metadata))
+    tracking = settings.find(W + "trackRevisions")
+    return enabled(tracking) if tracking is not None else None, revisions, forms
+
+
+def preserve_review(source, updated):
+    """Keep ordinary editing from overwriting the text or author of an unresolved change."""
+    from editing import open_package
+
+    def marks(data):
+        with open_package(data) as package:
+            _, revisions, forms = review_signature(package)
+        # Edits before a marked run or field can legitimately shift its position.
+        return (
+            [(path, change[1:]) for path, _, changes in revisions for change in changes],
+            [(path, tuple(code for code, _ in fields), metadata) for path, _, fields, metadata in forms],
+        )
+
+    if marks(source) != marks(updated):
+        raise ValueError("DOC의 기존 변경 표시나 양식 구조를 직접 덮어쓸 수 없습니다.")
+
+
 def normalize_instruction(instruction):
     instruction = instruction.strip()
     if re.fullmatch(r'CREATEDATE\s+\\@\s*"yyyy\\?-MM\\?-dd"', instruction, re.I):
@@ -839,15 +955,26 @@ def apply_edits(data, edits):
     return updated
 
 
-def verified_roundtrip(data):
+def verified_roundtrip(data, *, structure=True, verify_review=False):
     from editing import open_package
 
+    with open_package(data) as intended:
+        tracking, revisions, forms = review_signature(intended)
     binary = convert_for_edit("docx", "doc", data)
     validate_doc(binary, exported=True)
+    if not (structure or verify_review or tracking is not None or revisions or forms):
+        return binary, None
     reopened_data = convert_for_edit("doc", "docx", binary)
     with open_package(data) as intended, open_package(reopened_data) as reopened:
+        reopened_tracking, reopened_revisions, reopened_forms = review_signature(reopened)
+        if (bool(tracking) != bool(reopened_tracking) or revisions != reopened_revisions or forms != reopened_forms):
+            raise ValueError("DOC 변환 후 변경 추적 또는 양식이 달라져 저장할 수 없습니다.")
         expected = WordStructure(intended)
         actual = WordStructure(reopened)
+        if not structure:
+            if expected.paragraph_state() != actual.paragraph_state():
+                raise ValueError("DOC 변환 후 본문 또는 참조가 달라져 저장할 수 없습니다.")
+            return binary, reopened_data
         left, right = expected.signature(), actual.signature()
         for label in left:
             if left[label] != right[label]:
@@ -863,5 +990,9 @@ def verified_roundtrip(data):
 
 
 def edit_doc(data, edits):
-    validate_doc(data)
-    return verified_roundtrip(apply_edits(convert_for_edit("doc", "docx", data), edits))[0]
+    working = open_doc(data)
+    if tracking_enabled(working):
+        raise ValueError("DOC 구조를 편집하려면 변경 추적을 먼저 끄세요.")
+    updated = apply_edits(working, edits)
+    preserve_review(working, updated)
+    return verified_roundtrip(updated)[0]
