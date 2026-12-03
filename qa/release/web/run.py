@@ -525,25 +525,45 @@ def terminate_windows_tree(process, env, log):
         else:
             log.write(result.stdout)
             log.write(f"taskkill exit status: {result.returncode}\n".encode())
+        started = time.monotonic()
+        deadline = started + 5
         log.flush()
-        after = processes.parents()
-        exited = tree.keys() - after.keys()
-        remaining = {pid: processes.creation_time(pid) for pid in tree.keys() & after.keys()}
-        alive = [pid for pid, created in remaining.items() if created == tree[pid]]
-        reused = [pid for pid, created in remaining.items() if created not in (0, tree[pid])]
-        unknown = [pid for pid, created in remaining.items() if not created]
-        new_children = [pid for pid, parent in after.items() if pid not in tree and parent in tree]
-        log.write(f"Windows test process exit check: exited={sorted(exited)} alive={sorted(alive)} "
-                  f"reused={sorted(reused)} unknown={sorted(unknown)} new_children={sorted(new_children)}\n".encode())
-        if command_error is not None:
-            raise command_error
-        if len(exited) != len(tree) or new_children:
-            result.check_returncode()
-            raise RuntimeError("Windows test process exit could not be verified. See the process exit log.")
-        if result.returncode and taskkill_exit_race(result, exited):
-            log.write(b"Confirmed taskkill race: all observed Windows test processes exited.\n")
+        # taskkill can return before termination completes. Wait on the original Popen handle.
+        try:
+            returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
+        except (OSError, subprocess.SubprocessError) as error:
+            log.write(f"Windows test process handle wait failed after {time.monotonic() - started:.3f}s: "
+                      f"{error}\n".encode())
+            raise
+        log.write(f"Windows test process handle signaled after {time.monotonic() - started:.3f}s "
+                  f"(exit status: {returncode})\n".encode())
+        while time.monotonic() < deadline:
+            after = processes.parents()
+            exited = tree.keys() - after.keys()
+            remaining = {pid: processes.creation_time(pid) for pid in tree.keys() & after.keys()}
+            alive = [pid for pid, created in remaining.items() if created == tree[pid]]
+            reused = [pid for pid, created in remaining.items() if created not in (0, tree[pid])]
+            unknown = [pid for pid, created in remaining.items() if not created]
+            new_children = [pid for pid, parent in after.items() if pid not in tree and parent in tree]
+            observed = time.monotonic()
+            log.write(f"Windows test process exit check after {observed - started:.3f}s: "
+                      f"exited={sorted(exited)} alive={sorted(alive)} reused={sorted(reused)} "
+                      f"unknown={sorted(unknown)} new_children={sorted(new_children)}\n".encode())
+            if command_error is not None:
+                raise command_error
+            if observed >= deadline or reused or unknown or new_children or process.pid in alive:
+                break
+            if not alive:
+                if result.returncode and taskkill_exit_race(result, exited):
+                    log.write(b"Confirmed taskkill race: all observed Windows test processes exited.\n")
+                else:
+                    result.check_returncode()
+                return
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         else:
-            result.check_returncode()
+            raise RuntimeError("Windows test process exit verification timed out. See the process exit log.")
+        result.check_returncode()
+        raise RuntimeError("Windows test process exit could not be verified. See the process exit log.")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         log.write(f"Windows test process cleanup failed: {error}\n".encode())
         log.flush()
