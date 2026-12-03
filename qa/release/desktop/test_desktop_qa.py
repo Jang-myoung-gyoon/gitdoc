@@ -1,8 +1,10 @@
 """Targeted checks for evidence and storage assertions without an interactive desktop."""
 
+from contextlib import contextmanager
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +15,9 @@ from zipfile import ZipFile
 
 import fixture
 import run
+import installed
 import store
+from verify import verify_evidence
 
 
 def docx(*runs):
@@ -130,6 +134,197 @@ class EvidenceTest(unittest.TestCase):
                     run.execute(args, root, lambda _: None, {})
                 self.assertEqual(error.exception.kind, "package_signature")
                 install.assert_not_called()
+
+
+class ControllerTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.context_file = self.root / "gitdoc-installed-test/context.json"
+        self.work = self.context_file.parent
+        self.work.mkdir()
+        self.output = self.root / "evidence"
+        self.output.mkdir()
+        self.database = self.work / "gitdoc-release-qa.sqlite3"
+        self.handoff = self.work / "desktop-handoff.json"
+        self.result = self.output / "desktop.json"
+        home = self.work / "home"
+        home.mkdir()
+        self.env = dict(os.environ, GITHUB_ACTIONS="true", RUNNER_TEMP=str(self.root),
+                        DOCVERS_DB=str(self.database), HOME=str(home), USERPROFILE=str(home),
+                        APPDATA=str(home), LOCALAPPDATA=str(home))
+
+    def context(self, target):
+        mac = target == "macos"
+        root = self.work / ("GitDoc.app" if mac else "GitDoc")
+        paths = ("Contents/Resources/app", "Contents/Resources/python/bin/python3",
+                 "Contents/MacOS/GitDoc", "Contents/MacOS/gitdoc-desktop") if mac else (
+                     "app", "python/python.exe", "gitdoc-desktop.exe", "gitdoc-desktop.exe")
+        self.app, self.python, self.launch, self.native = (root / part for part in paths)
+        for file in (self.app / "PACKAGED", self.python, self.launch, self.native):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("0.1.9", encoding="ascii")
+        self.package = self.root / ("GitDoc-0.1.9.dmg" if mac else "GitDoc-0.1.9.exe")
+        self.package.write_bytes(b"synthetic installer bytes")
+        self.build = dict(target=target, commit="a" * 40, version="0.1.9",
+                          package_name=self.package.name, package_sha256=run.digest(self.package))
+        run.write_json(self.context_file, dict(
+            build=self.build, office_setup="success", **{
+                key: str(path) for key, path in dict(
+                    package=self.package, install_root=root, app=self.app, python=self.python,
+                    executable=self.launch, database=self.database, workspace=self.work,
+                    output=self.output, handoff=self.handoff,
+                ).items()
+            }))
+        self.platform = "darwin" if mac else "win32"
+
+    def test_controller_cli_reports_the_environment_block_to_installed(self):
+        self.context("macos")
+        rows = installed.drive("desktop", installed.DRIVERS["desktop"], self.context_file, self.output,
+                               dict(self.env, GITHUB_ACTIONS="false"), self.build)
+        self.assertEqual(rows, run.read_json(self.result))
+        case, = rows
+        self.assertEqual((case["status"], case["failure_kind"]), ("blocked", "environment"))
+        self.assertIn("interactive_session: An isolated Actions desktop", case["observed"])
+        self.assertEqual(verify_evidence(self.output, case["evidence"], "desktop"), {".log"})
+        self.assertFalse(self.handoff.exists())
+
+    def run_controller(self, failure=None):
+        from PIL import Image
+
+        stages = []
+        test = self
+
+        class SyntheticDesktop:
+            def exercise(self, version, database):
+                test.assertEqual((version, database), ("0.1.9", test.database))
+                store.initialize()
+                with store.database(write=True) as db:
+                    document = store.create_document(db, fixture.TITLE, upload(docx(), ""))
+                original, = fixture.versions(database)
+                revised = docx((fixture.LEFT, ""), (fixture.NEW, "<w:b/>"), (fixture.RIGHT, ""))
+                with store.database(write=True) as db:
+                    store.append_version(db, store.find_branch(db, document, "main"),
+                                         upload(revised, fixture.AFTER), "QA")
+                return original, fixture.verify(original, fixture.versions(database))
+
+            def reopen(self, version, database, saved):
+                test.assertEqual((version, database), ("0.1.9", test.database))
+                test.assertFalse(test.handoff.exists())
+                test.assertEqual(fixture.versions(database)[1], saved)
+                if failure == "reopen":
+                    raise RuntimeError("reopen did not show the saved marker")
+                if failure == "permission":
+                    raise run.Blocked("fixture_focus_lost", "Fixture window lost foreground focus")
+                if failure == "modified":
+                    with store.database(write=True) as db:
+                        db.execute("UPDATE versions SET version_label='v9.9.9' WHERE id=?", (saved.version_id,))
+
+        @contextmanager
+        def desktop(api, launch, native, env, evidence, log, name):
+            self.assertEqual((launch, native), (self.launch, self.native))
+            self.assertEqual(env["DOCVERS_DB"], str(self.database))
+            self.assertEqual(env["HOME"], self.env["HOME"])
+            self.assertFalse(self.handoff.exists())
+            stages.append(name)
+            yield SyntheticDesktop()
+            if name == "first-launch" or failure != "missing screenshot":
+                shot = "04-saved-version.png" if name == "first-launch" else "05-reopened-docx.png"
+                Image.new("RGB", (8, 8)).save(evidence / shot)
+
+        with patch.object(run.sys, "platform", self.platform), patch.dict(os.environ, self.env), \
+                patch.object(store, "DATABASE", self.database), patch.object(run, "desktop", desktop), \
+                patch.object(run, "desktop_api"), patch.object(run, "check_office"), \
+                patch.object(run, "installed") as installer:
+            self.assertEqual(run.controller_main(["--context", str(self.context_file),
+                                                  "--result", str(self.result)]), 0)
+            installer.assert_not_called()
+        case, = run.read_json(self.result)
+        self.assertEqual(case["case_id"], installed.DRIVERS["desktop"][0])
+        for key in ("target", "commit", "version", "package_sha256"):
+            self.assertEqual(case[key], self.build[key])
+        verify_evidence(self.output, case["evidence"], "desktop")
+        return stages, case
+
+    def test_macos_handoff_is_consumed_by_web_comparison(self):
+        self.context("macos")
+        stages, case = self.run_controller()
+        self.assertEqual((stages, case["status"], case["failure_kind"]), (["first-launch", "reopen"], "pass", None))
+        self.assertEqual(len(case["evidence"]), 3)
+        web_db = self.work / "web-copy.sqlite3"
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", """
+import json
+from pathlib import Path
+import sys
+from release_driver import desktop_fixture
+
+context = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(json.dumps(desktop_fixture(context, context["build"], Path(sys.argv[2]))))
+""", str(self.context_file), str(web_db)],
+            cwd=Path(run.__file__).resolve().parents[1] / "web",
+            capture_output=True, text=True, check=True, timeout=10)
+        web = json.loads(result.stdout)
+        original, saved = fixture.versions(web_db)
+        self.assertEqual(web["document_id"], original.document_id)
+        self.assertEqual(web["original_version_id"], original.version_id)
+        self.assertEqual(web["saved_version_id"], saved.version_id)
+        self.assertEqual(web["saved_sha256"], saved.digest)
+
+    def test_windows_uses_the_controller_executable_and_report_contract(self):
+        self.context("windows")
+        stages, case = self.run_controller()
+        self.assertEqual((stages, case["status"]), (["first-launch", "reopen"], "pass"))
+        self.assertTrue(self.handoff.is_file())
+
+    def test_reopen_failure_preserves_reason_and_prevents_handoff(self):
+        self.assert_blocked_handoff("reopen", "fail", "product", "reopen did not show the saved marker")
+
+    def test_modified_saved_version_prevents_handoff(self):
+        self.assert_blocked_handoff("modified", "fail", "product", "Saved revision changed while reopening")
+
+    def test_missing_evidence_prevents_handoff(self):
+        self.assert_blocked_handoff("missing screenshot", "blocked", "environment", "05-reopened-docx.png")
+
+    def test_lost_focus_prevents_handoff(self):
+        self.assert_blocked_handoff("permission", "blocked", "environment", "fixture_focus_lost")
+
+    def assert_blocked_handoff(self, failure, status, kind, reason):
+        self.context("macos")
+        stages, case = self.run_controller(failure)
+        self.assertEqual(stages, ["first-launch", "reopen"])
+        self.assertEqual((case["status"], case["failure_kind"]), (status, kind))
+        self.assertIn(reason, case["observed"])
+        self.assertFalse(self.handoff.exists())
+
+    def test_package_digest_must_match_before_desktop_launch(self):
+        self.context("macos")
+        self.package.write_bytes(b"different installer")
+        stages, case = self.run_controller()
+        self.assertEqual(stages, [])
+        self.assertEqual(case["status"], "fail")
+        self.assertIn("SHA-256 differs", case["observed"])
+        self.assertFalse(self.handoff.exists())
+
+    def test_existing_database_is_rejected_before_desktop_launch(self):
+        self.context("macos")
+        self.database.touch()
+        stages, case = self.run_controller()
+        self.assertEqual(stages, [])
+        self.assertEqual(case["status"], "fail")
+        self.assertIn("database must be a fresh path", case["observed"])
+        self.assertFalse(self.handoff.exists())
+
+    def test_converter_preflight_uses_the_installed_python_and_reports_failure(self):
+        self.context("macos")
+        with patch.object(run, "run_command") as command:
+            command.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr="converter unavailable")
+            with self.assertRaisesRegex(run.Blocked, "converter unavailable") as error:
+                run.check_office({"office_setup": "failure"}, self.python, self.app, self.env, lambda _: None)
+        self.assertEqual(error.exception.kind, "office_dependency")
+        self.assertEqual(command.call_args.args[0][:5], [str(self.python), "-E", "-s", "-B", "-c"])
+        self.assertEqual(command.call_args.kwargs["env"]["DOCVERS_DB"], str(self.database))
 
 
 if __name__ == "__main__":
