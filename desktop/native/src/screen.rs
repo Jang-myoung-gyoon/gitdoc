@@ -3270,8 +3270,10 @@ mod tests {
     #[test]
     fn new_document_format_menu_selects_hangul_office_and_table_formats() {
         let ctx = Context::default();
+        ctx.enable_accesskit();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 681.0));
         let frame = |format: &mut String, events| {
-            ctx.run(RawInput { events, ..RawInput::default() }, |ctx| {
+            ctx.run(RawInput { screen_rect: Some(screen), events, ..RawInput::default() }, |ctx| {
                 CentralPanel::default().show(ctx, |ui| blank_format(ui, format));
             })
         };
@@ -3296,10 +3298,17 @@ mod tests {
             ("HWPX", "ODT · 문서", "odt"),
             ("ODT", "PPTM · 프레젠테이션", "pptm"),
             ("PPTM", "TSV · 탭으로 구분된 표", "tsv"),
+            ("TSV", "DOCX · 문서", "docx"),
         ] {
             let popup = text_center(&frame(&mut format, vec![]), active);
             click(&mut format, popup);
-            let option = text_center(&frame(&mut format, vec![]), label);
+            let open = frame(&mut format, vec![]);
+            let option = text_center(&open, label);
+            assert!(screen.contains(option));
+            assert!(open.platform_output.accesskit_update.unwrap().nodes.iter().any(|(_, node)| {
+                node.role() == accesskit::Role::Button && node.label() == Some(label)
+                    && node.supports_action(accesskit::Action::Click)
+            }), "Missing accessible format option {label}");
             click(&mut format, option);
             assert_eq!(format, expected);
         }
