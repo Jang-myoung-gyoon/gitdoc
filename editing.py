@@ -750,6 +750,12 @@ def format_block(tag, paragraph, runs, style):
                 else:
                     val = str(value * 2) if name == "size" else ("single" if value else "none") if name == "underline" else str(int(value))
                     prop.set(tag + "val", val)
+                    if name == "size":
+                        complex_size = properties.find(tag + "szCs")
+                        if complex_size is None:
+                            complex_size = etree.Element(tag + "szCs")
+                            prop.addnext(complex_size)
+                        complex_size.set(tag + "val", val)
             elif name == "font":
                 for script in ("latin", "ea", "cs"):
                     prop = properties.find(tag + script)
