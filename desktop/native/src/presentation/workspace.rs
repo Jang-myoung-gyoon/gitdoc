@@ -3643,6 +3643,341 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         }))
     }
 
+    #[test]
+    fn updates_only_changed_page_texels() {
+        let before = ColorImage::filled([4, 3], Color32::WHITE);
+        assert!(super::super::changed_page_pixels(&before, &before).is_none());
+        let mut after = before.clone();
+        after.pixels[1] = Color32::RED;
+        after.pixels[10] = Color32::BLUE;
+        let (origin, patch) = super::super::changed_page_pixels(&before, &after).unwrap();
+        assert_eq!(origin, [1, 0]);
+        assert_eq!(patch.size, [2, 3]);
+        let [red, white, _, _, _, blue] = patch.pixels[..] else {
+            panic!("unexpected region size");
+        };
+        assert_eq!([red, white, blue], [Color32::RED, Color32::WHITE, Color32::BLUE]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires four synthetic HWP/HWPX fixtures and a native Hangul worker"]
+    fn native_hangul_font_dropdown_to_submitted_canvas() {
+        use std::{io::Write, path::PathBuf, time::{Duration, Instant}};
+
+        let output = PathBuf::from(std::env::var_os("DOCVERS_NATIVE_HANGUL_QA_OUTPUT").unwrap());
+        let fixtures = PathBuf::from(std::env::var_os("DOCVERS_NATIVE_HANGUL_QA_FIXTURES").unwrap());
+        let database = PathBuf::from(std::env::var_os("DOCVERS_DB").unwrap());
+        assert!(database.is_absolute() && !database.exists());
+        assert!(std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_some());
+        std::fs::create_dir_all(&output).unwrap();
+        let mut log = std::fs::File::create(output.join("frames.jsonl")).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let size = vec2(1200.0, 960.0);
+        let faces = ["Apple SD Gothic Neo", "Arial", "Times New Roman"];
+        let mut overall = true;
+        for (stem, number, identity, span) in [
+            // Include Latin glyphs so Arial and Times New Roman each have visible ink.
+            ("single", 1, 1, [3, 14]),
+            ("table-shape", 2, 3, [3, 14]),
+        ] {
+            for extension in qa_formats(&["hwp", "hwpx"]) {
+                let name = format!("{stem}.{extension}");
+                let ctx = Context::default();
+                ctx.enable_accesskit();
+                crate::configure(&ctx);
+                super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+                let python = crate::python(&root, None);
+                let bridge = crate::bridge::Bridge::start(root.clone(), python, None, ctx.clone());
+                let reply = |op, params| {
+                    bridge.send.send(crate::bridge::Message { op, scope: 0, params }).unwrap();
+                    let reply = bridge.read.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert_eq!(reply.op, op);
+                    reply
+                };
+                let call = |op, params| reply(op, params).result.unwrap();
+                let doc = call("register", json!({"file": fixtures.join(&name), "title": name}));
+                let detail = call("detail", json!({"doc":doc, "branch":"main"}));
+                let mut open = reply("deck_open", json!({
+                    "doc": doc, "branch": "main", "base": detail["branch"]["head_id"], "number": number
+                }));
+                let mut initial = open.result.unwrap();
+                let mut editor = Editor::new(number, Id::new(&name), Format::Hangul, extension.into());
+                let target = Target::read(&json!({"id":identity})).unwrap();
+                initial["selected"] = target.json();
+                initial["hangul_selection"] = json!(span);
+                editor.update_background(&ctx, &initial, open.images.pop().flatten()).unwrap();
+                assert!(initial["native_frame"].is_object(), "{name} open fell back: {}", initial["native_fallback"]);
+                let get_item = |value: &Value| {
+                    value["objects"].as_array().unwrap().iter()
+                        .find(|item| item["id"] == identity).unwrap().clone()
+                };
+                let face_at = |item: &Value, offset| {
+                    item["font_names"].as_array().unwrap().iter().rev()
+                        .find(|pair| pair[0].as_u64().unwrap() <= offset)
+                        .unwrap()[1].as_str().unwrap().to_owned()
+                };
+                let initial_item = get_item(&initial);
+                let text = initial_item["text"].as_str().unwrap();
+                let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+                let renderer = raster.renderer();
+                let texture_geometry = |editor: &Editor, output: &FullOutput| {
+                    let id = editor.image.as_ref().unwrap().id();
+                    output.shapes.iter().find_map(|entry| match &entry.shape {
+                        Shape::Mesh(mesh) if mesh.texture_id == id => Some((mesh.calc_bounds(), entry.clip_rect)),
+                        _ => None,
+                    }).expect("drawn page texture")
+                };
+                let paragraph_ink = |editor: &Editor, canvas| {
+                    let object = editor.objects.iter().find(|item| item.target == target).unwrap();
+                    super::super::project(canvas, object.ink.unwrap_or(object.bounds))
+                };
+                let region = |editor: &Editor, canvas, offsets: std::ops::Range<usize>| {
+                    editor.objects.iter().find(|item| item.target == target).unwrap().glyph_boxes.iter()
+                        .filter(|(index, _)| offsets.contains(index))
+                        .fold(Rect::NOTHING, |r, (_, bounds)| r.union(super::super::project(canvas, *bounds)))
+                };
+                let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+                raster.render(&ctx, screen);
+                let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+                let (mut canvas, mut clip) = texture_geometry(&editor, &screen);
+                let mut selection = region(&editor, canvas, span[0]..span[1]);
+                let mut paragraph = paragraph_ink(&editor, canvas);
+                let mut before = raster.render(&ctx, screen);
+                before.save(output.join(format!("{name}-before.png"))).unwrap();
+                let mut previous = initial.clone();
+                let mut undo_digest = Value::Null;
+
+                for (iteration, family) in faces.into_iter().cycle().take(9).enumerate() {
+                    let activate = |screen: &FullOutput, label: &str| {
+                        let nodes = &screen.platform_output.accesskit_update.as_ref().unwrap().nodes;
+                        let (target, _) = nodes.iter()
+                            .find(|(_, node)| node.label() == Some(label)
+                                  && node.supports_action(accesskit::Action::Click))
+                            .unwrap_or_else(|| panic!("missing clickable {label} for {name}"));
+                        Event::AccessKitActionRequest(accesskit::ActionRequest {
+                            action: accesskit::Action::Click, target: *target, data: None,
+                        })
+                    };
+                    let (main, _) = frame(&ctx, &mut editor, size, vec![]);
+                    let open_picker = activate(&main, "글꼴");
+                    raster.submit(&ctx, main);
+                    let (opened, command) = frame(&ctx, &mut editor, size, vec![open_picker]);
+                    assert!(command.is_none());
+                    raster.submit(&ctx, opened);
+                    let search = match family {
+                        "Apple SD Gothic Neo" => "gothic",
+                        _ => family,
+                    };
+                    let (searched, _) = frame(&ctx, &mut editor, size, vec![Event::Text(search.into())]);
+                    raster.submit(&ctx, searched);
+                    let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+                    let choose_font = activate(&menu, family);
+                    raster.submit(&ctx, menu);
+                    let (clicked, command) = frame(&ctx, &mut editor, size, vec![choose_font]);
+                    let Some(Command::Page(params)) = command
+                    else { panic!("{name} font picker issued no edit for {family}: {:?}", editor.error) };
+                    let started = editor.font_picker_started.take().unwrap();
+                    assert_eq!(params["selection"], json!(span));
+                    assert_eq!(params["font_revision"], previous["edit_digest"]);
+                    assert!(params["text_edit"].is_null());
+                    // Mirror the desktop's preview request while the document edit is queued.
+                    bridge.send.send(crate::bridge::Message {
+                        op: "deck_font_preview", scope: 0, params: json!({"family": family}),
+                    }).unwrap();
+                    bridge.send.send(crate::bridge::Message { op: "deck_page", scope: 0, params }).unwrap();
+                    let pending_frame = raster.submit(&ctx, clicked);
+                    let preview = bridge.read.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert_eq!(preview.op, "deck_font_preview");
+                    if let Some(font) = preview.preview_font {
+                        editor.show_font_preview(&ctx, font);
+                    }
+                    let preview_returned = Instant::now();
+                    let mut changed = bridge.read.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert_eq!(changed.op, "deck_page");
+                    let returned = Instant::now();
+                    let result = changed.result.unwrap();
+                    let previous_pixels = editor.pixels.as_ref().unwrap().clone();
+                    editor.update_background(&ctx, &result, changed.images.pop().flatten()).unwrap();
+                    let source_pixels_changed = previous_pixels != *editor.pixels.as_ref().unwrap();
+                    let updated = Instant::now();
+                    let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+                    let canvas_built = Instant::now();
+                    let (next_canvas, next_clip) = texture_geometry(&editor, &screen);
+                    let next_selection = region(&editor, next_canvas, span[0]..span[1]);
+                    let next_paragraph = paragraph_ink(&editor, next_canvas);
+                    let (after, submitted) = raster.render_with_submission(&ctx, screen);
+                    let read = Instant::now();
+                    let ink = selection.union(next_selection);
+                    let visible = Rect::from_min_size(Pos2::ZERO, size);
+                    let compare = |rect: Rect| {
+                        let [left, top, right, bottom] = pixel_region(rect.intersect(visible));
+                        (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y)))
+                            .filter(|&(x, y)| before.get_pixel(x, y) != after.get_pixel(x, y)).count()
+                    };
+                    let selected_pixels = compare(ink);
+                    let allowed = paragraph.union(next_paragraph).union(ink).expand(4.0);
+                    let [left, top, right, bottom] = pixel_region(
+                        canvas.intersect(next_canvas).intersect(clip).intersect(next_clip).intersect(visible),
+                    );
+                    let protected_pixels = (top..bottom)
+                        .flat_map(|y| (left..right).map(move |x| (x, y)))
+                        .filter(|&(x, y)| !allowed.contains(pos2(x as f32 + 0.5, y as f32 + 0.5)))
+                        .filter(|&(x, y)| before.get_pixel(x, y) != after.get_pixel(x, y))
+                        .count();
+                    let item = get_item(&result);
+                    let selected_style = (span[0]..span[1]).all(|i| face_at(&item, i as u64) == family);
+                    let outside_style = (0..text.chars().count()).filter(|i| !(span[0]..span[1]).contains(i))
+                        .all(|i| face_at(&item, i as u64) == face_at(&initial_item, i as u64));
+                    let backend_ok = result["font_backend"] == "native-rhwp"
+                        && result["native_frame"].is_object() && result["native_fallback"].is_null()
+                        && result["native_frame"]["tree_builds"] == 1;
+                    let span_ok = editor.selection(&ctx) == Some(span);
+                    let page_ok = result["page"] == number && result["count"] == initial["count"]
+                        && item["text"] == initial_item["text"];
+                    let revision_ok = result["edit_digest"] != previous["edit_digest"]
+                        && result["edit_digest"] == editor.edit_digest;
+                    let baselines_ok = item["baselines"].as_array().is_some_and(|marks| {
+                        marks.len() == initial_item["baselines"].as_array().map_or(0, Vec::len)
+                            && !marks.is_empty()
+                    });
+                    let structure_ok = result["tables"] == initial["tables"] && result["shapes"] == initial["shapes"];
+                    let ms = |last: Instant| (last - started).as_secs_f64() * 1000.0;
+                    let submitted_ms = ms(submitted.flushed);
+                    let passed = submitted_ms <= 500.0;
+                    let correct = source_pixels_changed && selected_pixels > 0 && selected_style && outside_style && backend_ok
+                        && span_ok && page_ok && revision_ok && structure_ok && baselines_ok
+                        && protected_pixels == 0;
+                    let after_name = format!("{name}-after-{iteration}.png");
+                    writeln!(log, "{}", json!({
+                        "file":name, "iteration":iteration, "font":family, "page":number, "selection":span,
+                        "revision":result["edit_digest"], "backend":"macOS production egui Glow / CGL offscreen",
+                        "gl_renderer":renderer,
+                        "fallback":result["native_fallback"], "native_frame":backend_ok,
+                        "pending_frame_submitted_ms":ms(pending_frame.flushed),
+                        "preview_ms":ms(preview_returned), "bridge_ms":ms(returned),
+                        "texture_ms":ms(updated), "canvas_ms":ms(canvas_built),
+                        "tessellated_ms":ms(submitted.tessellated), "painted_ms":ms(submitted.painted),
+                        "submitted_ms":submitted_ms, "readback_ms":ms(read),
+                        "selected_pixel_delta":selected_pixels, "source_pixels_changed":source_pixels_changed,
+                        "protected_pixel_delta":protected_pixels, "baselines_ok":baselines_ok,
+                        "selected_font_ok":selected_style,
+                        "outside_font_ok":outside_style, "selection_ok":span_ok, "page_ok":page_ok,
+                        "canvas_same_bounds":canvas == next_canvas,
+                        "revision_ok":revision_ok, "structure_ok":structure_ok, "pass_500ms":passed,
+                        "readback_pass_500ms":ms(read) <= 500.0,
+                        "correct":correct, "image":after_name,
+                    })).unwrap();
+                    after.save(output.join(after_name)).unwrap();
+                    overall &= passed && correct;
+                    undo_digest = previous["edit_digest"].clone();
+                    previous = result;
+                    before = after;
+                    canvas = next_canvas;
+                    clip = next_clip;
+                    selection = next_selection;
+                    paragraph = next_paragraph;
+                }
+
+                let offset = text.chars().count();
+                let type_with_ime = |editor: &mut Editor| {
+                    editor.start_text(target, Some(offset));
+                    frame(&ctx, editor, size, vec![]);
+                    for event in [
+                        ImeEvent::Enabled,
+                        ImeEvent::Preedit("ㅎ".into()),
+                        ImeEvent::Commit("한".into()),
+                    ] {
+                        frame(&ctx, editor, size, vec![Event::Ime(event)]);
+                    }
+                };
+                type_with_ime(&mut editor);
+                let ime_ok = editor.text_edit().is_some_and(|edit| edit["text"] == format!("{text}한"))
+                    && editor.selection(&ctx) == Some([offset + 1, offset + 1]);
+                let local_undo_ok = editor.step_history(&ctx, false).is_none()
+                    && editor.text_edit().is_none();
+
+                let stale = reply("deck_page", json!({
+                    "number":number, "operation":"font", "target":target.json(),
+                    "value":faces[0], "selection":span, "font_revision":initial["edit_digest"],
+                }));
+                let stale_rejected = stale.result.is_err() && stale.images.is_empty()
+                    && call("deck_page", json!({"number":number}))["edit_digest"] == previous["edit_digest"];
+                let undo = call("deck_page", json!({"number":number,"operation":"undo"}));
+                let redo = call("deck_page", json!({"number":number,"operation":"redo"}));
+                let undo_ok = undo["edit_digest"] == undo_digest && undo["native_frame"].is_object();
+                let redo_ok = redo["edit_digest"] == previous["edit_digest"] && redo["native_frame"].is_object();
+                let committed = call("deck_save", json!({"number":number,"reason":"Synthetic native Hangul font QA"}));
+                let saved = output.join(format!("saved-{name}"));
+                call("save", json!({"doc":doc,"version":committed["id"],"path":saved,
+                                    "format":extension,"overwrite":false}));
+                let imported = call("register", json!({"file":saved,"title":format!("Reopened {name}")}));
+                let detail = call("detail", json!({"doc":imported,"branch":"main"}));
+                let mut reopened = reply("deck_open", json!({
+                    "doc":imported,"branch":"main","base":detail["branch"]["head_id"],"number":number
+                }));
+                let reopened_result = reopened.result.unwrap();
+                let reopened_item = get_item(&reopened_result);
+                let previous_item = get_item(&previous);
+                let reopened_pixels = reopened.images.pop().flatten();
+                let reopened_pixels_ok = reopened_pixels == editor.pixels;
+                let reopen_ok = reopened_result["edit_digest"] == previous["edit_digest"]
+                    && reopened_item["font_names"] == previous_item["font_names"]
+                    && reopened_item["glyph_boxes"] == previous_item["glyph_boxes"]
+                    && reopened_item["baselines"] == previous_item["baselines"]
+                    && reopened_pixels_ok;
+                editor.update_background(&ctx, &reopened_result, reopened_pixels).unwrap();
+                let (before_scroll, _) = frame(&ctx, &mut editor, size, vec![]);
+                let (paper, viewport) = texture_geometry(&editor, &before_scroll);
+                let wheel = |delta| Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta),
+                    modifiers: Modifiers::NONE,
+                };
+                frame(&ctx, &mut editor, size, vec![
+                    Event::PointerMoved(paper.intersect(viewport).center()),
+                    wheel(-180.0),
+                ]);
+                let scroll_ok = (0..8).any(|_| {
+                    let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+                    texture_geometry(&editor, &screen).0.top() < paper.top() - 1.0
+                        && editor.edit_digest == previous["edit_digest"]
+                });
+                frame(&ctx, &mut editor, size, vec![wheel(180.0)]);
+                type_with_ime(&mut editor);
+                assert!(press_control(&ctx, &mut editor, size, "수정안 저장").is_none());
+                let Some(Command::Save(params)) = press_control(&ctx, &mut editor, size, "저장") else {
+                    panic!("{name} did not issue a save from the editor dialog");
+                };
+                let expected_text = format!("{text}한");
+                assert_eq!(params["text_edit"]["text"], expected_text);
+                let persisted = reply("deck_save", params).result.and_then(|version| {
+                    let path = output.join(format!("saved-ime-{name}"));
+                    call("save", json!({"doc":imported,"version":version["id"],"path":path,
+                                        "format":extension,"overwrite":false}));
+                    let doc = call("register", json!({"file":path,"title":format!("Reopened IME {name}")}));
+                    let detail = call("detail", json!({"doc":doc,"branch":"main"}));
+                    reply("deck_open", json!({
+                        "doc":doc,"branch":"main","base":detail["branch"]["head_id"],"number":number
+                    })).result.map(|result| get_item(&result)["text"] == expected_text)
+                });
+                let ime_persisted = persisted == Ok(true);
+                call("deck_close", json!({}));
+                writeln!(log, "{}", json!({
+                    "file": name, "undo_ok": undo_ok, "redo_ok": redo_ok,
+                    "reopened_ok": reopen_ok, "reopened_pixels_ok": reopened_pixels_ok,
+                    "ime_next_input_ok": ime_ok, "ime_local_undo_ok": local_undo_ok,
+                    "stale_font_request_rejected": stale_rejected,
+                    "scroll_ok": scroll_ok, "ime_persisted": ime_persisted,
+                    "ime_save_error": persisted.err(),
+                })).unwrap();
+                overall &= undo_ok && redo_ok && reopen_ok && ime_ok && local_undo_ok && stale_rejected
+                    && scroll_ok && ime_persisted;
+            }
+        }
+        assert!(overall, "native font frame or correctness requirement failed; inspect frames.jsonl");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]

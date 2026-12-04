@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
 import unicodedata
 from collections import defaultdict
@@ -51,6 +52,7 @@ from desktop.hangul_format import (
     format_paragraph, formatting_catalog, text_with_breaks, verify_partial_character_format,
 )
 from desktop import legacy_word_text
+from desktop.hangul_native import NativeHangul, native_fonts, native_worker
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, edit_legacy_shape_color, prepare_legacy_shapes, shape_catalog,
@@ -721,6 +723,9 @@ class PagedEditor:
         self.word_styles = []
         self.word_headings = []
         self.hwp_shapes_allowed = True
+        self.native = None
+        self.native_executable = native_worker() if extension in HANGUL_EXTENSIONS else None
+        self.native_fallback = None
         if extension == "hwp":
             with olefile.OleFileIO(io.BytesIO(data)) as document:
                 header = document.openstream("FileHeader").read(40)
@@ -750,25 +755,81 @@ class PagedEditor:
         return verified_roundtrip(self.data, structure=False)[0]
 
     def close(self):
+        if self.native:
+            self.native.close()
         self.directory.cleanup()
 
+    def disable_native(self, phase, error):
+        self.native_fallback = f"{phase}: {type(error).__name__}"
+        print(f"GitDoc native Hangul fallback ({self.native_fallback})", file=sys.stderr)
+        if self.native:
+            self.native.close()
+            self.native = None
+        self.native_executable = None
+
+    def native_frame(self, data, number, key):
+        if not self.native_executable or not self.hwp_shapes_allowed:
+            return None
+        if self.native is None:
+            self.native = NativeHangul(self.native_executable)
+        self.native.load(self.extension, data, key)
+        return self.native.render(max(1, number), key != self.current_key)
+
+    def native_font(self, number, source, target, value, selection):
+        identity = (target or {}).get("id")
+        selected = next((item for item in self.page_objects if item["id"] == identity), None)
+        if (self.native is None or self.native.digest != self.current_key
+                or number != self.current_page or type(identity) is not int or not isinstance(value, str)
+                or not selected or not selected.get("hangul_format") or not selected.get("glyph_boxes")):
+            return None
+        span = selection or [0, len(selected["text"])]
+        if (not isinstance(span, list) or len(span) != 2 or any(type(i) is not int for i in span)
+                or not 0 <= span[0] <= span[1] <= len(selected["text"])):
+            return None
+        if span[0] == span[1]:
+            span = [0, len(selected["text"])]
+        data = self.native.font(identity, selected["text"], value, span)
+        if self.extension == "hwp":
+            verify_hwp_streams(source, io.BytesIO(data), identity >> 32, doc_info=True)
+        else:
+            mutable = {"Contents/header.xml", f"Contents/section{identity >> 32}.xml"}
+            with open_package(source) as before, open_package(data) as after:
+                entries = set(before.namelist())
+                if entries != set(after.namelist()) or any(
+                        before.read(name) != after.read(name) for name in entries - mutable):
+                    raise ValueError("native HWPX checkpoint changed unrelated parts")
+        self.native.digest = hashlib.sha256(data).hexdigest()
+        return data
+
     def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None,
-               moved_object=None):
+               moved_object=None, preserve_hangul_text=False):
         extension = self.source_extension
         key = hashlib.sha256(data).hexdigest()
         direct_hangul_layout = True
+        native_frame = None
         if extension in HANGUL_EXTENSIONS:
-            try:
-                pdf = preview_path(extension, key, lambda: data, hangul_editor=True)
-            except PreviewError:
-                direct_hangul_layout = False
-                pdf = preview_path(extension, key, lambda: data)
+            if self.native_executable:
+                native_frame = self.native_frame(data, number, key)
+            if native_frame:
+                native, native_xml, pixels = native_frame
+                geometry = native["geometry"]
+                render_bounds = geometry["tree"]["bbox"]
+                count = geometry["pageCount"]
+                number = geometry["page"] + 1
+                width, height = (render_bounds[axis] * .75 for axis in ("w", "h"))
+            else:
+                try:
+                    pdf = preview_path(extension, key, lambda: data, hangul_editor=True)
+                except PreviewError:
+                    direct_hangul_layout = False
+                    pdf = preview_path(extension, key, lambda: data)
         else:
             pdf = preview_path(extension, key, lambda: data)
-        sizes = page_dimensions(pdf)
-        count = len(sizes)
-        number = max(1, min(count, number))
-        width, height = sizes[number-1]
+        if not native_frame:
+            sizes = page_dimensions(pdf)
+            count = len(sizes)
+            number = max(1, min(count, number))
+            width, height = sizes[number-1]
         texts, locations = self.texts, self.locations
         shapes, shape_xml = self.shapes, self.shape_xml
         formatting = self.hangul_formatting
@@ -785,19 +846,25 @@ class PagedEditor:
             folder = Path(work)
             if extension in HANGUL_EXTENSIONS:
                 source = folder/f"document.{extension}"
-                source.write_bytes(data)
+                if not native_frame:
+                    source.write_bytes(data)
                 if changed:
-                    content = hangul_xml(source)
+                    content = (native_xml if extension == "hwp" else data) if native_frame else hangul_xml(source)
                     texts = dict(hwp_paragraphs(content))
+                    if preserve_hangul_text and texts != self.texts:
+                        raise ValueError("native font checkpoint changed body text")
                     shapes = shape_catalog(content, hangul=True) if self.hwp_shapes_allowed else []
                     formatting, paragraph_formats, hangul_fonts = (
                         formatting_catalog(content) if self.hwp_shapes_allowed else (set(), set(), [])
                     )
                     shape_xml = content if (shapes or paragraph_formats) and extension == "hwp" else None
                     hwp_move_xml = content if self.hwp_shapes_allowed and extension == "hwp" else None
-                placement = json.loads(rhwp(["dump-pages", str(source), "-p", str(number-1), "--json"], folder))["pages"][0]
-                rhwp(["export-render-tree", str(source), "-p", str(number-1), "-o", str(folder)], folder)
-                rendered = json.loads((folder/f"render_tree_{number:03d}.json").read_bytes())
+                if native_frame:
+                    placement, rendered = geometry["placement"], geometry["tree"]
+                else:
+                    placement = json.loads(rhwp(["dump-pages", str(source), "-p", str(number-1), "--json"], folder))["pages"][0]
+                    rhwp(["export-render-tree", str(source), "-p", str(number-1), "-o", str(folder)], folder)
+                    rendered = json.loads((folder/f"render_tree_{number:03d}.json").read_bytes())
                 objects, tables, page_cells, cell_geometry = hwp_locations(
                     source, number, placement, texts, rendered=rendered)
                 render_bounds = rendered["bbox"]
@@ -829,7 +896,9 @@ class PagedEditor:
                         width_limit = min(widths)
                         height_limit = area["height"] * 25.4 / 96
                         inline_limits[(placement["section"], item["paraIndex"])] = (width_limit, height_limit)
-                if tables and native_cells is None:
+                if native_frame and changed and self.hwp_shapes_allowed:
+                    native_cells = cell_catalog(content, native["tables"])
+                elif tables and native_cells is None:
                     native_cells = {}
                     if self.hwp_shapes_allowed:
                         try:
@@ -980,15 +1049,29 @@ class PagedEditor:
         if keep_inline_shape is not None and not any(
                 shape["address"] == keep_inline_shape for shape in page_shapes):
             raise ValueError("도형을 현재 쪽의 같은 문단 안에 배치할 수 없어 변경을 적용하지 않았습니다.")
-        png = Path(self.directory.name)/"document.png"
-        png.write_bytes(preview_png(pdf, number, prefer_pdfium=True))
         font_xml = data if extension == "hwpx" else shape_xml if extension == "hwp" else None
-        fonts = use_rendered_fonts(
-            objects, pdf, number, Path(self.directory.name) / "fonts",
-            declared_fonts=declared_font_reader(font_xml) if font_xml else None,
-        )
+        font_directory = Path(self.directory.name) / "fonts"
+        if native_frame:
+            fonts = native_fonts(objects, native["glyphs"], declared_font_reader(data if extension == "hwpx" else hwp_move_xml),
+                                 render_bounds["w"], render_bounds["h"], font_directory)
+            raw = Path(self.directory.name) / "page.rgba"
+            raw.write_bytes(pixels)
+            background = {"native_frame": {"path": str(raw), "width": native["width"], "height": native["height"],
+                                           "revision": key, "page": number, "tree_builds": native["treeBuilds"]}}
+        else:
+            png = Path(self.directory.name) / "document.png"
+            png.write_bytes(preview_png(pdf, number, prefer_pdfium=True))
+            fonts = use_rendered_fonts(
+                objects, pdf, number, font_directory,
+                declared_fonts=declared_font_reader(font_xml) if font_xml else None,
+            )
+            background = {"image": str(png)}
+            if self.native_fallback:
+                background["native_fallback"] = self.native_fallback
         if self.extension == "doc" and changed:
             self.word_styles, self.word_headings = legacy_word_text.presentation_catalog(data, locations)
+        families = editor_font_families()
+        hangul_families = editor_hangul_font_families(hangul_fonts) if extension in HANGUL_EXTENSIONS else []
         self.current_key = key
         self.current_page = number
         self.current_page_size = width, height
@@ -1015,13 +1098,15 @@ class PagedEditor:
                 "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
                 "object_moves": moves, "move_layout": self.move_layout,
                 "word_neighbors": neighbors,
-                "image": str(png), "fonts": fonts, "font_families": editor_font_families(),
+                **background, "fonts": fonts, "font_families": families,
                 "word_styles": self.word_styles, "word_headings": self.word_headings,
-                "hangul_font_families": editor_hangul_font_families(hangul_fonts)
-                if extension in HANGUL_EXTENSIONS else []}
+                "hangul_font_families": hangul_families}
 
     def page(self, number, operation=None, text_edit=None, target=None, value=None, selection=None,
-             text_span=None, **_):
+             text_span=None, font_revision=None, **_):
+        if (operation == "font" and self.extension in HANGUL_EXTENSIONS and font_revision is not None
+                and (font_revision != self.current_key or number != self.current_page)):
+            raise ValueError("문서가 변경되었습니다. 글꼴을 바꿀 범위를 다시 선택하세요.")
         index = self.position
         source = self.data
         insertion_anchor = None
@@ -1033,6 +1118,7 @@ class PagedEditor:
         copied = self.word_format_copied
         copied_text = self.word_text_copied
         text_anchor = None
+        native_font_applied = False
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             identity = (text_edit.get("target") or target or {}).get("id")
             if type(identity) is int:
@@ -1126,7 +1212,15 @@ class PagedEditor:
             updated = replace_all(extension, pending, value)
             found = {"replace_applied": True}
         elif (text_edit or operation) and not (operation == "page" and not text_edit):
-            updated = self.apply(source, operation, text_edit, target, value, selection)
+            updated = None
+            if operation == "font" and not text_edit and self.native:
+                try:
+                    updated = self.native_font(number, source, target, value, selection)
+                    native_font_applied = updated is not None
+                except (OSError, ValueError, KeyError, BadZipFile) as error:
+                    self.disable_native("font", error)
+            if updated is None:
+                updated = self.apply(source, operation, text_edit, target, value, selection)
             if self.extension == "doc" and operation in (
                     legacy_word_text.PARAGRAPH | legacy_word_text.CHARACTER | {legacy_word_text.PASTE_FORMAT}):
                 follow_word = (target or {}).get("id")
@@ -1188,8 +1282,22 @@ class PagedEditor:
                 coordinates.update(subdivision_children(start, counts))
             layout = {"address": value["address"], "coordinates": coordinates,
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
-        result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout,
-                             follow_word=follow_word, moved_object=moved_object)
+        render_options = dict(keep_inline_shape=selected_shape, table_layout=layout,
+                              follow_word=follow_word, moved_object=moved_object)
+        try:
+            result = self.render(updated, number, preserve_hangul_text=native_font_applied, **render_options)
+        except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
+            if not self.native_executable:
+                raise
+            self.disable_native("render", error)
+            if native_font_applied:
+                updated = self.apply(source, operation, text_edit, target, value, selection)
+                native_font_applied = False
+            result = self.render(updated, number, **render_options)
+        if operation == "font" and self.extension in HANGUL_EXTENSIONS:
+            result["font_backend"] = "native-rhwp" if native_font_applied else "legacy"
+            if not native_font_applied and "native_fallback" not in result:
+                result["native_fallback"] = "font: unsupported selection or native worker unavailable"
         # A deletion can remove a block and renumber following blocks. Never select its successor.
         if expected is not None and found and not any(
                 item["id"] == follow_word and item["text"] == expected for item in result["objects"]):

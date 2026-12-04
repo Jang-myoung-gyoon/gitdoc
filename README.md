@@ -88,6 +88,8 @@ The macOS signing and notarization steps run on version-tag pushes in the upstre
 
 To build locally, run `sh packaging/macos.sh` on an Apple Silicon Mac or `./packaging/windows.ps1` in PowerShell 7 with Inno Setup 6 installed. Output goes to `dist/`. The local macOS bundle uses ad-hoc signing.
 
+To build the macOS native Hangul canvas worker, use the [rhwp build instructions](desktop/hangul-native/README.md). A local package can include the built worker through `GITDOC_HANGUL_NATIVE`; packages without it use the existing Hangul editor.
+
 The [product icon source](static/gitdoc.svg) is shared by the web header and favicon, native app, and desktop packages. To regenerate the checked-in PNG, ICO, and ICNS, install `resvg` 0.45.1 on macOS and run `python packaging/generate-icons.py` in the project environment with Pillow installed.
 
 ## Reporting a bug
