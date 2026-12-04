@@ -1065,64 +1065,104 @@ def write_sheet_cell(sheet_data, namespace, address, kind, value, row, col, shar
     return True
 
 
-def update_cells(data, sheet_name, edits):
+def update_worksheet(archive, path, edits, shared):
+    root = parse_part(archive, path)
+    if root.find("{*}sheetProtection") is not None:
+        raise ValueError("보호된 시트입니다.")
+    sheet_data = root.find("{*}sheetData")
+    if sheet_data is None:
+        raise ValueError("편집할 수 없는 시트입니다.")
+    namespace = root.tag.rsplit("}", 1)[0] + "}"
+    merged_ranges = []
+    for merged in root.findall("./{*}mergeCells/{*}mergeCell"):
+        endpoints = merged.get("ref", "").split(":")
+        if len(endpoints) == 2:
+            merged_ranges.append((*cell_position(endpoints[0]), *cell_position(endpoints[1])))
+    formula_ranges = []
+    for formula in sheet_data.findall(".//{*}f"):
+        endpoints = formula.get("ref", "").split(":")
+        if formula.get("t") in ("array", "shared", "dataTable") and len(endpoints) == 2:
+            formula_ranges.append((*cell_position(endpoints[0]), *cell_position(endpoints[1])))
+    dimensions = root.find("{*}dimension")
+    limits = None
+    if dimensions is not None and dimensions.get("ref"):
+        endpoints = dimensions.get("ref").split(":")
+        limits = (*cell_position(endpoints[0]), *cell_position(endpoints[-1]))
+    changed = False
+    for address, kind, value, row, col in edits:
+        if any(top <= row <= bottom and left <= col <= right and (row, col) != (top, left)
+               for top, left, bottom, right in merged_ranges):
+            raise ValueError("병합 셀의 왼쪽 위 주소에서 편집하세요.")
+        if any(top <= row <= bottom and left <= col <= right
+               for top, left, bottom, right in formula_ranges):
+            raise ValueError("공유·배열 수식 셀은 기존 편집기에서 수정하세요.")
+        if not write_sheet_cell(sheet_data, namespace, address, kind, value, row, col, shared):
+            continue
+        changed = True
+        if limits and not (limits[0] <= row <= limits[2] and limits[1] <= col <= limits[3]):
+            root.remove(dimensions)
+            limits = None
+    return root if changed else None
+
+
+def update_cells(data, sheets):
     with open_package(data) as archive:
         paths = {name: path for (name,), path in
                  ordered_parts(archive, ZIP_MARKERS["xlsx"], "sheet", ("name",))}
-        if sheet_name not in paths:
-            raise ValueError("시트를 찾을 수 없습니다.")
-        path = paths[sheet_name]
-        root = parse_part(archive, path)
-        if root.find("{*}sheetProtection") is not None:
-            raise ValueError("보호된 시트입니다.")
-        sheet_data = root.find("{*}sheetData")
-        if sheet_data is None:
-            raise ValueError("편집할 수 없는 시트입니다.")
-        namespace = root.tag.rsplit("}", 1)[0] + "}"
-        merged_ranges = []
-        for merged in root.findall("./{*}mergeCells/{*}mergeCell"):
-            endpoints = merged.get("ref", "").split(":")
-            if len(endpoints) == 2:
-                merged_ranges.append((*cell_position(endpoints[0]), *cell_position(endpoints[1])))
-        formula_ranges = []
-        for formula in sheet_data.findall(".//{*}f"):
-            endpoints = formula.get("ref", "").split(":")
-            if formula.get("t") in ("array", "shared", "dataTable") and len(endpoints) == 2:
-                formula_ranges.append((*cell_position(endpoints[0]), *cell_position(endpoints[1])))
         shared = {}
         if "xl/sharedStrings.xml" in archive.namelist():
             strings = parse_part(archive, "xl/sharedStrings.xml")
             shared = {str(index): "".join(node.text or "" for node in item.findall(".//{*}t"))
                       for index, item in enumerate(strings.findall("{*}si"))}
-        dimensions = root.find("{*}dimension")
-        limits = None
-        if dimensions is not None and dimensions.get("ref"):
-            endpoints = dimensions.get("ref").split(":")
-            limits = (*cell_position(endpoints[0]), *cell_position(endpoints[-1]))
-        changed = False
-        for address, kind, value, row, col in edits:
-            if any(top <= row <= bottom and left <= col <= right and (row, col) != (top, left)
-                   for top, left, bottom, right in merged_ranges):
-                raise ValueError("병합 셀의 왼쪽 위 주소에서 편집하세요.")
-            if any(top <= row <= bottom and left <= col <= right
-                   for top, left, bottom, right in formula_ranges):
-                raise ValueError("공유·배열 수식 셀은 기존 편집기에서 수정하세요.")
-            if not write_sheet_cell(sheet_data, namespace, address, kind, value, row, col, shared):
-                continue
-            changed = True
-            if limits and not (limits[0] <= row <= limits[2] and limits[1] <= col <= limits[3]):
-                root.remove(dimensions)
-                limits = None
-        if not changed:
+        changes = {}
+        for name, edits in sheets.items():
+            if name not in paths:
+                raise ValueError("시트를 찾을 수 없습니다.")
+            path = paths[name]
+            root = update_worksheet(archive, path, edits, shared)
+            if root is not None:
+                changes[path] = root
+        if not changes:
             raise ValueError("셀 값이 바뀌지 않았습니다.")
         workbook_path = ZIP_MARKERS["xlsx"]
         workbook = parse_part(archive, workbook_path)
         calculation = workbook.find("{*}calcPr")
-        changes = {path: root}
         if calculation is not None:
             calculation.set("fullCalcOnLoad", "1")
             changes[workbook_path] = workbook
         return rewrite_package(archive, changes)
+
+
+def worksheet_edits(extension, fields):
+    if fields.get("operation") == "edit_worksheet_cells":
+        edits = fields.get("changes")
+        if not isinstance(edits, list) or not 1 <= len(edits) <= MAX_PASTE_CELLS:
+            raise ValueError("한 번에 최대 1,000개 셀을 저장할 수 있습니다.")
+    elif fields.get("operation") == "paste_cells":
+        edits = [{"sheet": fields.get("sheet", ""), "cell": address, "value_kind": kind, "value": value}
+                 for address, kind, value in paste_cells(fields.get("cell", ""), fields.get("clipboard", ""))]
+    else:
+        edits = [fields]
+    sheets = {}
+    seen = set()
+    for edit in edits:
+        if not isinstance(edit, dict):
+            raise ValueError("셀 변경 형식을 확인하세요.")
+        sheet, address, value = (edit.get(key, "") for key in ("sheet", "cell", "value"))
+        if not all(isinstance(field, str) for field in (sheet, address, value)):
+            raise ValueError("시트, 셀 주소 및 입력값을 확인하세요.")
+        address = address.strip().upper()
+        row, col = cell_position(address)
+        value = valid_text(value, 10000, multiline=True)
+        kind = edit.get("value_kind")
+        verify_cell_value(kind, value)
+        if extension == "xls" and (row > 65536 or col > 256):
+            raise ValueError("XLS의 셀 주소는 A1~IV65536 범위로 입력하세요.")
+        if (sheet, address) in seen:
+            raise ValueError("같은 셀의 변경을 한 번만 보내세요.")
+        seen.add((sheet, address))
+        sheets.setdefault(sheet, []).append((address, kind, value, row, col))
+    return sheets
 
 
 def read_pdf_notes(data, page_number):
@@ -1211,28 +1251,17 @@ def modify_document(extension, data, fields, max_file):
                     return hancom_replace(extension, data, find, replacement, max_file)
                 updated = office_replace(target, data, find, replacement)
         else:
-            sheet = fields.get("sheet", "")
-            if fields.get("operation") == "paste_cells":
-                edits = paste_cells(fields.get("cell", ""), fields.get("clipboard", ""))
-            else:
-                edits = [(fields.get("cell", "").strip().upper(), fields.get("value_kind"),
-                          fields.get("value", ""))]
-            validated = []
-            for address, value_kind, value in edits:
-                row, col = cell_position(address)
-                value = valid_text(value, 10000, multiline=True)
-                verify_cell_value(value_kind, value)
-                if extension == "xls" and (row > 65536 or col > 256):
-                    raise ValueError("XLS의 셀 주소는 A1~IV65536 범위로 입력하세요.")
-                validated.append((address, value_kind, value, row, col))
+            sheets = worksheet_edits(extension, fields)
             if extension in DELIMITED_EXTENSIONS:
-                if sheet != TABLE_NAME or any(kind not in ("text", "clear") for _, kind, _, _, _ in validated):
+                if set(sheets) != {TABLE_NAME} or any(
+                    kind not in ("text", "clear") for _, kind, _, _, _ in sheets[TABLE_NAME]
+                ):
                     raise ValueError("CSV·TSV의 데이터 시트에서는 텍스트 입력과 값 지우기를 사용할 수 있습니다.")
                 return update_fields(extension, data, (
                     (row - 1, col - 1, "" if kind == "clear" else value)
-                    for _, kind, value, row, col in validated
+                    for _, kind, value, row, col in sheets[TABLE_NAME]
                 ))
-            updated = update_cells(data, sheet, validated)
+            updated = update_cells(data, sheets)
         if extension == "doc":
             preserve_review(data, updated)
             return verified_roundtrip(updated, structure=False)[0]

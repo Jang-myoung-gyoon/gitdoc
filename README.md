@@ -204,12 +204,16 @@ In the legacy DOC editor, select text to apply character formatting, change case
 
 In DOC, use **검토 → 변경 추적** to record plain inline insertions and deletions in the body, including table cells. The tracking setting is stored in the DOC. Save the edit, then use **변경 추적 검토** on the branch head to accept or reject one supported change at a time. With tracking off, you can edit the visible value of a simple unprotected legacy text form field. GitDoc reopens the binary to check the tracking setting, supported change marks, and legacy form fields before saving. DOCs with enforced form protection or write restrictions remain available for viewing. See [DOC review and compatibility coverage](docs/doc-review-compatibility.ko.md).
 
+In the desktop app, open the current workbook and choose **셀 수정**. Select a sheet at the bottom or enter a cell address or range in the name box. Use the row and column headers to select a full row or column. Double-click a cell or press F2 to edit in place. The formula bar also shows and edits the selected cell's input. Enter moves down, Tab moves right, and Shift reverses those moves. Arrow keys move between cells outside edit mode, and Shift+arrow extends the selection. Esc cancels a cell edit or moves focus from the grid to the name box.
+
+The Home controls copy, paste, clear, undo, and save. Paste uses tab-delimited plain text. Undo restores the selection's prior contents, including formulas, before saving. A save creates one revision in the original format with up to 1,000 changed cells. In a workbook, prefix an entry with an apostrophe to enter literal text. See the [worksheet feature and format matrix](qa/release/README.ko.md#데스크톱-스프레드시트-셀-편집).
+
 | Format | In-app edits |
 | --- | --- |
 | HWP, HWPX | Type in body paragraphs, insert tables and shapes, or find and replace text in the body and tables |
 | DOC, DOCX, DOCM | Type in mapped paragraphs, apply text formatting, and insert tables and shapes. DOCX and DOCM also offer a text-block editor. |
 | PPTX | Type directly on slides and in table cells, format text, and edit slides and objects |
-| XLSX | Double-click a cell on the current version to edit its value or formula, or clear the value. Excel recalculates formulas based on workbook settings. |
+| XLSX | Edit cells and formulas in the worksheet editor. Excel recalculates formulas based on workbook settings. |
 | PDF | Rotate or delete a page, add a note annotation, or insert a blank page or pages from another PDF. |
 | ODT | Edit text, apply basic paragraph and character formatting, insert tables and shapes, and find and replace |
 | PPT, ODP, PPTM | Edit slide text or find and replace |
