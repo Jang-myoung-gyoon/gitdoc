@@ -19,7 +19,7 @@ from pypdfium2 import PdfDocument, PdfiumError, raw
 from delimited import SEPARATORS, normalized_table
 from font_policy import font_directories, font_environment, generic_fallback, office_replacements, policy_key
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
-from store import DATA, DATABASE, PACKAGED, user_data
+from store import DATA, DATABASE, PACKAGED, packaged_tool, user_data
 
 CACHE = DATABASE.parent / "previews-v2"
 BUNDLED_BIN = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override"
@@ -147,6 +147,9 @@ def rhwp_command(*, require_current=False):
             return override
         candidates = [override]
     else:
+        # Resolve from the installed engine, independent of the launcher, cwd, and PATH.
+        if bundled := packaged_tool("rhwp"):
+            return str(bundled)
         candidates = []
         try:
             candidates.append(executable("rhwp", "DOCVERS_RHWP", DATA / "tools/rhwp/rhwp"))

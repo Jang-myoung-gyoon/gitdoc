@@ -16,6 +16,7 @@ from mcp.client.stdio import stdio_client
 import store
 from desktop.bridge import CanvasSession, create_blank, edit, library, view
 from editing import WORD, open_package, parse_part
+from extract import extract
 from mcp_server import create_blank_document, get_preview_info, list_branches, render_document_page
 from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command, rhwp_version
 
@@ -169,6 +170,38 @@ class BlankDocumentTests(unittest.TestCase):
             with patch("preview.PACKAGED", True):
                 with self.assertRaises(PreviewError):
                     rhwp_command(require_current=True)
+
+    def test_packaged_rhwp_precedes_path_and_data_tools_but_respects_override(self):
+        root = store.DATABASE.parent / "GitDoc 설치"
+        engine = root / "app" if os.name == "nt" else root / "Contents/Resources/app"
+        binary = root / ("rhwp.exe" if os.name == "nt" else "Contents/MacOS/rhwp")
+        binary.parent.mkdir(parents=True)
+        binary.touch()
+        with patch.object(store, "ROOT", engine), patch.object(store, "PACKAGED", True), \
+                patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("preview.executable") as fallback:
+            self.assertEqual(rhwp_command(), str(binary))
+            self.assertEqual(rhwp_command(require_current=True), str(binary))
+            fallback.assert_not_called()
+            with patch.dict(os.environ, {"DOCVERS_RHWP": "explicit-rhwp"}):
+                self.assertEqual(rhwp_command(), "explicit-rhwp")
+                with self.assertRaises(PreviewError):
+                    rhwp_command(require_current=True)
+
+    def test_hwp_extraction_fallback_uses_selected_tool_offline(self):
+        def convert(args, _folder, *, env):
+            self.assertEqual(args[:2], ["bundled-rhwp", "export-hwpx"])
+            self.assertEqual(env["RHWP_WEBFONT_OFFLINE"], "1")
+            self.assertEqual(Path(args[2]).read_bytes(), b"test HWP")
+            Path(args[3]).write_bytes(b"converted HWPX")
+
+        with patch("extract.subprocess.run", side_effect=FileNotFoundError), \
+                patch("preview.rhwp_command", return_value="bundled-rhwp"), \
+                patch("preview.run_converter", side_effect=convert) as converter, \
+                patch("extract.office_lines", return_value=["한글"]) as lines, \
+                patch.dict(os.environ, {"RHWP_WEBFONT_OFFLINE": "0"}):
+            self.assertEqual(list(extract("hwp", b"test HWP")), ["한글"])
+        converter.assert_called_once()
+        lines.assert_called_once_with("hwpx", b"converted HWPX")
 
     def test_hangul_desktop_canvas_and_mcp_protocol_round_trip(self):
         try:
