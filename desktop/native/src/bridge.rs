@@ -3,7 +3,7 @@ use eframe::egui;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
@@ -33,6 +33,57 @@ fn decode_preview(path: &str) -> Result<PageImage, String> {
         rgba.as_raw(),
     )
     .into())
+}
+
+pub(crate) fn decode_canvas_preview(value: &Value) -> Result<Option<PageImage>, String> {
+    let frame = &value["native_frame"];
+    if frame.is_null() {
+        return value["image"].as_str().map(decode_preview).transpose();
+    }
+    let revision = frame["revision"].as_str().filter(|revision| revision.len() == 64);
+    if revision.is_none() || revision != value["edit_digest"].as_str()
+        || !frame["page"].is_u64() || frame["page"] != value["page"]
+    {
+        return Err("한글 프레임과 편집 좌표의 버전이 일치하지 않습니다.".into());
+    }
+    let dimension = |name| {
+        frame[name].as_u64().filter(|value| (1..=4096).contains(value))
+            .map(|value| value as usize).ok_or("한글 프레임 크기를 확인할 수 없습니다.")
+    };
+    let size = [dimension("width")?, dimension("height")?];
+    let pixels = size[0] * size[1];
+    if pixels > 4 * 1024 * 1024 {
+        return Err("한글 프레임의 픽셀 수가 최대 크기를 초과했습니다.".into());
+    }
+    let path = frame["path"].as_str().ok_or("한글 프레임 경로가 없습니다.")?;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let length = pixels * 4;
+    let mut data = Vec::with_capacity(length + 1);
+    file.take((length + 1) as u64).read_to_end(&mut data).map_err(|error| error.to_string())?;
+    if data.len() != length {
+        return Err("한글 프레임의 픽셀 수가 올바르지 않습니다.".into());
+    }
+    Ok(Some(egui::ColorImage::from_rgba_premultiplied(size, &data).into()))
+}
+
+#[cfg(test)]
+#[test]
+fn native_canvas_rejects_stale_revision_and_wrong_page() {
+    let revision = "a".repeat(64);
+    let mut value = json!({
+        "page": 2,
+        "edit_digest": revision,
+        "native_frame": { "page": 2, "revision": revision },
+    });
+    let bounds_error = decode_canvas_preview(&value).unwrap_err();
+
+    value["native_frame"]["revision"] = json!("b".repeat(64));
+    let stale_error = decode_canvas_preview(&value).unwrap_err();
+    assert_ne!(stale_error, bounds_error);
+
+    value["native_frame"]["revision"] = json!(revision);
+    value["native_frame"]["page"] = json!(1);
+    assert_eq!(decode_canvas_preview(&value).unwrap_err(), stale_error);
 }
 
 pub struct Bridge {
@@ -71,6 +122,15 @@ impl Bridge {
                 editor.set_extension(std::env::consts::EXE_EXTENSION);
                 if editor.is_file() {
                     command.env("DOCVERS_PDF_EDITOR", editor);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_none()
+                && let Ok(executable) = std::env::current_exe()
+            {
+                let worker = executable.with_file_name("gitdoc-hangul-native");
+                if worker.is_file() {
+                    command.env("DOCVERS_NATIVE_HANGUL_WORKER", worker);
                 }
             }
             #[cfg(windows)]
@@ -132,14 +192,17 @@ impl Bridge {
                         images.push(Some(decode_preview(path)?));
                         Ok(value)
                     }),
-                    "deck_open" | "deck_page" => {
-                        call(request.op, &request.params).inspect(|value| {
-                            // Decode before another request can rewrite the session's preview.
+                    "deck_open" | "deck_page" => call(request.op, &request.params).and_then(|value| {
+                        // Copy the bounded frame before the next request can reuse the canvas file.
+                        if value["native_frame"].is_null() {
                             if let Some(path) = value["image"].as_str() {
                                 images.push(decode_preview(path).ok());
                             }
-                        })
-                    }
+                        } else {
+                            images.push(decode_canvas_preview(&value)?);
+                        }
+                        Ok(value)
+                    }),
                     _ => call(request.op, &request.params),
                 };
                 let preview_font = (request.op == "deck_font_preview")
