@@ -22,7 +22,9 @@ from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
 )
-from desktop.docx_commands import SHAPE as DOCX_SHAPE_COMMANDS, TABLE as DOCX_TABLE_COMMANDS, apply_docx_command
+from desktop.docx_commands import (
+    SHAPE as DOCX_SHAPE_COMMANDS, TABLE as DOCX_TABLE_COMMANDS, apply_docx_command, require_docx_formatting,
+)
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
@@ -54,7 +56,7 @@ from desktop.shape_editor import (
     verify_inline_hwp, verify_word_shapes,
 )
 from editing import (
-    DOCM_STRUCTURE, WORD, WORD_HIGHLIGHTS, docm_editable_paragraph, editable_office_blocks,
+    DOCM_STRUCTURE, WORD, WORD_HIGHLIGHTS, docm_editable_paragraph, docm_field_paragraphs, editable_office_blocks,
     format_block, multiline_insertions, office_blocks, office_parts, open_package, parse_part,
     record_docx_block_edit, replace_office_blocks, rewrite_package, split_selected_word_runs,
     valid_text, word_mark_active,
@@ -207,23 +209,33 @@ def docx_empty_rows(blocks, locations):
 
 
 DOCX_COLOR_RANGE = "글자색을 적용할 글자를 먼저 선택하세요."
+DOCX_FONT_RANGE = "글꼴이나 크기를 적용할 DOCX 글자 범위를 다시 선택하세요."
 
 
 def color_docx_span(data, locations, endpoints, color):
-    if (not isinstance(color, str) or not re.fullmatch(r"[0-9A-Fa-f]{6}", color)
-            or not isinstance(endpoints, list) or len(endpoints) != 2
+    if not isinstance(color, str) or not re.fullmatch(r"[0-9A-Fa-f]{6}", color):
+        raise ValueError(DOCX_COLOR_RANGE)
+    return format_docx_span(data, locations, endpoints, {"color": color}, DOCX_COLOR_RANGE)
+
+
+def format_docx_span(data, locations, endpoints, style, range_error):
+    if (not isinstance(endpoints, list) or len(endpoints) != 2
             or any(not isinstance(point, list) or len(point) != 2
                    or any(type(value) is not int for value in point) for point in endpoints)):
-        raise ValueError(DOCX_COLOR_RANGE)
+        raise ValueError(range_error)
     visible = {item["id"]: item for page in locations for item in page if "word_order" in item}
     try:
         (first, start), (last, end) = sorted(endpoints, key=lambda p: (visible[p[0]]["word_order"], p[1]))
     except KeyError:
-        raise ValueError(DOCX_COLOR_RANGE) from None
+        raise ValueError(range_error) from None
     if not (0 <= start <= len(visible[first]["text"]) and 0 <= end <= len(visible[last]["text"])):
-        raise ValueError(DOCX_COLOR_RANGE)
+        raise ValueError(range_error)
     parts = {}
     with open_package(data) as archive:
+        guarded = "color" not in style
+        if guarded:
+            require_docx_formatting(archive)
+        field_paragraphs = None
         active = False
         for identity, _, path, root, tag, paragraph, runs in office_blocks(
             archive, "docx", include_empty="stable"
@@ -236,14 +248,19 @@ def color_docx_span(data, locations, endpoints, color):
             if low < high:
                 if identity not in visible or path != "word/document.xml":
                     raise ValueError("편집 가능한 DOCX 본문 글자 범위를 다시 선택하세요.")
+                if guarded:
+                    if field_paragraphs is None:
+                        field_paragraphs = docm_field_paragraphs(root)
+                    if paragraph in field_paragraphs or not docm_editable_paragraph(paragraph):
+                        raise ValueError("필드나 검토 표시가 있는 DOCX 글자 범위는 서식을 변경할 수 없습니다.")
                 _, selected = split_selected_word_runs(tag, runs, (low, high))
-                format_block(tag, paragraph, selected, {"color": color})
+                format_block(tag, paragraph, selected, style)
                 parts[path] = root
             if identity == last:
                 if parts:
                     return rewrite_package(archive, parts)
                 break
-    raise ValueError(DOCX_COLOR_RANGE)
+    raise ValueError(range_error)
 
 
 def word_locations(data, pdf, count, extension="docx", *, binary_word=False):
@@ -1010,10 +1027,19 @@ class PagedEditor:
             if self.extension == "doc" and value != track_changes:
                 updated = set_tracking(updated, value)
             track_changes = value
-        elif self.extension == "docx" and operation == "color" and text_span is not None:
+        elif self.extension == "docx" and operation in ("color", "font", "size") and text_span is not None:
             if text_edit:
                 raise ValueError("입력을 반영한 뒤 글자 범위를 다시 선택하세요.")
-            updated = color_docx_span(source, self.locations, text_span, value)
+            if operation == "color":
+                updated = color_docx_span(source, self.locations, text_span, value)
+            else:
+                if track_changes:
+                    raise ValueError("변경 추적을 끈 뒤 글꼴이나 글자 크기를 바꾸세요.")
+                if operation == "font" and (not isinstance(value, str) or not valid_text(value, 100).strip()):
+                    raise ValueError("글꼴 이름을 확인하세요.")
+                if operation == "size" and (type(value) is not int or not 6 <= value <= 120):
+                    raise ValueError("글자 크기를 확인하세요.")
+                updated = format_docx_span(source, self.locations, text_span, {operation: value}, DOCX_FONT_RANGE)
         elif operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
