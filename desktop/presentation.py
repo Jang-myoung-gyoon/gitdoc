@@ -14,9 +14,10 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
 from pptx.enum.text import MSO_AUTO_SIZE, PP_ALIGN
-from pptx.oxml.ns import qn
-from pptx.oxml.xmlchemy import OxmlElement
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.oxml.ns import nsuri, qn
+from pptx.oxml.xmlchemy import OxmlElement
+from pptx.parts.slide import NotesSlidePart
 from pptx.util import Pt
 
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
@@ -35,6 +36,7 @@ ALIGN = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER,
 SHAPES = {"rectangle": MSO_SHAPE.RECTANGLE, "ellipse": MSO_SHAPE.OVAL,
           "triangle": MSO_SHAPE.ISOSCELES_TRIANGLE, "arrow": MSO_SHAPE.RIGHT_ARROW}
 EMU = 12700
+RELATIONSHIP_NS = f"{{{nsuri('r')}}}"
 
 
 def save(presentation):
@@ -330,26 +332,34 @@ def find_shape(shapes, shape_id):
     return None
 
 
-def duplicate_slide(source, target):
+def copy_slide_relationships(source_part, target_part, element, replacements):
     remap = {}
-    for rel in source.part.rels.values():
-        if rel.reltype in (RT.SLIDE_LAYOUT, RT.NOTES_SLIDE):
-            continue
-        value = rel.target_ref if rel.is_external else rel.target_part
-        remap[rel.rId] = target.part.relate_to(value, rel.reltype, rel.is_external)
-    clone = deepcopy(source._element)
-    for el in clone.iter():
+    for rel in source_part.rels.values():
+        value = rel.target_ref if rel.is_external else replacements.get(rel.target_part, rel.target_part)
+        remap[rel.rId] = target_part.relate_to(value, rel.reltype, rel.is_external)
+    for el in element.iter():
         for key, value in list(el.attrib.items()):
-            if key.startswith("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}") and value in remap:
+            if key.startswith(RELATIONSHIP_NS) and value in remap:
                 el.set(key, remap[value])
+
+
+def duplicate_slide(source, target):
+    replacements = {}
+    if source.has_notes_slide:
+        notes = source.notes_slide.part
+        package = target.part.package
+        notes_xml = deepcopy(notes._element)
+        copied_notes = NotesSlidePart(package.next_partname("/ppt/notesSlides/notesSlide%d.xml"),
+                                      notes.content_type, package, notes_xml)
+        replacements[notes] = copied_notes
+        # The notes page points back to its owning slide and shares the existing notes master.
+        copy_slide_relationships(notes, copied_notes, notes_xml, {**replacements, source.part: target.part})
+
+    clone = deepcopy(source._element)
+    copy_slide_relationships(source.part, target.part, clone, replacements)
     target.part._element = clone
     # The Slide lazy proxy has already been created by add_slide.
     target._element = clone
-    if source.has_notes_slide:
-        original = source.notes_slide.notes_text_frame
-        target_notes = target.notes_slide.notes_text_frame
-        if original is not None and target_notes is not None:
-            target_notes.text = original.text
 
 
 def move_layer(node, forward, extreme=False):
