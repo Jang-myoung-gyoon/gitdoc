@@ -24,6 +24,24 @@ python -B -m unittest discover -s qa/release -p 'test_*.py'
 - MCP의 `list_docx_tracked_changes`는 DOC·DOCX·DOCM의 지정 버전에서 지원 변경을 읽는다. `edit_revision`의 `resolve_docx_tracked_change`는 DOCX·DOCM에 제공되며 DOC 요청은 형식 검사에서 거부된다. DOC의 수락·거절은 데스크톱 경로로 검증한다.
 - DOC 호환 저장은 Word 97–2003 바이너리와 대응 OLE 테이블 스트림을 확인한다. 추적을 끈 상태에서 보호되지 않은 `FORMTEXT`의 표시값을 편집하고, 재열어 가져오기에서 인식된 양식 값과 필드 메타데이터, 지원 변경 표시, 인접 본문과 참조를 비교한다. 체크박스·드롭다운은 변환기가 인식한 필드의 보존 범위에 해당하며, UI 값 조작 검증은 `FORMTEXT`에 한정한다. 활성 편집·쓰기 보호는 편집을 차단하고, 인식된 복합 변경 표시나 재열기 불일치는 저장을 중단한다. [DOC 검토·호환 저장 근거](../../docs/doc-review-compatibility.ko.md)
 
+## 데스크톱 스프레드시트 셀 편집
+
+그래프 배정 워크트리의 HEAD와 로컬 `origin/main`은 `8d2f6e267c71d3a17c3660fc1269ce219aeccc87`로 일치했다. 원격 조회는 GitHub DNS 오류로 차단됐다. Microsoft가 문서화한 이름 상자 위치, 머리글·Shift 범위 선택, 편집 중 방향키, Enter·Tab·Esc 동작을 참조했다. GitDoc의 테마, 선택 색과 버튼을 적용했다. [셀 편집](https://support.microsoft.com/en-gb/excel/edit-cell-contents) · [셀·행·열 선택](https://support.microsoft.com/en-us/excel/get-started/select-cell-contents-in-excel) · [이름 상자](https://support.microsoft.com/en-us/excel/select-specific-cells-or-ranges-in-excel) · [키보드 단축키](https://support.microsoft.com/en-us/accessibility/excel/keyboard-shortcuts-in-excel)
+
+| 기능 | XLSX·XLSM | XLS·ODS | CSV·TSV |
+| --- | --- | --- | --- |
+| 하단 시트 탭, 행·열 머리글, 이름 상자 | 구현. 셀·연속 주소 범위 이동, 행·열 전체 선택 | 동일. XLS는 A1~IV65536 | 동일한 조작. 데이터 시트 하나 |
+| 수식 입력줄, 더블클릭·F2, Enter·Tab·방향키·Shift 범위 | 구현. 텍스트·숫자·수식과 지우기 | 변환된 수식·값 사용 | 수식 입력줄에서 텍스트 필드 편집. 입력·붙여넣기의 등호도 텍스트 |
+| 선택에 따른 홈, 복사·붙여넣기·지우기·실행 취소 | 구현. 붙여넣기는 텍스트. 붙여넣기 또는 지우기를 한 번에 취소 | 동일 | 동일. 원본 인코딩과 행 순서 유지 |
+| 같은 확장자로 수정안 저장 및 재열기 | 변경 셀만 반영. 인접 수식·시트 및 XLSM VBA ZIP 파트 유지 | LibreOffice 왕복 변환. XLS VBA 및 ODS 스크립트·서명이 감지되면 편집 제한. 고급 서식·변환 호환성 별도 검증 | CSV·TSV 구분자와 기존 필드의 텍스트를 보존. 편집 후 레코드 인용·개행은 다시 직렬화 |
+| 제한 및 후속 | 서식 편집, 정의된 이름, 수식 상대 참조 붙여넣기와 자체 수식 재계산은 후속. 보호 시트, 병합 내부, 공유·배열 수식 범위는 편집 제한 | 동일. 복합 수식 및 워크북 구조 변환 회귀 검증 추가 | 셀 수 제한 적용. 다른 시트 및 수식 형식은 해당 없음 |
+
+복사·붙여넣기·비우기는 한 번에 최대 1,000개 셀까지 적용하며 수정안 한 건에도 최대 1,000개 셀을 저장한다. 원본 확정본의 데이터를 유지하고 저장 전에 편집을 취소할 수 있다.
+
+- `tests/test_worksheet_desktop.py`는 격리 SQLite에서 데스크톱 브리지의 저장·내보내기·재열기 절차, 인접 수식과 추가 시트, XLSM의 합성 VBA 바이트, CSV·TSV 필드 및 행 순서를 확인한다.
+- Rust의 `worksheet::tests`는 폭 500px의 egui 프레임에 키와 클립보드 이벤트를 보내 조작과 포커스 이동을 검증한다. 설치본의 OS 클립보드·보조 기술·실제 키 이벤트 경로는 별도 확인이 필요하다.
+- 이 환경에서 Excel 합성 파일의 새 인스턴스 실행은 macOS Launch Services 오류 `-10827`로 차단됐다. 격리 LibreOffice 변환도 중첩 `sandbox-exec`의 `sandbox_apply: Operation not permitted`로 차단됐다. 별도 번들 ID의 GitDoc QA 빌드는 GUI 도구에서 `Computer Use was not approved to use GitDoc Worksheet QA`로 거절됐다. 직접 실행한 시험 PID 종료를 확인했다. 설치형 앱에서 동작 관찰 및 XLS·ODS 실제 저장·재열기는 설치 QA로 남긴다.
+
 ## 후보 빌드와 격리 리허설
 
 태그 빌드에 연결된 `release-assets-ready`는 기존 패키지 스모크와 업데이트 회귀에 추가로 두 플랫폼의 설치 QA 결과를 검사한다. 수동 워크플로에서 `installed_qa_rehearsal`을 체크하면 출판하지 않는 ad-hoc DMG로도 같은 검사 구조를 실행할 수 있다. 모드, 서명 정책, 워크플로 참조, 실행·시도 번호, 패키지 아티팩트 ID, 커밋, 버전, 파일명과 SHA-256이 결과와 일치해야 한다. 부분 재실행에서 이전 빌드 시도의 패키지 또는 보고서가 남아 있으면 전체 작업을 새 시도에서 함께 실행해야 한다.

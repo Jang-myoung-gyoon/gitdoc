@@ -6,7 +6,7 @@ from zipfile import ZipFile
 import xlrd
 
 from delimited import sheet as delimited_sheet, table_rows
-from desktop.exporting import convert_format
+from desktop.exporting import convert_for_edit, convert_format
 from extract import ZIP_MARKERS, ordered_parts, read_xml
 from formats import DELIMITED_EXTENSIONS
 from preview import PreviewError
@@ -14,7 +14,7 @@ from preview import PreviewError
 MAX_CELLS = 25000
 
 
-def xlsx_sheets(data):
+def xlsx_sheets(data, *, for_edit=False):
     with ZipFile(io.BytesIO(data)) as package:
         names = package.namelist()
         shared = []
@@ -68,7 +68,14 @@ def xlsx_sheets(data):
                     cells[address] = [value, formula, styles[style_index] if styles else {}, value_kind]
                     if len(cells) > MAX_CELLS:
                         raise ValueError("시트 미리보기의 셀 한도를 초과했습니다.")
-            yield {"name": name, "cells": cells, "merges": merges}
+            sheet = {"name": name, "cells": cells, "merges": merges}
+            if for_edit:
+                sheet["protected"] = root.find("{*}sheetProtection") is not None
+                sheet["formula_ranges"] = [
+                    formula.get("ref") for formula in root.findall("./{*}sheetData//{*}f")
+                    if formula.get("t") in ("array", "shared", "dataTable") and ":" in formula.get("ref", "")
+                ]
+            yield sheet
 
 
 def rgb(node):
@@ -127,15 +134,18 @@ def xls_sheets(data):
         book.release_resources()
 
 
-def read_workbook(extension, data):
+def read_workbook(extension, data, *, for_edit=False):
     if extension in DELIMITED_EXTENSIONS:
         return [delimited_sheet(table_rows(extension, data))]
+    if for_edit and extension in ("xls", "ods"):
+        data = convert_for_edit(extension, "xlsx", data)
+        extension = "xlsx"
     if extension == "ods":
         try:
             data = convert_format("ods", "xlsx", data)
         except PreviewError as error:
             raise ValueError("ODS를 셀 보기로 열 수 없습니다. LibreOffice 설치와 원본 파일을 확인하세요.") from error
-    source = xls_sheets(data) if extension == "xls" else xlsx_sheets(data)
+    source = xls_sheets(data) if extension == "xls" else xlsx_sheets(data, for_edit=for_edit)
     sheets = []
     budget = MAX_CELLS
     for sheet in source:
