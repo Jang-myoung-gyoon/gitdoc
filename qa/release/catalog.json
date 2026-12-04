@@ -1966,6 +1966,32 @@
       }
     },
     {
+      "id": "editor.hangul.native-font-canvas",
+      "surface": ["desktop"],
+      "platforms": ["macos"],
+      "formats": ["hwp", "hwpx"],
+      "entry_point": "한글 캔버스 → 글꼴",
+      "fixture": "합성 단일 페이지와 표·도형 포함 복수 페이지 HWP/HWPX",
+      "steps": [
+        "같은 범위에 Apple SD Gothic Neo·Arial·Times New Roman을 파일당 9회 교대로 선택",
+        "선택부터 새 리비전의 캔버스 프레임 GPU 제출 및 픽셀 판독 확인",
+        "선택 안팎 서식, 커서 좌표, 구조와 저장 후 재열기 확인"
+      ],
+      "expected_target": "파일별 첫 변경을 포함한 모든 프레임 제출 시간이 500ms 이하",
+      "expected_unchanged_neighbor": "범위 밖 서식과 표·도형 구조",
+      "evidence": ["회차별 JSONL", "GPU 판독 이미지", "저장·재열기 결과"],
+      "source_evidence": ["desktop/hangul-native/src/main.rs", "desktop/hangul_native.py", "desktop/native/src/presentation/workspace.rs"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["desktop/native/src/presentation/workspace.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "합성 4파일로 native_hangul_font_dropdown_to_submitted_canvas를 실행하고 폴백과 정확성을 함께 기록한다."
+      }
+    },
+    {
       "id": "editor.hangul.typography",
       "surface": [
         "desktop"

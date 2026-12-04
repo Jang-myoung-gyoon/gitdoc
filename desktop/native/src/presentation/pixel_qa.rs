@@ -37,6 +37,12 @@ pub(super) struct Offscreen {
     size: [u32; 2],
 }
 
+pub(super) struct Submission {
+    pub tessellated: std::time::Instant,
+    pub painted: std::time::Instant,
+    pub flushed: std::time::Instant,
+}
+
 impl Offscreen {
     pub fn new(size: [u32; 2]) -> Self {
         unsafe {
@@ -98,10 +104,22 @@ impl Offscreen {
         ctx.style_mut(|style| style.visuals.text_cursor.stroke = egui::Stroke::NONE);
     }
 
+    pub fn renderer(&self) -> String {
+        unsafe { self.gl.get_parameter_string(glow::RENDERER) }
+    }
+
     pub fn render(&mut self, ctx: &egui::Context, output: egui::FullOutput) -> RgbaImage {
+        self.render_with_submission(ctx, output).0
+    }
+
+    pub fn submit(
+        &mut self,
+        ctx: &egui::Context,
+        output: egui::FullOutput,
+    ) -> Submission {
         assert_eq!(output.pixels_per_point, 1.0, "comparison regions are at 1x");
-        let [width, height] = self.size;
         let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let tessellated = std::time::Instant::now();
         self.painter.clear(self.size, [1.0; 4]);
         self.painter.paint_and_update_textures(
             self.size,
@@ -109,6 +127,18 @@ impl Offscreen {
             &primitives,
             &output.textures_delta,
         );
+        let painted = std::time::Instant::now();
+        unsafe { self.gl.flush() };
+        Submission { tessellated, painted, flushed: std::time::Instant::now() }
+    }
+
+    pub fn render_with_submission(
+        &mut self,
+        ctx: &egui::Context,
+        output: egui::FullOutput,
+    ) -> (RgbaImage, Submission) {
+        let submitted = self.submit(ctx, output);
+        let [width, height] = self.size;
         let mut data = vec![0; (width * height * 4) as usize];
         unsafe {
             self.gl.read_pixels(
@@ -121,7 +151,7 @@ impl Offscreen {
                 glow::PixelPackData::Slice(Some(&mut data)),
             );
         }
-        image::imageops::flip_vertical(&RgbaImage::from_raw(width, height, data).unwrap())
+        (image::imageops::flip_vertical(&RgbaImage::from_raw(width, height, data).unwrap()), submitted)
     }
 }
 

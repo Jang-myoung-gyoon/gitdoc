@@ -68,7 +68,8 @@ fn base(ctx: &Context) -> Option<FontDefinitions> {
 }
 
 impl Fonts {
-    pub fn update(&mut self, ctx: &Context, value: &Value) {
+    pub fn update(&mut self, ctx: &Context, value: &Value, retain_unused: bool) {
+        let old_keys: Vec<_> = self.resources.keys().cloned().collect();
         let mut previous = std::mem::take(&mut self.resources);
         let mut names = BTreeMap::new();
         let mut used = 0;
@@ -91,7 +92,16 @@ impl Fonts {
             let label = source["label"].as_str().unwrap_or(name).to_owned();
             names.insert(name.clone(), (key, label));
         }
-        if self.names != names {
+        if retain_unused {
+            for (key, face) in previous {
+                let bytes = face.data.font.len();
+                if bytes <= FONT_LIMIT - used {
+                    used += bytes;
+                    self.resources.insert(key, face);
+                }
+            }
+        }
+        if !self.resources.keys().eq(old_keys.iter()) {
             self.refresh(ctx);
         }
         self.names = names;
