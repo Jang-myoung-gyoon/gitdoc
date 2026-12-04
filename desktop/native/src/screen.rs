@@ -48,7 +48,7 @@ fn library_heading(ui: &mut Ui) -> (Response, Response) {
             ui.button("＋ 문서 등록")
                 .on_hover_text("파일을 선택해 문서함에 등록합니다."),
             ui.button("＋ 새 문서")
-                .on_hover_text("빈 문서를 만들어 문서함에 추가합니다."),
+                .on_hover_text("빈 문서나 Word 서식 파일에서 새 문서를 만듭니다."),
         )
     })
     .inner
@@ -813,7 +813,7 @@ impl GitDoc {
                 }
                 if matches!(
                     reply.op,
-                    "edit" | "rewind" | "edit_contents" | "create_blank" | "pdf_text_targets"
+                    "edit" | "rewind" | "edit_contents" | "create_blank" | "create_from_template" | "pdf_text_targets"
                     | "docx_revision_targets" | "split_branch" | "save_pdf_pages" | "save_separate_pdf_pages" | "save_pdf_image" | "save_pdf_annotations"
                 ) && let Some(form) = self
                     .form
@@ -988,7 +988,7 @@ impl GitDoc {
                 self.comparison = result;
                 self.open_view(ids, Destination::default());
             }
-            "create_blank" => {
+            "create_blank" | "create_from_template" => {
                 self.form = None;
                 self.query.clear();
                 self.refresh();
@@ -996,7 +996,11 @@ impl GitDoc {
                     edit_new: true,
                     ..Default::default()
                 });
-                self.notify("빈 문서를 만들었습니다.", false);
+                self.notify(if reply.op == "create_from_template" {
+                    "서식 파일에서 새 DOCX를 만들었습니다."
+                } else {
+                    "빈 문서를 만들었습니다."
+                }, false);
             }
             "register" => {
                 self.query.clear();
@@ -2500,7 +2504,26 @@ impl GitDoc {
                     ui.text_edit_singleline(&mut form.name);
                 }
                 if form.action == Action::CreateBlank {
-                    blank_format(ui, &mut form.kind);
+                    if let Some(path) = &form.file {
+                        ui.label(format!("서식 파일 · {}", path.file_name().unwrap_or_default().to_string_lossy()));
+                        ui.label("새 파일 형식 · DOCX");
+                    } else {
+                        blank_format(ui, &mut form.kind);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Word 서식 선택…").clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Word 서식", &["dotx"])
+                                .pick_file()
+                        {
+                            form.file = Some(path);
+                            form.error = None;
+                        }
+                        if form.file.is_some() && ui.button("빈 문서로 전환").clicked() {
+                            form.file = None;
+                            form.error = None;
+                        }
+                    });
                 }
                 if form.action == Action::SplitBranch {
                     ui.label(format!("{} / {} · {}", text(&form.values["source_title"]),
@@ -2844,6 +2867,10 @@ impl GitDoc {
                 Action::Register => {
                     args["title"] = json!(form.name);
                     "register"
+                }
+                Action::CreateBlank if form.file.is_some() => {
+                    args["title"] = json!(form.name);
+                    "create_from_template"
                 }
                 Action::CreateBlank => {
                     args["title"] = json!(form.name);
@@ -3249,6 +3276,64 @@ mod tests {
         };
         assert!(!frame(vec![Event::PointerMoved(point), mouse(true)]).0);
         assert!(frame(vec![mouse(false)]).0);
+    }
+
+    #[test]
+    fn new_document_form_submits_word_template_and_can_switch_back_to_blank() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR);
+        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        while requests.try_recv().is_ok() {}
+        app.open_form(Action::CreateBlank, "새 문서", json!({}));
+        let template = PathBuf::from("Example.dotx");
+        let form = app.form.as_mut().unwrap();
+        form.file = Some(template.clone());
+        form.name = "New title".into();
+        form.kind = "xlsx".into();
+
+        let frame = |app: &mut GitDoc, events| {
+            ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 680.0))),
+                events,
+                ..Default::default()
+            }, |ctx| app.edit_dialog(ctx))
+        };
+        let click = |app: &mut GitDoc, label| {
+            frame(app, vec![]);
+            let pos = frame(app, vec![]).shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == label => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing {label}"));
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerMoved(pos), Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                }]);
+            }
+        };
+
+        click(&mut app, "만들기");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "create_from_template");
+        assert_eq!(request.params, json!({"title": "New title", "file": template}));
+        app.receive(&ctx, None, Reply {
+            op: request.op,
+            scope: request.scope,
+            result: Err("Invalid example".into()),
+            images: vec![],
+            page: None,
+            preview_font: None,
+        });
+        assert_eq!(app.form.as_ref().unwrap().error.as_deref(), Some("Invalid example"));
+        click(&mut app, "빈 문서로 전환");
+        assert!(app.form.as_ref().unwrap().file.is_none());
+        assert!(app.form.as_ref().unwrap().error.is_none());
+        click(&mut app, "만들기");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "create_blank");
+        assert_eq!(request.params, json!({"title": "New title", "extension": "xlsx"}));
     }
 
     #[test]

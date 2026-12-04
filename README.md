@@ -150,6 +150,8 @@ Inserted and deleted pages appear separately with a placeholder on the side wher
 
 Use **＋ 새 문서** in **문서함** to create a blank DOCX, PPTX, XLSX, PDF, HWP, HWPX, PPT, XLS, ODT, ODS, ODP, DOCM, XLSM, PPTM, CSV, or TSV at `main` / `v1.0.0`. Creating HWP or HWPX requires [rhwp v0.9.0 or later](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0). GitDoc uses the same tool selection for creation, preview and editing. When PATH has an older version and the GitDoc data folder has a compatible `tools/rhwp/rhwp` (`rhwp.exe` on Windows), GitDoc uses the compatible tool. A nonempty `DOCVERS_RHWP` takes precedence. Blank creation checks that its version is 0.9.0 or later. New HWP, HWPX, DOCX, and PPTX files open directly in the editor. Click anywhere on the blank page or slide to start typing. The local MCP tool `create_blank_document` uses the same service and returns the new document and version IDs and the desktop link. **＋ 문서 등록** imports a file from disk.
 
+To start from a Word template, choose **＋ 새 문서 → Word 서식 선택…**, select a `.dotx` file and enter the new document title. GitDoc opens an independent DOCX at `main` / `v1.0.0` with the template’s text and formatting and leaves the template file intact. Macro-enabled and signed templates are unsupported.
+
 ## Fonts in document previews
 
 GitDoc scans system and user font folders. Office previews use installed or embedded fonts when available and substitute missing families with installed alternatives. Hangul previews use system fonts and choose Korean fallbacks for missing serif and sans-serif families. Browser and desktop previews use Poppler for PDFs with unembedded fonts when it is available. The native PDFium renderer can also use system font folders. The stored file remains intact.

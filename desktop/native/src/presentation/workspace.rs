@@ -3256,6 +3256,119 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn hangul_later_line_size_keeps_the_original_page_raster() {
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+        ctx.style_mut(|style| {
+            style.visuals.selection.bg_fill = Color32::TRANSPARENT;
+            style.visuals.selection.stroke.color = Color32::BLACK;
+        });
+        let view = vec2(1200.0, 960.0);
+        let artifacts = std::env::var_os("DOCVERS_QA_ARTIFACTS").map(std::path::PathBuf::from);
+        let directory = artifacts.clone().unwrap_or_else(std::env::temp_dir);
+        let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+        let mut passed = true;
+        for (separator, label) in [(" ", "wrapped"), ("\n", "explicit")] {
+            for points in [8_u16, 28] {
+                let mut editor = fixture(Format::Hangul, &ctx);
+                editor.extension = "HWP".into();
+                editor.count = 1;
+                let value = format!("윗줄 A12{separator}대상 B34 / C56");
+                let mut page = ColorImage::filled([1000, 1000], Color32::WHITE);
+                for (top, bottom) in [(312, 325), (351, 368)] {
+                    for y in top..bottom {
+                        for x in 202..295 {
+                            page.pixels[y * 1000 + x] = Color32::BLACK;
+                        }
+                    }
+                }
+                editor.image = Some(ctx.load_texture("source-page", page, TextureOptions::LINEAR));
+                editor.objects[0] = Object::read(&json!({
+                    "id": 1, "box": [0.2, 0.3, 0.8, 0.39],
+                    "ink": [0.2, 0.31, 0.33, 0.37], "text": value,
+                    "hangul_format": true, "size": 12, "fonts": [[0, "", 12, null]],
+                    "baselines": [[0, 0.2, 0.324], [7, 0.2, 0.366]],
+                    "glyph_boxes": [[0, [0.2, 0.31, 0.3, 0.327]],
+                                    [7, [0.2, 0.35, 0.22, 0.37]],
+                                    [12, [0.28, 0.35, 0.30, 0.37]]]
+                })).unwrap();
+                let (frame_before, _) = frame(&ctx, &mut editor, view, vec![]);
+                let texture = editor.image.as_ref().unwrap().id();
+                let canvas = frame_before.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                    _ => None,
+                }).unwrap();
+                let projected = |bounds| pixel_region(super::super::project(canvas, bounds));
+                let before = raster.render(&ctx, frame_before);
+                let destination = |x| canvas.min + canvas.size() * vec2(x, 0.36);
+                let button = |pos, pressed| Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                };
+                let start = destination(0.202);
+                let end = destination(0.298);
+                for events in [
+                    vec![Event::PointerMoved(start), button(start, true)],
+                    vec![Event::PointerMoved(end)],
+                    vec![button(end, false)],
+                ] {
+                    let (output, _) = frame(&ctx, &mut editor, view, events);
+                    raster.render(&ctx, output);
+                }
+                assert_eq!(editor.selection(&ctx), Some([7, 13]));
+                let (toolbar, _) = frame(&ctx, &mut editor, view, vec![]);
+                raster.render(&ctx, toolbar.clone());
+                assert!(click(&ctx, &mut editor, view, find_text(&toolbar.shapes, "글자 크기")).is_none());
+                let (menu, _) = frame(&ctx, &mut editor, view, vec![]);
+                let choice = find_text(&menu.shapes, &format!("{points} pt"));
+                assert!(click(&ctx, &mut editor, view, choice).is_none());
+                let (output, _) = frame(&ctx, &mut editor, view, vec![]);
+                assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[7, 13, points]]));
+                let draft = output.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == value => Some(text),
+                    _ => None,
+                }).unwrap();
+                let selected = value.char_indices().nth(7).unwrap().0;
+                let selected_size = draft.galley.job.sections.iter()
+                    .find(|section| section.byte_range.contains(&selected)).unwrap().format.font_id.size;
+                assert!((selected_size - f32::from(points) * canvas.width() / editor.width).abs() < 0.01);
+                let check = crate::text_pixel_qa::Checkpoint {
+                    directory: &directory,
+                    format: "hwp-native",
+                    operation: &format!("{label}-{points}pt"),
+                    stage: "immediate",
+                    protected: projected([0.2, 0.31, 0.30, 0.327]),
+                    target: projected([0.2, 0.35, 0.30, 0.37]),
+                };
+                let after = raster.render(&ctx, output);
+                if let Some(artifacts) = &artifacts {
+                    before.save(artifacts.join(format!("hwp-native-{label}-{points}pt-source.png"))).unwrap();
+                    after.save(artifacts.join(format!("hwp-native-{label}-{points}pt-preview.png"))).unwrap();
+                }
+                passed &= check.check(&before, &after, true);
+                for (redo, stage, expected, changed) in [
+                    (false, "undo", &before, false), (true, "redo", &after, true),
+                ] {
+                    assert!(editor.step_history(&ctx, redo).is_none());
+                    let (mut output, _) = frame(&ctx, &mut editor, view, vec![]);
+                    // The mapped raster selection uses its own highlight color.
+                    let highlight = Color32::from_rgba_unmultiplied(61, 124, 232, 76);
+                    output.shapes.retain(|entry| {
+                        !matches!(&entry.shape, Shape::Rect(rect) if rect.fill == highlight)
+                    });
+                    let image = raster.render(&ctx, output);
+                    passed &= crate::text_pixel_qa::Checkpoint { stage, ..check }
+                        .check(&before, &image, changed);
+                    passed &= crate::text_pixel_qa::Checkpoint { stage: "history-equality", ..check }
+                        .check(expected, &image, false);
+                }
+            }
+        }
+        assert!(passed, "raster changes recorded in {}", directory.display());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     #[ignore = "known regression: resizing a trailing selection moves protected glyphs on the same line"]
     fn same_line_size_preserves_protected_widget_rgb() {
         check_partial_widget_size(true);
