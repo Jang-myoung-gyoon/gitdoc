@@ -1,0 +1,224 @@
+"""Private transport for the macOS native Hangul canvas."""
+
+import ctypes
+import json
+import os
+import select
+import struct
+import subprocess
+import sys
+import zlib
+from io import BytesIO
+from pathlib import Path
+from time import monotonic
+from zipfile import ZipFile
+
+import olefile
+
+from desktop.editor_fonts import single_face
+from font_policy import editor_font_files, font_directories
+
+DOCUMENT_LIMIT = 24 * 1024 * 1024
+PIXEL_LIMIT = 4 * 1024 * 1024
+UNPACKED_LIMIT = 96 * 1024 * 1024
+WORKER_FOOTPRINT_LIMIT = 768 * 1024 * 1024
+
+
+class ProcessUsage(ctypes.Structure):
+    """Darwin RUSAGE_INFO_V0."""
+    _fields_ = [
+        ("uuid", ctypes.c_ubyte * 16),
+        *((field, ctypes.c_uint64) for field in (
+            "user_time", "system_time", "idle_wakeups", "interrupt_wakeups", "pageins",
+            "wired_size", "resident_size", "physical_footprint", "start_time", "exit_time",
+        )),
+    ]
+
+
+def supported_source(extension, data):
+    if len(data) > DOCUMENT_LIMIT:
+        return False
+    if extension == "hwp":
+        with olefile.OleFileIO(BytesIO(data)) as package:
+            header = package.openstream("FileHeader").read(40)
+            if len(header) != 40:
+                return False
+            compressed = int.from_bytes(header[36:40], "little") & 1
+            entries = package.listdir()
+            if len(entries) > 2048:
+                return False
+            remaining = UNPACKED_LIMIT
+            for path in entries:
+                if compressed and (path == ["DocInfo"] or path[0] in ("BodyText", "ViewText", "BinData")):
+                    payload = package.openstream(path).read()
+                    try:
+                        inflate = zlib.decompressobj(-zlib.MAX_WBITS)
+                        length = len(inflate.decompress(payload, remaining + 1))
+                    except zlib.error:
+                        # Some BinData records are individually stored without compression.
+                        if path[0] != "BinData":
+                            return False
+                        length = len(payload)
+                else:
+                    length = package.get_size(path)
+                remaining -= length
+                if remaining <= 0:
+                    return False
+            return True
+    with ZipFile(BytesIO(data)) as package:
+        entries = package.infolist()
+        return (len(entries) <= 2048
+                and sum(entry.file_size for entry in entries) <= UNPACKED_LIMIT
+                and not any("signature" in entry.filename.lower() or entry.flag_bits & 1
+                            for entry in entries))
+
+
+class NativeHangul:
+    def __init__(self, executable):
+        self.measure = ctypes.CDLL(None).proc_pid_rusage
+        self.measure.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.POINTER(ProcessUsage))
+        self.measure.restype = ctypes.c_int
+        self.process = subprocess.Popen(
+            [executable, *map(str, font_directories())], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            bufsize=0, env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"),
+        )
+        self.input = self.process.stdin.fileno()
+        self.output = self.process.stdout.fileno()
+        os.set_blocking(self.input, False)
+        os.set_blocking(self.output, False)
+        self.revision = 0
+        self.digest = None
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=.25)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.process.stdin.close()
+        self.process.stdout.close()
+
+    def request(self, op, data=b"", *, expected=None, **params):
+        deadline = monotonic() + 8
+
+        usage = ProcessUsage()
+
+        def check_memory():
+            if (self.measure(self.process.pid, 0, ctypes.byref(usage)) == 0
+                    and usage.physical_footprint > WORKER_FOOTPRINT_LIMIT):
+                raise ValueError("native worker exceeded its physical memory budget")
+
+        def ready(read, write):
+            while (timeout := deadline - monotonic()) > 0:
+                readable, writable, _ = select.select(read, write, [], min(timeout, .05))
+                if readable or writable:
+                    return
+                check_memory()
+            raise TimeoutError("native worker timed out")
+
+        def send(payload):
+            pending = memoryview(payload)
+            while pending:
+                ready([], [self.input])
+                pending = pending[os.write(self.input, pending):]
+
+        def receive(count):
+            received = bytearray()
+            while len(received) < count:
+                ready([self.output], [])
+                chunk = os.read(self.output, min(128 * 1024, count - len(received)))
+                if not chunk:
+                    raise OSError("native worker closed its output")
+                received.extend(chunk)
+            return received
+
+        message = json.dumps(dict(op=op, revision=self.revision, **params)).encode() + b"\n"
+        if len(message) > 128 * 1024 or len(data) > DOCUMENT_LIMIT:
+            raise ValueError("native worker input limit")
+        send(message)
+        send(data)
+        meta, source, pixels = struct.unpack("<III", receive(12))
+        if not 0 < meta <= 8 * 1024 * 1024 or source > DOCUMENT_LIMIT or pixels > 4 * PIXEL_LIMIT:
+            raise ValueError("native worker output limit")
+        result = json.loads(receive(meta))
+        if result["revision"] != (self.revision if expected is None else expected):
+            raise ValueError("native worker revision mismatch")
+        source_data, pixel_data = bytes(receive(source)), receive(pixels)
+        check_memory()
+        return result, source_data, pixel_data
+
+    def load(self, extension, data, digest):
+        if self.digest == digest:
+            return
+        if not supported_source(extension, data):
+            raise ValueError("source outside native worker limits")
+        self.revision += 1
+        self.request("open", data, format=extension, length=len(data))
+        self.digest = digest
+
+    def font(self, identity, text, family, selection):
+        first, last = selection
+        next_revision = self.revision + 1
+        _, data, _ = self.request(
+            "font", expected=next_revision, next=next_revision, section=identity >> 32,
+            paragraph=(identity & 0xffffffff) - 1, text=text, family=family, first=first, last=last,
+        )
+        self.revision = next_revision
+        return data
+
+    def render(self, number, catalog):
+        result, xml, pixels = self.request("render", page=number - 1, catalog=catalog)
+        geometry = result["geometry"]
+        width, height = result["width"], result["height"]
+        if (geometry["schemaVersion"] != 1 or geometry["page"] != min(number, geometry["pageCount"]) - 1
+                or not (1 <= width <= 4096 and 1 <= height <= 4096)
+                or not (1 <= width * height <= PIXEL_LIMIT)
+                or len(pixels) != width * height * 4):
+            raise ValueError("native worker frame mismatch")
+        return result, xml, pixels
+
+
+def native_fonts(objects, glyphs, declared_fonts, width, height, directory):
+    by_paragraph = {item["paragraph"]: item for item in glyphs}
+    requested = {}
+    for item in objects:
+        text = item["text"]
+        geometry = by_paragraph.get((item["id"] & 0xffffffff) - 1)
+        if geometry is not None and text != geometry["text"]:
+            geometry = None
+        declared = declared_fonts(item["id"], text)
+        if declared:
+            names = [[index, name] for index, name in enumerate(declared)
+                     if index == 0 or name != declared[index - 1]]
+            item["font_names"] = names
+            spans = {offset: (size, color) for offset, size, color in (geometry or {}).get("styles", [])}
+            families = dict(names)
+            size, color = item["size"], None
+            name = ""
+            item["fonts"] = []
+            east_asian = any("\uac00" <= char <= "\ud7a3" for char in text)
+            for index in sorted(set(spans) | set(families)):
+                size, color = spans.get(index, (size, color))
+                name = families.get(index, name)
+                if name:
+                    item["fonts"].append([index, name, size, color])
+                    requested[name] = requested.get(name, False) or east_asian
+        if geometry is not None:
+            item["glyph_boxes"] = [
+                [index, [left / width, top / height, right / width, bottom / height]]
+                for index, (left, top, right, bottom) in geometry["boxes"]
+            ]
+            item["baselines"] = [
+                [index, x / width, y / height] for index, x, y in geometry["baselines"]
+            ]
+    return {name: single_face(source, directory) for name, source in editor_font_files(requested).items()}
+
+
+def native_worker():
+    if sys.platform == "darwin" and (worker := os.environ.get("DOCVERS_NATIVE_HANGUL_WORKER")):
+        path = Path(worker)
+        if path.is_absolute() and path.is_file():
+            return path
+    return None
