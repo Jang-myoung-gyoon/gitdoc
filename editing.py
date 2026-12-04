@@ -1171,6 +1171,56 @@ def worksheet_edits(extension, fields):
     return sheets
 
 
+def add_worksheet(data):
+    workbook_path = ZIP_MARKERS["xlsx"]
+    relations_path = "xl/_rels/workbook.xml.rels"
+    types_path = "[Content_Types].xml"
+    namespace = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with open_package(data) as archive:
+        workbook = parse_part(archive, workbook_path)
+        sheets = workbook.find(namespace + "sheets")
+        if sheets is None or not len(sheets):
+            raise ValueError("편집할 수 있는 통합 문서 구조가 아닙니다.")
+        protection = workbook.find(namespace + "workbookProtection")
+        if protection is not None and protection.get("lockStructure", "0") not in ("0", "false"):
+            raise ValueError("통합 문서 구조가 보호되어 있습니다.")
+        relations = parse_part(archive, relations_path)
+        types = parse_part(archive, types_path)
+        names = {sheet.get("name", "").casefold() for sheet in sheets}
+        ids = {int(sheet.get("sheetId", "0")) for sheet in sheets}
+        relationship_ids = {relationship.get("Id") for relationship in relations}
+        occupied_paths = {path.casefold() for path in archive.namelist()}
+        occupied_paths.update(unquote(node.get("PartName", "")).lstrip("/").casefold()
+                              for node in types.findall(OPC_TYPE + "Override"))
+        for relationship in relations:
+            if relationship.get("TargetMode") != "External":
+                target = unquote(relationship.get("Target", ""))
+                path = target.lstrip("/") if target.startswith("/") else posixpath.join("xl", target)
+                occupied_paths.add(posixpath.normpath(path).casefold())
+
+        number = next(number for number in range(1, len(names) + 2)
+                      if f"sheet{number}" not in names)
+        sheet_id = next(number for number in range(1, len(ids) + 2) if number not in ids)
+        relationship_id = next(f"rId{number}" for number in range(1, len(relationship_ids) + 2)
+                               if f"rId{number}" not in relationship_ids)
+        part_number = next(number for number in range(1, len(occupied_paths) + 2)
+                           if f"xl/worksheets/sheet{number}.xml" not in occupied_paths
+                           and f"xl/worksheets/_rels/sheet{number}.xml.rels" not in occupied_paths)
+        target = f"worksheets/sheet{part_number}.xml"
+        path = f"xl/{target}"
+        etree.SubElement(sheets, namespace + "sheet", {
+            "name": f"Sheet{number}", "sheetId": str(sheet_id), f"{{{WORD_REL.rstrip('/')}}}id": relationship_id,
+        })
+        etree.SubElement(relations, OPC_REL + "Relationship",
+                         Id=relationship_id, Type=WORD_REL + "worksheet", Target=target)
+        etree.SubElement(types, OPC_TYPE + "Override", PartName="/" + path,
+                         ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+        worksheet = etree.Element(namespace + "worksheet", nsmap={None: namespace[1:-1]})
+        etree.SubElement(worksheet, namespace + "sheetData")
+        return rewrite_package(archive, {workbook_path: workbook, relations_path: relations, types_path: types},
+                               additions={path: worksheet})
+
+
 def read_pdf_notes(data, page_number):
     reader = PdfReader(io.BytesIO(data))
     if reader.is_encrypted or not 1 <= page_number <= len(reader.pages):
@@ -1217,6 +1267,10 @@ def edit_pdf(data, fields, source=None):
 def modify_document(extension, data, fields, max_file):
     kind = MODES.get(extension)
     try:
+        if fields.get("operation") == "add_sheet":
+            if extension not in ("xlsx", "xlsm"):
+                raise ValueError("시트 추가는 XLSX·XLSM에서 지원합니다.")
+            return add_worksheet(data)
         if extension == "odt":
             return edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file)
         if fields.get("operation") == "edit_odt":

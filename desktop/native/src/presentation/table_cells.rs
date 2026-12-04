@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 pub(super) struct PageCell {
     coordinate: [u32; 2],
     text: Option<String>,
+    inline: Option<CellText>,
     #[serde(default)]
     layout: bool,
     #[serde(default)]
@@ -663,6 +664,363 @@ impl Editor {
                 value["change"] = json!("paste");
             }
             return Some(self.request(ctx, operation, value));
+        }
+        None
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CellText {
+    text: String,
+    rows: Vec<(usize, f32, Vec<f32>)>,
+    ink: Option<[f32; 4]>,
+    size: f32,
+    word_id: Option<u64>,
+}
+
+#[derive(Clone)]
+pub(super) struct CellFocus {
+    address: Vec<u32>,
+    coordinate: [u32; 2],
+    cursor: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CellChange(usize, usize, String);
+
+#[derive(Clone)]
+struct CellSnapshot {
+    value: String,
+    range: text::CCursorRange,
+    changes: Vec<CellChange>,
+}
+
+pub(super) struct InlineCell {
+    target: CellFocus,
+    original: String,
+    value: String,
+    selection: text::CCursorRange,
+    changes: Vec<CellChange>,
+    history: Vec<CellSnapshot>,
+    redo: Vec<CellSnapshot>,
+    focus: bool,
+    composing: Option<CellSnapshot>,
+}
+
+impl InlineCell {
+    pub(super) fn changed(&self) -> bool {
+        self.value != self.original
+    }
+
+    pub(super) fn request(&self, digest: &str) -> Value {
+        let changes: Vec<_> = self.changes.iter().map(|CellChange(start, end, text)| {
+            json!([start, end, text])
+        }).collect();
+        json!({"address": self.target.address, "coordinate": self.target.coordinate,
+               "text": self.value, "changes": changes, "digest": digest})
+    }
+
+    fn snapshot(&self) -> CellSnapshot {
+        CellSnapshot { value: self.value.clone(), range: self.selection, changes: self.changes.clone() }
+    }
+
+    pub(super) fn can_step(&self, redo: bool) -> bool {
+        self.composing.is_none() && if redo { !self.redo.is_empty() } else { !self.history.is_empty() }
+    }
+
+    pub(super) fn step(&mut self, redo: bool) {
+        let before = self.snapshot();
+        let next = if redo {
+            self.redo.pop().inspect(|_| self.history.push(before))
+        } else {
+            self.history.pop().inspect(|_| self.redo.push(before))
+        };
+        if let Some(snapshot) = next {
+            self.value = snapshot.value;
+            self.selection = snapshot.range;
+            self.changes = snapshot.changes;
+            self.focus = true;
+        }
+    }
+
+    pub(super) fn selected_range(&self) -> [usize; 2] {
+        self.selection.sorted_cursors().map(|cursor| cursor.index)
+    }
+
+    pub(super) fn refocus(&mut self) {
+        self.focus = true;
+    }
+
+    pub(super) fn composing(&self) -> bool {
+        self.composing.is_some()
+    }
+}
+
+fn changed_span(before: &CellSnapshot, after: &str, cursor: usize) -> CellChange {
+    let old: Vec<_> = before.value.chars().collect();
+    let new: Vec<_> = after.chars().collect();
+    // Limit the common edges to the selected range and resulting caret. Repeated
+    // characters can belong to different runs and must keep their own formatting.
+    let [first, last] = before.range.sorted_cursors().map(|cursor| cursor.index);
+    let start = old.iter().zip(&new).take(first.min(cursor)).take_while(|(a, b)| a == b).count();
+    let suffix = old[start..].iter().rev().zip(new[start..].iter().rev())
+        .take((old.len() - last.min(old.len())).min(new.len() - cursor.min(new.len())))
+        .take_while(|(a, b)| a == b).count();
+    CellChange(start, old.len() - suffix, new[start..new.len() - suffix].iter().collect())
+}
+
+impl Editor {
+    pub(super) fn inline_supported(&self) -> bool {
+        self.is_docx() || self.format == Format::Hangul
+    }
+
+    fn cell_focus_at(&self, canvas: Rect, point: Pos2) -> Option<CellFocus> {
+        let table = self.page_tables.get(self.selected_table?)?;
+        let cell = self.selected_table_cell()?;
+        let layout = cell.inline.as_ref()?;
+        let needle = (point - canvas.min) / canvas.size();
+        let (start, _, stops) = layout.rows.iter().min_by(|a, b| {
+            (a.1 - needle.y).abs().total_cmp(&(b.1 - needle.y).abs())
+        })?;
+        let (offset, _) = stops.iter().enumerate().min_by(|(_, a), (_, b)| {
+            (*a - needle.x).abs().total_cmp(&(*b - needle.x).abs())
+        })?;
+        Some(CellFocus {
+            address: table.address.clone(), coordinate: cell.coordinate, cursor: *start + offset,
+        })
+    }
+
+    pub(super) fn focus_inline(&mut self, target: CellFocus) {
+        self.restore_table_selection(&json!({"address":target.address,"coordinate":target.coordinate}));
+        let Some(layout) = self.selected_table_cell().and_then(|cell| cell.inline.as_ref()) else {
+            self.error = Some("이 화면에서 편집할 셀의 위치를 확인할 수 없습니다.".into());
+            return;
+        };
+        let original = layout.text.clone();
+        let word_id = layout.word_id;
+        let cursor = target.cursor.min(original.chars().count());
+        self.error = None;
+        self.text = None;
+        self.selected = word_id.map(|id| super::Target { id, cell: None });
+        self.docx_selection.span = None;
+        self.inline_cell = Some(InlineCell {
+            target, original: original.clone(), value: original,
+            selection: text::CCursorRange::one(text::CCursor::new(cursor)),
+            history: Vec::new(), redo: Vec::new(), changes: Vec::new(),
+            focus: true, composing: None,
+        });
+    }
+
+    pub(super) fn click_inline_cell(
+        &mut self, ui: &Ui, canvas: Rect, point: Pos2, extend: bool,
+    ) -> (bool, Option<super::Command>) {
+        let in_table = self.page_tables.iter().any(|table| table.bounds
+            .is_some_and(|bounds| project(canvas, bounds).contains(point)));
+        if in_table {
+            self.select_table_at(canvas, Some(point), extend);
+        }
+        // Keep the outside frame available for table selection and movement. A
+        // shared edge between cells still requires an unambiguous cell hit.
+        let table_frame = self.selected_table.and_then(|index| self.page_tables.get(index))
+            .and_then(|table| table.bounds)
+            .is_some_and(|bounds| !project(canvas, bounds).shrink(1.5).contains(point));
+        if table_frame && !extend {
+            self.selected_cell = None;
+        }
+        if !in_table && self.inline_cell.is_none() {
+            self.select_table_at(canvas, None, false);
+            return (false, None);
+        }
+        let target = if in_table && !extend && !self.track_changes {
+            self.cell_focus_at(canvas, point)
+        } else {
+            None
+        };
+        if self.inline_cell.as_ref().is_some_and(InlineCell::changed) {
+            return (true, self.finish_inline(ui.ctx(), target));
+        }
+        self.inline_cell = None;
+        if let Some(target) = target {
+            if self.text_edit().is_some() {
+                let command = self.select(ui.ctx(), None, false, None);
+                self.next_cell = Some(target);
+                return (true, command);
+            }
+            self.focus_inline(target);
+            ui.ctx().request_repaint();
+        } else if in_table && !extend && !table_frame {
+            if self.track_changes && self.selected_table_cell().is_some_and(|cell| cell.inline.is_some()) {
+                // Retain Word's tracked text editing path for supported existing text.
+                return (false, None);
+            }
+            self.error = Some("병합·보호·중첩되었거나 위치가 모호한 셀은 직접 입력할 수 없습니다.".into());
+        }
+        (in_table, None)
+    }
+
+    fn adjacent_cell(&self, backwards: bool) -> Option<CellFocus> {
+        let edit = self.inline_cell.as_ref()?;
+        let table = self.page_tables.iter().find(|table| table.address == edit.target.address)?;
+        let [row, col] = edit.target.coordinate;
+        let coordinate = if backwards {
+            if col > 0 { [row, col - 1] } else { [row.checked_sub(1)?, table.columns.checked_sub(1)?] }
+        } else if col + 1 < table.columns {
+            [row, col + 1]
+        } else if row + 1 < table.rows {
+            [row + 1, 0]
+        } else {
+            return None;
+        };
+        let cell = table.cells.iter().find(|cell| cell.coordinate == coordinate)?;
+        cell.inline.as_ref()?;
+        Some(CellFocus { address: table.address.clone(), coordinate, cursor: 0 })
+    }
+
+    pub(super) fn resume_inline(&mut self) {
+        self.next_cell = self.inline_cell.as_ref().map(|edit| CellFocus {
+            cursor: edit.selection.primary.index, ..edit.target.clone()
+        });
+    }
+
+    pub(super) fn finish_inline(
+        &mut self, ctx: &Context, target: Option<CellFocus>,
+    ) -> Option<super::Command> {
+        let edit = self.inline_cell.as_ref()?;
+        if edit.composing() {
+            return None;
+        }
+        if edit.changed() {
+            let selection = json!({"address":edit.target.address,"coordinate":edit.target.coordinate});
+            let value = edit.request(&self.edit_digest);
+            self.restore_table_selection(&selection);
+            self.next_cell = target;
+            return Some(self.request(ctx, "edit_inline_cell", value));
+        }
+        self.inline_cell = None;
+        if let Some(target) = target {
+            self.focus_inline(target);
+            self.reveal_table = true;
+        }
+        ctx.request_repaint();
+        None
+    }
+
+    pub(super) fn draw_inline_cell(&mut self, ui: &mut Ui, canvas: Rect) -> Option<super::Command> {
+        let ready = self.engine_ready() && !self.closing;
+        let edit = self.inline_cell.as_mut()?;
+        // A save requested during composition must let the platform deliver its final event.
+        let ready = ready && (!self.saving || edit.composing());
+        let table = self.page_tables.iter().find(|table| table.address == edit.target.address)?;
+        let cell = table.cells.iter().find(|cell| cell.coordinate == edit.target.coordinate)?;
+        let layout = cell.inline.as_ref()?;
+        let bounds = project(canvas, cell.bounds?);
+        let (_, y, xs) = layout.rows.first()?;
+        let x = canvas.left() + xs.first()? * canvas.width();
+        let size = layout.size * canvas.width() / self.width;
+        let start = pos2(x, (canvas.top() + y * canvas.height() - size * 0.6).max(bounds.top()));
+        let editor = Rect::from_min_max(start, bounds.right_bottom());
+        let id = self.session.with(("inline-cell", &edit.target.address, edit.target.coordinate, &self.edit_digest));
+        let ctx = ui.ctx().clone();
+        if ready && std::mem::take(&mut edit.focus) {
+            let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
+            state.cursor.set_char_range(Some(edit.selection));
+            state.store(&ctx, id);
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+        let before = edit.snapshot();
+        let mut tab = None;
+        let mut finish = false;
+        let mut cancel = false;
+        let mut composed = false;
+        let mut abandoned = false;
+        if ready && ctx.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id)) {
+            ctx.input_mut(|input| {
+                let mut ime_input = false;
+                for event in &input.events {
+                    match event {
+                        Event::Ime(ImeEvent::Preedit(value)) => {
+                            if !value.is_empty() {
+                                edit.composing.get_or_insert_with(|| before.clone());
+                            }
+                            ime_input = true;
+                        }
+                        Event::Ime(ImeEvent::Commit(value)) => {
+                            composed = !value.is_empty();
+                            abandoned = !composed;
+                            ime_input = true;
+                        }
+                        Event::Ime(ImeEvent::Disabled) => { abandoned = !composed; }
+                        _ => {}
+                    }
+                }
+                if !ime_input && !edit.composing() {
+                    tab = if input.consume_key(Modifiers::SHIFT, Key::Tab) { Some(true) }
+                        else if input.consume_key(Modifiers::NONE, Key::Tab) { Some(false) }
+                        else { None };
+                    finish = input.consume_key(Modifiers::NONE, Key::Enter);
+                }
+                if !ime_input {
+                    cancel = input.consume_key(Modifiers::NONE, Key::Escape);
+                }
+            });
+        }
+        if cancel {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
+            self.inline_cell = None;
+            self.selected = None;
+            self.error = None;
+            return None;
+        }
+        let paint = ui.painter().with_clip_rect(bounds);
+        let background = self.pixels.as_ref().map_or(Color32::WHITE, |image| {
+            super::backdrop(image, canvas, layout.ink.map_or(editor, |ink| project(canvas, ink)))
+        });
+        if let Some(ink) = layout.ink {
+            paint.rect_filled(project(canvas, ink).expand(1.0), 0.0, background);
+        }
+        let output = ui.scope_builder(UiBuilder::new().max_rect(editor), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(bounds));
+            if !ready { ui.disable(); }
+            TextEdit::multiline(&mut edit.value)
+                .id(id)
+                .font(FontId::proportional(size))
+                .text_color(super::contrast(background))
+                .margin(Margin::ZERO)
+                .desired_width(editor.width())
+                .desired_rows(1)
+                .frame(false)
+                .return_key(None)
+                .lock_focus(true)
+                .char_limit(20000)
+                .show(ui)
+        }).inner;
+        if let Some(range) = output.cursor_range {
+            edit.selection = range;
+        }
+        if abandoned && let Some(snapshot) = edit.composing.take() {
+            edit.value = snapshot.value;
+            edit.selection = snapshot.range;
+            edit.focus = true;
+        }
+        if composed || edit.composing.is_none() && !abandoned {
+            let checkpoint = edit.composing.take().unwrap_or(before);
+            if checkpoint.value != edit.value {
+                edit.changes.push(changed_span(&checkpoint, &edit.value, edit.selection.primary.index));
+                edit.history.push(checkpoint);
+                edit.redo.clear();
+            }
+        }
+        if edit.value.contains(['\n', '\r', '\t']) {
+            edit.step(false);
+            self.error = Some("표 셀에는 한 문단의 텍스트를 입력하세요.".into());
+        }
+        if let Some(backwards) = tab {
+            if let Some(target) = self.adjacent_cell(backwards) {
+                return self.finish_inline(&ctx, Some(target));
+            }
+            self.error = Some("이 방향에 같은 표에서 편집할 수 있는 인접 셀이 없습니다.".into());
+        } else if finish {
+            return self.finish_inline(&ctx, None);
         }
         None
     }
