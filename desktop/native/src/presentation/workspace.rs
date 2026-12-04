@@ -1799,6 +1799,77 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn page_object_move_commits_only_on_release_and_uses_the_rendered_address() {
+        for kind in ["shape", "table"] {
+            let ctx = Context::default();
+            let size = vec2(1000.0, 1000.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.zoom = 125.0;
+            editor.edit_digest = "original".into();
+            let layout = json!({
+                "move_layout": "test-layout",
+                "object_moves": [
+                    {"kind": kind, "address": [0, 4], "box": [0.3, 0.15, 0.5, 0.21], "targets": []},
+                    {"kind": kind, "address": [0, 5], "box": [0.3, 0.22, 0.5, 0.28],
+                     "targets": [{"address": [0, 2], "edge": "before", "line": [0.15, 0.13, 0.8]}]}
+                ]
+            });
+            editor.page_moves.replace_layout(&layout);
+            if kind == "table" {
+                editor.page_tables = serde_json::from_value(json!([{
+                    "address": [0, 5], "box": [0.3, 0.22, 0.5, 0.28],
+                    "rows": 1, "columns": 1, "cells": [
+                        {"coordinate": [0, 0], "text": "Cell", "box": [0.3, 0.22, 0.5, 0.28]}
+                    ]
+                }])).unwrap();
+            }
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas_bounds = |output: FullOutput| output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).expect("page canvas");
+            let mut canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+            if kind == "table" {
+                let cell = pos2(canvas.left() + canvas.width() * 0.4, canvas.top() + canvas.height() * 0.25);
+                assert!(click(&ctx, &mut editor, size, cell).is_none());
+                assert_eq!(editor.selected_cell, Some(0));
+                canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+            }
+            let start = if kind == "shape" {
+                pos2(canvas.left() + canvas.width() * 0.4, canvas.top() + canvas.height() * 0.25)
+            } else {
+                pos2(canvas.left() + canvas.width() * 0.3 - 2.0, canvas.top() + canvas.height() * 0.25)
+            };
+            let end = pos2(start.x, canvas.top() + canvas.height() * 0.13);
+            let button = |pos, pressed| Event::PointerButton {
+                pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+            };
+            let press = || vec![Event::PointerMoved(start), button(start, true)];
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![Event::PointerGone]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            let escape = Event::Key {
+                key: Key::Escape, physical_key: None, pressed: true, repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            assert!(frame(&ctx, &mut editor, size, vec![escape]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            editor.page_moves.replace_layout(&layout);
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]).1.is_none());
+            assert!(matches!(
+                frame(&ctx, &mut editor, size, vec![button(end, false)]).1,
+                Some(Command::Page(value)) if value["operation"] == "move_page_object"
+                    && value["value"]["layout"] == "test-layout" && value["value"]["address"] == json!([0, 5])
+                    && value["value"]["destination"] == json!([0, 2])
+            ));
+        }
+    }
+
+    #[test]
     fn shape_toolbar_selects_the_second_duplicate_and_respects_the_contextual_order() {
         for (format, size, title, second_shape) in [
             (
