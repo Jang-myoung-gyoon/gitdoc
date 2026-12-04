@@ -2243,6 +2243,35 @@
       }
     },
     {
+      "id": "editor.canvas-object-move",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["docx", "hwp", "hwpx"],
+      "entry_point": "본문 편집 캔버스 → 개체 잡기 → 문단 경계에 놓기",
+      "fixture": "같은 기본 도형 두 개와 서식·병합을 포함한 본문 표",
+      "steps": [
+        "배율과 스크롤을 바꾸고 두 번째 도형과 표를 각각 끌어 이동",
+        "표 내부 클릭과 본문 선택, Esc와 캔버스 이탈, 쪽 경계 드롭 거부 대조",
+        "실행 취소와 다시 실행 후 같은 확장자로 저장하고 재열기"
+      ],
+      "expected_target": "선택한 개체가 표시한 문단 경계로 한 번 이동",
+      "expected_unchanged_neighbor": "원본 버전, 주변 글자와 개체, 표 셀과 병합 및 서식",
+      "evidence": ["드래그 미리보기와 저장 후 재열기 화면", "성공·취소 전후 digest와 브리지 회귀 결과"],
+      "source_evidence": [
+        "desktop/native/src/presentation/object_move.rs",
+        "desktop/object_move.py",
+        "tests/test_document_objects.py"
+      ],
+      "automation": "manual",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "격리한 macOS와 Windows에서 기존 개체를 실제로 끌고 저장·재열기하며 브리지 결과와 구분해 기록한다."
+      }
+    },
+    {
       "id": "editor.hangul.inline-shape",
       "surface": [
         "desktop"
