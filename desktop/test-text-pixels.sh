@@ -89,6 +89,7 @@ esac
 case "$suite" in
     all|widget-size)
         if [ "$(uname -s)" = Darwin ]; then
+            run hangul-later-line-size native hangul_later_line_size_keeps_the_original_page_raster -- --nocapture
             run widget-other-line-size native other_line_size_preserves_protected_widget_rgb -- --nocapture
             run widget-same-line-size native same_line_size_preserves_protected_widget_rgb -- --include-ignored --nocapture
         else
