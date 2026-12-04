@@ -82,15 +82,17 @@
         "docx"
       ],
       "entry_point": "새 문서 → 본문 편집 → 수정안 저장",
-      "fixture": "인접 표식이 있는 합성 DOCX",
+      "fixture": "혼합 서식, 자동 줄바꿈, 수동 개행, 빈 문단, 표 셀과 두 페이지가 있는 합성 DOCX",
       "steps": [
-        "새 DOCX 생성",
-        "본문 입력 후 기준본 저장",
-        "일부 글자 선택 및 서식 적용",
-        "저장 후 다시 열기"
+        "합성 DOCX를 등록하고 데스크톱에 기준본 열기",
+        "↑/↓와 Shift+↑/↓로 시각 행, 문단, 표 셀 및 페이지 경계를 이동하고 짧은 행을 지나 가로 위치가 돌아오는지 확인",
+        "한글 IME 조합 중 ↑/↓를 눌러 조합 키 처리가 유지되는지 확인",
+        "한 문단 또는 여러 문단의 일부 글자를 드래그하고 글자색 메뉴에서 색 선택",
+        "선택이 비어 있으면 글자 선택 안내를 확인하고 실행 취소와 다시 실행으로 색 변경 확인",
+        "DOCX로 저장하고 다시 열어 화면과 원본 XML 확인"
       ],
-      "expected_target": "선택 글자의 서식만 바뀐 DOCX 버전 확인",
-      "expected_unchanged_neighbor": "인접 글자 서식과 기준본 파일",
+      "expected_target": "시각 행 이동과 Shift 선택이 동작하고 다시 연 DOCX의 선택 문자에만 글자색이 적용됨",
+      "expected_unchanged_neighbor": "이전 및 인접 글자와 혼합 서식, 문단 및 문서 기본 스타일, 기준본",
       "evidence": [
         "합성 DOCX의 PDF 변환과 텍스트 추출 로그",
         "Windows GitDoc PID의 시작 로그와 기본 창 HWND·UIA 제공자",
@@ -100,6 +102,8 @@
       "source_evidence": [
         "desktop/native/src/presentation/toolbar.rs",
         "desktop/native/src/presentation.rs",
+        "desktop/native/src/presentation/docx_selection.rs",
+        "tests/test_docx_editor_selection.py",
         "desktop/bridge.py#OPERATIONS:deck_open",
         "desktop/bridge.py#OPERATIONS:deck_page",
         "desktop/bridge.py#OPERATIONS:deck_save",
