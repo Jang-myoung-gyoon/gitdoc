@@ -9,12 +9,15 @@ import tempfile
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
+from uuid import uuid4
 from zipfile import BadZipFile
 
 import olefile
 from lxml import etree
+from pypdfium2 import PdfiumError
 
-from desktop import legacy_word_pictures, legacy_word_tables
+from desktop import docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move
+from desktop.cell_text import UNSAFE_CELL, validate_edits
 from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
     insertion_value, word_tables,
@@ -35,7 +38,7 @@ from desktop.hangul_cells import (
     CELL_LAYOUT_COMMANDS, GRID_MISMATCH, GRID_OPERATIONS, LAYOUT_MISMATCH, MAX_SUBDIVISION, SPAN_MISMATCH,
     STALE_CELL, SUBDIVISION_MISMATCH, TABLE_PAGINATION_ERROR, TABLE_PAGE_MODES,
     UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SUBDIVISION,
-    cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, set_repeated_header,
+    cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, replace_inline_cell, set_repeated_header,
     set_table_page_mode,
     subdivision_axes, subdivision_children,
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
@@ -56,8 +59,10 @@ from editing import (
     record_docx_block_edit, replace_office_blocks, rewrite_package, split_selected_word_runs,
     valid_text, word_mark_active,
 )
-from page_text import embedded_text
-from preview import PreviewError, page_dimensions, preview_path, preview_png, rhwp_command, run_converter
+from page_text import embedded_text, spread
+from preview import (
+    MAX_PREVIEW, WORKERS, PreviewError, convert, page_dimensions, preview_path, preview_png, rhwp_command, run_converter,
+)
 from uploads import MAX_FILE
 
 HANGUL_EXTENSIONS = ("hwp", "hwpx")
@@ -118,10 +123,12 @@ def doc_navigation_blocks(data):
 def docx_navigation_blocks(data):
     blocks = []
     with open_package(data) as archive:
-        for order, (identity, section, path, _, _, paragraph, runs) in enumerate(
+        for order, (identity, section, path, _, tag, paragraph, runs) in enumerate(
             office_blocks(archive, "docx", include_empty="stable")
         ):
             item = {"id": identity, "section": section, "text": "".join(run.text for run in runs)}
+            if next(paragraph.iterancestors(tag + "tc"), None) is not None:
+                item["in_word_cell"] = True
             if path == "word/document.xml" and docm_editable_paragraph(paragraph):
                 parent = paragraph.getparent()
                 # Use the same scope for estimating empty rows within this body or cell.
@@ -306,6 +313,59 @@ def word_locations(data, pdf, count, extension="docx", *, binary_word=False):
     return locations
 
 
+def attach_cell_edit(cell, value, glyphs, width, height, empty_origin=None, render_lines=()):
+    left, top, right, bottom = cell["box"]
+    if value is None or not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+        return
+    contained = [(char, box, 0, row) for row, line in enumerate(glyphs) for char, box in line
+                 if left < (box[0]+box[2])/2 < right and top < (box[1]+box[3])/2 < bottom]
+    expected = normalized(value)
+    if normalized("".join(char for char, *_ in contained)) != expected:
+        # The Hangul PDF may have no Unicode map for one of the rendered fonts.
+        # Its render tree still identifies the source cell and supplies run bounds.
+        if not render_lines or not expected:
+            return
+        contained = [(char, box, 0, row) for row, line in enumerate(render_lines) for char, box in line]
+        if normalized("".join(char for char, *_ in contained)) != expected:
+            return
+    if not value.strip():
+        x, y, size = empty_origin or (left + 6 / width, top + 8 / height, 11)
+        if not left <= x < right or not top <= y < bottom:
+            return
+        rows, ink = [[0, y, [x] * (len(value) + 1)]], None
+    else:
+        matched = [(char, box, page, row) for letter, box, page, row in contained
+                   for char in normalized(letter)]
+        rows = docx_visual_rows(value, matched)
+        if not rows or any(any(a > b for a, b in zip(xs, xs[1:])) for _, _, xs in rows):
+            return
+        ink = hit_box([box for _, box, _, _ in matched])
+        # PDF loose glyph metrics may cross a border by a fraction of a point.
+        if (ink[0] < left - .0005 or ink[2] > right + .0005
+                or ink[1] < top - .0005 or ink[3] > bottom + .0005):
+            return
+        first = [box for _, box, _, row in matched if row == matched[0][3]]
+        size = max(6, min(40, (max(b[3] for b in first) - min(b[1] for b in first)) * height * .8))
+    cell["inline"] = {"text": value, "rows": rows, "ink": ink, "size": size}
+
+
+def separate_cell_hits(tables):
+    def overlaps(a, b):
+        return min(a[2], b[2])-max(a[0], b[0]) > .0002 and min(a[3], b[3])-max(a[1], b[1]) > .0002
+
+    for table in tables:
+        bounds = table.get("box")
+        if bounds is None:
+            continue
+        conflicts = any(other is not table and other.get("box") and overlaps(bounds, other["box"])
+                        for other in tables)
+        cells = table["cells"]
+        for cell in cells:
+            if "inline" in cell and (conflicts or any(
+                    other is not cell and overlaps(cell["box"], other["box"]) for other in cells)):
+                cell.pop("inline")
+
+
 def hwp_paragraphs(data):
     with open_package(data) as archive:
         for path in archive.namelist():
@@ -330,12 +390,14 @@ def rhwp(args, folder):
     return run_converter([rhwp_command(), *args], folder, env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
 
 
-def hwp_locations(source, page, placement, text):
+def hwp_locations(source, page, placement, text, *, rendered=None):
     folder = source.parent
     number = page - 1
     section = placement["section"]
-    rhwp(["export-render-tree", str(source), "-p", str(number), "-o", str(folder)], folder)
-    root = json.loads((folder/f"render_tree_{page:03d}.json").read_bytes())
+    if rendered is None:
+        rhwp(["export-render-tree", str(source), "-p", str(number), "-o", str(folder)], folder)
+        rendered = json.loads((folder/f"render_tree_{page:03d}.json").read_bytes())
+    root = rendered
     width, height = root["bbox"]["w"], root["bbox"]["h"]
     body = next((item for item in root["children"] if item["type"] == "Body"), {})
     layout = {(item["paraIndex"], item["controlIndex"]): (item["table"], item["kind"] == "partialTable")
@@ -344,6 +406,7 @@ def hwp_locations(source, page, placement, text):
     lines = defaultdict(list)
     empty_lines = {}
     table_cells = {}
+    cell_text_geometry = {}
     tables = []
     for column in body.get("children", []):
         for item in column.get("children", []):
@@ -362,6 +425,21 @@ def hwp_locations(source, page, placement, text):
                     if not fragment and cell["type"] == "Cell":
                         coordinate = cell.get("row"), cell.get("col")
                         left, top, w_cell, h_cell = (cell["bbox"][key] for key in ("x", "y", "w", "h"))
+                        line_nodes = [line for line in cell.get("children", []) if line["type"] == "TextLine"]
+                        if line_nodes:
+                            line = line_nodes[0]["bbox"]
+                            origin = line["x"]/width, (line["y"] + line["h"]/2)/height, line["h"] * .6
+                            rendered_lines = []
+                            for text_line in line_nodes:
+                                glyphs = []
+                                for run in text_line.get("children", ()):
+                                    if run["type"] != "TextRun" or not run.get("text"):
+                                        continue
+                                    rx, ry, rw, rh = (run["bbox"][key] for key in ("x", "y", "w", "h"))
+                                    glyphs.extend(spread(run["text"], [rx/width, ry/height,
+                                                                      (rx+rw)/width, (ry+rh)/height]))
+                                rendered_lines.append(glyphs)
+                            cell_text_geometry[table_address, coordinate] = origin, rendered_lines
                         cells[coordinate] = None if coordinate in cells else [
                             left/width, top/height, (left+w_cell)/width, (top+h_cell)/height]
                 tables.append({"address": list(table_address), "box": [x/width, y/height, (x+w)/width, (y+h)/height],
@@ -402,7 +480,7 @@ def hwp_locations(source, page, placement, text):
                           "blank_caret": True,
                           "ink": [bounds[0], bounds[1], (x + min(w, h * 2))/width, bounds[3]],
                           "size": max(8, min(40, h * .75))})
-    return items, tables, table_cells
+    return items, tables, table_cells, cell_text_geometry
 
 
 def exported_tables(source):
@@ -600,6 +678,10 @@ class PagedEditor:
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-document-")
         self.current_key = None
         self.current_page = None
+        self.move_layout = None
+        self.object_moves = []
+        self.word_move_boxes = {}
+        self.hwp_move_xml = None
         self.texts = {}
         self.locations = []
         self.page_objects = []
@@ -607,6 +689,8 @@ class PagedEditor:
         self.tables = []
         self.doc_object_checks = {}
         self.cell_catalog = None
+        self.word_cell_boxes = {}
+        self.word_tables = []
         self.shapes = []
         self.page_shapes = []
         self.shape_xml = None
@@ -650,13 +734,16 @@ class PagedEditor:
     def close(self):
         self.directory.cleanup()
 
-    def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None):
+    def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None,
+               moved_object=None):
         extension = self.source_extension
         key = hashlib.sha256(data).hexdigest()
+        direct_hangul_layout = True
         if extension in HANGUL_EXTENSIONS:
             try:
                 pdf = preview_path(extension, key, lambda: data, hangul_editor=True)
             except PreviewError:
+                direct_hangul_layout = False
                 pdf = preview_path(extension, key, lambda: data)
         else:
             pdf = preview_path(extension, key, lambda: data)
@@ -669,8 +756,13 @@ class PagedEditor:
         formatting = self.hangul_formatting
         paragraph_formats, hangul_fonts = self.hangul_paragraph_formatting, self.hangul_fonts
         changed = key != self.current_key
+        moves = []
+        movement_boxes = {}
+        word_move_boxes = self.word_move_boxes
+        hwp_move_xml = self.hwp_move_xml
         inline_limits = {}
         native_cells = None if changed else self.cell_catalog
+        word_cell_boxes, word_tables_base = self.word_cell_boxes, self.word_tables
         with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
             folder = Path(work)
             if extension in HANGUL_EXTENSIONS:
@@ -684,8 +776,26 @@ class PagedEditor:
                         formatting_catalog(content) if self.hwp_shapes_allowed else (set(), set(), [])
                     )
                     shape_xml = content if (shapes or paragraph_formats) and extension == "hwp" else None
+                    hwp_move_xml = content if self.hwp_shapes_allowed and extension == "hwp" else None
                 placement = json.loads(rhwp(["dump-pages", str(source), "-p", str(number-1), "--json"], folder))["pages"][0]
-                objects, tables, page_cells = hwp_locations(source, number, placement, texts)
+                rhwp(["export-render-tree", str(source), "-p", str(number-1), "-o", str(folder)], folder)
+                rendered = json.loads((folder/f"render_tree_{number:03d}.json").read_bytes())
+                objects, tables, page_cells, cell_geometry = hwp_locations(
+                    source, number, placement, texts, rendered=rendered)
+                render_bounds = rendered["bbox"]
+                if (self.hwp_shapes_allowed and direct_hangul_layout
+                        and abs(render_bounds["w"] - width * 96 / 72) < 1
+                        and abs(render_bounds["h"] - height * 96 / 72) < 1):
+                    movement_xml = data if extension == "hwpx" else hwp_move_xml
+                    if movement_xml is not None:
+                        with open_package(movement_xml) as archive:
+                            try:
+                                _, _, body = object_move.source_body(archive, placement["section"])
+                            except ValueError:
+                                pass
+                            else:
+                                movement_boxes = object_move.hangul_move_layout(body, rendered, placement)
+                                moves = object_move.page_moves(body, movement_boxes)
                 if len(placement["columns"]) == 1:
                     for item in placement["columns"][0]["items"]:
                         if item["kind"] != "fullParagraph" or item.get("isEndnote"):
@@ -707,15 +817,16 @@ class PagedEditor:
                                                         exported_tables(source))
                         except PreviewError:
                             pass
+                glyphs = embedded_text(pdf, number) if tables else []
                 for table in tables:
                     address = tuple(table["address"])
-                    supported, grid, spans, layout, subdivision, repeat_header, page_mode = (native_cells or {}).get(
-                        address, ({}, False, {}, {}, False, None, None))
+                    supported, grid, spans, layout, subdivision, repeat_header, page_mode, inline = (native_cells or {}).get(
+                        address, ({}, False, {}, {}, False, None, None, {}))
                     table["repeat_header"] = repeat_header
                     table["page_mode"] = page_mode
                     cells = []
                     for coordinate, box in sorted(page_cells[address].items()):
-                        if box is None or (coordinate not in supported and coordinate not in spans and coordinate not in layout):
+                        if box is None:
                             continue
                         cell = {"coordinate": list(coordinate), "text": supported.get(coordinate),
                                 "box": box, "layout": coordinate in layout}
@@ -724,6 +835,8 @@ class PagedEditor:
                             cell["span"] = list(span)
                         if coordinate in spans:
                             cell["split"] = True
+                        origin, render_lines = cell_geometry.get((address, coordinate), (None, ()))
+                        attach_cell_edit(cell, inline.get(coordinate), glyphs, width, height, origin, render_lines)
                         cells.append(cell)
                     table["cells"] = cells
                     table["editable_grid"] = grid and len(table["cells"]) == table["rows"] * table["columns"]
@@ -731,6 +844,7 @@ class PagedEditor:
                     table["layout_grid"] = (len(layout) == table["rows"] * table["columns"]
                                             and len(table["cells"]) == len(layout)
                                             and all(span == (1, 1) for span in layout.values()))
+                separate_cell_hits(tables)
                 if table_layout is not None:
                     matching = [table for table in tables if table["address"] == table_layout["address"]]
                     if (len(matching) != 1
@@ -752,17 +866,64 @@ class PagedEditor:
             else:
                 if changed:
                     locations = word_locations(data, pdf, count, extension, binary_word=self.extension == "doc")
-                    tables = word_tables(data)
+                    word_tables_base = word_tables(data)
                     if self.extension == "doc":
-                        tables = legacy_word_tables.catalog(data, tables)
+                        word_tables_base = legacy_word_tables.catalog(data, word_tables_base)
+                    elif self.extension == "docx" and word_tables_base:
+                        cell_probe = folder / "cells"
+                        cell_probe.mkdir()
+                        try:
+                            word_cell_boxes = docx_table_cells.probe_boxes(data, cell_probe, pdf)
+                        except PreviewError:
+                            word_cell_boxes = {}
                     shapes = shape_catalog(data, hangul=False, binary_word=self.extension == "doc")
-                else:
-                    tables = self.tables
+                tables = word_tables_base
                 if follow_word is not None:
                     number = next((page for page, items in enumerate(locations, 1)
                                    if any(item["id"] == follow_word for item in items)), number)
                     width, height = sizes[number-1]
                 objects = locations[number-1]
+                if self.extension == "docx" and word_cell_boxes:
+                    glyphs = embedded_text(pdf, number)
+                    grouped = defaultdict(list)
+                    for index, probe in word_cell_boxes.get(number, ()):
+                        cell = dict(probe)
+                        attach_cell_edit(cell, cell["text"], glyphs, width, height)
+                        if "inline" in cell and any(item["id"] == cell["word_id"] for item in objects):
+                            cell["inline"]["word_id"] = cell["word_id"]
+                        grouped[index].append(cell)
+                    tables = [dict(table, cells=grouped[i],
+                                   box=hit_box([cell["box"] for cell in grouped[i]])) if grouped[i] else table
+                              for i, table in enumerate(tables)]
+                    separate_cell_hits(tables)
+                if self.extension == "docx":
+                    try:
+                        if changed:
+                            def render_markers(content):
+                                source, destination = folder / "markers.docx", folder / "markers.pdf"
+                                source.write_bytes(content)
+                                with WORKERS:
+                                    convert(source, destination, "docx")
+                                if not destination.is_file() or not 0 < destination.stat().st_size <= MAX_PREVIEW:
+                                    raise PreviewError(object_move.UNVERIFIED)
+                                return destination
+
+                            word_move_boxes = object_move.word_move_layout(
+                                data, pdf, render_markers, page_dimensions, embedded_text)
+                        with open_package(data) as archive:
+                            _, _, body = object_move.source_body(archive)
+                        movement_boxes = {
+                            address: box for address, (page, box) in word_move_boxes.items() if page == number
+                        }
+                        moves = object_move.page_moves(body, movement_boxes)
+                    except (PdfiumError, PreviewError, ValueError):
+                        word_move_boxes = {}
+        if moved_object is not None:
+            kind, address, destination, old_box = moved_object
+            match = next((move for move in moves if move["kind"] == kind and move["address"] == address), None)
+            if (count != self.page_count or number != self.current_page or match is None
+                    or match["box"] == old_box or ("paragraph", destination) not in movement_boxes):
+                raise ValueError(object_move.BOUNDARY)
         page_shapes = [
             dict(shape, inline_limits=inline_limits[tuple(shape["address"][:2])])
             if len(shape["address"]) == 3 else shape
@@ -785,11 +946,15 @@ class PagedEditor:
             self.word_styles, self.word_headings = legacy_word_text.presentation_catalog(data, locations)
         self.current_key = key
         self.current_page = number
+        self.move_layout = uuid4().hex
+        self.object_moves, self.word_move_boxes = moves, word_move_boxes
+        self.hwp_move_xml = hwp_move_xml
         self.page_objects = objects
         self.page_count = count
         self.tables, self.shapes, self.shape_xml = tables, shapes, shape_xml
         self.page_shapes = page_shapes
         self.cell_catalog = native_cells
+        self.word_cell_boxes, self.word_tables = word_cell_boxes, word_tables_base
         self.texts, self.locations = texts, locations
         self.hangul_formatting, self.hangul_fonts = formatting, hangul_fonts
         self.hangul_paragraph_formatting = paragraph_formats
@@ -802,6 +967,7 @@ class PagedEditor:
                                      for item in locations[page - 1] if item.get("word_rows"))
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
                 "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
+                "object_moves": moves, "move_layout": self.move_layout,
                 "word_neighbors": neighbors,
                 "image": str(png), "fonts": fonts, "font_families": editor_font_families(),
                 "word_styles": self.word_styles, "word_headings": self.word_headings,
@@ -816,6 +982,7 @@ class PagedEditor:
         found = {}
         follow_word = None
         expected = None
+        moved_object = None
         selection_change = None
         copied = self.word_format_copied
         copied_text = self.word_text_copied
@@ -892,6 +1059,8 @@ class PagedEditor:
                     found = {"selected": target, "text_selection": span,
                              "text_selection_focus": operation != "replace_current"}
                     selection_change = ((item["text"], selection), (expected, span))
+        elif operation == "move_page_object":
+            updated, moved_object = self.move_page_object(source, number, text_edit, value)
         elif operation == "replace_all":
             if self.track_changes:
                 raise ValueError("모두 바꾸려면 먼저 변경 추적을 끄세요.")
@@ -965,7 +1134,7 @@ class PagedEditor:
             layout = {"address": value["address"], "coordinates": coordinates,
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
         result = self.render(updated, number, keep_inline_shape=selected_shape, table_layout=layout,
-                             follow_word=follow_word)
+                             follow_word=follow_word, moved_object=moved_object)
         # A deletion can remove a block and renumber following blocks. Never select its successor.
         if expected is not None and found and not any(
                 item["id"] == follow_word and item["text"] == expected for item in result["objects"]):
@@ -1024,10 +1193,43 @@ class PagedEditor:
             if operation == "edit_table_span" and value["change"] == "merge":
                 coordinate = list(map(min, zip(coordinate, value["end"])))
             result["table_selection"] = {"address": address, "coordinate": coordinate}
+        if operation == "edit_inline_cell":
+            result["table_selection"] = {key: value[key] for key in ("address", "coordinate")}
         if layout is not None:
             result["table_selection"] = {key: value[key] for key in ("address", "coordinate", "end") if key in value}
         return dict(result, undo=index > 0, redo=index+1 < len(self.states), dirty=index > 0,
                     track_changes=self.track_changes)
+
+    def move_page_object(self, source, number, text_edit, value):
+        if (self.extension not in ("docx", "hwp", "hwpx") or self.track_changes or text_edit
+                or not isinstance(value, dict) or type(number) is not int or number != self.current_page
+                or value.get("digest") != self.current_key or self.move_layout is None
+                or value.get("layout") != self.move_layout):
+            raise ValueError(object_move.STALE)
+        kind, address = value.get("kind"), value.get("address")
+        destination, edge = value.get("destination"), value.get("edge")
+        if any(not isinstance(path, list) or any(type(i) is not int for i in path)
+               for path in (address, destination)):
+            raise ValueError(object_move.STALE)
+        move = next((move for move in self.object_moves
+                     if move["kind"] == kind and move["address"] == address), None)
+        if move is None or move.get("reason"):
+            raise ValueError(move["reason"] if move is not None else object_move.UNSAFE)
+        if not any(target["address"] == destination and target["edge"] == edge for target in move["targets"]):
+            raise ValueError(object_move.BOUNDARY)
+        section = address[0] if self.extension in HANGUL_EXTENSIONS else None
+        updated, new_address, new_destination, order = object_move.reorder(
+            self.hwp_move_xml if self.extension == "hwp" else source, kind, address, destination, edge,
+            section=section)
+        if self.extension == "hwp":
+            binary = object_move.hwp_reorder(source, section, order)
+            verify_hwp_streams(source, io.BytesIO(binary), section, object_move.UNVERIFIED)
+            with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                document = Path(work) / "move.hwp"
+                document.write_bytes(binary)
+                object_move.verify_hwp_order(updated, hangul_xml(document), section)
+            updated = binary
+        return updated, (kind, list(new_address), new_destination, move["box"])
 
     def find_text(self, data, number, value):
         if self.extension not in HANGUL_EXTENSIONS:
@@ -1228,7 +1430,7 @@ class PagedEditor:
                 number = self.current_page
                 placement = json.loads(rhwp(["dump-pages", str(output), "-p", str(number-1), "--json"],
                                             folder))["pages"][0]
-                _, visible, _ = hwp_locations(output, number, placement, {})
+                _, visible, _, _ = hwp_locations(output, number, placement, {})
                 grid = next((table for table in visible if table["address"] == chosen["address"]), None)
                 if grid is None or grid["box"][0] < 0 or grid["box"][2] > 1:
                     raise ValueError("칸을 추가하면 표가 쪽 너비를 벗어납니다.")
@@ -1303,7 +1505,63 @@ class PagedEditor:
                     raise ValueError(SPAN_MISMATCH)
             return output.read_bytes()
 
+    def edit_inline_cell(self, source, value):
+        if (self.extension not in ("docx", *HANGUL_EXTENSIONS) or not isinstance(value, dict)
+                or value.get("digest") != self.current_key or self.track_changes):
+            raise ValueError(UNSAFE_CELL)
+        address, coordinate = value.get("address"), value.get("coordinate")
+        if (not isinstance(address, list) or not isinstance(coordinate, list)
+                or any(type(i) is not int for i in address + coordinate)):
+            raise ValueError(UNSAFE_CELL)
+        tables = [table for table in self.tables if table["address"] == address]
+        if len(tables) != 1:
+            raise ValueError(UNSAFE_CELL)
+        cell = next((cell for cell in tables[0].get("cells", ()) if cell["coordinate"] == coordinate), None)
+        if cell is None or "inline" not in cell:
+            raise ValueError(UNSAFE_CELL)
+        original = cell["inline"]["text"]
+        changes = validate_edits(original, value.get("text"), value.get("changes"))
+        if value["text"] == original:
+            return source
+        if self.extension == "docx":
+            return docx_table_cells.replace(source, address[0], tuple(coordinate), original, changes)
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            folder = Path(work)
+            document = folder / f"source.{self.extension}"
+            document.write_bytes(source)
+            native = next((table for table in exported_tables(document)
+                           if [table["section"], table["paragraph"], table["control"]] == address), None)
+            if native is None:
+                raise ValueError(UNSAFE_CELL)
+            expected = replace_inline_cell(hangul_xml(document), native, tuple(coordinate), original, changes)
+            if self.extension == "hwpx":
+                return expected
+            row, col = coordinate
+            base = ["--table", str(native["index"]), "--row", str(row), "--col", str(col)]
+            current = document
+            for i, (start, end, inserted) in enumerate(changes):
+                at = [*base, "--offset", str(start)]
+                # Insert before deleting so replacement inherits the style at the left edge.
+                if inserted:
+                    out = folder / f"insert-{i}.hwp"
+                    rhwp(["edit", "insert-text-in-cell", str(current), *at, "--text", inserted,
+                          "-o", str(out)], folder)
+                    current = out
+                if start != end:
+                    out = folder / f"delete-{i}.hwp"
+                    rhwp(["edit", "delete-text-in-cell", str(current), *base,
+                          "--offset", str(start+len(inserted)), "--count", str(end-start),
+                          "-o", str(out)], folder)
+                    current = out
+            verify_hwp_streams(source, current, native["section"], UNSAFE_CELL)
+            verify_cell(expected, hangul_xml(current), native, tuple(coordinate), inline=True)
+            return current.read_bytes()
+
     def apply(self, source, operation, text_edit, target, value, selection=None):
+        if operation == "edit_inline_cell":
+            if text_edit:
+                raise ValueError(UNSAFE_CELL)
+            return self.edit_inline_cell(source, value)
         if self.extension == "doc" and operation == "doc_shape_color":
             if text_edit or not isinstance(value, dict) or value.get("digest") != self.current_key:
                 raise ValueError("편집할 도형을 다시 선택하세요.")
