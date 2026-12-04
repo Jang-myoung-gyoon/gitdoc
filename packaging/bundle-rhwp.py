@@ -126,8 +126,11 @@ def release_notices(names, read):
 
 
 def check_compatibility(binary):
-    env = dict(os.environ, PATH="", RHWP_WEBFONT_OFFLINE="1")
     with tempfile.TemporaryDirectory(prefix="GitDoc rhwp 한글 ") as directory:
+        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("RHWP_")}
+        env.update(PATH="", HOME=directory, USERPROFILE=directory, APPDATA=directory,
+                   LOCALAPPDATA=directory, XDG_CACHE_HOME=directory, RHWP_WEBFONT_OFFLINE="1")
+
         def run(*args):
             return subprocess.run([binary, *args], cwd=directory, env=env, check=True,
                                   timeout=60, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout

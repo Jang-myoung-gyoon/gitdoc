@@ -141,9 +141,11 @@ def main(app, install, home):
     if windows:
         for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
             check((expected.parent / name).is_file(), f"missing app-local rhwp dependency {name}")
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith(("DOCVERS_", "RHWP_"))}
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(("DOCVERS_", "RHWP_"))}
     env.update(PATH="", HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "AppData/Roaming"),
-               DOCVERS_DB=str(home / "한글 QA.sqlite3"), RHWP_WEBFONT_OFFLINE="1")
+               LOCALAPPDATA=str(home / "AppData/Local"), XDG_CACHE_HOME=str(home / "cache"),
+               DOCVERS_DB=str(home / "한글 QA.sqlite3"))
     check(shutil.which("rhwp", path=env["PATH"]) is None, "rhwp is exposed on the smoke PATH")
     script = """
 import os
@@ -152,16 +154,21 @@ import sys
 from preview import PreviewError, rhwp_command, rhwp_version
 from store import DATA
 expected = Path(sys.argv[1])
-chosen = Path(rhwp_command(require_current=True))
-assert chosen == expected, f'chose {chosen}, expected {expected}'
+assert os.environ["PATH"] == ""
 assert not (DATA / 'tools').exists() and 'DOCVERS_RHWP' not in os.environ
+for require_current in (False, True):
+    chosen = Path(rhwp_command(require_current=require_current))
+    assert chosen == expected, f'chose {chosen}, expected {expected}'
+print(f'Installed Hangul converter selected: {str(chosen)!a}', flush=True)
 try:
     version = rhwp_version(str(chosen), None)
 except PreviewError as error:
-    stderr = getattr(error.__cause__, 'stderr', b'')
-    raise SystemExit(f'{str(chosen)!a}: {error} {stderr.decode(errors="replace")}') from error
+    cause = error.__cause__
+    stderr = getattr(cause, 'stderr', None)
+    detail = stderr.decode(errors="replace").strip() if stderr else str(cause or error)
+    raise SystemExit(f'Installed converter version probe failed: {detail}') from error
 assert version == (0, 9, 0), version
-print(f'Installed Hangul converter: {str(chosen)!a}, version {version}')
+print(f'Installed Hangul converter version: {".".join(map(str, version))}')
 """
     subprocess.run([sys.executable, *ISOLATED, "-c", script, str(expected)], cwd=app, env=env,
                    check=True, timeout=60)

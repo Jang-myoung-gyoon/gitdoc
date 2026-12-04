@@ -118,7 +118,8 @@ sign_runtime_code() {
     fi
 }
 
-sign_bundle() {
+sign_bundle() (
+    bundle=$1
     # Sign leaves before their containing bundles, including code shipped as runtime resources.
     find "$bundle/Contents/Resources/python" "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks" -depth -print > "$stage/code-paths"
     while IFS= read -r code; do
@@ -149,7 +150,7 @@ sign_bundle() {
     done < "$stage/code-paths"
     sign_runtime_code "$bundle"
     codesign --verify --deep --strict "$bundle"
-}
+)
 
 package() {
     if [ -n "${CODESIGN_KEYCHAIN:-}${CODESIGN_IDENTITY:-}" ]; then
@@ -160,11 +161,13 @@ package() {
 
     stage=$(mktemp -d dist/.dmg.XXXXXX)
     trap 'rm -rf "$stage"' 0
-    /usr/bin/python3 -B packaging/bundle-rhwp.py macos-arm64 "$bundle/Contents/MacOS" "$bundle/Contents/Resources/licenses/rhwp" --verify-stage
-    sign_bundle
-    codesign --verify --strict "$bundle/Contents/MacOS/rhwp"
     mkdir "$stage/image"
-    ditto "$bundle" "$stage/image/GitDoc.app"
+    staged_bundle="$stage/image/GitDoc.app"
+    ditto "$bundle" "$staged_bundle"
+    /usr/bin/python3 -B packaging/bundle-rhwp.py macos-arm64 "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources/licenses/rhwp" --verify-stage
+    # Keep the verified upstream bytes in the assembled app until packaging succeeds.
+    sign_bundle "$staged_bundle"
+    codesign --verify --strict "$staged_bundle/Contents/MacOS/rhwp"
     ln -s /Applications "$stage/image/Applications"
     # Hosted runners sometimes report the staging folder as busy.
     attempt=1
@@ -178,6 +181,8 @@ package() {
         sign "$image" --identifier local.gitdoc.desktop.dmg
         codesign --verify --strict "$image"
     fi
+    ditto "$staged_bundle" "$bundle"
+    codesign --verify --deep --strict "$bundle"
     echo "$image"
 }
 

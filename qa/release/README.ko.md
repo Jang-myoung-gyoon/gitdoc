@@ -74,8 +74,12 @@ macOS arm64 DMG와 Windows x64 Inno 설치본 각각에서 `packaging/smoke-hang
 | macOS 설치본 | 복사한 ad-hoc 앱에서 번들 경로를 선택했다. 관리형 작업 환경이 `sandbox-exec`에 `Operation not permitted`를 반환해 스모크가 버전 확인에서 중단됐다. DMG 생성은 `hdiutil` 장치 오류로 중단됐다. 별도 진단용 복사본에서 변환기 래퍼 없이 브리지·웹·MCP 왕복을 확인했다. Finder·Sparkle·Developer ID·공증 및 실제 설치본 검증은 미완료다. |
 | Windows x64 | PE32+ AMD64와 Visual C++ 런타임 import를 확인했다. Inno 설치, 실행, 덮어쓰기 및 GUI 검증은 Windows 러너에서 수행해야 한다. |
 
-업스트림 패키지 워크플로는 공식 v0.1.9 설치 자산의 SHA-256을 확인한 뒤 동일 설치 경로에서 교체와 데이터 보존을 검사한다. 후보의 설치 파일 SHA-256, 번들 rhwp의 경로·버전 및 바이너리 확인 결과는 작업 로그에 남는다. 화면 조작과 네트워크를 끈 환경의 결과는 별도로 기록한다.
+업스트림 패키지 워크플로는 공식 v0.1.9 설치 자산의 SHA-256을 확인한 뒤 동일 설치 경로에서 교체와 데이터 보존을 검사한다. 후보의 설치 파일 SHA-256, 번들 rhwp의 경로·버전 및 바이너리 확인 결과는 작업 로그에 남는다. 화면 조작과 네트워크를 끈 환경의 결과는 별도로 기록한다. [GitDoc v0.1.9 설치 자산 및 SHA-256](https://github.com/Jang-myoung-gyoon/gitdoc/releases/expanded_assets/v0.1.9)
 
 macOS DMG 재검증에서 빈 빌드 캐시의 GitHub 조회는 DNS 오류로 실패했다. macOS 패키저는 시스템 curl로 다운로드를 재시도하고, 같은 오류가 반복되면 종료 코드와 원인을 패키징 로그에 남긴다. `GITDOC_RHWP_ARCHIVE`로 지정한 공식 아카이브는 동일한 SHA-256 검사와 HWP/HWPX 왕복 검사를 통과했다. 서명된 앱과 rhwp도 검증했다. 합성 텍스트 파일 하나를 담은 DMG도 이 작업 환경에서 기기 구성 오류로 생성되지 않아, 설치본 검증은 디스크 이미지 서비스를 사용할 수 있는 러너에서 계속해야 한다.
 
-공식 릴리스의 CLI 자산과 소스 태그는 [rhwp v0.9.0 릴리스](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0) 및 [자산 SHA-256](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0)에 기록되어 있다.
+후속 검증에서 합성 DB를 사용한 도구 선택·문서 생성·오프라인 HWP 추출 검사 7개와 출시 QA 검사 20개가 통과했다. ad-hoc 앱의 arm64 rhwp 0.9.0으로 두 형식의 한글 저장·재열기와 PDF 내보내기도 확인했다. 공백·한글 경로의 복사 앱에서 설치 스모크는 `Contents/MacOS/rhwp`를 선택했고 버전 확인에서 `sandbox_apply: Operation not permitted`를 기록했다. 같은 환경의 빈 명령에서 오류가 재현됐으며 DOCX·PPTX 미리보기 검사에도 영향을 줬다. macOS DMG 설치와 Windows Inno 설치, GUI·업데이터·정식 서명 및 공증 검증은 미완료다.
+
+macOS 패키저는 이미지에 들어갈 복사본에 서명한 뒤 DMG가 생성되면 서명된 앱을 출력 경로에 반영한다. 같은 조립본으로 패키징을 두 번 실행했다. 두 실행 모두 호환성 검사와 서명을 통과한 뒤 DMG 장치 오류가 났으며 조립본 rhwp의 SHA-256은 보존됐다. 이미지 생성 성공을 모의한 검사에서는 이미지에 전달한 rhwp와 출력 앱의 rhwp가 일치했고 출력 앱의 서명이 유효했다.
+
+공식 CLI 아카이브의 MIT 라이선스와 제3자 공지 파일을 설치본에 그대로 포함한다. [rhwp v0.9.0 릴리스 및 소스](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0), [자산 SHA-256](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0), [MIT 라이선스](https://github.com/edwardkim/rhwp/blob/v0.9.0/LICENSE), [제3자 라이선스](https://github.com/edwardkim/rhwp/blob/v0.9.0/THIRD_PARTY_LICENSES.md)
