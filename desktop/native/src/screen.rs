@@ -56,8 +56,7 @@ fn library_heading(ui: &mut Ui) -> (Response, Response) {
 
 fn status_bar(ctx: &Context, notice: &str, error: bool) {
     TopBottomPanel::bottom("status").show(ctx, |ui| {
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add(
                 Label::new(
@@ -73,10 +72,11 @@ fn status_bar(ctx: &Context, notice: &str, error: bool) {
                 } else {
                     Color32::DARK_GRAY
                 };
-                ui.add(Label::new(RichText::new(notice).color(color)).truncate());
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(Label::new(RichText::new(notice).color(color)).truncate());
+                });
             }
         });
-        ui.add_space(3.0);
     });
 }
 
@@ -1144,8 +1144,7 @@ impl GitDoc {
                         }
                         ui.weak("켜면 새 수정안에 승인 또는 반려가 필요합니다.");
                         ui.separator();
-                        let idle = self.form.is_none() && self.deck.is_none() && self.worksheet.is_none() && self.busy == 0;
-                        self.updates.control(ui, idle);
+                        self.updates.control(ui);
                         if ui.button("에이전트 연결…").clicked() {
                             self.agent_setup.open = true;
                             ui.close();
@@ -2968,6 +2967,7 @@ impl eframe::App for GitDoc {
             self.form.is_none() && self.deck.is_none() && self.worksheet.is_none() && self.busy == 0,
         );
         if self.updates.dialog(ctx) {
+            status_bar(ctx, &self.notice, self.error);
             return;
         }
         if self.form.is_none()
@@ -3185,13 +3185,18 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(220.0, 340.0));
         let version = format!("GitDoc v{}", env!("CARGO_PKG_VERSION"));
         let notice = "A long status message ".repeat(20);
-        for message in ["", "Saved", notice.as_str()] {
+        for (message, error) in [
+            ("", false),
+            ("Saved", false),
+            (notice.as_str(), false),
+            (notice.as_str(), true),
+        ] {
             let output = ctx.run(
                 RawInput {
                     screen_rect: Some(screen),
                     ..Default::default()
                 },
-                |ctx| status_bar(ctx, message, false),
+                |ctx| status_bar(ctx, message, error),
             );
             let find_label = |label: &str| {
                 output.shapes.iter().find_map(|entry| match &entry.shape {
@@ -3201,14 +3206,16 @@ mod tests {
             };
             let (entry, version_text) = find_label(&version).expect("version label");
             assert!(!version_text.galley.elided);
-            let bounds = Rect::from_min_size(version_text.pos, version_text.galley.size());
+            let bounds = version_text.galley.rect.translate(version_text.pos.to_vec2());
             assert!(entry.clip_rect.intersect(screen).contains_rect(bounds));
-            assert!(bounds.left() < screen.left() + 16.0);
+            assert!(bounds.right() > screen.right() - 16.0);
             assert!(bounds.bottom() > screen.bottom() - 16.0);
 
             if !message.is_empty() {
                 let (_, notice_text) = find_label(message).expect("notice label");
-                assert!(notice_text.pos.x >= bounds.right() + 6.0);
+                let notice_bounds = notice_text.galley.rect.translate(notice_text.pos.to_vec2());
+                assert!(notice_bounds.right() <= bounds.left() - 6.0);
+                assert!(notice_bounds.left() < screen.left() + 16.0);
                 assert_eq!(notice_text.galley.elided, message == notice);
             }
         }

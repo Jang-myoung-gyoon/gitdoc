@@ -2,7 +2,7 @@
 
 Install GitDoc 0.1.4 over the existing 0.1.3 install to enable update checks. On macOS, quit GitDoc and replace GitDoc.app in Applications. On Windows, run the installer from the official release for the same user and installation directory. The Inno Setup AppId remains the same. Keep the existing database path, including any custom DOCVERS_DB setting.
 
-While the app is open and idle, GitDoc checks for information once at startup and again after 24 hours. Open **설정 → 업데이트 확인…** to view a release. On macOS, approve installation after closing other active GitDoc editing sessions. For unsigned Windows releases, use the official download link and run the installer yourself. The automatic check only fetches release information.
+While the app is open and idle, GitDoc checks for information once at startup and again after 24 hours. Open **설정 → 업데이트 확인…** to compare the installed version with the latest official release. Choose **같은 버전 다시 설치** to reinstall an identical version, or choose **새 버전 설치** for a newer version, then confirm. The approval expires after five minutes. On macOS, close other GitDoc windows and approve the installation in Sparkle. For unsigned Windows releases, confirmation opens the exact release page for manual installation. Both scheduled and initial user checks fetch release metadata only.
 
 ## macOS release gate
 
