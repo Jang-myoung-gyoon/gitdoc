@@ -14,6 +14,7 @@ from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession
 from desktop.document_objects import DRAWING, HANGUL, WORD_SHAPES, WORD_TAG
 from desktop.exporting import convert_format
+from desktop.hangul_cells import xml_signature
 from desktop.hangul_format import HEADER, HH, format_paragraph, property_signature
 from desktop.paged_editor import PagedEditor, hangul_insert_order, rhwp
 from editing import open_package, parse_part
@@ -175,6 +176,99 @@ class DocumentObjectChecks:
         for extension in self.extensions:
             with self.subTest(extension=extension):
                 self.check_shape_edits(extension)
+
+    def test_move_existing_page_objects_through_the_bridge(self):
+        for extension in self.extensions:
+            if extension == "doc":
+                continue
+            for kind in ("shape", "table"):
+                with self.subTest(extension=extension, kind=kind):
+                    self.check_page_object_move(extension, kind)
+
+    def check_page_object_move(self, extension, kind):
+        path = self.folder / f"sample.{extension}"
+        version = register_document(str(path), f"Move {kind} in {extension}")["version"]
+        document, original = version["document_id"], version["id"]
+        session = CanvasSession()
+        self.addCleanup(session.close)
+        session.open(document, "main", original, 1)
+        self.insert(session, extension, "table", [2, 3])
+        for _ in range(2):
+            self.insert(session, extension, "shape", "rectangle")
+        base = session.save("Create adjacent native objects", 1)["id"]
+        review_revision(document, base, "approve", original)
+        page = session.open(document, "main", base, 1)
+        source = session.working.data
+        matches = [obj for obj in page["object_moves"] if obj["kind"] == kind]
+        self.assertEqual(len(matches), 2 if kind == "shape" else 1)
+        move = matches[-1]
+        destination = move["targets"][0]
+        request = dict(digest=page["edit_digest"], layout=page["move_layout"], kind=kind,
+                       address=move["address"], destination=destination["address"], edge=destination["edge"])
+
+        def drop(value, number=1):
+            return session.page(number=number, operation="move_page_object", value=value)
+
+        with self.assertRaises(ValueError):
+            drop(request, 2)
+        with self.assertRaises(ValueError):
+            drop(dict(request, destination=[999]))
+        refreshed = session.page(number=1)
+        with self.assertRaises(ValueError):
+            drop(request)
+        self.assertEqual(session.working.data, source)
+        self.assertFalse(refreshed["undo"])
+        request["layout"] = refreshed["move_layout"]
+        if extension == "hwpx" and kind == "shape":
+            # A drop can be structurally valid but lose the exact source address
+            # when the candidate is paginated. Keep the previous page and undo state.
+            with patch("desktop.paged_editor.object_move.page_moves", return_value=[]):
+                with self.assertRaisesRegex(ValueError, "문단 경계"):
+                    drop(request)
+            self.assertEqual(session.working.data, source)
+            self.assertEqual(session.working.position, 0)
+            self.assertEqual(session.working.current_key, refreshed["edit_digest"])
+            self.assertEqual(session.working.move_layout, refreshed["move_layout"])
+        before_png = self.image(refreshed)
+        moved = drop(request)
+        self.assertTrue(moved["undo"])
+        self.assertNotEqual(moved["edit_digest"], refreshed["edit_digest"])
+        self.assertIsNotNone(ImageChops.difference(before_png, self.image(moved)).getbbox())
+        self.assertEqual(session.working.position, 1)
+        undo = session.page(number=1, operation="undo")
+        self.assertEqual(undo["edit_digest"], page["edit_digest"])
+        self.assertEqual(session.working.data, source)
+        self.assertEqual(session.page(number=1, operation="redo")["edit_digest"], moved["edit_digest"])
+        revision = session.save("Move the selected native object", 1)
+        review_revision(document, revision["id"], "approve", base)
+        reopened = session.open(document, "main", revision["id"], 1)
+        self.assertEqual(reopened["edit_digest"], moved["edit_digest"])
+        self.assertEqual(reopened["object_moves"], moved["object_moves"])
+        with store.database(readonly=True) as db:
+            saved = store.find_version(db, document, revision["id"], "content, extension")
+            unchanged = store.find_version(db, document, base, "content")
+            original_record = store.find_version(db, document, original, "content")
+        self.assertEqual(saved["extension"], extension)
+        self.assertTrue(matches_format(extension, saved["content"]))
+        self.assertEqual(unchanged["content"], source)
+        self.assertEqual(original_record["content"], path.read_bytes())
+        self.assertEqual(self.table_sizes(extension, saved["content"]), [(2, 3)])
+        before = self.native_body_signature(extension, source)
+        after = self.native_body_signature(extension, saved["content"])
+        self.assertNotEqual(before, after)
+        self.assertCountEqual(before, after)
+
+    @staticmethod
+    def native_body_signature(extension, data):
+        if extension == "hwp":
+            data = convert_format("hwp", "hwpx", data)
+        with open_package(data) as archive:
+            if extension == "docx":
+                body = parse_part(archive, "word/document.xml").find(WORD_TAG + "body")
+            else:
+                body = parse_part(archive, "Contents/section0.xml")
+            return [xml_signature(node, skip=frozenset({HANGUL + "linesegarray"}),
+                                  synthetic_ids=extension == "hwp") for node in body]
 
     def check_shape_edits(self, extension):
         path = self.folder / f"sample.{extension}"

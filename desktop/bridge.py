@@ -22,7 +22,7 @@ from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
 from desktop.legacy_word import open_doc, read_structure
 from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
-from editing import docx_tracked_changes, editable_office_blocks, odt_edit_targets, read_pdf_notes
+from editing import docx_tracked_changes, editable_office_blocks, odt_edit_targets, open_package, paste_cells, read_pdf_notes
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions, reused_pages
@@ -319,6 +319,26 @@ def edit(doc, branch, base, fields, reason, file=None):
     return saved_version(doc, version)
 
 
+def open_worksheet(doc, version):
+    with database(readonly=True) as db:
+        record = item(db, doc, version, "extension, content")
+    extension, data = record["extension"], record["content"]
+    if extension not in WORKBOOK_EXTENSIONS:
+        raise ValueError("셀을 편집할 수 있는 문서를 선택하세요.")
+    if extension in ("xlsx", "xlsm"):
+        # Check the package guard before offering edits to a signed workbook.
+        with open_package(data):
+            pass
+    return read_workbook(extension, data, for_edit=True)
+
+
+def save_worksheet(doc, branch, base, changes):
+    fields = {"operation": "edit_worksheet_cells", "changes": changes}
+    version = save_document_edit(doc, branch, base, fields, "셀 편집",
+                                 expected_mode="cell", use_workspace_policy=True)
+    return saved_version(doc, version)
+
+
 def saved_version(doc, version):
     with database(readonly=True) as db:
         return dict(item(db, doc, version, "id, status"))
@@ -488,6 +508,7 @@ OPERATIONS = {
     "odt_targets": odt_targets,
     "legacy_word_structure": legacy_word_structure,
     "browser": open_browser_view, "font_raster": font_raster,
+    "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_save": save_worksheet,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,
 }

@@ -7,11 +7,13 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from lxml import etree
+
 import store
 from blank_documents import blank_bytes
 from delimited import TABLE_NAME, table_rows
-from desktop.bridge import edit, edit_contents, view
-from editing import modify_document
+from desktop.bridge import content as version_content, edit, edit_contents, register, save_file, view
+from editing import modify_document, parse_part, rewrite_package
 from extract import matches_format
 from mcp_server import server
 from preview import BUNDLED_BIN, PreviewError, executable
@@ -131,6 +133,88 @@ class AdditionalFormatTests(unittest.TestCase):
                     self.assertEqual(original.namelist(), updated.namelist())
                     self.assertEqual([name for name in original.namelist()
                                       if original.read(name) != updated.read(name)], [part])
+
+    def test_workbook_add_sheet_saves_and_reopens_without_touching_existing_sheets(self):
+        for extension in ("xlsx", "xlsm"):
+            with self.subTest(extension=extension):
+                data = blank_bytes(extension)
+                for address, kind, value in (("A1", "number", "7"), ("B1", "formula", "=A1*2")):
+                    data = modify_document(extension, data, {
+                        "operation": "edit_cell", "sheet": "Sheet1", "cell": address,
+                        "value_kind": kind, "value": value,
+                    }, MAX_FILE)
+                data = modify_document(extension, data, {"operation": "add_sheet"}, MAX_FILE)
+                stream = io.BytesIO(data)
+                if extension == "xlsm":
+                    with ZipFile(stream, "a") as package:
+                        package.writestr("xl/vbaProject.bin", b"synthetic opaque VBA")
+                data = stream.getvalue()
+                source = store.DATABASE.parent / f"source.{extension}"
+                source.write_bytes(data)
+                doc = register(str(source), "Synthetic workbook")
+                with store.database(readonly=True) as db:
+                    base = store.find_document(db, doc)["current_id"]
+                before = view(doc, [base])["books"][0]
+                self.assertEqual(before[0]["cells"]["A1"][0], "7")
+                self.assertEqual(before[0]["cells"]["B1"][1], "A1*2")
+                result = edit(doc, "main", base, {"operation": "add_sheet"}, "Add sheet")
+                saved = source.with_stem("saved")
+                self.assertEqual(save_file(doc, result["id"], saved, extension), extension)
+                updated = saved.read_bytes()
+                self.assertTrue(matches_format(extension, updated))
+                expected = before + [{"name": "Sheet3", "cells": {}, "merges": []}]
+                self.assertEqual(read_workbook(extension, updated), expected)
+                self.assertEqual(view(doc, [base, result["id"]])["books"], [before, expected])
+                self.assertEqual(source.read_bytes(), data)
+                self.assertEqual(version_content(doc, base), data)
+                with ZipFile(stream) as original, ZipFile(saved) as after:
+                    changed = {path for path in original.namelist() if original.read(path) != after.read(path)}
+                    self.assertEqual(changed, {"xl/workbook.xml", "xl/_rels/workbook.xml.rels", "[Content_Types].xml"})
+                    self.assertEqual(set(after.namelist()) - set(original.namelist()),
+                                     {"xl/worksheets/sheet3.xml"})
+
+    def test_workbook_add_sheet_avoids_name_id_and_part_collisions_without_resolving_external_target(self):
+        workbook_path = "xl/workbook.xml"
+        relations_path = "xl/_rels/workbook.xml.rels"
+        with ZipFile(io.BytesIO(blank_bytes("xlsx"))) as package:
+            workbook = parse_part(package, workbook_path)
+            sheet = workbook.find("./{*}sheets/{*}sheet")
+            sheet.set("name", "sHeEt1")
+            sheet.set("sheetId", "4294967295")
+            relations = parse_part(package, relations_path)
+            end = etree.SubElement(relations, relations[0].tag, Id="rId77", TargetMode="External",
+                                   Type="urn:synthetic-external", Target="https://example.invalid/data.xlsx")
+            source = rewrite_package(package, {workbook_path: workbook, relations_path: relations},
+                                     additions={"xl/worksheets/_rels/SHEET2.xml.rels": b"opaque orphan"})
+        with patch("socket.socket.connect") as connect, patch("socket.getaddrinfo") as resolve, \
+                patch("editing.convert_for_edit") as convert_edit, patch("workbook.convert_format") as convert_view:
+            self.assertEqual([sheet["name"] for sheet in read_workbook("xlsx", source)], ["sHeEt1"])
+            saved = modify_document("xlsx", source, {"operation": "add_sheet"}, MAX_FILE)
+            self.assertEqual([sheet["name"] for sheet in read_workbook("xlsx", saved)], ["sHeEt1", "Sheet2"])
+            for operation in (connect, resolve, convert_edit, convert_view):
+                operation.assert_not_called()
+        with ZipFile(io.BytesIO(saved)) as package:
+            self.assertIn("xl/worksheets/sheet3.xml", package.namelist())
+            updated = parse_part(package, workbook_path)
+            self.assertEqual([sheet.get("sheetId") for sheet in updated.findall("./{*}sheets/{*}sheet")],
+                             ["4294967295", "1"])
+            updated = parse_part(package, relations_path)
+            self.assertEqual(updated.find("./{*}Relationship[@Id='rId77']").attrib, end.attrib)
+            self.assertEqual(len({entry.get("Id") for entry in updated}), len(updated))
+
+    def test_workbook_add_sheet_rejects_structure_lock_and_unsupported_formats(self):
+        path = "xl/workbook.xml"
+        with ZipFile(io.BytesIO(blank_bytes("xlsx"))) as package:
+            workbook = parse_part(package, path)
+            protection = etree.Element(workbook.tag.replace("workbook", "workbookProtection"), lockStructure="1")
+            sheets = workbook.find("{*}sheets")
+            workbook.insert(workbook.index(sheets), protection)
+            source = rewrite_package(package, {path: workbook})
+        with self.assertRaisesRegex(ValueError, "통합 문서 구조가 보호"):
+            modify_document("xlsx", source, {"operation": "add_sheet"}, MAX_FILE)
+        for extension in ("xls", "ods", "csv", "tsv", "docx", "pdf"):
+            with self.subTest(extension=extension), self.assertRaisesRegex(ValueError, "XLSX·XLSM"):
+                modify_document(extension, b"", {"operation": "add_sheet"}, MAX_FILE)
 
     def test_table_edit_keeps_other_values_and_the_original_encoding(self):
         for extension, data in (

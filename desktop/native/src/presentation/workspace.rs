@@ -1799,6 +1799,77 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn page_object_move_commits_only_on_release_and_uses_the_rendered_address() {
+        for kind in ["shape", "table"] {
+            let ctx = Context::default();
+            let size = vec2(1000.0, 1000.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.zoom = 125.0;
+            editor.edit_digest = "original".into();
+            let layout = json!({
+                "move_layout": "test-layout",
+                "object_moves": [
+                    {"kind": kind, "address": [0, 4], "box": [0.3, 0.15, 0.5, 0.21], "targets": []},
+                    {"kind": kind, "address": [0, 5], "box": [0.3, 0.22, 0.5, 0.28],
+                     "targets": [{"address": [0, 2], "edge": "before", "line": [0.15, 0.13, 0.8]}]}
+                ]
+            });
+            editor.page_moves.replace_layout(&layout);
+            if kind == "table" {
+                editor.page_tables = serde_json::from_value(json!([{
+                    "address": [0, 5], "box": [0.3, 0.22, 0.5, 0.28],
+                    "rows": 1, "columns": 1, "cells": [
+                        {"coordinate": [0, 0], "text": "Cell", "box": [0.3, 0.22, 0.5, 0.28]}
+                    ]
+                }])).unwrap();
+            }
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas_bounds = |output: FullOutput| output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).expect("page canvas");
+            let mut canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+            if kind == "table" {
+                let cell = pos2(canvas.left() + canvas.width() * 0.4, canvas.top() + canvas.height() * 0.25);
+                assert!(click(&ctx, &mut editor, size, cell).is_none());
+                assert_eq!(editor.selected_cell, Some(0));
+                canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+            }
+            let start = if kind == "shape" {
+                pos2(canvas.left() + canvas.width() * 0.4, canvas.top() + canvas.height() * 0.25)
+            } else {
+                pos2(canvas.left() + canvas.width() * 0.3 - 2.0, canvas.top() + canvas.height() * 0.25)
+            };
+            let end = pos2(start.x, canvas.top() + canvas.height() * 0.13);
+            let button = |pos, pressed| Event::PointerButton {
+                pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+            };
+            let press = || vec![Event::PointerMoved(start), button(start, true)];
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![Event::PointerGone]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            let escape = Event::Key {
+                key: Key::Escape, physical_key: None, pressed: true, repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            assert!(frame(&ctx, &mut editor, size, vec![escape]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            editor.page_moves.replace_layout(&layout);
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]).1.is_none());
+            assert!(matches!(
+                frame(&ctx, &mut editor, size, vec![button(end, false)]).1,
+                Some(Command::Page(value)) if value["operation"] == "move_page_object"
+                    && value["value"]["layout"] == "test-layout" && value["value"]["address"] == json!([0, 5])
+                    && value["value"]["destination"] == json!([0, 2])
+            ));
+        }
+    }
+
+    #[test]
     fn shape_toolbar_selects_the_second_duplicate_and_respects_the_contextual_order() {
         for (format, size, title, second_shape) in [
             (
@@ -2451,6 +2522,77 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         );
         assert_eq!(editor.selected_cell, Some(0));
         assert!(editor.toolbar_tab == crate::presentation::toolbar::Tab::Table);
+    }
+
+    #[test]
+    fn paged_cell_click_owns_text_ime_history_and_tab() {
+        for (extension, format) in [("DOCX", Format::Word), ("HWP", Format::Hangul), ("HWPX", Format::Hangul)] {
+            let ctx = Context::default();
+            let size = vec2(1100.0, 850.0);
+            let mut editor = fixture(format, &ctx);
+            editor.extension = extension.into();
+            editor.edit_digest = "snapshot".into();
+            let address = if extension == "DOCX" { json!([1]) } else { json!([0, 2, 1]) };
+            let first = json!({"address": address, "box": [0.1, 0.43, 0.8, 0.49], "rows": 1, "columns": 2,
+                "cells": [
+                    {"coordinate":[0,0], "box":[0.1,0.43,0.45,0.49],
+                     "inline":{"text":"ABC","rows":[[0,0.46,[0.12,0.135,0.15,0.165]]],
+                               "size":11.0,"ink":[0.12,0.45,0.165,0.47]}},
+                    {"coordinate":[0,1], "box":[0.45,0.43,0.8,0.49],
+                     "inline":{"text":"","rows":[[0,0.46,[0.47]]],"size":11.0}}
+                ]});
+            editor.page_tables = serde_json::from_value(json!([first])).unwrap();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let hit = canvas.min + canvas.size() * vec2(0.135, 0.46);
+            assert!(click(&ctx, &mut editor, size, hit).is_none());
+            frame(&ctx, &mut editor, size, vec![]);
+            assert!(editor.inline_cell.is_some());
+            assert!(editor.cell_draft.is_none());
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled)]);
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowRight, Modifiers::NONE));
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowLeft, Modifiers::NONE));
+            assert!(frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::SHIFT)).1.is_none());
+            assert!(editor.error.is_some());
+            frame(&ctx, &mut editor, size, vec![
+                Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+            ]);
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Commit("한".into())),
+                Event::Ime(ImeEvent::Disabled)]);
+            let current = |editor: &Editor| editor.inline_cell.as_ref().unwrap().request("snapshot");
+            assert_eq!(current(&editor)["text"], "A한BC", "{extension}");
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, Modifiers::COMMAND));
+            assert_eq!(current(&editor)["text"], "ABC");
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT));
+            assert_eq!(current(&editor)["text"], "A한BC");
+            let (_, state) = frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::NONE));
+            assert!(matches!(state, Some(Command::Page(params)) if params["operation"] == "edit_inline_cell"
+                && params["value"] == json!({"address":address,"coordinate":[0,0],
+                    "text":"A한BC","changes":[[1,1,"한"]],"digest":"snapshot"})), "{extension}");
+            assert!(editor.next_cell.is_some());
+            let next = editor.next_cell.take().unwrap();
+            editor.waiting = false;
+            editor.focus_inline(next);
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(current(&editor)["coordinate"], json!([0,1]));
+            frame(&ctx, &mut editor, size, vec![Event::Text("X".into())]);
+            assert_eq!(current(&editor)["text"], "X");
+            frame(&ctx, &mut editor, size, doc_key(Key::Backspace, Modifiers::NONE));
+            assert_eq!(current(&editor)["text"], "");
+            assert!(frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::SHIFT)).1.is_none());
+            assert_eq!(current(&editor)["coordinate"], json!([0,0]));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("ㅁ".into())), Event::Ime(ImeEvent::Disabled)]);
+            assert_eq!(current(&editor)["text"], "ABC");
+            frame(&ctx, &mut editor, size, doc_key(Key::Escape, Modifiers::NONE));
+            assert!(editor.inline_cell.is_none());
+        }
     }
 
     #[test]
