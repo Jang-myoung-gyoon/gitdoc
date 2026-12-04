@@ -18,6 +18,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "worksheet.rs"]
+mod worksheet;
+
 fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
@@ -146,8 +149,6 @@ struct Form {
     reason: String,
     file: Option<PathBuf>,
     mode: String,
-    sheet: String,
-    cell: String,
     kind: String,
     find: String,
     replacement: String,
@@ -181,8 +182,6 @@ impl Form {
             reason: String::new(),
             file: None,
             mode: String::new(),
-            sheet: String::new(),
-            cell: String::new(),
             kind: "text".into(),
             find: String::new(),
             replacement: String::new(),
@@ -277,6 +276,7 @@ pub struct GitDoc {
     pane: Pane,
     form: Option<Form>,
     deck: Option<presentation::Editor>,
+    worksheet: Option<worksheet::Editor>,
     zoom: f32,
     show_diff: bool,
     list_changes: bool,
@@ -316,6 +316,7 @@ impl GitDoc {
             pane: Pane::default(),
             form: None,
             deck: None,
+            worksheet: None,
             zoom: 100.0,
             show_diff: false,
             list_changes: false,
@@ -495,8 +496,19 @@ impl GitDoc {
     fn open_form(&mut self, action: Action, title: &'static str, values: Value) {
         self.form = Some(Form::new(action, title, values));
     }
-    fn edit_form(&mut self) {
-        self.open_editor();
+    fn edit_form(&mut self, edit_cell: bool) {
+        let extension = self.record(self.head()).map_or("", |row| text(&row["extension"]));
+        if cell_editable(extension) {
+            let extension = extension.to_owned();
+            let sheet = self.pane.sheets.get(self.pane.sheet).cloned();
+            let cell = cell_position(&self.pane.cell);
+            self.epoch += 1;
+            if self.request("sheet_open", self.epoch, json!({"doc": self.doc, "version": self.head()})) {
+                self.worksheet = Some(worksheet::Editor::new(extension, sheet, cell, edit_cell));
+            }
+        } else {
+            self.open_editor();
+        }
     }
 
     fn open_editor(&mut self) {
@@ -605,70 +617,24 @@ impl GitDoc {
             .unwrap_or("");
         let mode = match extension {
             "docx" | "pptx" | "docm" | "pptm" | "ppt" | "odt" | "odp" => "blocks",
-            "csv" | "tsv" => "table",
-            extension if cell_editable(extension) => "cell",
             "pdf" => "page",
             _ => return,
         };
         let open_blocks = mode == "blocks";
-        let sheet_name = self
-            .pane
-            .sheets
-            .get(self.pane.sheet)
-            .cloned()
-            .unwrap_or_default();
-        let address = if self.pane.cell.is_empty() {
-            "A1".to_owned()
-        } else {
-            self.pane.cell.clone()
-        };
-        let cell_value = rows(&self.pane.data["books"])
-            .last()
-            .and_then(|book| {
-                rows(book)
-                    .iter()
-                    .find(|sheet| text(&sheet["name"]) == sheet_name)
-            })
-            .map(|sheet| &sheet["cells"][&address]);
-        let cell_input = cell_value.map(|cell| {
-            if let Some(formula) = cell[1].as_str() {
-                ("formula", format!("={formula}"))
-            } else {
-                (
-                    if cell[3] == "number" {
-                        "number"
-                    } else {
-                        "text"
-                    },
-                    text(&cell[0]).to_owned(),
-                )
-            }
-        });
         self.open_form(
             Action::Edit,
             match mode {
                 "page" => "PDF 페이지 도구",
-                "cell" | "table" => "셀 수정",
                 _ => "텍스트 수정",
             },
             json!({"doc":self.doc,"branch":self.branch,"base":self.head()}),
         );
         if let Some(form) = &mut self.form {
             form.mode = mode.into();
-            form.sheet = if mode == "table" {
-                "데이터".into()
-            } else {
-                sheet_name
-            };
-            form.cell = address;
             form.page = page;
             if mode == "page" {
                 form.selected_pdf_pages.insert(page);
                 form.pdf_image_page = page;
-            }
-            if let Some((kind, value)) = cell_input {
-                form.kind = kind.into();
-                form.replacement = value;
             }
         }
         if open_blocks {
@@ -724,12 +690,36 @@ impl GitDoc {
         let wanted = match reply.op {
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
             | "edit_contents" | "pdf_text_targets" | "docx_revision_targets"
-            | "deck_open" | "deck_page" | "deck_save" | "deck_font_preview" => {
+            | "deck_open" | "deck_page" | "deck_save" | "deck_font_preview"
+            | "sheet_open" | "sheet_paste" | "sheet_save" => {
                 reply.scope == self.epoch
             }
             _ => true,
         };
         if !wanted {
+            return;
+        }
+        if matches!(reply.op, "sheet_open" | "sheet_paste" | "sheet_save") {
+            let Some(editor) = &mut self.worksheet else { return };
+            match reply.result {
+                Err(error) => editor.fail(error),
+                Ok(data) if reply.op == "sheet_open" => editor.load(data),
+                Ok(data) if reply.op == "sheet_paste" => editor.pasted(data),
+                Ok(version) => {
+                    let (sheet, cell) = editor.destination();
+                    let place = Destination {
+                        ids: vec![self.head(), id(&version["id"])],
+                        branch: Some(self.branch.clone()),
+                        sheet,
+                        cell,
+                        ..Default::default()
+                    };
+                    self.worksheet = None;
+                    self.refresh();
+                    self.open_doc(self.doc, place);
+                    self.notify(saved_message(&version), false);
+                }
+            }
             return;
         }
         if reply.op == "pdf_image_targets" {
@@ -1139,7 +1129,7 @@ impl GitDoc {
                     {
                         self.request_bug_report(request);
                     }
-                    if self.deck.is_some() {
+                    if self.deck.is_some() || self.worksheet.is_some() {
                         return;
                     }
                     ui.menu_button("설정", |ui| {
@@ -1154,7 +1144,7 @@ impl GitDoc {
                         }
                         ui.weak("켜면 새 수정안에 승인 또는 반려가 필요합니다.");
                         ui.separator();
-                        let idle = self.form.is_none() && self.deck.is_none() && self.busy == 0;
+                        let idle = self.form.is_none() && self.deck.is_none() && self.worksheet.is_none() && self.busy == 0;
                         self.updates.control(ui, idle);
                         if ui.button("에이전트 연결…").clicked() {
                             self.agent_setup.open = true;
@@ -1204,7 +1194,7 @@ impl GitDoc {
             .default_width(290.0)
             .width_range(220.0..=425.0)
             .show(ctx, |ui| {
-                if self.deck.is_some() {
+                if self.deck.is_some() || self.worksheet.is_some() {
                     ui.disable();
                 }
                 let (register, blank) = library_heading(ui);
@@ -1502,11 +1492,12 @@ impl GitDoc {
             if let Some(label) = edit_label
                 && ui.add_enabled(
                     selected > 0 && selected == self.head()
+                        && (!cell_editable(&extension) || self.busy == 0)
                         && !(matches!(extension.as_str(), "csv" | "tsv") && self.pane.data["row_key"].is_string()),
                     Button::new(label)
                 ).clicked()
             {
-                self.edit_form();
+                self.edit_form(false);
             }
             if extension == "pdf"
                 && ui.add_enabled(selected > 0 && selected == self.head(), Button::new("본문 수정")).clicked()
@@ -2140,7 +2131,7 @@ impl GitDoc {
         let name = self.pane.sheets.get(self.pane.sheet).unwrap_or(&name);
         let mut cell = None;
         let mut edit_cell = false;
-        let can_edit_cell = self.ids.last() == Some(&self.head())
+        let can_edit_cell = self.busy == 0 && self.ids.last() == Some(&self.head())
             && self
                 .record(self.head())
                 .is_some_and(|record| cell_editable(text(&record["extension"])))
@@ -2275,7 +2266,7 @@ impl GitDoc {
         if let Some(addr) = cell {
             self.pane.cell = addr;
             if edit_cell {
-                self.edit_form();
+                self.edit_form(true);
             }
         }
         self.pane.scroll_to = false;
@@ -2318,6 +2309,33 @@ impl GitDoc {
                         self.register_form(None);
                     }
                 });
+                return;
+            }
+            if let Some(editor) = &mut self.worksheet {
+                let command = editor.show(ui, text(&self.detail["title"]), self.review_enabled);
+                let request = match command {
+                    Some(worksheet::Command::Close) => {
+                        let (sheet, cell) = editor.destination();
+                        if let (Some(sheet), Some(cell)) = (sheet, cell) {
+                            self.select_cell(&sheet, &cell);
+                        }
+                        self.worksheet = None;
+                        None
+                    }
+                    Some(worksheet::Command::Paste { cell, clipboard }) => {
+                        Some(("sheet_paste", json!({"anchor":cell,"text":clipboard})))
+                    }
+                    Some(worksheet::Command::Save(changes)) => Some((
+                        "sheet_save", json!({"doc":self.doc,"branch":self.branch,"base":self.head(),"changes":changes}),
+                    )),
+                    None => None,
+                };
+                if let Some((operation, args)) = request
+                    && !self.request(operation, self.epoch, args)
+                    && let Some(editor) = &mut self.worksheet
+                {
+                    editor.fail(self.notice.clone());
+                }
                 return;
             }
             if let Some(deck) = &mut self.deck {
@@ -2572,38 +2590,6 @@ impl GitDoc {
                             let label = ui.label("바꿀 문구");
                             ui.add(TextEdit::singleline(&mut form.replacement).char_limit(2000))
                                 .labelled_by(label.id);
-                        }
-                        "cell" | "table" => {
-                            let is_table = form.mode == "table";
-                            if !is_table {
-                                let label = ui.label("시트 이름");
-                                ui.text_edit_singleline(&mut form.sheet).labelled_by(label.id);
-                            }
-                            let label = ui.label("셀 주소");
-                            ui.text_edit_singleline(&mut form.cell).labelled_by(label.id);
-                            ComboBox::from_id_salt("value-kind")
-                                .selected_text(match form.kind.as_str() {
-                                    "number" => "숫자",
-                                    "formula" => "수식",
-                                    "clear" => "값 지우기",
-                                    _ => "텍스트",
-                                })
-                                .show_ui(ui, |ui| {
-                                    for (key, label) in [
-                                        ("text", "텍스트"),
-                                        ("number", "숫자"),
-                                        ("formula", "수식"),
-                                        ("clear", "값 지우기"),
-                                    ] {
-                                        if !is_table || matches!(key, "text" | "clear") {
-                                            ui.selectable_value(&mut form.kind, key.into(), label);
-                                        }
-                                    }
-                                });
-                            if form.kind != "clear" {
-                                let label = ui.label(if is_table { "셀 값" } else { "셀 값 또는 수식" });
-                                ui.text_edit_multiline(&mut form.replacement).labelled_by(label.id);
-                            }
                         }
                         _ => {
                             if form.kind == "text" {
@@ -2904,9 +2890,6 @@ impl GitDoc {
                         "page" if form.kind == "ocr_pages" => {
                             json!({"operation":"ocr_pages","pages":form.selected_pdf_pages})
                         }
-                        "cell" | "table" => {
-                            json!({"sheet":form.sheet,"cell":form.cell,"value_kind":form.kind,"value":form.replacement})
-                        }
                         _ => {
                             json!({"page":form.page,"operation":form.kind,"note":form.replacement})
                         }
@@ -2982,13 +2965,14 @@ impl eframe::App for GitDoc {
         }
         self.updates.tick(
             ctx,
-            self.form.is_none() && self.deck.is_none() && self.busy == 0,
+            self.form.is_none() && self.deck.is_none() && self.worksheet.is_none() && self.busy == 0,
         );
         if self.updates.dialog(ctx) {
             return;
         }
         if self.form.is_none()
             && self.deck.is_none()
+            && self.worksheet.is_none()
             && let Some(path) = ctx.input(|i| {
                 i.raw
                     .dropped_files
