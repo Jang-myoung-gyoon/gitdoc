@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from collections import deque
 from functools import lru_cache
 from hashlib import md5
 from io import BytesIO
@@ -38,6 +40,20 @@ MACOS_OFFICE_BIND = ' (allow network-bind (local unix-socket (path-literal (para
 
 class PreviewError(Exception):
     pass
+
+
+# Recent converter calls for local performance evidence. Entries hold only the
+# format, requested range, wall time and success flag, never paths or content.
+CONVERSIONS = deque(maxlen=512)
+CONVERSIONS_LOCK = Lock()
+
+
+def conversion_log(clear=False):
+    with CONVERSIONS_LOCK:
+        entries = list(CONVERSIONS)
+        if clear:
+            CONVERSIONS.clear()
+    return entries
 
 
 def executable(name, env_name, alternative):
@@ -181,6 +197,18 @@ def rhwp_command(*, require_current=False):
 
 
 def convert(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
+    started, ok = time.perf_counter(), False
+    try:
+        convert_once(source, destination, extension, page_range=page_range,
+                     hidden_slides=hidden_slides, hangul_editor=hangul_editor)
+        ok = True
+    finally:
+        with CONVERSIONS_LOCK:
+            CONVERSIONS.append({"extension": extension, "page_range": page_range, "ok": ok,
+                                "seconds": time.perf_counter() - started})
+
+
+def convert_once(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
     folder = source.parent
     env = font_environment(CACHE)
     if extension in ("hwp", "hwpx"):
