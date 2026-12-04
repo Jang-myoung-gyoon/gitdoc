@@ -2,6 +2,7 @@ mod doc_keys;
 mod docx_selection;
 pub(crate) mod find_replace;
 mod hangul_ribbon;
+mod object_move;
 #[cfg(all(test, target_os = "macos"))]
 mod pixel_qa;
 mod shape_tools;
@@ -252,6 +253,7 @@ pub struct Editor {
     word_format_copied: bool,
     word_text_copied: bool,
     object_drag: Option<Vec2>,
+    page_moves: object_move::PageMoves,
     text_drag: Option<(Target, text::CCursor)>,
     resize_drag: Option<Vec2>,
     session: Id,
@@ -337,6 +339,7 @@ impl Editor {
             word_format_copied: false,
             word_text_copied: false,
             object_drag: None,
+            page_moves: object_move::PageMoves::default(),
             text_drag: None,
             resize_drag: None,
             session,
@@ -525,6 +528,7 @@ impl Editor {
         self.font_families
             .sort_by_cached_key(|name| (!hangul_font_families.contains(name), name.to_lowercase()));
         self.font_families.dedup();
+        self.page_moves.replace_layout(result);
         self.page_tables = serde_json::from_value(result["tables"].clone()).unwrap_or_default();
         self.page_shapes = serde_json::from_value(result["shapes"].clone()).unwrap_or_default();
         self.selected_shape = serde_json::from_value::<Vec<u32>>(result["shape_selection"].clone())
@@ -1054,6 +1058,7 @@ impl Editor {
                     | "slide_later"
                     | "delete_object"
                     | "delete_table"
+                    | "move_page_object"
                     | "doc_shape_color"
                     | "doc_picture"
                     | "doc_table"
@@ -1426,6 +1431,7 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        self.page_moves.cancel_on_escape(ui.ctx());
         if self.pending_input.is_none() {
             self.typefaces.clear_preview(ui.ctx());
         }
@@ -1943,7 +1949,6 @@ impl Editor {
         } else {
             None
         };
-        let mapped_pointer = !picking && self.track_rendered_selection(ui, canvas);
         let pointer = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos());
@@ -1951,6 +1956,20 @@ impl Editor {
         if hit.is_some() && !self.waiting && !picking {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
+        let objects = &self.objects;
+        let text_at = |point| objects.iter().any(|item| {
+            item.text.is_some() && item.ink.is_some_and(|ink| project(canvas, ink).contains(point))
+        });
+        let can_move = self.engine_ready() && !self.saving && !self.closing && !self.track_changes
+            && !self.text.as_ref().is_some_and(|edit| edit.changed() || edit.history.composing());
+        let (handling_move, drop) = self.page_moves.draw(
+            ui, canvas, &response, !picking && self.cell_draft.is_none(), can_move,
+            text_at, &self.edit_digest,
+        );
+        if let Some(value) = drop {
+            return Some(self.request(ui.ctx(), "move_page_object", value));
+        }
+        let mapped_pointer = handling_move || (!picking && self.track_rendered_selection(ui, canvas));
         let border = Color32::from_rgb(63, 158, 249);
         if let Some(bounds) = self
             .selected_table
