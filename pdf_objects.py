@@ -10,22 +10,27 @@ from uuid import uuid4
 
 from fontTools import subset
 from fontTools.ttLib import TTFont, TTLibError
-from PIL import ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
-from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, TextStringObject
+from pypdf.generic import (
+    ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject,
+)
 from pypdfium2 import PdfDocument, PdfiumError, raw
 from pypdfium2._helpers.bitmap import PdfPosConv
 
 from font_policy import GENERIC, KOREAN, face_index, family_key, installed_fonts
 from pdf_text_edit import checked_reader, render
 
-KINDS = ("text", "rectangle", "ellipse", "triangle", "arrow")
+KINDS = ("text", "rectangle", "ellipse", "triangle", "arrow", "image")
 LAYER = "/GitDocPDFObjects"
 LIMIT = 64
 INVALID = "PDF 개체를 읽거나 저장할 수 없습니다. 원본은 보존됩니다."
 BOUNDS = "개체를 페이지 안에 놓고 크기를 확인하세요."
 FONT_ERROR = "입력한 글자를 포함하고 PDF에 포함할 수 있는 글꼴이 필요합니다."
+IMAGE_ERROR = "8MB 이하, 1,600만 픽셀 이하의 정지 PNG 또는 JPEG를 선택하세요."
+IMAGE_BYTES = 8 * 1024 * 1024
+IMAGE_PIXELS = 16_000_000
 ID = re.compile(r"[0-9a-f]{32}")
 TEXT = re.compile(r"[\x20-\x7e\uac00-\ud7a3\u3131-\u318e\u3000-\u303f\u2010-\u2027\n]{1,400}")
 
@@ -213,8 +218,53 @@ PATHS = {
 }
 
 
+def decode_image(encoded):
+    if not isinstance(encoded, str) or not 0 < len(encoded) <= 2 * IMAGE_BYTES:
+        raise ValueError(IMAGE_ERROR)
+    try:
+        with Image.open(io.BytesIO(bytes.fromhex(encoded)), formats=("PNG", "JPEG")) as image:
+            if image.width * image.height > IMAGE_PIXELS or getattr(image, "n_frames", 1) != 1:
+                raise ValueError(IMAGE_ERROR)
+            return ImageOps.exif_transpose(image).convert("RGBA")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        raise ValueError(IMAGE_ERROR) from error
+
+
+def image_form(writer, canvas, box, encoded):
+    image = decode_image(encoded)
+    width, height = image.size
+
+    def image_stream(pixels, color_space):
+        return stream(
+            pixels.tobytes(), Type=NameObject("/XObject"), Subtype=NameObject("/Image"),
+            Width=NumberObject(width), Height=NumberObject(height),
+            ColorSpace=NameObject(color_space), BitsPerComponent=NumberObject(8),
+        ).flate_encode()
+
+    color = image_stream(image.convert("RGB"), "/DeviceRGB")
+    alpha = image.getchannel("A")
+    if alpha.getextrema() != (255, 255):
+        if writer.pdf_header in ("%PDF-1.0", "%PDF-1.1", "%PDF-1.2", "%PDF-1.3"):
+            writer.pdf_header = "%PDF-1.4"
+        color[NameObject("/SMask")] = writer._add_object(image_stream(alpha, "/DeviceGray"))
+
+    # The page layer scales the unit square to the selected box. Fit the image
+    # in physical page units first to preserve its aspect ratio on rotated pages.
+    a, b, c, d, _, _ = placement(canvas, box)
+    box_width, box_height = math.hypot(a, b), math.hypot(c, d)
+    scale = min(box_width / width, box_height / height)
+    w, h = width * scale / box_width, height * scale / box_height
+    matrix = serialized_matrix([w, 0, 0, h, (1 - w) / 2, (1 - h) / 2])
+    xobjects = DictionaryObject({NameObject("/Image"): writer._add_object(color)})
+    return stream(
+        f"q {matrix} cm /Image Do Q\n".encode("ascii"),
+        Resources=DictionaryObject({NameObject("/XObject"): xobjects}),
+    )
+
+
 def make_form(writer, pdfium_page, item):
     kind = item["kind"]
+    width = height = 1
     if kind == "text":
         a, b, c, d, _, _ = placement(pdfium_page, item["box"])
         width, height = math.hypot(a, b), math.hypot(c, d)
@@ -223,8 +273,9 @@ def make_form(writer, pdfium_page, item):
         form = text_form(item["text"], width, height, writer)
         # Normalized form geometry makes moves independent of page rotation.
         form[NameObject("/Matrix")] = numbers([1 / width, 0, 0, 1 / height, 0, 0])
+    elif kind == "image":
+        form = image_form(writer, pdfium_page, item["box"], item.get("image_hex"))
     else:
-        width = height = 1
         form = stream(f".18 .30 .48 RG 0 w {PATHS[kind]}\n".encode(), Resources=DictionaryObject())
     form.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Form"),
                  NameObject("/BBox"): numbers([0, 0, width, height])})
@@ -259,7 +310,7 @@ def _edit_objects(data, number, requested):
                 name = resource_name(object_id)
                 if name in forms:
                     raise ValueError(INVALID)
-                forms[name] = writer._add_object(make_form(writer, canvas, new))
+                forms[name] = writer._add_object(make_form(writer, canvas, dict(new, image_hex=item.get("image_hex"))))
                 matrix = placement(canvas, new["box"])
             else:
                 previous = by_id.get(object_id) if isinstance(object_id, str) else None
