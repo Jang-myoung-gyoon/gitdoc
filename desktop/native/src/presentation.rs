@@ -60,6 +60,7 @@ struct Object {
     align: Vec<String>,
     word_paragraph: Option<usize>,
     word_cell: Option<[usize; 2]>,
+    in_word_cell: bool,
     word_order: Option<usize>,
     word_rows: Vec<docx_selection::Row>,
     hangul_format: bool,
@@ -87,6 +88,7 @@ impl Object {
             name: value["name"].as_str().unwrap_or("").to_owned(),
             word_paragraph: value["word_paragraph"].as_u64().and_then(|n| usize::try_from(n).ok()),
             word_cell: serde_json::from_value(value["word_cell"].clone()).ok(),
+            in_word_cell: value["in_word_cell"] == true,
             word_order: value["word_order"].as_u64().map(|order| order as usize),
             word_rows: serde_json::from_value(value["word_rows"].clone()).unwrap_or_default(),
             hangul_format: value["hangul_format"] == true,
@@ -292,6 +294,8 @@ pub struct Editor {
     cell_paint: table_cells::CellPaint,
     subdivision_counts: [u32; 2],
     cell_draft: Option<table_cells::CellDraft>,
+    inline_cell: Option<table_cells::InlineCell>,
+    next_cell: Option<table_cells::CellFocus>,
     grid_removal: Option<table_cells::GridRemoval>,
     reveal_table: bool,
     reason: String,
@@ -377,6 +381,8 @@ impl Editor {
             cell_paint: table_cells::CellPaint::default(),
             subdivision_counts: [2, 2],
             cell_draft: None,
+            inline_cell: None,
+            next_cell: None,
             grid_removal: None,
             reveal_table: false,
             reason: String::new(),
@@ -545,6 +551,7 @@ impl Editor {
         self.cell_range_end = None;
         self.restore_table_selection(&result["table_selection"]);
         self.cell_draft = None;
+        self.inline_cell = None;
         self.grid_removal = None;
         self.reveal_table = false;
         self.object_drag = None;
@@ -635,6 +642,10 @@ impl Editor {
         }
         self.waiting = false;
         self.error = None;
+        if let Some(cell) = self.next_cell.take() {
+            self.focus_inline(cell);
+            self.reveal_table = true;
+        }
         Ok(())
     }
 
@@ -661,6 +672,11 @@ impl Editor {
 
     pub fn set_error(&mut self, error: String) {
         self.waiting = false;
+        self.next_cell = None;
+        if let Some(cell) = &mut self.inline_cell {
+            self.saving = false;
+            cell.refocus();
+        }
         if let Some(pending) = self.pending_input.take()
             && let Some(history) = pending.history
             && let Some(edit) = &mut self.text
@@ -687,6 +703,7 @@ impl Editor {
 
     fn changed(&self) -> bool {
         self.dirty || self.text_edit().is_some() || self.failed_paragraph.is_some()
+            || self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::changed)
     }
 
     fn text_range(&self, ctx: &Context) -> Option<text::CCursorRange> {
@@ -698,6 +715,9 @@ impl Editor {
     }
 
     fn selection(&self, ctx: &Context) -> Option<[usize; 2]> {
+        if let Some(cell) = self.inline_cell.as_ref() {
+            return self.selected.map(|_| cell.selected_range());
+        }
         let [first, last] = self.text_range(ctx)?.sorted_cursors();
         Some([first.index, last.index])
     }
@@ -1468,7 +1488,7 @@ impl Editor {
                 && self.doc_canvas_has_focus(ui.ctx());
             self.doc_clipboard_keys.filter(ui.ctx(), focused);
         }
-        if let Some(command) = self.docx_vertical_key(ui.ctx()) {
+        if self.inline_cell.is_none() && let Some(command) = self.docx_vertical_key(ui.ctx()) {
             return Some(command);
         }
         self.docx_guard_span_input(ui.ctx());
@@ -1476,6 +1496,23 @@ impl Editor {
         let doc_action = (doc_keys && self.engine_ready() && self.doc_canvas_has_focus(ui.ctx()))
             .then(|| self.shortcuts(ui.ctx())).flatten();
         let (mut action, command) = self.workspace(ui, title, version);
+        if self.saving {
+            if self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::composing) {
+                return None;
+            }
+            if self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::changed) {
+                return self.engine_ready().then(|| self.finish_inline(ui.ctx(), None)).flatten();
+            }
+        }
+        if self.inline_cell.is_some() && command.is_some() {
+            return command;
+        }
+        if !self.waiting && !self.saving && !self.closing
+            && self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::changed)
+            && action.as_ref().is_some_and(|(name, _)| !matches!(*name, "undo_tool" | "redo_tool"))
+        {
+            return self.finish_inline(ui.ctx(), None);
+        }
 
         if self.waiting || self.failed_paragraph.is_some() {
             if self.can_type()
@@ -1589,6 +1626,9 @@ impl Editor {
                     self.focus_text(ui.ctx());
                     None
                 } else {
+                    if self.inline_cell.is_some() {
+                        self.resume_inline();
+                    }
                     let command = self.request(ui.ctx(), "color", value);
                     if let Some(edit) = &mut self.text {
                         edit.focus = true;
@@ -1690,6 +1730,9 @@ impl Editor {
     }
 
     fn can_step_history(&self, redo: bool) -> bool {
+        if let Some(cell) = &self.inline_cell {
+            return cell.can_step(redo) || (!cell.changed() && !cell.composing() && if redo { self.redo } else { self.undo });
+        }
         if self.pending_input.is_some() || self.pending_paragraph.is_some() || self.failed_paragraph.is_some() {
             return self.text.as_ref().is_some_and(|edit| {
                 !edit.history.composing() && edit.history.can_step(redo)
@@ -1708,6 +1751,11 @@ impl Editor {
 
     fn step_history(&mut self, ctx: &Context, redo: bool) -> Option<Command> {
         if !self.can_step_history(redo) {
+            return None;
+        }
+        if let Some(cell) = &mut self.inline_cell && cell.can_step(redo) {
+            cell.step(redo);
+            ctx.request_repaint();
             return None;
         }
         if let Some(edit) = &mut self.text
@@ -1943,7 +1991,13 @@ impl Editor {
         } else {
             None
         };
-        let mapped_pointer = !picking && self.track_rendered_selection(ui, canvas);
+        let cell_pointer = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
+            self.inline_supported() && !self.track_changes && self.page_tables.iter().any(|table| {
+                table.bounds.is_some_and(|b| project(canvas, b).contains(p))
+            })
+        });
+        let mapped_pointer = !picking && (!cell_pointer || self.text_drag.is_some()) && self.inline_cell.is_none()
+            && self.track_rendered_selection(ui, canvas);
         let pointer = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos());
@@ -2468,6 +2522,11 @@ impl Editor {
                 }
             }
         }
+        if !picking && self.inline_cell.is_some() {
+            if let Some(command) = self.draw_inline_cell(ui, canvas) {
+                return Some(command);
+            }
+        }
         if picking {
             if let Some(point) = picker_click {
                 let target = draft_insertion
@@ -2506,11 +2565,17 @@ impl Editor {
             self.docx_selection.x = None;
             self.selected_shape = None;
             let multi = ui.input(|input| input.modifiers.shift);
-            if self.format == Format::Hangul {
-                self.select_table_at(canvas, pointer.filter(|_| hit.is_none()), multi);
-            }
-            if self.selected_table.is_some() && hit.is_none() {
-                return self.select(ui.ctx(), None, false, None);
+            if self.inline_supported() && let Some(point) = pointer {
+                let (handled, command) = self.click_inline_cell(ui, canvas, point, multi);
+                if handled {
+                    return command;
+                }
+                if self.is_docx() && !self.track_changes && self.objects.iter().any(|item| {
+                    item.in_word_cell && project(canvas, item.ink.unwrap_or(item.bounds)).contains(point)
+                }) {
+                    self.error = Some("이 화면에서 편집할 셀의 위치를 확인할 수 없습니다.".into());
+                    return None;
+                }
             }
             if self.format != Format::Slides || !multi {
                 let caret = draft_cursor
@@ -2589,6 +2654,7 @@ impl Editor {
         let slide_target = if self.format == Format::Slides { Some(self.hit(canvas, point)?) } else { None };
         self.objects.iter()
             .filter(|object| slide_target.is_none_or(|target| object.target == target))
+            .filter(|object| self.track_changes || !object.in_word_cell)
             .filter(|object| !self.patched.contains(&object.target))
             .filter_map(|object| {
                 let (score, cursor) = if self.is_docx() && object.blank_caret
