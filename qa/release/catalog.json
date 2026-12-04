@@ -3004,14 +3004,15 @@
       "formats": [
         "pdf"
       ],
-      "entry_point": "개체 편집 → 텍스트 상자·도형",
-      "fixture": "여러 본문 개체가 있는 PDF",
+      "entry_point": "개체 편집 → 텍스트 상자·도형·이미지 삽입",
+      "fixture": "여러 본문 개체가 있는 PDF, 회전·자르기가 적용된 PDF, 투명 PNG, JPEG",
       "steps": [
         "기본 도형·한영 텍스트 상자 추가",
-        "이동·삭제",
-        "실행 취소 후 저장"
+        "투명 PNG 또는 JPEG 선택 후 두 모서리로 이미지 배치",
+        "이동·삭제·실행 취소·다시 실행",
+        "새 PDF로 저장 후 다시 열기"
       ],
-      "expected_target": "추가 개체의 추출문구 및 벡터 속성 확인",
+      "expected_target": "텍스트와 벡터 속성, 이미지 XObject·비율·투명도 확인. 지원하지 않는 이미지와 보호 PDF는 저장 거부",
       "expected_unchanged_neighbor": "기존 본문·인접 개체와 원본",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -3030,9 +3031,12 @@
           "pdf_objects"
         ]
       },
+      "regression_sources": [
+        "tests/test_pdf_objects.py"
+      ],
       "backlog": {
         "owner": "ui",
-        "automation_task": "격리 합성 픽스처에서 개체 편집 → 텍스트 상자·도형 경로를 구동하고 대상과 인접값을 단언한 뒤 결과 증거를 보관한다."
+        "automation_task": "격리 앱에서 개체 편집 → 텍스트 상자·도형·이미지 삽입을 구동하고 대화상자 취소, 저장 후 다시 열기와 인접 콘텐츠를 확인한다."
       }
     },
     {
