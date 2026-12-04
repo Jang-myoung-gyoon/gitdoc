@@ -156,6 +156,22 @@ def check_compatibility(binary):
             pages = json.loads(run("export-text", saved, "--json")).get("pages", [])
             if saved_info.get("format") != expected_format or [page.get("text") for page in pages] != [text]:
                 raise ValueError(f"{saved}: format or Hangul text changed after reopening")
+            # Canvas editing locates editable paragraphs using both placement and render-tree output.
+            placement = json.loads(run("dump-pages", saved, "-p", "0", "--json"))["pages"][0]
+            if placement["section"] != 0 or not placement["columns"]:
+                raise ValueError(f"{saved}: unexpected editor page placement")
+            tree_dir = folder / f"{extension}-render-tree"
+            tree_dir.mkdir()
+            run("export-render-tree", saved, "-p", "0", "-o", str(tree_dir))
+            tree = json.loads((tree_dir / "render_tree_001.json").read_bytes())
+            if not any(child["type"] == "Body" for child in tree["children"]):
+                raise ValueError(f"{saved}: missing editor render-tree body")
+            if extension == "hwp":
+                converted = "추출 문서.hwpx"
+                run("export-hwpx", saved, converted)
+                pages = json.loads(run("export-text", converted, "--json")).get("pages", [])
+                if [page.get("text") for page in pages] != [text]:
+                    raise ValueError(f"{converted}: HWP text extraction fallback changed the text")
             for backend in ((), ("--backend", "direct")):
                 pdf = folder / "preview.pdf"
                 pdf.unlink(missing_ok=True)
@@ -163,7 +179,7 @@ def check_compatibility(binary):
                 with pdf.open("rb") as stream:
                     if stream.read(5) != b"%PDF-":
                         raise ValueError(f"{saved}: invalid PDF preview")
-            print(f"rhwp: {extension} Hangul save, reopen and PDF export verified", flush=True)
+            print(f"rhwp: {extension} Hangul save, reopen, editor layout and PDF export verified", flush=True)
 
 
 def main():

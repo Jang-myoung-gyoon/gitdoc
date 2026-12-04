@@ -82,4 +82,6 @@ macOS DMG 재검증에서 빈 빌드 캐시의 GitHub 조회는 DNS 오류로 �
 
 macOS 패키저는 이미지에 들어갈 복사본에 서명한 뒤 DMG가 생성되면 서명된 앱을 출력 경로에 반영한다. 같은 조립본으로 패키징을 두 번 실행했다. 두 실행 모두 호환성 검사와 서명을 통과한 뒤 DMG 장치 오류가 났으며 조립본 rhwp의 SHA-256은 보존됐다. 이미지 생성 성공을 모의한 검사에서는 이미지에 전달한 rhwp와 출력 앱의 rhwp가 일치했고 출력 앱의 서명이 유효했다.
 
+전체 Python 검사에서 후보 220개와 기준 커밋 218개를 별도 합성 DB로 실행했다. 실패 24개, 오류 31개, 건너뜀 26개로 같았고 실패와 오류의 테스트 이름도 일치했다. 관리형 환경에서 변환기 샌드박스 적용, 루프백 포트 바인딩, Rust PDF 도구 빌드가 차단됐다. arm64 번들 CLI의 추가 호환성 검사에서는 두 형식의 편집기 페이지 배치와 렌더 트리, HWP를 HWPX로 변환하는 텍스트 추출 경로를 확인했다.
+
 공식 CLI 아카이브의 MIT 라이선스와 제3자 공지 파일을 설치본에 그대로 포함한다. [rhwp v0.9.0 릴리스 및 소스](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0), [자산 SHA-256](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0), [MIT 라이선스](https://github.com/edwardkim/rhwp/blob/v0.9.0/LICENSE), [제3자 라이선스](https://github.com/edwardkim/rhwp/blob/v0.9.0/THIRD_PARTY_LICENSES.md)
