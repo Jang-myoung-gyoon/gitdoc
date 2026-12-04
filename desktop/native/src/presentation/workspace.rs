@@ -2454,6 +2454,77 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn paged_cell_click_owns_text_ime_history_and_tab() {
+        for (extension, format) in [("DOCX", Format::Word), ("HWP", Format::Hangul), ("HWPX", Format::Hangul)] {
+            let ctx = Context::default();
+            let size = vec2(1100.0, 850.0);
+            let mut editor = fixture(format, &ctx);
+            editor.extension = extension.into();
+            editor.edit_digest = "snapshot".into();
+            let address = if extension == "DOCX" { json!([1]) } else { json!([0, 2, 1]) };
+            let first = json!({"address": address, "box": [0.1, 0.43, 0.8, 0.49], "rows": 1, "columns": 2,
+                "cells": [
+                    {"coordinate":[0,0], "box":[0.1,0.43,0.45,0.49],
+                     "inline":{"text":"ABC","rows":[[0,0.46,[0.12,0.135,0.15,0.165]]],
+                               "size":11.0,"ink":[0.12,0.45,0.165,0.47]}},
+                    {"coordinate":[0,1], "box":[0.45,0.43,0.8,0.49],
+                     "inline":{"text":"","rows":[[0,0.46,[0.47]]],"size":11.0}}
+                ]});
+            editor.page_tables = serde_json::from_value(json!([first])).unwrap();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let hit = canvas.min + canvas.size() * vec2(0.135, 0.46);
+            assert!(click(&ctx, &mut editor, size, hit).is_none());
+            frame(&ctx, &mut editor, size, vec![]);
+            assert!(editor.inline_cell.is_some());
+            assert!(editor.cell_draft.is_none());
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled)]);
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowRight, Modifiers::NONE));
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowLeft, Modifiers::NONE));
+            assert!(frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::SHIFT)).1.is_none());
+            assert!(editor.error.is_some());
+            frame(&ctx, &mut editor, size, vec![
+                Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+            ]);
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Commit("한".into())),
+                Event::Ime(ImeEvent::Disabled)]);
+            let current = |editor: &Editor| editor.inline_cell.as_ref().unwrap().request("snapshot");
+            assert_eq!(current(&editor)["text"], "A한BC", "{extension}");
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, Modifiers::COMMAND));
+            assert_eq!(current(&editor)["text"], "ABC");
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT));
+            assert_eq!(current(&editor)["text"], "A한BC");
+            let (_, state) = frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::NONE));
+            assert!(matches!(state, Some(Command::Page(params)) if params["operation"] == "edit_inline_cell"
+                && params["value"] == json!({"address":address,"coordinate":[0,0],
+                    "text":"A한BC","changes":[[1,1,"한"]],"digest":"snapshot"})), "{extension}");
+            assert!(editor.next_cell.is_some());
+            let next = editor.next_cell.take().unwrap();
+            editor.waiting = false;
+            editor.focus_inline(next);
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(current(&editor)["coordinate"], json!([0,1]));
+            frame(&ctx, &mut editor, size, vec![Event::Text("X".into())]);
+            assert_eq!(current(&editor)["text"], "X");
+            frame(&ctx, &mut editor, size, doc_key(Key::Backspace, Modifiers::NONE));
+            assert_eq!(current(&editor)["text"], "");
+            assert!(frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::SHIFT)).1.is_none());
+            assert_eq!(current(&editor)["coordinate"], json!([0,0]));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("ㅁ".into())), Event::Ime(ImeEvent::Disabled)]);
+            assert_eq!(current(&editor)["text"], "ABC");
+            frame(&ctx, &mut editor, size, doc_key(Key::Escape, Modifiers::NONE));
+            assert!(editor.inline_cell.is_none());
+        }
+    }
+
+    #[test]
     fn hangul_grid_ribbon_adds_relative_to_cell_and_confirms_removal() {
         let ctx = Context::default();
         let size = vec2(560.0, 650.0);
