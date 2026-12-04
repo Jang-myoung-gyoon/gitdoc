@@ -2106,6 +2106,44 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn docx_font_and_size_menus_send_both_selection_endpoints() {
+        for operation in ["font", "size"] {
+            let ctx = Context::default();
+            let size = vec2(1200.0, 1000.0);
+            let mut editor = fixture(Format::Word, &ctx);
+            editor.extension = "DOCX".into();
+            editor.objects[0].word_order = Some(0);
+            editor.objects.push(Object::read(&json!({
+                "id": 2, "box": [0.2, 0.4, 0.8, 0.5],
+                "text": "Next", "name": "Next", "word_order": 1,
+            })).unwrap());
+            let first = editor.objects[0].target;
+            let second = editor.objects[1].target;
+            editor.start_text(first, Some(2));
+            editor.docx_selection.span = Some([
+                editor.docx_point(second, text::CCursor::new(3)).unwrap(),
+                editor.docx_point(first, text::CCursor::new(2)).unwrap(),
+            ]);
+            let expected = json!([[second.id, 3], [first.id, 2]]);
+            let (menu, choice, value) = if operation == "font" {
+                editor.font_families = vec!["Arial".into()];
+                ("글꼴".to_owned(), "Arial", json!("Arial"))
+            } else {
+                (editor.current_text_size(&ctx).to_string(), "44", json!(44))
+            };
+            assert!(press_control(&ctx, &mut editor, size, &menu).is_none());
+            let Some(Command::Page(params)) = press_control(&ctx, &mut editor, size, choice) else {
+                panic!("expected a DOCX {operation} request");
+            };
+            assert_eq!(params["operation"], operation);
+            assert_eq!(params["value"], value);
+            assert_eq!(params["text_span"], expected);
+            assert!(params["text_edit"].is_null());
+            assert_eq!(editor.docx_selection.payload(), Some(expected));
+        }
+    }
+
+    #[test]
     #[ignore = "requires a Word renderer and a fresh synthetic DOCVERS_DB"]
     fn native_docx_visible_rows_and_color_menu_use_source_ranges() {
         let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));

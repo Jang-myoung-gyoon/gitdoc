@@ -561,21 +561,25 @@ def insert_inline(archive, paragraph, selection, command, value):
     return parts
 
 
+def require_docx_formatting(archive):
+    settings_paths = ("word/settings.xml", related_part(archive, "settings"))
+    for settings_path in dict.fromkeys(settings_paths):
+        if settings_path not in archive.namelist():
+            continue
+        settings = parse_part(archive, settings_path)
+        if any(node.get(W + "enforcement") in ("1", "true", "on")
+               for node in settings.iter(W + "documentProtection")):
+            raise ValueError("편집이 제한된 Word 문서입니다.")
+        track = settings.find(W + "trackRevisions")
+        if track is not None and track.get(W + "val", "1") not in ("0", "false", "off"):
+            raise ValueError("문서의 변경 추적 설정을 해제한 뒤 명령을 실행하세요.")
+
+
 def apply_docx_command(data, request, identity, selection, blank):
     if not isinstance(request, dict) or not isinstance(command := request.get("command"), str):
         raise ValueError("DOCX 편집 명령을 확인하세요.")
     with open_package(data) as archive:
-        settings_paths = ("word/settings.xml", related_part(archive, "settings"))
-        for settings_path in dict.fromkeys(settings_paths):
-            if settings_path not in archive.namelist():
-                continue
-            settings = parse_part(archive, settings_path)
-            if any(node.get(W + "enforcement") in ("1", "true", "on")
-                   for node in settings.iter(W + "documentProtection")):
-                raise ValueError("편집이 제한된 Word 문서입니다.")
-            track = settings.find(W + "trackRevisions")
-            if track is not None and track.get(W + "val", "1") not in ("0", "false", "off"):
-                raise ValueError("문서의 변경 추적 설정을 해제한 뒤 명령을 실행하세요.")
+        require_docx_formatting(archive)
         if command in TABLE or command in SHAPE or command in PAGE and identity is None:
             root, _ = tracked_docx_body(archive)
             paragraph = None
