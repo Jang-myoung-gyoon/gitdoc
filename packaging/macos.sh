@@ -2,6 +2,7 @@
 # Build the self-contained GitDoc.app and its disk image for Apple Silicon.
 #   GITDOC_NATIVE_DIR      folder with prebuilt gitdoc-desktop and gitdoc-pdf (skips Cargo)
 #   GITDOC_PYTHON_ARCHIVE  local copy of the pinned Python archive (skips the download)
+#   GITDOC_RHWP_ARCHIVE     local copy of the pinned rhwp CLI archive
 # Use --assemble-only and --package-only to separate dependency installation from signing.
 set -eu
 cd "$(dirname "$0")/.."
@@ -83,6 +84,7 @@ print(base64.b64encode(key).decode("ascii"))
     python="$runtime/bin/python3"
     "$python" -m pip install --disable-pip-version-check --no-cache-dir --no-warn-script-location \
         -r requirements.txt -r requirements-desktop.txt -r requirements-mcp.txt
+    "$python" -B packaging/bundle-rhwp.py macos-arm64 "$bundle/Contents/MacOS" "$bundle/Contents/Resources/licenses/rhwp"
 
     # Drop what the engine never loads; installed entry scripts point at the build folder.
     library="$runtime/lib/python3.12"
@@ -116,7 +118,8 @@ sign_runtime_code() {
     fi
 }
 
-sign_bundle() {
+sign_bundle() (
+    bundle=$1
     # Sign leaves before their containing bundles, including code shipped as runtime resources.
     find "$bundle/Contents/Resources/python" "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks" -depth -print > "$stage/code-paths"
     while IFS= read -r code; do
@@ -147,7 +150,7 @@ sign_bundle() {
     done < "$stage/code-paths"
     sign_runtime_code "$bundle"
     codesign --verify --deep --strict "$bundle"
-}
+)
 
 package() {
     if [ -n "${CODESIGN_KEYCHAIN:-}${CODESIGN_IDENTITY:-}" ]; then
@@ -158,13 +161,18 @@ package() {
 
     stage=$(mktemp -d dist/.dmg.XXXXXX)
     trap 'rm -rf "$stage"' 0
-    sign_bundle
     mkdir "$stage/image"
-    ditto "$bundle" "$stage/image/GitDoc.app"
+    staged_bundle="$stage/image/GitDoc.app"
+    ditto "$bundle" "$staged_bundle"
+    /usr/bin/python3 -B packaging/bundle-rhwp.py macos-arm64 "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources/licenses/rhwp" --verify-stage
+    # Keep the verified upstream bytes in the assembled app until packaging succeeds.
+    sign_bundle "$staged_bundle"
+    codesign --verify --strict "$staged_bundle/Contents/MacOS/rhwp"
     ln -s /Applications "$stage/image/Applications"
     # Hosted runners sometimes report the staging folder as busy.
     attempt=1
-    until hdiutil create -quiet -volname GitDoc -srcfolder "$stage/image" -format UDZO -ov "$image"; do
+    until hdiutil create -volname GitDoc -srcfolder "$stage/image" -format UDZO -ov "$image"; do
+        printf 'hdiutil could not create %s (attempt %s of 3).\n' "$image" "$attempt" >&2
         [ "$attempt" -lt 3 ] || exit 1
         attempt=$((attempt + 1))
         sleep 5
@@ -173,6 +181,8 @@ package() {
         sign "$image" --identifier local.gitdoc.desktop.dmg
         codesign --verify --strict "$image"
     fi
+    ditto "$staged_bundle" "$bundle"
+    codesign --verify --deep --strict "$bundle"
     echo "$image"
 }
 

@@ -32,7 +32,7 @@ macOS 패키지는 Apple Silicon용입니다.
 
 패키지 앱은 저장소, 미리보기 캐시, 로그를 macOS에서는 `~/Library/Application Support/GitDoc`, Windows에서는 `%APPDATA%\GitDoc`에 둡니다. 앱을 제거하거나 교체해도 이 폴더는 남습니다. `DOCVERS_DB`로 다른 저장소 파일을 지정할 수 있습니다.
 
-LibreOffice, Poppler, rhwp, Tesseract는 포함하지 않습니다. 필요한 도구는 [버전 관리와 비교](#버전-관리와-비교)의 안내대로 설치합니다. 패키지 앱은 데이터 폴더의 `tools/rhwp/rhwp`(Windows는 `rhwp.exe`)에서도 rhwp를 찾습니다.
+macOS arm64 및 Windows x64 설치본에는 rhwp 0.9.0이 포함되어 오프라인에서 HWP와 HWPX를 생성하고 미리 보고 편집할 수 있습니다. LibreOffice, Poppler, Tesseract는 필요한 경우 [버전 관리와 비교](#버전-관리와-비교)의 안내대로 설치합니다.
 
 포함된 Python으로 같은 저장소에 CLI와 MCP 서버를 실행할 수 있습니다. macOS에서는 `/Applications/GitDoc.app/Contents/Resources/python/bin/python3`로 `/Applications/GitDoc.app/Contents/Resources/app/docvers.py` 또는 `mcp_server.py`를 실행합니다. Windows에서는 `%LOCALAPPDATA%\Programs\GitDoc`의 `python\python.exe`와 `app\docvers.py` 또는 `app\mcp_server.py`를 사용합니다.
 
@@ -78,7 +78,7 @@ GitDoc은 SHA-256으로 동일한 파일을 찾아 SQLite 저장소마다 한 �
 
 ### 릴리스 만들기
 
-[릴리스 워크플로](.github/workflows/release.yml)는 `packaging/macos.sh`와 `packaging/windows.ps1`로 두 패키지를 빌드하고, 깨끗한 러너에 각각 설치한 뒤 `packaging/smoke.py`로 확인합니다. 패키징이나 릴리스 설정을 바꾸는 풀 리퀘스트, 수동 실행, 버전 태그에서 실행됩니다. 일반 풀 리퀘스트와 main 푸시는 변경 파일에 해당하는 회귀 검사만 실행합니다. 데스크톱 업데이터 회귀 검사는 버전 태그를 푸시할 때 릴리스 워크플로 안에서 실행합니다.
+[릴리스 워크플로](.github/workflows/release.yml)는 `packaging/macos.sh`와 `packaging/windows.ps1`로 두 패키지를 빌드하고, 깨끗한 러너에 각각 설치한 뒤 `packaging/smoke.py`와 `packaging/smoke-hangul.py`로 확인합니다. 패키징이나 릴리스 설정을 바꾸는 풀 리퀘스트, 수동 실행, 버전 태그에서 실행됩니다. 일반 풀 리퀘스트와 main 푸시는 변경 파일에 해당하는 회귀 검사만 실행합니다. 데스크톱 업데이터 회귀 검사는 버전 태그를 푸시할 때 릴리스 워크플로 안에서 실행합니다.
 
 1. `desktop/native/Cargo.toml`의 `version`을 새 버전으로 바꾸고 `cargo update --manifest-path desktop/native/Cargo.toml --package gitdoc-desktop`으로 `Cargo.lock`을 갱신한 뒤 병합합니다. 패키지 버전은 이 파일에서 가져옵니다.
 2. 그 커밋에 `vX.Y.Z` 태그를 붙여 푸시합니다. `git tag v0.2.0 && git push origin v0.2.0`
@@ -86,7 +86,7 @@ GitDoc은 SHA-256으로 동일한 파일을 찾아 SQLite 저장소마다 한 �
 
 macOS 서명 및 공증 단계는 원본 저장소의 버전 태그 푸시에서 실행됩니다. 이 단계에서 Actions Secret `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD`를 사용합니다. 풀 리퀘스트와 수동 실행 빌드는 ad-hoc 서명을 사용합니다.
 
-로컬에서는 Apple Silicon Mac에서 `sh packaging/macos.sh`, Inno Setup 6을 설치한 PowerShell 7에서 `./packaging/windows.ps1`을 실행합니다. 결과물은 `dist/`에 생깁니다. 로컬 macOS 번들은 ad-hoc 서명됩니다.
+로컬에서는 Apple Silicon Mac에서 `sh packaging/macos.sh`, Inno Setup 6과 라이선스가 있는 Visual Studio C++ 빌드 도구 및 x64 재배포 구성 요소를 준비한 PowerShell 7에서 `./packaging/windows.ps1`을 실행합니다. 결과물은 `dist/`에 생깁니다. 로컬 macOS 번들은 ad-hoc 서명됩니다. 패키징은 공식 rhwp CLI 아카이브의 SHA-256을 검증합니다. 로컬에 보관한 아카이브를 쓰려면 `GITDOC_RHWP_ARCHIVE`를 지정합니다. 라이선스와 제3자 고지는 macOS의 `Contents/Resources/licenses/rhwp`, Windows의 `app/licenses/rhwp`에 포함합니다. [rhwp v0.9.0 공식 자산](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0)
 
 웹 헤더와 파비콘, 데스크톱 앱과 설치 패키지는 [제품 아이콘 SVG](static/gitdoc.svg)를 공유합니다. PNG, ICO, ICNS를 다시 만들려면 macOS에 `resvg` 0.45.1을 설치하고 Pillow가 있는 프로젝트 환경에서 `python packaging/generate-icons.py`를 실행하세요.
 
@@ -140,7 +140,7 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 
 PDF 버전 비교에서는 일치하는 텍스트를 렌더링 결과와 대조합니다. 미세하게 어긋났거나 인접한 본문 편집 때문에 함께 밀린 동일한 문구는 변경 강조에서 제외합니다. 내용, 서식, 그림과 독립적으로 옮긴 문단의 변경은 계속 강조합니다.
 
-네이티브 앱은 PDFium으로 페이지를 렌더링합니다. Python 브리지는 캐시된 PDF의 경로, 문서 정보와 PDF 비교 영역을 전달합니다. 다른 형식의 변경 영역은 Rust 작업 스레드에서 계산합니다. Poppler가 없는 환경에서는 데스크톱 PDF 비교가 내장 PDFium을 사용합니다. GitDoc은 저장된 페이지 지문을 브라우저와 데스크톱 앱에서 함께 사용합니다. 브라우저는 일반 PDF 미리보기에 PDFium을 사용하고, 양식이나 글꼴 대체가 필요한 경우 Poppler의 `pdftoppm`를 사용합니다. 비교할 때 어느 한쪽이라도 Poppler가 필요하면 양쪽에 적용합니다. LibreOffice의 `soffice`는 PATH와 일반 설치 경로에서 찾습니다. HWP/HWPX는 [rhwp](https://github.com/edwardkim/rhwp)의 `rhwp` 실행 파일을 PATH나 `data/tools/rhwp/rhwp`에 둡니다. 도구 경로는 `DOCVERS_PDFTOPPM`, `DOCVERS_SOFFICE`, `DOCVERS_RHWP`로 직접 지정할 수 있습니다.
+네이티브 앱은 PDFium으로 페이지를 렌더링합니다. Python 브리지는 캐시된 PDF의 경로, 문서 정보와 PDF 비교 영역을 전달합니다. 다른 형식의 변경 영역은 Rust 작업 스레드에서 계산합니다. Poppler가 없는 환경에서는 데스크톱 PDF 비교가 내장 PDFium을 사용합니다. GitDoc은 저장된 페이지 지문을 브라우저와 데스크톱 앱에서 함께 사용합니다. 브라우저는 일반 PDF 미리보기에 PDFium을 사용하고, 양식이나 글꼴 대체가 필요한 경우 Poppler의 `pdftoppm`를 사용합니다. 비교할 때 어느 한쪽이라도 Poppler가 필요하면 양쪽에 적용합니다. LibreOffice의 `soffice`는 PATH와 일반 설치 경로에서 찾습니다. 설치본은 HWP와 HWPX에 내장 [rhwp](https://github.com/edwardkim/rhwp)를 사용합니다. 소스 체크아웃과 이전 설치본은 PATH나 GitDoc 데이터 폴더의 `tools/rhwp/rhwp`(Windows는 `rhwp.exe`)를 사용할 수 있습니다. 도구 경로는 `DOCVERS_PDFTOPPM`, `DOCVERS_SOFFICE`, `DOCVERS_RHWP`로 직접 지정할 수 있습니다.
 
 렌더링된 페이지의 글자를 드래그한 뒤 macOS에서는 **Cmd+C**, Windows에서는 **Ctrl+C**로 복사하세요. 두 버전을 비교할 때도 양쪽에서 선택할 수 있습니다. 내장 텍스트를 우선 사용하며, 스캔이나 윤곽선으로 된 글자는 페이지를 표시한 뒤 OCR로 준비합니다. macOS 앱 빌드에는 Apple Vision OCR 도구가 포함됩니다. 이 도구 없이 OCR을 쓰려면 한글·영어 언어 데이터가 포함된 Tesseract를 설치해 PATH에 추가하거나 `DOCVERS_TESSERACT`를 지정하세요. `DOCVERS_OCR_LANGUAGES`로 언어를 바꿀 수 있으며 기본값은 `kor+eng`입니다. OCR 결과에는 오인식이 있을 수 있습니다.
 
@@ -154,7 +154,7 @@ PDF의 **페이지 도구 → 페이지 순서 변경**에서 현재 페이지�
 
 삽입·삭제된 페이지는 따로 표시하고 반대쪽에는 대응하는 페이지가 없다고 표시합니다. 위치가 밀려도 같은 페이지는 변경으로 집계하지 않습니다. 쪽이 밀린 뒤 같은 하단 위치에 반복되는 차이만 있으면 화면에 강조하되 본문 변경 목록과 건수에서 분리합니다. HWP와 Office의 글꼴 및 배치는 변환기와 설치된 글꼴에 따라 달라집니다. 스프레드시트 화면에서는 값과 XLSX 수식을 확인하고, 셀 값·병합·일부 서식의 변경을 찾을 수 있습니다. 인쇄 배치와 차트는 PDF 미리보기에서 확인할 수 있습니다. 암호화됐거나 변환할 수 없는 파일도 원본을 내려받을 수 있습니다. GitDoc은 원본 버전을 보관하며, DOCM·XLSM·PPTM의 텍스트나 셀을 수정할 때 기존 VBA 프로젝트를 유지합니다. 변환 환경에서는 매크로 실행을 비활성화합니다. CSV는 쉼표, TSV는 탭으로 구분합니다. UTF-8, BOM이 있는 UTF-16, CP949를 지원합니다. 순서가 바뀐 행을 비교하려면 두 버전에서 같은 위치에 있으며 중복이나 빈 값이 없는 열 제목을 선택합니다. 표 보기는 버전당 최대 25,000개 필드를 지원하며, 더 큰 표는 원본과 PDF로 내보낼 수 있습니다.
 
-**문서함**의 **＋ 새 문서**에서 빈 DOCX·PPTX·XLSX·PDF·HWP·HWPX·PPT·XLS·ODT·ODS·ODP·DOCM·XLSM·PPTM·CSV·TSV를 만들면 `main`의 `v1.0.0`으로 등록됩니다. HWP와 HWPX를 만들려면 [rhwp 0.9.0 이상](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0)이 필요합니다. 문서 생성·미리보기·편집에서 같은 방식으로 도구를 선택합니다. PATH의 도구가 오래됐고 GitDoc 데이터 폴더의 `tools/rhwp/rhwp`(Windows는 `rhwp.exe`)가 지원 버전이면 해당 도구를 사용합니다. `DOCVERS_RHWP`를 지정했다면 그 경로를 우선 적용하며, 빈 문서 생성에는 0.9.0 이상이 필요합니다. 새 HWP·HWPX·DOCX·PPTX 파일은 만들면 바로 편집 화면에서 열립니다. 빈 페이지나 슬라이드에서 아무 곳이나 클릭하면 첫 입력 위치에 커서가 놓입니다. 로컬 MCP의 `create_blank_document`도 같은 기능을 사용하며 문서·버전 ID와 데스크톱 링크를 반환합니다. 기존 파일은 **＋ 문서 등록**으로 가져옵니다.
+**문서함**의 **＋ 새 문서**에서 빈 DOCX·PPTX·XLSX·PDF·HWP·HWPX·PPT·XLS·ODT·ODS·ODP·DOCM·XLSM·PPTM·CSV·TSV를 만들면 `main`의 `v1.0.0`으로 등록됩니다. HWP와 HWPX 생성, 웹 미리보기, 데스크톱 편집은 같은 rhwp를 사용합니다. `DOCVERS_RHWP`를 지정하면 해당 도구를 우선 사용하며 빈 문서 생성에는 0.9.0 이상이 필요합니다. 경로를 지정하지 않으면 설치본 안의 실행 파일을 PATH와 데이터 폴더의 도구보다 먼저 사용합니다. 새 HWP·HWPX·DOCX·PPTX 파일은 만들면 바로 편집 화면에서 열립니다. 빈 페이지나 슬라이드에서 아무 곳이나 클릭하면 첫 입력 위치에 커서가 놓입니다. 로컬 MCP의 `create_blank_document`도 같은 기능을 사용하며 문서·버전 ID와 데스크톱 링크를 반환합니다. 기존 파일은 **＋ 문서 등록**으로 가져옵니다.
 
 Word 서식에서 시작하려면 **＋ 새 문서 → Word 서식 선택…**에서 `.dotx` 파일을 골라 새 제목을 입력합니다. 서식의 본문과 서식을 담은 독립 DOCX가 `main`의 `v1.0.0`으로 편집기에서 열리며, 원본 서식 파일은 보존됩니다. 매크로나 디지털 서명이 포함된 서식은 지원하지 않습니다.
 
