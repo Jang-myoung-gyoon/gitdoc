@@ -2254,7 +2254,18 @@ impl Editor {
                 [first.index, last.index]
             });
             let draft = before.as_ref().map(|snapshot| snapshot.value.as_str());
+            let protected_size_prefix = if self.format == Format::Hangul && !localized
+                && preview.is_none() && edit.value == object.font_reference
+            {
+                last_sizes.iter().position(Option::is_some)
+                    .and_then(|first| object.size_line_boundary(canvas, first))
+            } else {
+                None
+            };
             let raster_prefix = |value: &str| {
+                if value == original && let Some((start, _, _)) = protected_size_prefix {
+                    return start;
+                }
                 if !localized && preview.is_none() && !sized_draft
                     && (typing_size.is_none() || draft == Some(value))
                 {
@@ -2286,6 +2297,8 @@ impl Editor {
                 );
                 if sizes.is_empty() {
                     object.place_lines(galley, value, canvas, edit_box.min, localized)
+                } else if value == original && let Some((start, top, left)) = protected_size_prefix {
+                    place_resized_lines(galley, start, pos2(left, top) - edit_box.min)
                 } else {
                     // The saved raster's baselines belong to the previous point sizes.
                     galley
@@ -2454,8 +2467,12 @@ impl Editor {
                 }
             }
             if localized || preview.is_some() || edit.changed() {
+                let mut erase = ink_area;
+                if edit.value == edit.original && let Some((_, top, _)) = protected_size_prefix {
+                    erase.min.y = erase.min.y.max(top);
+                }
                 ui.painter()
-                    .set(background, Shape::rect_filled(ink_area, 0.0, color));
+                    .set(background, Shape::rect_filled(erase, 0.0, color));
             }
             if edit.changed() {
                 if self.format == Format::Slides && object.grow_text && object.target.cell.is_none() {
@@ -2782,6 +2799,22 @@ fn contrast(color: Color32) -> Color32 {
 }
 
 impl Object {
+    fn size_line_boundary(&self, canvas: Rect, first: usize) -> Option<(usize, f32, f32)> {
+        let line = self.baselines.partition_point(|mark| mark.0 <= first);
+        if line < 2 {
+            return None;
+        }
+        let (start, left, _) = self.baselines[line - 1];
+        let (previous, affected) = self.glyph_boxes.split_at(
+            self.glyph_boxes.partition_point(|(index, _)| *index < start),
+        );
+        let previous_bottom = previous.iter().map(|(_, rect)| rect[3]).reduce(f32::max)?;
+        let affected_top = affected.first()?.1[1];
+        // Keep the original texture above the gap, including glyph antialiasing.
+        let seam = previous_bottom + (affected_top - previous_bottom).max(0.0) / 2.0;
+        Some((start, canvas.top() + canvas.height() * seam, canvas.left() + canvas.width() * left))
+    }
+
     fn rendered_hit(&self, canvas: Rect, pointer: Pos2, near_row: bool)
         -> Option<([f32; 4], text::CCursor)>
     {
@@ -3019,6 +3052,40 @@ impl Object {
         moved.mesh_bounds = bounds;
         galley
     }
+}
+
+fn place_resized_lines(mut galley: std::sync::Arc<Galley>, start: usize, boundary: Vec2)
+    -> std::sync::Arc<Galley>
+{
+    let mut row_start = 0;
+    let first = galley.rows.iter().position(|row| {
+        let end = row_start + row.glyphs.len() + usize::from(row.ends_with_newline);
+        if end > start {
+            return true;
+        }
+        row_start = end;
+        false
+    });
+    if let Some(first) = first {
+        let row = &galley.rows[first];
+        let shift = (boundary.y - row.pos.y - row.visuals.mesh_bounds.top().min(0.0)).max(0.0);
+        // Egui may measure the preceding text more narrowly than rhwp and join
+        // the visual lines. Place the first visible glyph at the original left edge.
+        let x_shift = row.glyphs.get(start - row_start).filter(|_| start != row_start)
+            .map_or(0.0, |glyph| boundary.x - row.pos.x - glyph.pos.x);
+        if shift > 0.0 || x_shift != 0.0 {
+            let moved = std::sync::Arc::make_mut(&mut galley);
+            moved.rows[first].pos.x += x_shift;
+            for row in &mut moved.rows[first..] {
+                row.pos.y += shift;
+            }
+            moved.rect.max.y += shift;
+            moved.mesh_bounds = moved.rows.iter().fold(Rect::NOTHING, |bounds, row| {
+                bounds.union(row.visuals.mesh_bounds.translate(row.pos.to_vec2()))
+            });
+        }
+    }
+    galley
 }
 
 fn align_galley(
