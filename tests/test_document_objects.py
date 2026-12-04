@@ -11,13 +11,14 @@ from pypdfium2 import PdfDocument, raw
 
 import store
 from blank_documents import blank_bytes
+from desktop import object_move
 from desktop.bridge import CanvasSession
-from desktop.document_objects import DRAWING, HANGUL, WORD_SHAPES, WORD_TAG
+from desktop.document_objects import DRAWING, HANGUL, WORD_SHAPES, WORD_TAG, word, word_shape, word_table
 from desktop.exporting import convert_format
 from desktop.hangul_cells import xml_signature
 from desktop.hangul_format import HEADER, HH, format_paragraph, property_signature
-from desktop.paged_editor import PagedEditor, hangul_insert_order, rhwp
-from editing import open_package, parse_part
+from desktop.paged_editor import PagedEditor, hangul_insert_order, normalized, rhwp
+from editing import open_package, parse_part, rewrite_package
 from extract import matches_format
 from mcp_server import get_preview_info, register_document, render_document_page
 from preview import BUNDLED_BIN, PreviewError, executable, office_profile, preview_path, rhwp_command, run_office_converter
@@ -42,6 +43,90 @@ def inline_state(data, extension):
                     geometry.append((len(text), node.get("instid"), property_signature(node)))
         paragraphs.append(text)
     return paragraphs, geometry
+
+
+class ObjectBoundaryTests(unittest.TestCase):
+    def test_docx_shape_moves_within_a_styled_run_without_moving_its_text(self):
+        tag = WORD_TAG
+        with open_package(blank_bytes("docx")) as archive:
+            part, root, layout = object_move.source_body(archive)
+            paragraph = layout.parent.find(tag + "p")
+            paragraph.clear()
+            mixed = word(paragraph, "r")
+            word(word(mixed, "rPr"), "b")
+            word(mixed, "t").text = "AB"
+            control = word_shape("rectangle", 1, False)[0][0]
+            mixed.append(control)
+            word(mixed, "t").text = "CD"
+            signature = xml_signature(control)
+            source = rewrite_package(archive, {part: root})
+
+        moved, address, _, _ = object_move.reorder(source, "shape", [0, 0, 0], [0], "text", offset=3)
+        self.assertEqual(address, (0, 0, 0))
+        with open_package(moved) as archive:
+            _, _, layout = object_move.source_body(archive)
+            runs = layout.parent.find(tag + "p").findall(tag + "r")
+            self.assertEqual(
+                ["".join(t.text for t in run.findall(tag + "t")) for run in runs],
+                ["ABC", "", "D"],
+            )
+            self.assertTrue(all(run.find(f"{tag}rPr/{tag}b") is not None for run in runs))
+            self.assertEqual(xml_signature(runs[1][-1]), signature)
+
+    def test_wrapped_line_drop_splits_the_native_runs_and_preserves_the_table(self):
+        tag = WORD_TAG
+        first, second = "Bold opening ", "Italic ending"
+        original = blank_bytes("docx")
+        with open_package(original) as archive:
+            _, root, layout = object_move.source_body(archive)
+            body = layout.parent
+            paragraph = body.find(tag + "p")
+            paragraph.clear()
+            bold = word(paragraph, "r")
+            word(word(bold, "rPr"), "b")
+            word(bold, "t").text = first
+            italic = word(paragraph, "r")
+            word(word(italic, "rPr"), "i")
+            word(italic, "t").text = second
+            table = word_table(2, 2)
+            table.find(f".//{tag}tc/{tag}p").append(etree.Element(tag + "r"))
+            word(table.find(f".//{tag}tc/{tag}p/{tag}r"), "t").text = "Cell data"
+            paragraph.addnext(table)
+            original_signature = xml_signature(table)
+            document = rewrite_package(archive, {"word/document.xml": root})
+        boxes = {("paragraph", (0,)): [.1, .1, .4, .35],
+                 ("table", (0,)): [.1, .3, .4, .4]}
+        lines = [
+            [[char, [.1 + i*.02, y, .11 + i*.02, y+.02]]
+             for i, char in enumerate(value) if not char.isspace()]
+            for value, y in ((first, .11), (second, .16), ("Cell data", .31))
+        ]
+        with open_package(document) as archive:
+            _, _, layout = object_move.source_body(archive)
+            rows = object_move.rendered_text_rows(layout, boxes, lines, normalized)
+            move, = object_move.page_moves(layout, boxes, rows)
+        line = next(target for target in move["targets"] if target["edge"] == "text" and "line" in target)
+        self.assertEqual(line["offset"], len(first))
+        moved, _, _, _ = object_move.reorder(document, "table", [0], [0], "text", offset=line["offset"])
+        with open_package(moved) as archive:
+            _, _, layout = object_move.source_body(archive)
+            left, middle, right, _ = layout.parent
+            self.assertEqual(xml_signature(middle), original_signature)
+            self.assertEqual((left.findtext(f"{tag}r/{tag}t"), right.findtext(f"{tag}r/{tag}t")), (first, second))
+            self.assertIsNotNone(left.find(f"{tag}r/{tag}rPr/{tag}b"))
+            self.assertIsNotNone(right.find(f"{tag}r/{tag}rPr/{tag}i"))
+
+        resized, _ = object_move.page_resize(moved, "table", [0], (12, 8), 36)
+        with open_package(resized) as archive:
+            _, _, layout = object_move.source_body(archive)
+            left, middle, right, _ = layout.parent
+            self.assertEqual([int(column.get(tag + "w")) for column in
+                              middle.findall(f"{tag}tblGrid/{tag}gridCol")], [4500, 4740])
+            self.assertEqual(middle.find(f".//{tag}trHeight").get(tag + "hRule"), "atLeast")
+            self.assertEqual(middle.findtext(f".//{tag}tc/{tag}p/{tag}r/{tag}t"), "Cell data")
+            self.assertEqual((left.findtext(f"{tag}r/{tag}t"), right.findtext(f"{tag}r/{tag}t")), (first, second))
+        with self.assertRaisesRegex(ValueError, object_move.SIZE):
+            object_move.page_resize(moved, "table", [0], (-300, 0), 36)
 
 
 class DocumentObjectChecks:
@@ -257,6 +342,106 @@ class DocumentObjectChecks:
         after = self.native_body_signature(extension, saved["content"])
         self.assertNotEqual(before, after)
         self.assertCountEqual(before, after)
+
+    def test_move_existing_objects_to_text_and_resize_through_the_bridge(self):
+        for extension in ("docx", "hwp", "hwpx"):
+            if extension not in self.extensions:
+                continue
+            for kind in ("shape", "table"):
+                with self.subTest(extension=extension, kind=kind):
+                    self.check_text_drop_and_resize(extension, kind)
+
+    def check_text_drop_and_resize(self, extension, kind):
+        path = self.folder / f"sample.{extension}"
+        original = register_document(str(path), f"Character drop and resize of {kind} in {extension}")["version"]
+        document, base = original["document_id"], original["id"]
+        canvas = CanvasSession()
+        self.addCleanup(canvas.close)
+        canvas.open(document, "main", base, 1)
+        self.insert(canvas, extension, kind, "rectangle" if kind == "shape" else [2, 3])
+        prepared = canvas.save("Create a native object", 1)["id"]
+        review_revision(document, prepared, "approve", base)
+        page = canvas.open(document, "main", prepared, 1)
+        before = canvas.working.data
+        move = next(move for move in page["object_moves"] if move["kind"] == kind)
+
+        def drag(page, address, **request):
+            return canvas.page(number=1, operation="move_page_object", value={
+                "digest": page["edit_digest"], "layout": page["move_layout"],
+                "kind": kind, "address": address, **request,
+            })
+
+        if extension == "docx":
+            with open_package(before) as archive:
+                root = parse_part(archive, "word/document.xml")
+                paragraphs = root.findall(f"{WORD_TAG}body/{WORD_TAG}p")
+                paragraph_address = [next(index for index, paragraph in enumerate(paragraphs)
+                                          if "GitDoc object demo" in "".join(paragraph.itertext()))]
+        else:
+            paragraph_address = [0, 0]
+        target = next(target for target in move["targets"]
+                      if target.get("stops") and target["address"] == paragraph_address)
+        self.assertIn(7, [offset for offset, _ in target["stops"]])
+        with self.assertRaises(ValueError):
+            drag(page, move["address"], destination=target["address"], edge="text", offset=999)
+        self.assertTrue(canvas.working.data == before)
+        before_image = self.image(page)
+        moved = drag(page, move["address"], destination=target["address"], edge="text", offset=7)
+        self.assertEqual(canvas.working.position, 1)
+        moved_image = self.image(moved)
+        self.assertIsNotNone(ImageChops.difference(before_image, moved_image).getbbox())
+        address = next(move["address"] for move in moved["object_moves"] if move["kind"] == kind)
+        if kind == "shape":
+            self.assertEqual(len(address), 3)
+        else:
+            self.assertCountEqual([item["text"].strip() for item in moved["objects"]
+                                   if item.get("text", "").strip() in {"GitDoc", "object demo"}],
+                                  ["GitDoc", "object demo"])
+        with self.assertRaises(ValueError):
+            drag(moved, address, size_delta=[-0.9, 0.0])
+        self.assertEqual(canvas.working.position, 1)
+
+        resized = drag(moved, address, size_delta=[-.016, .01])
+        self.assertEqual(canvas.working.position, 2)
+        resized_image = self.image(resized)
+        self.assertIsNotNone(ImageChops.difference(moved_image, resized_image).getbbox())
+        self.assertEqual(canvas.page(number=1, operation="undo")["edit_digest"], moved["edit_digest"])
+        self.assertEqual(canvas.page(number=1, operation="undo")["edit_digest"], page["edit_digest"])
+        self.assertTrue(canvas.working.data == before)
+        self.assertEqual(canvas.page(number=1, operation="redo")["edit_digest"], moved["edit_digest"])
+        self.assertEqual(canvas.page(number=1, operation="redo")["edit_digest"], resized["edit_digest"])
+        saved = canvas.save("Place inside text and resize", 1)["id"]
+        review_revision(document, saved, "approve", prepared)
+        reopened = canvas.open(document, "main", saved, 1)
+        self.assertEqual(reopened["object_moves"], resized["object_moves"])
+        self.assertIsNone(ImageChops.difference(resized_image, self.image(reopened)).getbbox())
+        if kind == "table":
+            self.check_resized_table_cell_edit(canvas, reopened, address)
+        with store.database(readonly=True) as db:
+            revision = store.find_version(db, document, saved, "content, extension")
+            self.assertEqual(revision["extension"], extension)
+            self.assertTrue(matches_format(extension, revision["content"]))
+            self.assertTrue(store.find_version(db, document, prepared, "content")["content"] == before)
+            self.assertTrue(store.find_version(db, document, base, "content")["content"] == path.read_bytes())
+
+    def check_resized_table_cell_edit(self, canvas, page, address):
+        table = next(table for table in page["tables"] if table["address"] == address)
+        chosen = next(cell for cell in table["cells"] if cell["coordinate"] == [0, 0])
+        neighbor = next(cell for cell in table["cells"] if cell["coordinate"] == [0, 1])
+        self.assertEqual(chosen["inline"]["text"], "")
+
+        def edit(page, text, changes):
+            return canvas.page(number=1, operation="edit_inline_cell", value={
+                "address": address, "coordinate": [0, 0], "digest": page["edit_digest"],
+                "text": text, "changes": changes,
+            })
+
+        typed = edit(page, "한글 A", [[0, 0, "한글 A"]])
+        deleted = edit(typed, "한글", [[2, 4, ""]])
+        after = next(table for table in deleted["tables"] if table["address"] == address)
+        values = {tuple(cell["coordinate"]): cell["inline"]["text"] for cell in after["cells"]}
+        self.assertEqual(values[0, 0], "한글")
+        self.assertEqual(values[0, 1], neighbor["inline"]["text"])
 
     @staticmethod
     def native_body_signature(extension, data):
