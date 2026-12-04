@@ -280,6 +280,8 @@ In MCP, call `list_pdf_text_targets` for the source version and page. For a targ
 
 Open **개체 편집** on the current PDF page to insert a text box, rectangle, ellipse, triangle, or arrow. Click opposite corners of its box. Select an object created in this editor to move or delete it, or use **실행 취소** and **다시 실행** before saving. Text boxes support Korean and English when an installed font allows PDF embedding. Saving creates a PDF version with extractable text and vector paths and preserves the source version.
 
+To place a PNG or JPEG, choose **개체 편집 → 이미지 삽입…**, pick the file, and click opposite corners of its box. GitDoc keeps the aspect ratio and PNG transparency. Each static image must be at most 8 MiB and 16 million pixels. The editor supports undo and redo before saving a new PDF version. Signed, encrypted and interactive-form PDFs are ineligible for object editing. Rewriting signed PDF bytes can invalidate a digital signature. Placing an image provides a visual mark only.
+
 ### Legacy DOC page setup, references, and fields
 
 Run `docvers word DOCUMENT_ID VERSION_ID` to inspect a Word 97–2003 document. Supply `--edits FILE.json` to apply a batch and save a new DOC version under the desktop review policy. GitDoc uses LibreOffice to save and reopen the binary, then checks that the supported structures survived. See the [operation examples and verification record](docs/legacy-doc-structure-lane.ko.md).
