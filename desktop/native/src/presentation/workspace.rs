@@ -2106,6 +2106,162 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    #[ignore = "requires a Word renderer and a fresh synthetic DOCVERS_DB"]
+    fn native_docx_visible_rows_and_color_menu_use_source_ranges() {
+        let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let fixture = db.with_extension("docx");
+        let status = std::process::Command::new(&python).current_dir(&root).args([
+            "-c",
+            "import sys; from pathlib import Path; sys.path.insert(0, 'tests'); from test_docx_editor_selection import fixture; Path(sys.argv[1]).write_bytes(fixture())",
+        ]).arg(&fixture).status().unwrap();
+        assert!(status.success());
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
+        let call = |op, params| {
+            bridge.send.send(crate::bridge::Message { op, scope: 0, params }).unwrap();
+            let reply = bridge.read.recv_timeout(std::time::Duration::from_secs(45)).unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|error| panic!("{op}: {error}"))
+        };
+        call("desktop_review", json!({"enabled": false}));
+        let doc = call("register", json!({"file": fixture, "title": "DOCX selection keyboard fixture"}));
+        let base = call("detail", json!({"doc": doc, "branch": "main"}))["branch"]["head_id"].clone();
+        let opened = call("deck_open", json!({"doc": doc, "branch": "main", "base": base, "number": 1}));
+        let mut editor = Editor::new(1, Id::new("real-docx-selection"), Format::Word, "DOCX".into());
+        editor.update(&ctx, &opened).unwrap();
+        let size = vec2(1200.0, 1000.0);
+        let target = |value: &str| opened["objects"].as_array().unwrap().iter()
+            .find(|item| item["text"].as_str().is_some_and(|text| text.starts_with(value)))
+            .map(|item| Target::read(item).unwrap()).unwrap();
+        let arrow = |editor: &mut Editor, key, modifiers| {
+            frame(&ctx, editor, size, doc_key(key, modifiers)).1
+        };
+        let set = |editor: &mut Editor, target: Target, index| {
+            editor.select(&ctx, Some(target), false, Some(index));
+            editor.docx_selection.x = None;
+            frame(&ctx, editor, size, vec![]);
+        };
+
+        let wrapped = target("token00");
+        set(&mut editor, wrapped, 24);
+        assert!(arrow(&mut editor, Key::ArrowDown, Modifiers::SHIFT).is_none());
+        let wrapped_range = editor.text_range(&ctx).unwrap();
+        assert_eq!(wrapped_range.secondary.index, 24);
+        assert!(wrapped_range.primary.index > 48);
+        arrow(&mut editor, Key::ArrowUp, Modifiers::SHIFT);
+        assert_eq!(editor.selection(&ctx), Some([24, 24]));
+        set(&mut editor, wrapped, 236);
+        arrow(&mut editor, Key::ArrowDown, Modifiers::NONE);
+        assert!(editor.selected == Some(target("tiny")));
+        assert_eq!(editor.selection(&ctx), Some([4, 4]));
+        arrow(&mut editor, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(editor.text.as_ref().unwrap().value, "");
+        arrow(&mut editor, Key::ArrowUp, Modifiers::NONE);
+        arrow(&mut editor, Key::ArrowUp, Modifiers::NONE);
+        assert!(editor.selected == Some(wrapped));
+        assert_eq!(editor.selection(&ctx), Some([236, 236]));
+
+        let left = target("Left 한글");
+        let right = target("Right 한글");
+        set(&mut editor, left, 5);
+        arrow(&mut editor, Key::ArrowDown, Modifiers::SHIFT);
+        assert!(editor.selected == Some(right));
+        assert_eq!(editor.docx_selection.span.unwrap()[0].cursor.index, 5);
+        arrow(&mut editor, Key::ArrowUp, Modifiers::SHIFT);
+        assert_eq!(editor.selection(&ctx), Some([5, 5]));
+        frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("ㅎ".into()))]);
+        arrow(&mut editor, Key::ArrowDown, Modifiers::NONE);
+        assert!(editor.selected == Some(left));
+        frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Disabled)]);
+
+        editor.update(&ctx, &opened).unwrap();
+        let right_cell = target("right cell 0");
+        set(&mut editor, right_cell, 5);
+        arrow(&mut editor, Key::ArrowDown, Modifiers::NONE);
+        assert!(editor.selected == Some(target("right cell 1")));
+        let Some(Command::Page(params)) = arrow(&mut editor, Key::ArrowDown, Modifiers::SHIFT) else {
+            panic!("expected next-page caret request");
+        };
+        assert_eq!(params["number"], 2);
+        editor.update(&ctx, &call("deck_page", params)).unwrap();
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "Second page text");
+        let Some(Command::Page(params)) = arrow(&mut editor, Key::ArrowUp, Modifiers::NONE) else {
+            panic!("expected previous-page caret request");
+        };
+        assert_eq!(params["number"], 1);
+        editor.update(&ctx, &call("deck_page", params)).unwrap();
+        let following = target("following paragraph");
+
+        set(&mut editor, left, 5);
+        assert!(press_control(&ctx, &mut editor, size, "글자색").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "빨강").is_none());
+        assert!(editor.error.as_deref().unwrap().contains("먼저 선택"));
+        let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+        let texture = editor.image.as_ref().unwrap().id();
+        let canvas = screen.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).unwrap();
+        let position = |target, offset| {
+            let object = editor.objects.iter().find(|item| item.target == target).unwrap();
+            let (_, bounds) = object.glyph_boxes.iter().find(|(index, _)| *index == offset).unwrap();
+            let rect = super::super::project(canvas, *bounds);
+            pos2(rect.left() + rect.width() * 0.25, rect.center().y)
+        };
+        let start = position(following, 4);
+        let end = position(left, 5);
+        let button = |pos, pressed| Event::PointerButton {
+            pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(start), button(start, true)]);
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]);
+        frame(&ctx, &mut editor, size, vec![button(end, false)]);
+        let expected = json!([[following.id, 4], [left.id, 5]]);
+        assert_eq!(editor.docx_selection.payload(), Some(expected.clone()));
+        assert!(press_control(&ctx, &mut editor, size, "글자색").is_none());
+        assert_eq!(editor.docx_selection.payload(), Some(expected.clone()));
+        let Some(Command::Page(params)) = press_control(&ctx, &mut editor, size, "빨강") else {
+            panic!("color choice must reach DOCX backend");
+        };
+        assert_eq!(params["text_span"], expected);
+        let changed = call("deck_page", params);
+        assert_eq!(changed["dirty"], true);
+        editor.update(&ctx, &changed).unwrap();
+        let red_on_left = |result: &Value| {
+            result["objects"].as_array().unwrap().iter().find(|object| object["id"] == left.id)
+                .unwrap()["fonts"].as_array().unwrap().iter().any(|span| span[3] == json!([206, 43, 56]))
+        };
+        assert!(red_on_left(&changed));
+        frame(&ctx, &mut editor, size, vec![]);
+        let primary = super::super::doc_keys::primary(&ctx) | Modifiers::COMMAND;
+        for (modifiers, color) in [(primary, false), (primary | Modifiers::SHIFT, true)] {
+            let (_, Some(Command::Page(params))) = frame(&ctx, &mut editor, size, doc_key(Key::Z, modifiers)) else {
+                panic!("expected keyboard history action");
+            };
+            let updated = call("deck_page", params);
+            assert_eq!(red_on_left(&updated), color);
+            editor.update(&ctx, &updated).unwrap();
+            frame(&ctx, &mut editor, size, vec![]);
+            editor.focus_text(&ctx);
+        }
+        let saved = call("deck_save", json!({"reason": "Synthetic selection QA", "number": 1}));
+        let exported = db.with_extension("reopened.docx");
+        call("save", json!({"doc": doc, "version": saved["id"], "path": exported,
+                            "format": "docx", "overwrite": false}));
+        let reopened = call("register", json!({"file": exported, "title": "Reopened DOCX fixture"}));
+        let head = call("detail", json!({"doc": reopened, "branch": "main"}))["branch"]["head_id"].clone();
+        let reopened = call("deck_open", json!({"doc": reopened, "branch": "main", "base": head, "number": 1}));
+        assert!(red_on_left(&reopened));
+        call("deck_close", json!({}));
+    }
+
+    #[test]
     fn table_toolbar_selects_and_deletes_one_table() {
         for (format, menu_name, address) in [
             (Format::Hangul, "기존 표", vec![0, 3, 2]),
