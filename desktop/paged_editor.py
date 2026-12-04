@@ -42,7 +42,7 @@ from desktop.hangul_cells import (
 )
 from desktop.hangul_format import (
     CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, PARTIAL_CHARACTER, declared_font_reader,
-    format_paragraph, formatting_catalog, text_with_breaks, verify_partial_character_format,
+    format_paragraph, formatting_catalog, language_font_catalog, text_with_breaks, verify_partial_character_format,
 )
 from desktop import legacy_word_text
 from font_policy import editor_font_families, editor_hangul_font_families
@@ -802,7 +802,7 @@ class PagedEditor:
                                      for item in locations[page - 1] if item.get("word_rows"))
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
                 "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
-                "word_neighbors": neighbors,
+                "word_neighbors": neighbors, "hangul_language_fonts": language_font_catalog(font_xml) if font_xml else {},
                 "image": str(png), "fonts": fonts, "font_families": editor_font_families(),
                 "word_styles": self.word_styles, "word_headings": self.word_headings,
                 "hangul_font_families": editor_hangul_font_families(hangul_fonts)
@@ -1378,10 +1378,18 @@ class PagedEditor:
                 raise ValueError("글자 색을 바꿀 범위를 먼저 선택하세요.")
             if operation in PARTIAL_CHARACTER and selection is None:
                 raise ValueError("글자 서식을 바꿀 범위를 먼저 선택하세요.")
+            if operation == "font_language" and selection is None:
+                raise ValueError("문자별 글꼴을 바꿀 범위를 먼저 선택하세요.")
             changed = format_paragraph(data, section, paragraph, operation, value,
                                        selection=selection, original=text)
             if changed == data:
                 return source
+            if self.extension == "hwp" and operation == "font_language":
+                converted = convert_format("hwpx", "hwp", changed)
+                verify_hwp_streams(source, io.BytesIO(converted), section, doc_info=True,
+                                   message="HWP 변환 중 다른 데이터가 달라져 글꼴 변경을 적용하지 않았습니다.")
+                verify_partial_character_format(data, changed, convert_format("hwp", "hwpx", converted), section)
+                return converted
             if self.extension == "hwp" and operation in PARTIAL_CHARACTER:
                 if operation == "shade" and value == "none":
                     raise ValueError("현재 HWP 편집기는 글자 음영 해제를 지원하지 않습니다.")

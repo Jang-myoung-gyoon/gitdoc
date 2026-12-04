@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use shape_tools::PageShape;
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
 };
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -283,6 +283,7 @@ pub struct Editor {
     toolbar_collapsed: bool,
     toolbar_popup: bool,
     font_families: Vec<String>,
+    hangul_language_fonts: HashMap<String, Vec<String>>,
     font_query: String,
     edit_digest: String,
     selected_table: Option<usize>,
@@ -368,6 +369,7 @@ impl Editor {
             toolbar_collapsed: false,
             toolbar_popup: false,
             font_families: Vec::new(),
+            hangul_language_fonts: Default::default(),
             font_query: String::new(),
             edit_digest: String::new(),
             selected_table: None,
@@ -525,6 +527,8 @@ impl Editor {
         self.font_families
             .sort_by_cached_key(|name| (!hangul_font_families.contains(name), name.to_lowercase()));
         self.font_families.dedup();
+        self.hangul_language_fonts =
+            serde_json::from_value(result["hangul_language_fonts"].clone()).unwrap_or_default();
         self.page_tables = serde_json::from_value(result["tables"].clone()).unwrap_or_default();
         self.page_shapes = serde_json::from_value(result["shapes"].clone()).unwrap_or_default();
         self.selected_shape = serde_json::from_value::<Vec<u32>>(result["shape_selection"].clone())
