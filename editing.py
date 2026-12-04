@@ -592,7 +592,7 @@ def office_blocks(archive, extension, *, include_empty=False):
             group = {"document": "본문", "footnotes": "각주", "endnotes": "미주"}.get(
                 name, name.replace("header", "머리글 ").replace("footer", "바닥글 "))
         field_paragraphs = docm_field_paragraphs(root) if extension == "docm" else ()
-        for paragraph in root.iter(tag + "p"):
+        for ordinal, paragraph in enumerate(root.iter(tag + "p")):
             groups = list(text_groups(paragraph, namespace, native_docm=extension == "docm"))
             if include_empty and not groups and all(
                 child.tag in {tag + "pPr", tag + "endParaRPr"} or
@@ -600,6 +600,10 @@ def office_blocks(archive, extension, *, include_empty=False):
                     item.tag == tag + "rPr" or item.tag == tag + "t" and not item.text for item in child
                 ) for child in paragraph
             ):
+                if include_empty == "stable":
+                    # The paged DOCX editor needs empty caret targets without changing existing block IDs.
+                    yield (section << 48) + (1 << 32) + ordinal, group, path, root, tag, paragraph, []
+                    continue
                 groups = [[]]
             if extension == "docm" and (paragraph in field_paragraphs or not docm_editable_paragraph(paragraph)):
                 number += len(groups)

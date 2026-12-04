@@ -1,4 +1,5 @@
 mod doc_keys;
+mod docx_selection;
 pub(crate) mod find_replace;
 mod hangul_ribbon;
 #[cfg(all(test, target_os = "macos"))]
@@ -59,6 +60,8 @@ struct Object {
     align: Vec<String>,
     word_paragraph: Option<usize>,
     word_cell: Option<[usize; 2]>,
+    word_order: Option<usize>,
+    word_rows: Vec<docx_selection::Row>,
     hangul_format: bool,
     hangul_paragraph_format: bool,
     fonts: Vec<Span>,
@@ -84,6 +87,8 @@ impl Object {
             name: value["name"].as_str().unwrap_or("").to_owned(),
             word_paragraph: value["word_paragraph"].as_u64().and_then(|n| usize::try_from(n).ok()),
             word_cell: serde_json::from_value(value["word_cell"].clone()).ok(),
+            word_order: value["word_order"].as_u64().map(|order| order as usize),
+            word_rows: serde_json::from_value(value["word_rows"].clone()).unwrap_or_default(),
             hangul_format: value["hangul_format"] == true,
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
@@ -238,6 +243,7 @@ pub struct Editor {
     pending_insertion: Option<(&'static str, Value)>,
     find_replace: find_replace::FindReplace,
     doc_clipboard_keys: doc_keys::ClipboardKeys,
+    docx_selection: docx_selection::Selection,
     word_styles: Vec<WordStyle>,
     word_style_name: String,
     word_default_font: String,
@@ -322,6 +328,7 @@ impl Editor {
             pending_insertion: None,
             find_replace: find_replace::FindReplace::default(),
             doc_clipboard_keys: doc_keys::ClipboardKeys::default(),
+            docx_selection: docx_selection::Selection::default(),
             word_styles: Vec::new(),
             word_style_name: String::new(),
             word_default_font: String::new(),
@@ -500,6 +507,9 @@ impl Editor {
         self.width = result["width"].as_f64().unwrap_or(720.0) as f32;
         self.height = result["height"].as_f64().unwrap_or(405.0) as f32;
         self.objects = objects;
+        self.docx_selection.neighbors =
+            serde_json::from_value(result["word_neighbors"].clone()).unwrap_or_default();
+        self.docx_selection.draft_rows.clear();
         self.multiple.retain(|id| {
             self.objects
                 .iter()
@@ -661,6 +671,9 @@ impl Editor {
             self.failed_paragraph = Some(previous);
         }
         self.next_text = None;
+        if self.docx_selection.span.is_some_and(|[_, caret]| Some(caret.target) != self.selected) {
+            self.docx_selection.span = None;
+        }
         self.pending_target = self.selected;
         self.error = Some(error);
     }
@@ -990,6 +1003,10 @@ impl Editor {
         value: Value,
         insertion_point: Option<(Target, usize)>,
     ) -> Command {
+        if operation != "color" {
+            self.docx_selection.span = None;
+            self.docx_selection.x = None;
+        }
         if operation == "font"
             && self.text.is_none()
             && let Some(target) = self.selected
@@ -1071,6 +1088,11 @@ impl Editor {
         let mut params = json!({"number": number, "operation": operation, "value": value,
             "target": target, "ids": self.multiple, "selection": selection,
             "patch_text": operation == "align" && self.image.is_some() && self.format == Format::Slides});
+        if self.is_docx() && operation == "color"
+            && let Some(span) = self.docx_selection.payload()
+        {
+            params["text_span"] = span;
+        }
         // Text belongs to the current slide, including when navigating away.
         if let Some(edit) = self
             .text_edit()
@@ -1101,6 +1123,7 @@ impl Editor {
         }
         let value = value.replace('\u{000b}', "\n");
         self.selected = Some(target);
+        self.docx_selection.draft_rows.clear();
         self.text = Some(Text {
             target,
             original: value.clone(),
@@ -1138,6 +1161,14 @@ impl Editor {
             && (self.format != Format::Slides
                 || (!shift && self.text.as_ref().is_some_and(|edit| edit.target == target)))
         {
+            self.docx_selection.x = None;
+            let word_anchor = if self.is_docx() && shift {
+                self.docx_selection.span.map(|[anchor, _]| anchor)
+                    .or_else(|| self.docx_point(self.text.as_ref()?.target, self.text_range(ui.ctx())?.secondary))
+            } else {
+                None
+            };
+            self.docx_selection.span = None;
             let anchor = self
                 .text
                 .as_ref()
@@ -1153,23 +1184,39 @@ impl Editor {
             self.selected_table = None;
             self.selected_cell = None;
             self.selected_shape = None;
-            self.text_drag = Some((target, anchor));
+            self.text_drag = Some(word_anchor.map_or((target, anchor), |point| (point.target, point.cursor)));
         }
         let Some((target, anchor)) = self.text_drag else {
             return false;
         };
-        if let Some(point) = position
-            && let Some(object) = self.objects.iter().find(|object| object.target == target)
-            && let Some((_, cursor)) = object.rendered_hit(canvas, point, false)
-            && let Some(edit) = self.text.as_mut().filter(|edit| edit.target == target)
+        let destination = position.and_then(|point| {
+            if self.is_docx() && self.docx_point(target, anchor).is_some()
+                && let Some((other, cursor)) = self.rendered_cursor_at(canvas, point)
+                && self.docx_point(other, cursor).is_some()
+            {
+                return Some((other, cursor));
+            }
+            let object = self.objects.iter().find(|object| object.target == target)?;
+            Some((target, object.rendered_hit(canvas, point, false)?.1))
+        });
+        if let Some((destination, cursor)) = destination
         {
-            let range = text::CCursorRange::two(anchor, cursor);
+            if self.text.as_ref().is_none_or(|edit| edit.target != destination) {
+                self.start_text(destination, None);
+            }
+            let span = (target != destination).then(|| [
+                self.docx_point(target, anchor).unwrap(),
+                self.docx_point(destination, cursor).unwrap(),
+            ]);
+            self.docx_selection.span = span;
+            let Some(edit) = &mut self.text else { return false };
+            let range = text::CCursorRange::two(if span.is_some() { cursor } else { anchor }, cursor);
             if edit.rendered_range != Some(range) {
                 edit.typing_size = None;
             }
             edit.rendered_range = Some(range);
             edit.font_selection = None;
-            let id = text_id(self.session, self.history_page, target);
+            let id = text_id(self.session, self.history_page, destination);
             let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             state.cursor.set_char_range(Some(range));
             state.store(ui.ctx(), id);
@@ -1217,6 +1264,7 @@ impl Editor {
         if self.waiting || self.failed_paragraph.is_some() {
             return None;
         }
+        self.docx_selection.span = None;
         if self
             .text
             .as_ref()
@@ -1420,6 +1468,10 @@ impl Editor {
                 && self.doc_canvas_has_focus(ui.ctx());
             self.doc_clipboard_keys.filter(ui.ctx(), focused);
         }
+        if let Some(command) = self.docx_vertical_key(ui.ctx()) {
+            return Some(command);
+        }
+        self.docx_guard_span_input(ui.ctx());
         let history_key = self.history_shortcut(ui.ctx());
         let doc_action = (doc_keys && self.engine_ready() && self.doc_canvas_has_focus(ui.ctx()))
             .then(|| self.shortcuts(ui.ctx())).flatten();
@@ -1528,6 +1580,21 @@ impl Editor {
                 self.error = None;
                 ui.ctx().request_repaint();
                 None
+            }
+            Some(("color", value)) if self.is_docx() => {
+                if self.docx_selection.span.is_none()
+                    && self.selection(ui.ctx()).is_none_or(|[first, last]| first == last)
+                {
+                    self.error = Some("글자색을 적용할 글자를 먼저 선택하세요.".into());
+                    self.focus_text(ui.ctx());
+                    None
+                } else {
+                    let command = self.request(ui.ctx(), "color", value);
+                    if let Some(edit) = &mut self.text {
+                        edit.focus = true;
+                    }
+                    Some(command)
+                }
             }
             Some(("size", value)) if value.as_u64().is_some() => {
                 self.apply_text_size(ui.ctx(), value.as_u64().unwrap() as u16);
@@ -1817,7 +1884,13 @@ impl Editor {
         let (_, space) = ui.allocate_space(vec2(left + size.x, size.y));
         let canvas = Rect::from_min_size(space.min + vec2(left, 0.0), size);
         self.ruler(ui, canvas);
-        if !self.waiting
+        if !self.waiting && let Some(y) = self.docx_selection.reveal_y.take() {
+            let position = Rect::from_center_size(pos2(canvas.center().x, canvas.top() + y * canvas.height()), vec2(1.0, 16.0));
+            if !ui.clip_rect().contains_rect(position) {
+                ui.scroll_to_rect(position, Some(Align::Center));
+            }
+            self.reveal = None;
+        } else if !self.waiting
             && let Some(target) = self.reveal.take()
             && let Some(object) = self.objects.iter().find(|item| item.target == target)
         {
@@ -2007,6 +2080,7 @@ impl Editor {
         }
         let can_type = self.can_type();
         let doc = self.is_binary_word();
+        let docx = self.is_docx();
         let allow_escape = !doc || self.doc_keys_available(ui.ctx());
         let mut finish = false;
         let mut draft_cursor = None;
@@ -2211,6 +2285,9 @@ impl Editor {
                 .interactive(can_type && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
+            if docx && edit.changed() {
+                self.docx_selection.remember_draft(&rendered.galley, rendered.galley_pos, canvas);
+            }
             if mapped_pointer && self.text_drag.is_none() {
                 // The hover-only widget can lose focus while the canvas owns the click.
                 edit.focus = true;
@@ -2341,6 +2418,15 @@ impl Editor {
                 finish = true;
             }
         }
+        if self.docx_selection.span.is_some() {
+            for object in &self.objects {
+                if let Some(range) = object.word_order.zip(object.text.as_ref())
+                    .and_then(|(order, value)| self.docx_selection.range(order, value.chars().count()))
+                {
+                    object.paint_rendered_selection(ui, canvas, range, None);
+                }
+            }
+        }
         if self.format == Format::Slides {
             for object in &self.objects {
                 let mut bounds = project(canvas, object.bounds);
@@ -2401,6 +2487,8 @@ impl Editor {
             return None;
         }
         if finish {
+            self.docx_selection.span = None;
+            self.docx_selection.x = None;
             let selected = self.selected;
             if let Some(edit) = self.text_edit() {
                 self.pending_target = selected;
@@ -2415,6 +2503,7 @@ impl Editor {
             return None;
         }
         if response.clicked() && self.engine_ready() && !mapped_pointer {
+            self.docx_selection.x = None;
             self.selected_shape = None;
             let multi = ui.input(|input| input.modifiers.shift);
             if self.format == Format::Hangul {
@@ -2490,7 +2579,7 @@ impl Editor {
 
     fn rendered_cursor_at(&self, canvas: Rect, point: Pos2) -> Option<(Target, text::CCursor)> {
         if !canvas.contains(point)
-            || self.page_tables.iter().any(|table| {
+            || !self.is_docx() && self.page_tables.iter().any(|table| {
                 table.bounds.is_some_and(|bounds| project(canvas, bounds).contains(point))
             })
         {
@@ -2502,7 +2591,15 @@ impl Editor {
             .filter(|object| slide_target.is_none_or(|target| object.target == target))
             .filter(|object| !self.patched.contains(&object.target))
             .filter_map(|object| {
-                let (score, cursor) = object.rendered_hit(canvas, point, true)?;
+                let (score, cursor) = if self.is_docx() && object.blank_caret
+                    && project(canvas, object.bounds).contains(point)
+                {
+                    let area = project(canvas, object.bounds);
+                    ([0.0, (area.center().y - point.y).abs(), 0.0, (area.left() - point.x).abs()],
+                     text::CCursor::new(0))
+                } else {
+                    object.rendered_hit(canvas, point, true)?
+                };
                 Some((score, object.target, cursor))
             })
             .min_by(|(a, _, _), (b, _, _)| a.partial_cmp(b).unwrap_or(Ordering::Equal))
