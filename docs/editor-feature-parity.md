@@ -65,14 +65,16 @@ The [existing-shape branch](https://github.com/Jang-myoung-gyoon/gitdoc/compare/
 
 ## Presentations
 
+The [F287–F334 inventory](presentation-editor-inventory.ko.md) tracks the four presentation formats, the verified slide lifecycle scope, and follow-up acceptance tests.
+
 | Formats | Reference area | Document operation | Status and evidence |
 | --- | --- | --- | --- |
-| PPTX | Home / Slides and Insert | Add/duplicate/delete slides, edit text, insert pictures, basic shapes and tables, edit table cell text | **Verified** for duplicate, pictures, triangle, grouping and cell content with [presentation tests](../tests/test_presentation_edit.py). Additional shape types, new/delete slide round-trip, and independent preview checks need dedicated tests. |
+| PPTX | Home / Slides and Insert | Add/duplicate/delete slides, edit text, insert pictures, basic shapes and tables, edit table cell text | **Partial.** The [presentation tests](../tests/test_presentation_edit.py) cover slide lifecycle, styled notes and links, pictures, basic shapes, grouping and cell content. See the inventory for the renderer, GUI and format coverage. |
 | PPTX | Home / Arrange and formatting | Group/ungroup, object order, positioning, sizing, text selection formatting | **Verified** for group and order plus tested text styles. Move/resize and more formatting need original-format coverage. |
 | PPTX | Design, Slide Master, Table/Chart Design | Themes, layouts, background, masters, tables with styled cells, native charts, SmartArt, media and notes | **Missing** beyond existing table creation and cell text editing. Check relationship targets and intact masters or media after reopen. |
 | PPTX | Transitions, Animations, Slide Show, Review | Author effects, timing, slide show settings and in-file comments | **Missing**. Use format-specific structure checks and the corresponding reference editor for playback. |
 | PPT | Home, Insert, Design | Same editing baseline as PPTX where supported in Office 97–2003 | **Missing** as direct editing. Existing open/compare/export path does not prove same-format edits. Start with slide, text, table and shape round-trip through Impress. |
-| PPTM | Common slide editing | Preserve the macro project while editing ordinary content | **Missing**. Archive/preview support is separate. Macro editing or execution is outside the document parity scope. |
+| PPTM | Common slide editing | Preserve the macro project while editing ordinary content | **Partial.** Basic text edits use the OOXML package path. Slide structure and object editing with VBA preservation remain unverified. |
 
 ## Spreadsheets, PDF, and other formats
 

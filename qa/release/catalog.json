@@ -2929,6 +2929,50 @@
       }
     },
     {
+      "id": "editor.slides.lifecycle",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "pptx"
+      ],
+      "entry_point": "슬라이드 편집 → 슬라이드 → 새 슬라이드 / 복제 / 삭제",
+      "fixture": "두 장의 합성 PPTX, 서식과 링크가 있는 발표자 노트, PNG, 글꼴 및 전환",
+      "steps": [
+        "빈 장 추가와 삭제, 각 작업의 실행 취소와 다시 실행",
+        "첫 장을 복제하고 복제본 텍스트만 수정",
+        "새 PPTX 버전 저장 후 재열기와 렌더"
+      ],
+      "expected_target": "슬라이드가 선택 장 다음에 추가되며 복제본에 자체 노트 파트와 올바른 슬라이드 참조가 있음",
+      "expected_unchanged_neighbor": "기준본 바이트, 인접 장, 레이아웃과 마스터, 기존 이미지, 글꼴과 전환 값",
+      "evidence": [
+        "브리지 저장·재열기와 렌더 대조",
+        "저장 패키지의 노트·미디어·마스터 및 인접 장 검사"
+      ],
+      "source_evidence": [
+        "desktop/native/src/presentation/toolbar.rs#slide_tools",
+        "desktop/presentation.py#duplicate_slide",
+        "desktop/bridge.py#CanvasSession",
+        "docs/presentation-editor-inventory.ko.md"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_presentation_edit.py#SlideLifecycleTests",
+        "desktop/native/src/presentation/workspace.rs#slide_ribbon_dispatches_lifecycle_commands_for_the_selected_slide"
+      ],
+      "backlog": {
+        "owner": "ui",
+        "automation_task": "macOS와 Windows의 검증 빌드에서 슬라이드 탭을 직접 조작해 같은 합성 PPTX를 저장·재열기한다."
+      }
+    },
+    {
       "id": "editor.slides.text",
       "surface": [
         "desktop",
