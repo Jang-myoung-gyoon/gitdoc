@@ -33,12 +33,17 @@ def prepare_upload(name, data):
     return (filename, extension, len(data), hashlib.sha256(data).hexdigest(), note, extracted, data)
 
 
-def load_local_file(filename):
+def read_local_file(filename):
     path = Path(filename).expanduser()
     if not path.is_absolute() or not path.is_file():
         raise ValueError("실제 로컬 문서 파일의 절대 경로를 지정하세요.")
     try:
         with path.open("rb") as stream:
-            return prepare_upload(path.name, stream.read(MAX_FILE + 1))
+            return path, stream.read(MAX_FILE + 1)
     except OSError as error:
         raise ValueError("로컬 문서 파일을 읽을 수 없습니다.") from error
+
+
+def load_local_file(filename):
+    path, data = read_local_file(filename)
+    return prepare_upload(path.name, data)

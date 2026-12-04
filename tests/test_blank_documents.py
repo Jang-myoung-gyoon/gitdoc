@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,10 +15,32 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import store
-from desktop.bridge import CanvasSession, create_blank, edit, library, view
-from editing import WORD, open_package, parse_part
+from blank_documents import WORD_CONTENT_TYPE, blank_bytes
+from desktop.bridge import OPERATIONS, CanvasSession, content, create_blank, edit, library, save_file, view
+from editing import OPC_REL, OPC_TYPE, WORD, open_package, parse_part, rewrite_package
 from mcp_server import create_blank_document, get_preview_info, list_branches, render_document_page
 from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command, rhwp_version
+
+
+def word_template(data):
+    from lxml import etree
+
+    types_part, body_part = "[Content_Types].xml", "word/document.xml"
+    tag = f"{{{WORD}}}"
+    with open_package(data) as package:
+        types = parse_part(package, types_part)
+        override = types.find(f"./{OPC_TYPE}Override[@PartName='/{body_part}']")
+        override.set("ContentType", WORD_CONTENT_TYPE + "template.main+xml")
+        document = parse_part(package, body_part)
+        body = document.find(tag + "body")
+        for index, value in enumerate(("Template title", "Adjacent template text")):
+            paragraph = etree.Element(tag + "p")
+            run = etree.SubElement(paragraph, tag + "r")
+            properties = etree.SubElement(run, tag + "rPr")
+            etree.SubElement(properties, tag + "b")
+            etree.SubElement(run, tag + "t").text = value
+            body.insert(index, paragraph)
+        return rewrite_package(package, {types_part: types, body_part: document})
 
 
 class BlankDocumentTests(unittest.TestCase):
@@ -69,6 +92,90 @@ class BlankDocumentTests(unittest.TestCase):
             item=store.find_version(db, doc, result["id"],"version_label, extension")
         self.assertEqual((item["version_label"], item["extension"]),("v1.0.1","xlsx"))
         self.assertEqual(view(doc,[result["id"]])["books"][0][0]["cells"]["A1"][0],"첫 입력")
+
+    def test_word_template_creation_preserves_source_and_package_parts(self):
+        source = store.DATABASE.parent / "Example.DOTX"
+        template = word_template(blank_bytes("docx"))
+        source.write_bytes(template)
+        create = OPERATIONS["create_from_template"]
+        first = create(" First ", str(source))
+        second = create("Second", str(source))
+        self.assertNotEqual(first["document_id"], second["document_id"])
+        self.assertEqual(first["version_label"], "v1.0.0")
+        self.assertEqual({row["filename"] for row in library()}, {"First.docx", "Second.docx"})
+        self.assertEqual(source.read_bytes(), template)
+        data = content(first["document_id"], first["version_id"])
+        self.assertEqual(data, content(second["document_id"], second["version_id"]))
+        with open_package(template) as before, open_package(data) as after:
+            self.assertEqual(before.namelist(), after.namelist())
+            for name in before.namelist():
+                if name != "[Content_Types].xml":
+                    self.assertEqual(before.read(name), after.read(name), name)
+            types = parse_part(after, "[Content_Types].xml")
+            main = types.find(f"./{OPC_TYPE}Override[@PartName='/word/document.xml']")
+            self.assertEqual(main.get("ContentType"), WORD_CONTENT_TYPE + "document.main+xml")
+
+    def test_invalid_word_templates_leave_library_empty(self):
+        folder = store.DATABASE.parent
+        create = OPERATIONS["create_from_template"]
+        document = blank_bytes("docx")
+        template = word_template(document)
+        with open_package(template) as package:
+            relations = parse_part(package, "_rels/.rels")
+            main = next(node for node in relations.findall(OPC_REL + "Relationship")
+                        if node.get("Type", "").endswith("/officeDocument"))
+            main.set("Target", "word/missing.xml")
+            missing_main = rewrite_package(package, {"_rels/.rels": relations})
+            signed = rewrite_package(package, {}, additions={"_xmlsignatures/sig1.xml": b"<synthetic/>"})
+        for name, data in (
+            ("renamed.dotx", document), ("wrong.dotm", template), ("empty.dotx", b""),
+            ("broken.dotx", b"invalid template"), ("missing-main.dotx", missing_main), ("signed.dotx", signed),
+        ):
+            source = folder / name
+            source.write_bytes(data)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                create("Rejected", str(source))
+            self.assertEqual(source.read_bytes(), data)
+        valid = folder / "valid.dotx"
+        valid.write_bytes(template)
+        for name, path in (("../unsafe", str(valid)), ("Relative", valid.name)):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                create(name, path)
+        self.assertEqual(library(), [])
+
+    def test_word_template_can_edit_undo_redo_save_and_render(self):
+        try:
+            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN/"soffice")
+        except PreviewError as error:
+            self.skipTest(str(error))
+        source = store.DATABASE.parent / "Example.dotx"
+        template = word_template(blank_bytes("docx"))
+        source.write_bytes(template)
+        initial = OPERATIONS["create_from_template"]("Created from template", str(source))
+        doc, base = initial["document_id"], initial["version_id"]
+        original = content(doc, base)
+        store.set_desktop_review(False)
+        with closing(CanvasSession()) as canvas:
+            opened = canvas.open(doc, "main", base, 1)
+            target = next(item for item in opened["objects"] if item["text"] == "Template title")
+            canvas.page(number=1, text_edit={"target": {"id": target["id"]}, "text": "New title"})
+            changed = canvas.active().data
+            self.assertNotEqual(changed, original)
+            canvas.page(number=1, operation="undo")
+            self.assertEqual(canvas.active().data, original)
+            canvas.page(number=1, operation="redo")
+            self.assertEqual(canvas.active().data, changed)
+            saved = canvas.save("Edit instantiated template", 1)
+            target_file = source.parent / "reopened.docx"
+            save_file(doc, saved["id"], str(target_file), "docx", overwrite=False)
+            self.assertEqual(target_file.read_bytes(), changed)
+            reopened = canvas.open(doc, "main", saved["id"], 1)
+            self.assertIn("New title", {item["text"] for item in reopened["objects"]})
+            self.assertIn("Adjacent template text", {item["text"] for item in reopened["objects"]})
+        with open_package(changed) as package:
+            self.assertEqual(len(list(parse_part(package, "word/document.xml").iter(f"{{{WORD}}}b"))), 2)
+        self.assertEqual(content(doc, base), original)
+        self.assertEqual(source.read_bytes(), template)
 
     def test_blank_preview_and_object_insertion(self):
         try:
