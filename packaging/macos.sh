@@ -168,7 +168,8 @@ package() {
     ln -s /Applications "$stage/image/Applications"
     # Hosted runners sometimes report the staging folder as busy.
     attempt=1
-    until hdiutil create -quiet -volname GitDoc -srcfolder "$stage/image" -format UDZO -ov "$image"; do
+    until hdiutil create -volname GitDoc -srcfolder "$stage/image" -format UDZO -ov "$image"; do
+        printf 'hdiutil could not create %s (attempt %s of 3).\n' "$image" "$attempt" >&2
         [ "$attempt" -lt 3 ] || exit 1
         attempt=$((attempt + 1))
         sleep 5

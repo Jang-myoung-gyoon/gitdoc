@@ -76,4 +76,6 @@ macOS arm64 DMG와 Windows x64 Inno 설치본 각각에서 `packaging/smoke-hang
 
 업스트림 패키지 워크플로는 공식 v0.1.9 설치 자산의 SHA-256을 확인한 뒤 동일 설치 경로에서 교체와 데이터 보존을 검사한다. 후보의 설치 파일 SHA-256, 번들 rhwp의 경로·버전 및 바이너리 확인 결과는 작업 로그에 남는다. 화면 조작과 네트워크를 끈 환경의 결과는 별도로 기록한다.
 
+macOS DMG 재검증에서 빈 빌드 캐시의 GitHub 조회는 DNS 오류로 실패했다. macOS 패키저는 시스템 curl로 다운로드를 재시도하고, 같은 오류가 반복되면 종료 코드와 원인을 패키징 로그에 남긴다. `GITDOC_RHWP_ARCHIVE`로 지정한 공식 아카이브는 동일한 SHA-256 검사와 HWP/HWPX 왕복 검사를 통과했다. 서명된 앱과 rhwp도 검증했다. 합성 텍스트 파일 하나를 담은 DMG도 이 작업 환경에서 기기 구성 오류로 생성되지 않아, 설치본 검증은 디스크 이미지 서비스를 사용할 수 있는 러너에서 계속해야 한다.
+
 공식 릴리스의 CLI 자산과 소스 태그는 [rhwp v0.9.0 릴리스](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0) 및 [자산 SHA-256](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0)에 기록되어 있다.

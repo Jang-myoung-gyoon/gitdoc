@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 from urllib.request import urlopen
@@ -52,10 +53,25 @@ def verified_asset(cache, asset, override, *, download):
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as directory:
             temporary = Path(directory) / name
-            with urlopen(url, timeout=60) as response, temporary.open("wb") as output:
-                shutil.copyfileobj(response, output)
+            try:
+                if sys.platform == "darwin":
+                    # Match the other macOS build inputs and preserve curl's transport
+                    # diagnostics for the graph's package retry classification.
+                    subprocess.run(["/usr/bin/curl", "-q", "--fail", "--location", "--silent",
+                                    "--show-error", "--proto", "=https", "--retry", "3",
+                                    "--connect-timeout", "15", "--max-time", "120",
+                                    "--output", temporary, url], check=True, timeout=600)
+                else:
+                    with urlopen(url, timeout=60) as response, temporary.open("wb") as output:
+                        shutil.copyfileobj(response, output)
+            except (OSError, subprocess.SubprocessError) as error:
+                failure = f"curl exit {error.returncode}" if isinstance(error, subprocess.CalledProcessError) else str(error)
+                raise ValueError(f"could not download {name}: {failure}. "
+                                 f"Supply the official archive at {path} or set GITDOC_RHWP_ARCHIVE.") from error
             verify_hash(temporary, expected)
             temporary.replace(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"missing pinned rhwp archive: {path} (GITDOC_RHWP_ARCHIVE can point to a local copy)")
     verify_hash(path, expected)
     print(f"rhwp: verified {path} SHA-256 {expected}", flush=True)
     return path
