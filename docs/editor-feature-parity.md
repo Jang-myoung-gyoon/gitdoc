@@ -8,6 +8,8 @@ Baseline checked on 2026-11-28 against the GitDoc desktop, its repository capabi
 - **Missing** means GitDoc currently lacks the operation. Registering, viewing, comparing, exporting, or submitting an external edit does not count as an in-app edit.
 - **Format limit** identifies an operation the format cannot carry, or one that needs a different workflow because it is vendor-hosted.
 
+The [common editing feature inventory](editor-common-features.ko.md) tracks F001–F057 by format, with acceptance cases and follow-up work.
+
 ## Reference editors and screens
 
 | Formats | Comparison baseline | Official reference screens and guides |

@@ -14,7 +14,7 @@ from pypdfium2 import PdfiumError
 
 from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
-from blank_documents import create_blank
+from blank_documents import create_blank, create_from_template
 from desktop_link import document_path
 from document_render import use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
@@ -498,6 +498,7 @@ OPERATIONS = {
     "bug_report_submit": reporter.submit,
     "workspace": desktop_workspace, "desktop_review": set_desktop_review, "library": library, "detail": detail, "branch_compare": branch_comparison,
     "view": view, "page_notes": page_notes, "page_text": preview_text, "pdf_changes": pdf_changes, "register": register, "create_blank": create_blank,
+    "create_from_template": create_from_template,
     "branch": create_branch, "split_branch": split_branch, "submit": submit, "edit": edit, "edit_contents": edit_contents, "review": review,
     "restore": restore, "rewind": rewind, "save": save_file, "print": print_preview, "merge": merge,
     "save_pdf_pages": save_pdf_pages, "save_separate_pdf_pages": save_separate_pdf_pages,
