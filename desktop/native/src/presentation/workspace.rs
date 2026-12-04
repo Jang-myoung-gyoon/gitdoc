@@ -591,6 +591,29 @@ mod tests {
     }
 
     #[test]
+    fn slide_ribbon_dispatches_lifecycle_commands_for_the_selected_slide() {
+        let ctx = Context::default();
+        let size = vec2(1200.0, 850.0);
+        let mut editor = fixture(Format::Slides, &ctx);
+        editor.count = 1;
+        assert!(press_control(&ctx, &mut editor, size, "슬라이드").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "삭제").is_none());
+        editor.count = 3;
+        editor.page = 2;
+        for (label, operation) in [
+            ("＋ 새 슬라이드", "new_slide"),
+            ("복제", "duplicate_slide"),
+            ("삭제", "delete_slide"),
+        ] {
+            assert!(matches!(
+                press_control(&ctx, &mut editor, size, label),
+                Some(Command::Page(params)) if params["operation"] == operation && params["number"] == 2
+            ));
+            editor.waiting = false;
+        }
+    }
+
+    #[test]
     fn ribbon_view_and_collapse_preserve_the_active_text_range() {
         for format in [Format::Hangul, Format::Word, Format::Slides] {
             let ctx = Context::default();
