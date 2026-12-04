@@ -1,4 +1,4 @@
-"""Generate a minimum blank document and register it in the current workspace."""
+"""Create new documents in the current workspace."""
 
 import io
 import json
@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
 
 from lxml import etree
 from office_oxide import XlsxWriter, create_from_markdown
@@ -15,13 +16,13 @@ from pypdf import PdfWriter
 
 from desktop.exporting import convert_for_edit
 from desktop_link import desktop_url, document_path
-from editing import WORD, open_package, parse_part, rewrite_package
+from editing import OPC_REL, OPC_TYPE, WORD, WORD_PART, open_package, parse_part, rewrite_package
 from extract import ZIP_MARKERS
 from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS
 from odt_edit import blank_odt
 from preview import PreviewError, rhwp_command, run_converter
 from store import create_document, database, find_document
-from uploads import prepare_upload
+from uploads import MAX_FILE, prepare_upload, read_local_file
 
 BLANK_FORMATS = ("docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", "odt", *OFFICE_EDIT_FORMATS,
                  *MACRO_CONTENT_TYPES, *DELIMITED_EXTENSIONS)
@@ -29,6 +30,8 @@ RHWP_REQUIRED = (
     "한글 빈 문서에는 rhwp 0.9.0 이상이 필요합니다. PATH 또는 GitDoc 데이터 폴더의 "
     "tools/rhwp/rhwp (Windows는 rhwp.exe)에 설치하거나 DOCVERS_RHWP에 실행 파일 경로를 지정하세요."
 )
+WORD_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+OFFICE_DOCUMENT_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
 
 
 def blank_hangul(extension):
@@ -126,7 +129,7 @@ def blank_builtin_bytes(extension, *, editable_slide=False):
     raise ValueError("새 문서를 만들 수 있는 형식을 선택하세요.")
 
 
-def create_blank(title, extension):
+def new_filename(title, extension):
     if not isinstance(title, str):
         raise ValueError("새 문서 제목을 입력하세요.")
     title = title.strip()
@@ -135,7 +138,50 @@ def create_blank(title, extension):
             or re.match(r"(?i)^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", title)
             or len(f"{title}.{extension}".encode()) > 255):
         raise ValueError("새 문서 제목을 파일 이름으로 사용할 수 있게 입력하세요.")
-    upload = prepare_upload(f"{title}.{extension}", blank_bytes(extension))
+    return f"{title}.{extension}"
+
+
+def create_blank(title, extension):
+    filename = new_filename(title, extension)
+    return register_new(filename, blank_bytes(extension))
+
+
+def create_from_template(title, file):
+    filename = new_filename(title, "docx")
+    path, data = read_local_file(file)
+    if path.suffix.lower() != ".dotx" or not 0 < len(data) <= MAX_FILE:
+        raise ValueError("읽을 수 있는 Word 서식 파일(.dotx)을 선택하세요.")
+    types_part = "[Content_Types].xml"
+    invalid = "파일 내용이 Word 서식 형식과 일치하지 않거나 파일이 손상되었습니다."
+    try:
+        with open_package(data) as package:
+            types = parse_part(package, types_part)
+            relations = parse_part(package, "_rels/.rels")
+            document = parse_part(package, WORD_PART)
+            declarations = [entry for entry in types.findall(OPC_TYPE + "Override")
+                            if entry.get("PartName", "").casefold() == "/" + WORD_PART]
+            main = relations.findall(f"./{OPC_REL}Relationship[@Type='{OFFICE_DOCUMENT_REL}']")
+            if (types.tag != OPC_TYPE + "Types" or len(declarations) != 1
+                    or declarations[0].get("PartName") != "/" + WORD_PART
+                    or declarations[0].get("ContentType") != WORD_CONTENT_TYPE + "template.main+xml"
+                    or relations.tag != OPC_REL + "Relationships" or len(main) != 1
+                    or main[0].get("TargetMode") not in (None, "Internal")
+                    or main[0].get("Target") not in (WORD_PART, "/" + WORD_PART)
+                    or document.tag != f"{{{WORD}}}document" or len(document.findall(f"{{{WORD}}}body")) != 1):
+                raise ValueError(invalid)
+            if any(marker in entry.get("ContentType", "").lower()
+                   for entry in types for marker in ("vba", "macroenabled", "digital-signature")):
+                raise ValueError("매크로 또는 디지털 서명이 포함된 서식 파일은 지원하지 않습니다.")
+            declarations[0].set("ContentType", WORD_CONTENT_TYPE + "document.main+xml")
+            converted = rewrite_package(package, {types_part: types})
+    except (BadZipFile, KeyError, etree.XMLSyntaxError, RuntimeError, NotImplementedError) as error:
+        raise ValueError(invalid) from error
+    return register_new(filename, converted)
+
+
+def register_new(filename, data):
+    upload = prepare_upload(filename, data)
+    title = Path(filename).stem
     with database(write=True) as db:
         document = create_document(db, title, upload)
         version = find_document(db, document)["current_id"]
