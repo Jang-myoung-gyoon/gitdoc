@@ -15,7 +15,8 @@ enum State {
         digest: String,
         can_install: bool,
     },
-    Current,
+    Older(String),
+    Manual(String),
     Installed,
     Error(String),
     Installing,
@@ -23,8 +24,11 @@ enum State {
 
 enum Request {
     Info,
-    Manual,
-    Install { version: String, digest: String },
+    Approve {
+        version: String,
+        digest: String,
+        native: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -38,8 +42,10 @@ enum WorkerKind {
 enum Interaction {
     None,
     Local,
-    Sparkle,
 }
+
+const APPROVAL_TTL: Duration = Duration::from_secs(300);
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct Updates {
     worker: Sender<Request>,
@@ -50,6 +56,9 @@ pub struct Updates {
     busy: bool,
     interaction: Interaction,
     idle: bool,
+    confirming: bool,
+    approving: bool,
+    checked_at: Instant,
 }
 
 impl Updates {
@@ -95,27 +104,41 @@ impl Updates {
                 Interaction::None
             },
             idle: false,
+            confirming: false,
+            approving: false,
+            checked_at: Instant::now(),
         }
     }
 
     pub fn tick(&mut self, ctx: &egui::Context, idle: bool) {
         self.idle = idle;
-        while let Ok(reply) = self.replies.try_recv() {
+        while let Ok(mut reply) = self.replies.try_recv() {
+            if matches!(reply, State::Installing | State::Manual(_)) && !self.approving {
+                reply = check_error();
+            }
             if reply == State::Installing {
                 // The supervisor waits for this process to exit before touching installed files.
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 self.state = reply;
                 return;
             }
-            if self.interaction == Interaction::Sparkle {
-                self.interaction = if matches!(reply, State::Error(_)) {
-                    Interaction::Local
+            if let State::Manual(version) = &reply {
+                if self.idle && !ctx.input(|input| input.viewport().close_requested()) {
+                    ctx.open_url(egui::OpenUrl::new_tab(format!(
+                        "https://github.com/Jang-myoung-gyoon/gitdoc/releases/tag/v{version}"
+                    )));
+                    self.interaction = Interaction::None;
                 } else {
-                    Interaction::None
-                };
+                    reply = State::Idle;
+                }
             }
+            self.checked_at = Instant::now();
             self.state = reply;
             self.busy = false;
+            self.approving = false;
+        }
+        if self.approving && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if self.kind != WorkerKind::Release && !self.busy && self.interaction == Interaction::None {
             if idle && Instant::now() >= self.next_check {
@@ -131,43 +154,26 @@ impl Updates {
     }
 
     fn start(&mut self, request: Request, interaction: Interaction) {
+        let approving = matches!(request, Request::Approve { .. });
         self.busy = self.worker.send(request).is_ok();
+        self.approving = self.busy && approving;
         self.interaction = interaction;
+        self.confirming = false;
         if !self.busy {
-            if interaction == Interaction::Sparkle {
-                self.interaction = Interaction::Local;
-            }
             self.state = State::Error("업데이트 도우미에 연결할 수 없습니다.".into());
         }
     }
 
-    pub fn control(&mut self, ui: &mut egui::Ui, idle: bool) {
-        let label = if matches!(self.state, State::Available { .. }) {
-            "새 업데이트"
-        } else {
-            "업데이트 확인…"
-        };
+    pub fn control(&mut self, ui: &mut egui::Ui) {
         if ui
-            .add_enabled(!self.busy, egui::Button::new(label))
+            .add_enabled(!self.busy, egui::Button::new("업데이트 확인…"))
             .on_disabled_hover_text("업데이트 확인 또는 설치가 진행 중입니다.")
             .clicked()
         {
-            if self.kind == WorkerKind::Sparkle {
-                // A Sparkle interactive check can offer installation immediately.
-                if idle {
-                    self.start(Request::Manual, Interaction::Sparkle);
-                } else {
-                    self.start(Request::Info, Interaction::Local);
-                }
-            } else {
-                self.start(Request::Manual, Interaction::Local);
-            }
+            self.start(Request::Info, Interaction::Local);
             if egui::containers::menu::is_in_menu(ui) {
                 ui.close();
             }
-        }
-        if let State::Error(message) = &self.state {
-            ui.label(message);
         }
     }
 
@@ -178,15 +184,11 @@ impl Updates {
         let mut close = false;
         let mut install = None;
         let modal = egui::Modal::new(egui::Id::new("gitdoc-updates")).show(ctx, |ui| {
-            ui.set_width(390.0);
+            ui.set_width((ctx.content_rect().width() - 32.0).clamp(120.0, 390.0));
             ui.heading("GitDoc 업데이트");
             if self.busy {
                 ui.spinner();
-                ui.label(if self.interaction == Interaction::Sparkle {
-                    "macOS 업데이트 창에서 확인하세요."
-                } else {
-                    "업데이트를 확인하거나 검증하고 있습니다."
-                });
+                ui.label("업데이트를 확인하거나 검증하고 있습니다.");
                 return;
             }
             match &self.state {
@@ -196,51 +198,68 @@ impl Updates {
                     digest,
                     can_install,
                 } => {
-                    ui.label(format!("GitDoc {version}"));
-                    egui::ScrollArea::vertical()
-                        .max_height(200.0)
-                        .show(ui, |ui| {
-                            ui.label(if notes.is_empty() {
-                                "변경 사항은 릴리스 페이지에서 확인할 수 있습니다."
-                            } else {
-                                notes
-                            });
-                        });
-                    if *can_install
-                        && ui.add_enabled(self.idle, egui::Button::new("다운로드 및 설치"))
-                            .on_disabled_hover_text("문서 편집과 진행 중인 작업을 마친 뒤 설치할 수 있습니다.")
-                            .clicked()
-                    {
-                        install = Some(Request::Install {
-                            version: version.clone(),
-                            digest: digest.clone(),
-                        });
+                    ui.label(format!("현재 GitDoc {VERSION} · 최신 GitDoc {version}"));
+                    let same = version == VERSION;
+                    if same {
+                        ui.label("최신 버전을 사용 중입니다");
                     }
-                    if !can_install {
-                        let label = if self.kind == WorkerKind::Windows {
-                            ui.label("Windows 설치 파일은 GitHub에서 받아 직접 설치하세요.");
-                            "공식 Windows 다운로드"
+                    let action = if same { "같은 버전 다시 설치" } else { "새 버전 설치" };
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        if !notes.is_empty() {
+                            ui.label(notes);
+                        }
+                    });
+                    let remaining = APPROVAL_TTL.saturating_sub(self.checked_at.elapsed());
+                    let fresh = !remaining.is_zero();
+                    if fresh {
+                        ctx.request_repaint_after(remaining);
+                    }
+                    if self.confirming {
+                        if *can_install {
+                            ui.label(format!("GitDoc {version} 설치를 진행하시겠습니까?"));
                         } else {
-                            "공식 GitDoc 다운로드"
-                        };
-                        ui.hyperlink_to(
-                            label,
-                            format!("https://github.com/Jang-myoung-gyoon/gitdoc/releases/tag/v{version}"),
-                        );
+                            ui.label(format!("GitDoc {version}의 공식 릴리스 페이지를 열어 직접 설치하시겠습니까?"));
+                        }
+                    }
+                    let label = match (self.confirming, can_install) {
+                        (true, true) => "설치 확인",
+                        (true, false) => "공식 릴리스 페이지 열기",
+                        (false, _) => action,
+                    };
+                    if ui.add_enabled(self.idle && fresh, egui::Button::new(label))
+                        .on_disabled_hover_text("문서 편집을 마친 뒤 업데이트를 다시 확인하세요.")
+                        .clicked()
+                    {
+                        if self.confirming {
+                            install = Some(Request::Approve {
+                                version: version.clone(),
+                                digest: digest.clone(),
+                                native: *can_install,
+                            });
+                        } else {
+                            self.confirming = true;
+                        }
+                    }
+                    if !fresh {
+                        ui.label("확인 결과가 만료되었습니다. 업데이트를 다시 확인하세요.");
                     }
                 }
                 State::Installed => {
                     ui.label("업데이트를 완료했습니다.");
                 }
-                State::Current => {
-                    ui.label("현재 버전보다 새로운 정식 릴리스가 없습니다.");
+                State::Older(version) => {
+                    ui.label(format!("현재 GitDoc {VERSION} · 최신 GitDoc {version}"));
+                    ui.label("현재 설치본이 정식 릴리스보다 새 버전입니다.");
+                }
+                State::Idle => {
+                    ui.label("업데이트가 취소되었습니다.");
                 }
                 State::Error(message) => {
                     ui.label(message);
                 }
                 _ => {}
             }
-            close = ui.button("닫기").clicked();
+            close = ui.button(if self.confirming { "취소" } else { "닫기" }).clicked();
         });
         if let Some(request) = install {
             self.start(request, Interaction::Local);
@@ -258,9 +277,13 @@ fn mac_worker(ctx: egui::Context, work: Receiver<Request>, replies: Sender<State
         let mut response = stdin.lock().lines();
         for request in work {
             let command = match request {
-                Request::Info => "info",
-                Request::Manual => "check",
-                Request::Install { .. } => continue,
+                Request::Info => "info".into(),
+                Request::Approve {
+                    version,
+                    digest,
+                    native: true,
+                } => format!("install {version} {digest}"),
+                Request::Approve { .. } => continue,
             };
             let sent = {
                 let mut output = std::io::stdout().lock();
@@ -270,21 +293,7 @@ fn mac_worker(ctx: egui::Context, work: Receiver<Request>, replies: Sender<State
             };
             let state = if sent {
                 match response.next().and_then(Result::ok).as_deref() {
-                    Some("idle") => State::Current,
-                    Some("dismissed") => State::Idle,
-                    Some("other-windows") => {
-                        State::Error("다른 GitDoc 창을 닫은 뒤 업데이트를 확인하세요.".into())
-                    }
-                    Some(line) => line
-                        .strip_prefix("available ")
-                        .filter(|version| numeric_version(version))
-                        .map(|version| State::Available {
-                            version: version.into(),
-                            notes: String::new(),
-                            digest: String::new(),
-                            can_install: false,
-                        })
-                        .unwrap_or_else(check_error),
+                    Some(line) => decode_mac(line),
                     None => check_error(),
                 }
             } else {
@@ -321,19 +330,41 @@ fn python_worker(
                 command.creation_flags(0x08000000);
             }
             match (kind, request) {
-                (WorkerKind::Release, Request::Manual) => {
-                    command.args(["check-release", env!("CARGO_PKG_VERSION")]);
+                (WorkerKind::Release, Request::Info) => {
+                    command.args(["check-release", VERSION]);
                 }
-                (WorkerKind::Windows, Request::Info | Request::Manual) => {
-                    command.arg("check");
+                (
+                    WorkerKind::Release,
+                    Request::Approve {
+                        version,
+                        native: false,
+                        ..
+                    },
+                ) => {
+                    command.args(["open-release", VERSION, &version]);
                 }
-                (WorkerKind::Windows, Request::Install { version, digest }) => {
-                    command.args([
-                        "install",
-                        &version,
-                        &digest,
-                        &std::process::id().to_string(),
-                    ]);
+                (WorkerKind::Windows, Request::Info) => {
+                    command.args(["check", VERSION]);
+                }
+                (
+                    WorkerKind::Windows,
+                    Request::Approve {
+                        version,
+                        digest,
+                        native,
+                    },
+                ) => {
+                    if native {
+                        command.args([
+                            "install",
+                            VERSION,
+                            &version,
+                            &digest,
+                            &std::process::id().to_string(),
+                        ]);
+                    } else {
+                        command.args(["open-windows-release", VERSION, &version, &digest]);
+                    }
                 }
                 _ => continue,
             }
@@ -356,21 +387,60 @@ fn check_error() -> State {
     State::Error("업데이트 정보를 확인할 수 없습니다. 잠시 후 다시 시도하세요.".into())
 }
 
-fn numeric_version(version: &str) -> bool {
-    let parts: Vec<_> = version.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|part| {
-            (1..=9).contains(&part.len())
-                && part.bytes().all(|byte| byte.is_ascii_digit())
-                && (part.len() == 1 || !part.starts_with('0'))
-        })
+fn version_parts(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.split('.');
+    let mut version = [0; 3];
+    for value in &mut version {
+        let part = parts.next()?;
+        if !(1..=9).contains(&part.len())
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+        *value = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
+}
+
+fn available_version(version: &str) -> bool {
+    version_parts(version).is_some_and(|parts| Some(parts) >= version_parts(VERSION))
+}
+
+fn older_version(version: &str) -> bool {
+    version_parts(version).is_some_and(|parts| Some(parts) < version_parts(VERSION))
+}
+
+fn decode_mac(line: &str) -> State {
+    let fields: Vec<_> = line.split_ascii_whitespace().collect();
+    match fields.as_slice() {
+        ["dismissed"] => State::Idle,
+        ["other-windows"] => State::Error("다른 GitDoc 창을 닫은 뒤 업데이트를 확인하세요.".into()),
+        ["older", version] if older_version(version) => State::Older((*version).into()),
+        ["available", version, token]
+            if available_version(version)
+                && token.len() == 36
+                && token.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') =>
+        {
+            State::Available {
+                version: (*version).into(),
+                notes: String::new(),
+                digest: (*token).into(),
+                can_install: true,
+            }
+        }
+        _ => check_error(),
+    }
 }
 
 fn decode_python(kind: WorkerKind, result: serde_json::Value) -> State {
     let string = |key| result[key].as_str().unwrap_or("");
     match result["status"].as_str() {
-        Some("current") => State::Current,
-        Some("available") if numeric_version(string("version")) => State::Available {
+        Some("older") if older_version(string("version")) => State::Older(string("version").into()),
+        Some("manual") if available_version(string("version")) => {
+            State::Manual(string("version").into())
+        }
+        Some("available") if available_version(string("version")) => State::Available {
             version: string("version").into(),
             notes: string("notes").into(),
             digest: string("digest").into(),
@@ -404,7 +474,7 @@ mod tests {
                 if updates.dialog(ctx) {
                     return;
                 }
-                egui::CentralPanel::default().show(ctx, |ui| updates.control(ui, updates.idle));
+                egui::CentralPanel::default().show(ctx, |ui| updates.control(ui));
             },
         )
     }
@@ -455,145 +525,113 @@ mod tests {
             busy: false,
             interaction: Interaction::None,
             idle: false,
+            confirming: false,
+            approving: false,
+            checked_at: Instant::now(),
         };
         (updates, work, reply)
     }
 
-    #[test]
-    fn desktop_controls_require_idle_and_an_explicit_install_click() {
-        let ctx = egui::Context::default();
-        let (mut updates, work, _) = fixture(WorkerKind::Windows);
-        click(&ctx, &mut updates, "업데이트 확인…");
-        assert!(matches!(work.try_recv(), Ok(Request::Manual)));
-        let result = |can_install| State::Available {
-            version: "0.1.4".into(),
-            notes: "Release notes".into(),
-            digest: "approved-hash".into(),
-            can_install,
-        };
-        updates.state = result(false);
-        updates.busy = false;
-        let link = click(&ctx, &mut updates, "공식 Windows 다운로드");
-        assert!(link.platform_output.commands.iter().any(|command| {
-            matches!(command, egui::OutputCommand::OpenUrl(url)
-                if url.url == "https://github.com/Jang-myoung-gyoon/gitdoc/releases/tag/v0.1.4")
-        }));
-        assert!(!link.shapes.iter().any(|shape| {
-            matches!(&shape.shape, egui::Shape::Text(value) if value.galley.job.text == "다운로드 및 설치")
-        }));
-        assert!(work.try_recv().is_err());
-        updates.state = result(true);
-        click(&ctx, &mut updates, "다운로드 및 설치");
-        assert!(work.try_recv().is_err());
-        updates.tick(&ctx, true);
-        click(&ctx, &mut updates, "다운로드 및 설치");
-        assert!(
-            matches!(work.try_recv(), Ok(Request::Install { version, digest })
-                         if version == "0.1.4" && digest == "approved-hash")
-        );
+    fn desktop_offer(kind: WorkerKind, version: &str) -> State {
+        if kind == WorkerKind::Sparkle {
+            decode_mac(&format!(
+                "available {version} AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+            ))
+        } else {
+            decode_python(
+                kind,
+                serde_json::json!({
+                    "status": "available", "version": version, "can_install": false, "digest": "approved"
+                }),
+            )
+        }
     }
 
     #[test]
-    fn background_results_and_manual_approval_are_separate() {
+    fn same_version_requires_separate_confirmation_on_each_platform() {
+        for kind in [
+            WorkerKind::Windows,
+            WorkerKind::Sparkle,
+            WorkerKind::Release,
+        ] {
+            let ctx = egui::Context::default();
+            let (mut updates, work, replies) = fixture(kind);
+            click(&ctx, &mut updates, "업데이트 확인…");
+            assert!(matches!(work.try_recv(), Ok(Request::Info)));
+            assert!(work.try_recv().is_err());
+            replies.send(desktop_offer(kind, VERSION)).unwrap();
+            updates.tick(&ctx, true);
+            let output = click(&ctx, &mut updates, "같은 버전 다시 설치");
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "최신 버전을 사용 중입니다")
+            }));
+            assert!(work.try_recv().is_err());
+            let approval = if kind == WorkerKind::Sparkle {
+                "설치 확인"
+            } else {
+                "공식 릴리스 페이지 열기"
+            };
+            click(&ctx, &mut updates, approval);
+            assert!(
+                matches!(work.try_recv(), Ok(Request::Approve { version, native, .. })
+                if version == VERSION && native == (kind == WorkerKind::Sparkle))
+            );
+            assert!(work.try_recv().is_err());
+            replies.send(check_error()).unwrap();
+            updates.tick(&ctx, true);
+            assert!(!updates.confirming);
+            assert!(work.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn newer_update_requires_idle_and_a_live_offer_and_can_be_canceled() {
         let ctx = egui::Context::default();
-        let (mut updates, work, reply) = fixture(WorkerKind::Windows);
+        let (mut updates, work, replies) = fixture(WorkerKind::Windows);
+        for (idle, stale, cancel) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            click(&ctx, &mut updates, "업데이트 확인…");
+            assert!(matches!(work.try_recv(), Ok(Request::Info)));
+            replies
+                .send(desktop_offer(WorkerKind::Windows, "999.0.0"))
+                .unwrap();
+            updates.tick(&ctx, true);
+            click(&ctx, &mut updates, "새 버전 설치");
+            updates.tick(&ctx, idle);
+            if stale {
+                updates.checked_at -= APPROVAL_TTL;
+            }
+            if !cancel {
+                click(&ctx, &mut updates, "공식 릴리스 페이지 열기");
+            }
+            assert!(work.try_recv().is_err());
+            click(&ctx, &mut updates, "취소");
+            assert!(!updates.busy);
+        }
+    }
+
+    #[test]
+    fn background_results_do_not_start_install_and_only_older_versions_are_accepted_as_older() {
+        let ctx = egui::Context::default();
+        let (mut updates, work, replies) = fixture(WorkerKind::Sparkle);
         updates.tick(&ctx, false);
         assert!(work.try_recv().is_err());
         updates.tick(&ctx, true);
         assert!(matches!(work.try_recv(), Ok(Request::Info)));
-        reply
-            .send(State::Available {
-                version: "0.1.4".into(),
-                notes: "notes".into(),
-                digest: "hash".into(),
-                can_install: true,
-            })
+        replies
+            .send(desktop_offer(WorkerKind::Sparkle, VERSION))
             .unwrap();
         updates.tick(&ctx, true);
         assert!(updates.interaction == Interaction::None);
         assert!(work.try_recv().is_err());
-        updates.start(Request::Manual, Interaction::Local);
-        assert!(matches!(work.try_recv(), Ok(Request::Manual)));
-        assert!(updates.interaction == Interaction::Local);
-    }
-
-    #[test]
-    fn fallback_click_while_busy_shows_results_and_can_retry() {
-        use serde_json::json;
-
-        let ctx = egui::Context::default();
-        let (mut updates, work, reply) = fixture(WorkerKind::Release);
-        updates.tick(&ctx, true);
-        assert!(work.try_recv().is_err());
-        updates.tick(&ctx, false);
-
-        for (result, expected) in [
-            (
-                json!({"status": "current"}),
-                "현재 버전보다 새로운 정식 릴리스가 없습니다.",
-            ),
-            (
-                json!({"status": "error", "error": "네트워크 오류"}),
-                "네트워크 오류",
-            ),
-            (
-                json!({"status": "available", "version": "0.1.10", "can_install": true}),
-                "GitDoc 0.1.10",
-            ),
-        ] {
-            click(&ctx, &mut updates, "업데이트 확인…");
-            assert!(matches!(work.try_recv(), Ok(Request::Manual)));
-            assert!(updates.busy);
-            reply
-                .send(decode_python(WorkerKind::Release, result))
-                .unwrap();
-            updates.tick(&ctx, false);
-            assert!(!updates.busy);
-            let _ = frame(&ctx, &mut updates, vec![]);
-            let output = frame(&ctx, &mut updates, vec![]);
-            assert!(
-                output.shapes.iter().any(|shape| {
-                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == expected)
-                }),
-                "Missing update result {expected}"
-            );
-            assert!(!output.shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "다운로드 및 설치")
-            }));
-            if matches!(updates.state, State::Available { .. }) {
-                let link = click(&ctx, &mut updates, "공식 GitDoc 다운로드");
-                assert!(link.platform_output.commands.iter().any(|command| {
-                    matches!(command, egui::OutputCommand::OpenUrl(url)
-                        if url.url == "https://github.com/Jang-myoung-gyoon/gitdoc/releases/tag/v0.1.10")
-                }));
-            }
-            click(&ctx, &mut updates, "닫기");
-            assert!(work.try_recv().is_err());
-        }
+        assert_eq!(decode_mac("older 0.0.1"), State::Older("0.0.1".into()));
         assert_eq!(
-            decode_python(WorkerKind::Release, json!({"status": "installing"})),
+            decode_mac("available 0.0.1 AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
             check_error()
         );
-        assert_eq!(
-            decode_python(WorkerKind::Release, json!({"status": "available"})),
-            check_error()
-        );
-    }
-
-    #[test]
-    fn sparkle_checks_information_while_busy_and_stays_interactive_when_idle() {
-        let ctx = egui::Context::default();
-        let (mut updates, work, reply) = fixture(WorkerKind::Sparkle);
-        click(&ctx, &mut updates, "업데이트 확인…");
-        assert!(matches!(work.try_recv(), Ok(Request::Info)));
-        assert!(updates.interaction == Interaction::Local);
-        reply.send(State::Current).unwrap();
-        updates.tick(&ctx, false);
-        click(&ctx, &mut updates, "닫기");
-        updates.next_check += Duration::from_secs(60);
-        updates.tick(&ctx, true);
-        click(&ctx, &mut updates, "업데이트 확인…");
-        assert!(matches!(work.try_recv(), Ok(Request::Manual)));
-        assert!(updates.interaction == Interaction::Sparkle);
+        assert_eq!(decode_mac("available 999.0.0 bad-token"), check_error());
     }
 }

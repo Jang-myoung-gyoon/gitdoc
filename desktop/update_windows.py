@@ -53,14 +53,15 @@ def version_parts(value):
     return tuple(map(int, parts.groups()))
 
 
-def newer_stable_version(release, installed):
+def stable_version(release):
     if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
         raise UpdateError("GitDoc 정식 릴리스를 확인할 수 없습니다.")
     tag = release.get("tag_name")
     if not isinstance(tag, str) or not tag.startswith("v"):
         raise UpdateError("업데이트 버전을 검증할 수 없습니다.")
     version = tag[1:]
-    return version if version_parts(version) > version_parts(installed) else None
+    version_parts(version)
+    return version
 
 
 def release_asset(release, version, name):
@@ -80,8 +81,8 @@ def release_notes(release):
 
 
 def release_metadata(release, installed):
-    version = newer_stable_version(release, installed)
-    if version is None:
+    version = stable_version(release)
+    if version_parts(version) < version_parts(installed):
         return None
 
     name = f"GitDoc-{version}-windows-x64-setup.exe"
@@ -108,11 +109,11 @@ def latest(installed):
     return release_metadata(fetch_latest_release(), installed)
 
 
-def check_release(installed):
+def check_release(installed, approved=None):
     release = fetch_latest_release()
-    version = newer_stable_version(release, installed)
-    if version is None:
-        return {"status": "current"}
+    version = stable_version(release)
+    if version_parts(version) < version_parts(installed):
+        return {"status": "older", "version": version}
 
     # On development platforms without a binary distribution, show the source release.
     if sys.platform in {"darwin", "win32"}:
@@ -125,6 +126,10 @@ def check_release(installed):
         asset = release_asset(release, version, name) if name else None
         if asset is None or asset.get("state") != "uploaded":
             raise UpdateError("새 릴리스에서 이 운영체제와 CPU에 맞는 설치 파일을 확인할 수 없습니다.")
+    if approved is not None:
+        if approved != version:
+            raise UpdateError("릴리스가 변경되었습니다. 업데이트를 다시 확인하세요.")
+        return {"status": "manual", "version": version}
     return {"status": "available", "version": version, "notes": release_notes(release)}
 
 
@@ -202,22 +207,36 @@ def install(root, installed, pins, version, digest, parent_id):
     return {"status": "installing"}
 
 
+def windows_command(root, arguments):
+    installed = (root/"PACKAGED").read_text("ascii").strip()
+    if len(arguments) < 2 or arguments[1] != installed:
+        raise UpdateError("실행 중인 버전과 설치 정보가 일치하지 않습니다.")
+    pins = publisher_pins(root)
+    if arguments == ["check", installed]:
+        release = fetch_latest_release()
+        update = release_metadata(release, installed)
+        if update is None:
+            return {"status": "older", "version": stable_version(release)}
+        return {"status": "available", "can_install": bool(pins), **update}
+    if len(arguments) == 4 and arguments[0] == "open-windows-release":
+        update = latest(installed)
+        if update is None or (update["version"], update["digest"]) != tuple(arguments[2:]):
+            raise UpdateError("릴리스 파일이 변경되었습니다. 업데이트를 다시 확인하세요.")
+        return {"status": "manual", "version": update["version"]}
+    if len(arguments) == 5 and arguments[0] == "install" and arguments[4].isascii() and arguments[4].isdigit():
+        return install(root, installed, pins, *arguments[2:4], int(arguments[4]))
+    raise UpdateError("지원되는 업데이트 명령을 확인하세요.")
+
+
 def run(arguments):
     if len(arguments) == 2 and arguments[0] == "check-release":
         return check_release(arguments[1])
+    if len(arguments) == 3 and arguments[0] == "open-release":
+        return check_release(arguments[1], arguments[2])
     if os.name != "nt" or platform.machine().casefold() not in {"amd64", "x86_64"}:
         raise UpdateError("이 운영체제와 CPU에는 지원되는 Windows 업데이트가 없습니다.")
     root = Path(__file__).resolve().parents[1]
-    installed = (root/"PACKAGED").read_text("ascii").strip()
-    pins = publisher_pins(root)
-    if arguments == ["check"]:
-        update = latest(installed)
-        if update is None:
-            return {"status": "current"}
-        return {"status": "available", "can_install": bool(pins), **update}
-    if len(arguments) == 4 and arguments[0] == "install" and arguments[3].isascii() and arguments[3].isdigit():
-        return install(root, installed, pins, *arguments[1:3], int(arguments[3]))
-    raise UpdateError("지원되는 업데이트 명령을 확인하세요.")
+    return windows_command(root, arguments)
 
 
 def cli_result(arguments):

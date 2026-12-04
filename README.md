@@ -74,7 +74,7 @@ Back up the repository before upgrading. An older GitDoc build needs a pre-upgra
 
 ### Desktop updates
 
-The bottom-left status bar shows the running app version. Use **Settings → Check for updates** to check for a newer stable release. The app confirms when no newer release is available. Builds without a native updater can check release information and open the official release page. On macOS, approve installation from the app. On Windows, follow the official GitHub link and run the installer manually while Windows releases are unsigned. Install this release over GitDoc 0.1.3 at the existing location to keep your workspace. See the [desktop update release checklist](docs/desktop-updates.md) for signing and publication requirements.
+The bottom-right status bar shows the running app version. **Settings → Check for updates** compares the installed version with the latest stable release. If they match, GitDoc displays **You’re using the latest version** and offers **Reinstall the same version**. Confirm separately to continue with either an update or a reinstall. On macOS, follow the Sparkle installation prompt. With an unsigned Windows release or a build without a native updater, confirmation opens the official release page for manual installation. See the [desktop update release checklist](docs/desktop-updates.md) for signing and publication requirements.
 
 ### Cutting a release
 
