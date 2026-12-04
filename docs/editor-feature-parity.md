@@ -26,6 +26,8 @@ Use the [Microsoft format specifications](https://learn.microsoft.com/en-us/open
 
 ## Word and Hangul documents
 
+The [Word-format feature inventory](word-feature-inventory.ko.md) tracks F137–F206 for DOC, DOCX, DOCM and ODT.
+
 | Formats | Reference area | Document operation | Status and evidence |
 | --- | --- | --- | --- |
 | DOCX | Home / editing | Replace text, update text blocks, and apply supported basic character and paragraph formatting | **Verified**, [Office block test](../tests/test_office_blocks.py) reads edited XML and checks adjacent runs. |

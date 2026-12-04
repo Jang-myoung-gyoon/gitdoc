@@ -221,7 +221,9 @@ jobs:
           failed=0
           case " $OFFICE_GROUPS " in
             *" word "*) run_text_qa -p test_office_text_edit_style_ranges.py \
-              -k '*WordRangePreservationTests.*rendered_and_reopened' || failed=1 ;;
+              -k '*WordRangePreservationTests.*rendered_and_reopened' || failed=1
+              run_text_qa -p test_docx_editor_selection.py \
+              -k test_multiblock_font_and_size_save_and_render_reopened_docx || failed=1 ;;
           esac
           case " $OFFICE_GROUPS " in
             *" slides "*) run_text_qa -p test_office_text_edit_style_ranges.py \
