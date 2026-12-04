@@ -1027,7 +1027,10 @@ impl Editor {
         value: Value,
         insertion_point: Option<(Target, usize)>,
     ) -> Command {
-        if operation != "color" {
+        let word_span = (self.is_docx() && matches!(operation, "color" | "font" | "size"))
+            .then(|| self.docx_selection.payload())
+            .flatten();
+        if operation != "color" && word_span.is_none() {
             self.docx_selection.span = None;
             self.docx_selection.x = None;
         }
@@ -1113,10 +1116,8 @@ impl Editor {
         let mut params = json!({"number": number, "operation": operation, "value": value,
             "target": target, "ids": self.multiple, "selection": selection,
             "patch_text": operation == "align" && self.image.is_some() && self.format == Format::Slides});
-        if self.is_docx() && operation == "color"
-            && let Some(span) = self.docx_selection.payload()
-        {
-            params["text_span"] = span;
+        if let Some(span) = &word_span {
+            params["text_span"] = span.clone();
         }
         // Text belongs to the current slide, including when navigating away.
         if let Some(edit) = self
@@ -1126,7 +1127,8 @@ impl Editor {
             params["text_edit"] = edit;
             params["text_page"] = json!(self.page);
         }
-        self.keep_typing_during_style(ctx, operation, params["value"].as_str(), defer_draft);
+        let preview_family = if word_span.is_some() { None } else { params["value"].as_str() };
+        self.keep_typing_during_style(ctx, operation, preview_family, defer_draft);
         self.waiting = true;
         self.error = None;
         Command::Page(params)
@@ -1641,6 +1643,9 @@ impl Editor {
                     }
                     Some(command)
                 }
+            }
+            Some(("size", value)) if self.is_docx() && self.docx_selection.span.is_some() => {
+                Some(self.request(ui.ctx(), "size", value))
             }
             Some(("size", value)) if value.as_u64().is_some() => {
                 self.apply_text_size(ui.ctx(), value.as_u64().unwrap() as u16);
