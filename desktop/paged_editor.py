@@ -45,6 +45,7 @@ from desktop.hangul_cells import (
     subdivision_axes, subdivision_children,
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
+from desktop.hangul_cells import grid_cells
 from desktop.hangul_format import (
     CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, PARTIAL_CHARACTER, declared_font_reader,
     format_paragraph, formatting_catalog, text_with_breaks, verify_partial_character_format,
@@ -812,7 +813,9 @@ class PagedEditor:
                                 pass
                             else:
                                 movement_boxes = object_move.hangul_move_layout(body, rendered, placement)
-                                moves = object_move.page_moves(body, movement_boxes)
+                                rows = object_move.rendered_text_rows(
+                                    body, movement_boxes, embedded_text(pdf, number, tight=True), normalized)
+                                moves = object_move.page_moves(body, movement_boxes, rows)
                 if len(placement["columns"]) == 1:
                     for item in placement["columns"][0]["items"]:
                         if item["kind"] != "fullParagraph" or item.get("isEndnote"):
@@ -917,7 +920,9 @@ class PagedEditor:
                     try:
                         if changed:
                             def render_markers(content):
-                                source, destination = folder / "markers.docx", folder / "markers.pdf"
+                                diagnostic = folder / "object-markers"
+                                diagnostic.mkdir()
+                                source, destination = diagnostic / "markers.docx", diagnostic / "markers.pdf"
                                 source.write_bytes(content)
                                 with WORKERS:
                                     convert(source, destination, "docx")
@@ -932,14 +937,37 @@ class PagedEditor:
                         movement_boxes = {
                             address: box for address, (page, box) in word_move_boxes.items() if page == number
                         }
-                        moves = object_move.page_moves(body, movement_boxes)
+                        rows = object_move.rendered_text_rows(
+                            body, movement_boxes, embedded_text(pdf, number, tight=True), normalized)
+                        moves = object_move.page_moves(body, movement_boxes, rows)
                     except (PdfiumError, PreviewError, ValueError):
                         word_move_boxes = {}
+        if extension in HANGUL_EXTENSIONS:
+            resizable_tables = {tuple(table["address"]) for table in tables if table["layout_grid"]}
+            for move in moves:
+                if move["kind"] == "table" and not move.get("reason"):
+                    move["resize"] = tuple(move["address"]) in resizable_tables
         if moved_object is not None:
-            kind, address, destination, old_box = moved_object
+            kind, address, destination, old_box, gesture = moved_object
             match = next((move for move in moves if move["kind"] == kind and move["address"] == address), None)
             if (count != self.page_count or number != self.current_page or match is None
-                    or match["box"] == old_box or ("paragraph", destination) not in movement_boxes):
+                    or gesture != "text" and match["box"] == old_box):
+                raise ValueError(object_move.SIZE if gesture == "resize" else object_move.BOUNDARY)
+            if gesture == "resize":
+                if extension in HANGUL_EXTENSIONS:
+                    area = placement["bodyArea"]
+                    right, bottom = match["box"][2:]
+                    if (right * width * 96 / 72 > area["x"] + area["width"] + 1
+                            or bottom * height * 96 / 72 > area["y"] + area["height"] + 1):
+                        raise ValueError(object_move.SIZE)
+                before = preview_path(extension, self.current_key, lambda: self.data,
+                                      **({"hangul_editor": direct_hangul_layout}
+                                         if extension in HANGUL_EXTENSIONS else {}))
+                def page_text(path):
+                    return normalized("".join(value for line in embedded_text(path, number) for value, _ in line))
+                if page_text(before) != page_text(pdf):
+                    raise ValueError(object_move.SIZE)
+            elif ("paragraph", destination) not in movement_boxes:
                 raise ValueError(object_move.BOUNDARY)
         page_shapes = [
             dict(shape, inline_limits=inline_limits[tuple(shape["address"][:2])])
@@ -963,6 +991,7 @@ class PagedEditor:
             self.word_styles, self.word_headings = legacy_word_text.presentation_catalog(data, locations)
         self.current_key = key
         self.current_page = number
+        self.current_page_size = width, height
         self.move_layout = uuid4().hex
         self.object_moves, self.word_move_boxes = moves, word_move_boxes
         self.hwp_move_xml = hwp_move_xml
@@ -1233,29 +1262,87 @@ class PagedEditor:
                 or value.get("layout") != self.move_layout):
             raise ValueError(object_move.STALE)
         kind, address = value.get("kind"), value.get("address")
-        destination, edge = value.get("destination"), value.get("edge")
-        if any(not isinstance(path, list) or any(type(i) is not int for i in path)
-               for path in (address, destination)):
+        destination, edge, offset = value.get("destination"), value.get("edge"), value.get("offset")
+        if not isinstance(address, list) or any(type(i) is not int for i in address):
             raise ValueError(object_move.STALE)
         move = next((move for move in self.object_moves
                      if move["kind"] == kind and move["address"] == address), None)
         if move is None or move.get("reason"):
             raise ValueError(move["reason"] if move is not None else object_move.UNSAFE)
-        if not any(target["address"] == destination and target["edge"] == edge for target in move["targets"]):
+        if "size_delta" in value:
+            return self.resize_page_object(source, move, value["size_delta"])
+        if not isinstance(destination, list) or any(type(i) is not int for i in destination):
+            raise ValueError(object_move.STALE)
+        if (edge == "text" and type(offset) is not int or not any(
+                target["address"] == destination and target["edge"] == edge and
+                (target.get("offset") == offset or any(stop[0] == offset for stop in target.get("stops", ())))
+                for target in move["targets"])):
             raise ValueError(object_move.BOUNDARY)
         section = address[0] if self.extension in HANGUL_EXTENSIONS else None
         updated, new_address, new_destination, order = object_move.reorder(
             self.hwp_move_xml if self.extension == "hwp" else source, kind, address, destination, edge,
-            section=section)
+            section=section, offset=offset)
         if self.extension == "hwp":
-            binary = object_move.hwp_reorder(source, section, order)
-            verify_hwp_streams(source, io.BytesIO(binary), section, object_move.UNVERIFIED)
-            with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
-                document = Path(work) / "move.hwp"
-                document.write_bytes(binary)
-                object_move.verify_hwp_order(updated, hangul_xml(document), section)
-            updated = binary
-        return updated, (kind, list(new_address), new_destination, move["box"])
+            updated = self.save_hwp_object(source, updated, section, order)
+        return updated, (kind, list(new_address), new_destination, move["box"], edge)
+
+    def save_hwp_object(self, source, updated, section, order):
+        converted = convert_format("hwpx", "hwp", updated) if None in order else None
+        binary = object_move.hwp_reorder(source, section, order, converted)
+        verify_hwp_streams(source, io.BytesIO(binary), section, object_move.UNVERIFIED)
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            document = Path(work) / "object.hwp"
+            document.write_bytes(binary)
+            object_move.verify_hwp_order(updated, hangul_xml(document), section)
+        return binary
+
+    def resize_page_object(self, source, move, delta):
+        if not move.get("resize"):
+            raise ValueError(object_move.UNSAFE_RESIZE)
+        if (not isinstance(delta, list) or len(delta) != 2 or
+                any(type(axis) not in (int, float) or not -1 < axis < 1 for axis in delta)):
+            raise ValueError(object_move.SIZE)
+        address, kind, box = move["address"], move["kind"], move["box"]
+        deltas = [axis * length for axis, length in zip(delta, self.current_page_size)]
+        section = address[0] if self.extension in HANGUL_EXTENSIONS else None
+        if kind == "table" and section is not None:
+            updated = self.resize_hangul_table(source, address, deltas)
+        else:
+            original = self.hwp_move_xml if self.extension == "hwp" else source
+            updated, order = object_move.page_resize(original, kind, address, deltas,
+                                                      (box[3] - box[1]) * self.current_page_size[1],
+                                                      section=section)
+            if self.extension == "hwp":
+                updated = self.save_hwp_object(source, updated, section, order)
+        return updated, (kind, address, None, box, "resize")
+
+    def resize_hangul_table(self, source, address, deltas):
+        table = next(table for table in self.tables if table["address"] == address)
+        xml = self.hwp_move_xml if self.extension == "hwp" else source
+        with open_package(xml) as archive:
+            _, _, body = object_move.source_body(archive, address[0])
+            selected = next((block for block in body.blocks + body.inline
+                             if block.kind == "table" and list(block.address) == address), None)
+            if selected is None:
+                raise ValueError(object_move.UNSAFE_RESIZE)
+            cells = grid_cells(selected.control)
+            coordinates = [table["rows"] - 1, table["columns"] - 1]
+            corner = cells[tuple(coordinates)].find(HANGUL + "cellSz")
+            changes = []
+            for axis, name, delta in zip((1, 0), ("width", "height"), deltas):
+                if abs(delta) < 72 / 25.4 / 2:
+                    continue
+                old = int(corner.get(name)) / HWP_UNITS_PER_MM
+                size = round(old + delta * 25.4 / 72)
+                # Hangul stores an explicit row height. Protect populated strips
+                # from shrinkage that could hide text after wrapping or resizing.
+                if size < old and any(cell["coordinate"][axis] == coordinates[axis]
+                                      and cell.get("text") != "" for cell in table["cells"]):
+                    raise ValueError(object_move.SIZE)
+                changes.append((name, size))
+        for name, size in changes:
+            source = self.change_cell_layout(source, table, coordinates, {"change": name, "value": size})
+        return source
 
     def find_text(self, data, number, value):
         if self.extension not in HANGUL_EXTENSIONS:

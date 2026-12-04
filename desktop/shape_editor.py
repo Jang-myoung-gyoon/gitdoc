@@ -53,6 +53,10 @@ def standalone_word_shape(paragraph, binary_word=False):
     if len(items) != 1:
         return None
     item = items[0]
+    return word_shape(paragraph, item, binary_word)
+
+
+def word_shape(paragraph, item, binary_word=False):
     if item.tag == MC + "AlternateContent":
         if [child.tag for child in item] != [MC + "Choice", MC + "Fallback"] or any(len(child) != 1 for child in item):
             return None
@@ -519,7 +523,7 @@ def prepare_legacy_shapes(data, *, preserve_rgb=False):
 def resize_word(shape, size):
     for extent in shape.drawing:
         for key, dimension in zip(("cx", "cy"), size):
-            extent.set(key, str(dimension * 36000))
+            extent.set(key, str(round(dimension * 36000)))
     if shape.vml is not None:
         style = shape.vml.get("style")
         for key, dimension in zip(("width", "height"), size):
