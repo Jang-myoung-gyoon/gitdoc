@@ -2005,6 +2005,40 @@
       }
     },
     {
+      "id": "editor.hangul.language-font",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["hwp", "hwpx"],
+      "entry_point": "서식 → 문자별 글꼴",
+      "fixture": "영문 전용 글꼴과 복수 run이 있는 합성 HWP·HWPX",
+      "steps": [
+        "한글과 영문을 포함한 본문 일부를 선택하고 영문 글꼴 적용",
+        "실행 취소와 다시 실행",
+        "수정안을 원래 형식으로 저장하고 내보낸 파일 재열기"
+      ],
+      "expected_target": "선택 범위의 영문 글꼴 참조와 렌더 갱신",
+      "expected_unchanged_neighbor": "다른 문자 종류의 글꼴, 선택 범위 밖 서식, 인접 문단과 원본",
+      "evidence": ["선택 범위와 브리지 명령", "원래 형식 재열기와 전후 글꼴·렌더 비교"],
+      "source_evidence": [
+        "desktop/hangul_format.py",
+        "desktop/native/src/presentation/hangul_ribbon.rs",
+        "desktop/paged_editor.py",
+        "docs/hangul-editor-feature-inventory.ko.md"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_hangul_format.py",
+        "desktop/native/src/presentation/workspace.rs"
+      ],
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "macOS·Windows 설치 앱에서 두 형식의 메뉴·원형식 왕복을 확인하고 문자 종류별 검증 결과를 기록한다."
+      }
+    },
+    {
       "id": "editor.find-replace",
       "surface": [
         "desktop",
@@ -3272,6 +3306,11 @@
         "(\"color\",",
         "(\"spacing\","
       ]
+    },
+    {
+      "case_id": "editor.hangul.language-font",
+      "source": "desktop/native/src/presentation/hangul_ribbon.rs",
+      "tokens": ["\"문자별 글꼴\"", "\"font_language\""]
     },
     {
       "case_id": "editor.hangul.inline-shape",
