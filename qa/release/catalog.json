@@ -2956,6 +2956,50 @@
       }
     },
     {
+      "id": "editor.grid.add-sheet",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "xlsx",
+        "xlsm"
+      ],
+      "entry_point": "F207 · 데스크톱 브리지 edit / add_sheet, 후속 탭 조작",
+      "fixture": "두 시트와 인접 값·수식이 있는 합성 통합 문서, XLSM 합성 VBA 파트",
+      "steps": [
+        "최신본에서 빈 시트 추가",
+        "탭 통합 후 실행 취소 및 다시 실행 확인",
+        "동일 형식으로 새 버전 저장 후 재열기",
+        "새 버전 그리드와 원본 패키지 대조"
+      ],
+      "expected_target": "기존 순서를 유지하며 끝에 이름 충돌 없는 빈 시트 하나 추가",
+      "expected_unchanged_neighbor": "원본 버전, 기존 시트의 값·수식과 XLSM VBA 파트",
+      "evidence": [
+        "합성 브리지 저장·재열기 회귀 시험",
+        "후속 탭·실행 취소·다시 실행 화면과 플랫폼별 결과"
+      ],
+      "source_evidence": [
+        "editing.py#add_worksheet",
+        "desktop/bridge.py#edit",
+        "docs/spreadsheet-feature-inventory.ko.md"
+      ],
+      "regression_sources": [
+        "tests/test_additional_formats.py#test_workbook_add_sheet_saves_and_reopens_without_touching_existing_sheets"
+      ],
+      "automation": "manual",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "backlog": {
+        "owner": "ui",
+        "automation_task": "Excel UX 후보 탭과 편집 이력에 연결하고 격리 앱에서 추가, 실행 취소·다시 실행, 같은 형식 저장과 재열기 렌더를 확인한다."
+      }
+    },
+    {
       "id": "editor.grid.cells",
       "surface": [
         "desktop",
