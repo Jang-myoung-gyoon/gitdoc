@@ -2312,6 +2312,53 @@
       }
     },
     {
+      "id": "editor.paged.table-cell-input",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "docx",
+        "hwp",
+        "hwpx"
+      ],
+      "entry_point": "본문 편집 → 문서 캔버스의 표 셀",
+      "fixture": "같은 텍스트가 반복되는 두 표, 빈 셀, 부분 서식 및 보호된 셀",
+      "steps": [
+        "기존 표와 방금 삽입한 표에서 빈 셀 및 텍스트 중간 클릭",
+        "한글 IME 조합, 한·영 입력, 백스페이스 및 방향키",
+        "선택 구간 편집, Tab·Shift+Tab 및 표 끝 경계, Esc, 실행 취소·다시 실행",
+        "새 버전을 같은 확장자로 저장하고 다시 열어 렌더 확인"
+      ],
+      "expected_target": "셀 안에 캐럿이 표시되며 클릭한 표·셀에만 편집이 반영된다. 병합·보호·중첩·겹침으로 모호한 위치나 인접 셀은 안내와 함께 차단된다.",
+      "expected_unchanged_neighbor": "원본 해시, 다른 표와 인접 셀의 값, 유지되는 부분의 문단·글자 서식과 표 구조",
+      "evidence": [
+        "격리 앱 클릭·키·IME 결과 및 종료 기록",
+        "브리지 저장·재열기와 원본·인접 내용 비교"
+      ],
+      "source_evidence": [
+        "desktop/native/src/presentation/table_cells.rs",
+        "desktop/paged_editor.py",
+        "desktop/docx_table_cells.py",
+        "desktop/hangul_cells.py"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_inline_table_cells.py",
+        "desktop/native/src/presentation/workspace.rs"
+      ],
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "세 확장자의 앱 조작과 브리지 결과를 구분해 기록한다."
+      }
+    },
+    {
       "id": "editor.hangul.table-grid",
       "surface": [
         "desktop"
