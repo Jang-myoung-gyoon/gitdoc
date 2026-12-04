@@ -6,6 +6,7 @@ from copy import deepcopy
 
 from lxml import etree
 
+from desktop.cell_text import apply_run_edits
 from desktop.document_objects import HANGUL
 from desktop.hangul_format import HEADER, clone_properties, paragraph_update, property_nodes
 from editing import open_package, parse_part, rewrite_package, valid_text
@@ -91,6 +92,53 @@ def source_cells(native, table):
             yield key, text, paragraph
 
 
+def inline_cells(native, table):
+    nodes = grid_cells(native)
+    native_texts = {(cell["row"], cell["col"]): cell["text"] for cell in table["cells"]}
+    for coordinate, (rows, cols) in layout_cells(native, table).items():
+        if (rows, cols) != (1, 1):
+            continue
+        node = nodes[coordinate]
+        paragraphs = layout_paragraphs(node)
+        if len(paragraphs) != 1:
+            continue
+        paragraph = paragraphs[0]
+        runs = paragraph.findall(HANGUL + "run")
+        if not runs or any(len(run) > 1 for run in runs):
+            continue
+        texts = [run[0] for run in runs if len(run)]
+        original = "".join(text.text or "" for text in texts)
+        if any(ord(char) < 32 for char in original) or len(original) > 20000:
+            continue
+        if native_texts.get(coordinate) != original:
+            continue
+        yield coordinate, original, paragraph, runs, texts
+
+
+def replace_inline_cell(data, table, coordinate, original, changes):
+    part = section_part(table["section"])
+    with open_package(data) as archive:
+        root = parse_part(archive, part)
+        native = source_table(root, table)
+        for key, current, paragraph, runs, texts in inline_cells(native, table) if native is not None else ():
+            if key == coordinate and current == original:
+                if not texts:
+                    texts = [etree.SubElement(runs[0], HANGUL + "t")]
+                # rhwp inserts at a style boundary using the preceding character.
+                # Use the same rule in HWPX and in the binary round-trip expectation.
+                native_changes = []
+                for start, end, inserted in changes:
+                    if inserted:
+                        native_changes.append((start, start, inserted))
+                    if start != end:
+                        native_changes.append((start + len(inserted), end + len(inserted), ""))
+                apply_run_edits(texts, original, native_changes)
+                if (cache := paragraph.find(HANGUL + "linesegarray")) is not None:
+                    paragraph.remove(cache)
+                return rewrite_package(archive, {part: root})
+    raise ValueError(STALE_CELL)
+
+
 def section_part(section):
     return f"Contents/section{section}.xml"
 
@@ -167,6 +215,7 @@ def cell_catalog(data, tables):
                     supported, grid, splittable_cells(native, table), layout_cells(native, table),
                     grid and native.get("cellSpacing", "0") == "0", repeated_header(native, table),
                     table_page_mode(native, table),
+                    {coordinate: value for coordinate, value, *_ in inline_cells(native, table)},
                 )
     return catalog
 
@@ -424,7 +473,7 @@ def cell_value(value):
     return valid_text(value, 20000)
 
 
-def verify_cell(expected, actual, table, coordinate):
+def verify_cell(expected, actual, table, coordinate, *, inline=False):
     # Verify the binary writer preserved native section structure, styles and assets.
     part = section_part(table["section"])
     with open_package(expected) as before, open_package(actual) as after:
@@ -437,6 +486,34 @@ def verify_cell(expected, actual, table, coordinate):
                                               for name in before_parts - {part}):
             raise ValueError(message)
         desired, saved = parse_part(before, part), parse_part(after, part)
+        if inline:
+            for root in (desired, saved):
+                native = source_table(root, table)
+                if native is None:
+                    raise ValueError(message)
+                cell = grid_cells(native).get(coordinate)
+                paragraphs = layout_paragraphs(cell) if cell is not None else []
+                if len(paragraphs) != 1:
+                    raise ValueError(message)
+                paragraph = paragraphs[0]
+                runs = paragraph.findall(HANGUL + "run")
+                if not runs:
+                    raise ValueError(message)
+                first_attrs = dict(runs[0].attrib)
+                segments = []
+                for run in runs:
+                    text = "".join(child.text or "" for child in run)
+                    if not text:
+                        continue
+                    attrs = dict(run.attrib)
+                    if segments and segments[-1][0] == attrs:
+                        segments[-1][1] += text
+                    else:
+                        segments.append([attrs, text])
+                for child in list(paragraph):
+                    paragraph.remove(child)
+                for attrs, text in segments or [(first_attrs, "")]:
+                    etree.SubElement(etree.SubElement(paragraph, HANGUL + "run", attrs), HANGUL + "t").text = text
         paragraphs = saved.findall(HANGUL + "p")
         native = paragraphs[table["paragraph"]].find(f"{HANGUL}run/{HANGUL}tbl")
         if native is None:
