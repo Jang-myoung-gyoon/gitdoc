@@ -1806,12 +1806,12 @@
       "entry_point": "설정 → 업데이트 확인 / Sparkle",
       "fixture": "격리된 두 버전과 서명된 시험 피드",
       "steps": [
-        "업데이트 확인·취소",
-        "서명 검증",
-        "설치·재시작",
-        "실패 후 복구"
+        "좁은 창과 긴 상태 메시지에서 오른쪽 아래 버전 표시 캡처",
+        "최신판과 동일판의 정보 조회에서 자산 요청 0건 확인",
+        "재설치 또는 새 버전의 별도 확인과 승인된 설치 경로 확인",
+        "이전판·오류·취소·편집 중·연속 클릭·만료·동일판 실패에서 설치 요청 확인"
       ],
-      "expected_target": "지정 버전과 데이터 경로로 재시작, 잘못된 서명 거부",
+      "expected_target": "최신판·동일판 정보 확인 중 설치 요청 0건, 명시 확인 후 승인한 서명 자산만 설치, 오류·취소·만료 시 자동 설치 0건",
       "expected_unchanged_neighbor": "다른 설치와 합성 문서 이력",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -1826,7 +1826,10 @@
       "required_targets": [],
       "coverage": {},
       "regression_sources": [
-        "packaging/test-sparkle.sh"
+        "packaging/test-sparkle.sh",
+        "desktop/native/src/updates.rs",
+        "desktop/native/src/screen.rs",
+        "tests/test_desktop_updates.py"
       ],
       "backlog": {
         "owner": "ui",
@@ -1845,12 +1848,12 @@
       "entry_point": "설정 → 업데이트 확인 / 수동 다운로드",
       "fixture": "unsigned 후보와 별개 서명 테스트 픽스처",
       "steps": [
-        "확인·취소",
-        "unsigned 수동 링크 확인",
-        "격리 업데이트 설치 및 실패 복구",
-        "제거"
+        "좁은 창과 긴 상태 메시지에서 오른쪽 아래 버전 표시 캡처",
+        "최신판과 동일판의 정보 조회에서 자산 요청 0건 확인",
+        "재설치 또는 새 버전의 별도 확인과 승인된 설치 경로 확인",
+        "이전판·오류·취소·편집 중·연속 클릭·만료·동일판 실패에서 설치 요청 확인"
       ],
-      "expected_target": "unsigned 자동 실행 없음, 동일 경로·이력 유지, 제거 시 링크 등록 해제",
+      "expected_target": "최신판·동일판 정보 확인 중 설치 요청 0건, 무서명은 확인 후 공식 릴리스 페이지만 열림, 이전판·오류·취소·만료 시 자동 설치 0건",
       "expected_unchanged_neighbor": "다른 설치와 합성 문서 이력",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -1866,7 +1869,10 @@
       "required_targets": [],
       "coverage": {},
       "regression_sources": [
-        "packaging/test-windows-update.ps1"
+        "packaging/test-windows-update.ps1",
+        "desktop/native/src/updates.rs",
+        "desktop/native/src/screen.rs",
+        "tests/test_desktop_updates.py"
       ],
       "backlog": {
         "owner": "ui",

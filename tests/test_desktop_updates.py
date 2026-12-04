@@ -27,7 +27,7 @@ def release(version="0.2.0", **override):
 
 class WindowsUpdatesTests(unittest.TestCase):
     def test_stable_newer_correct_asset_only(self):
-        self.assertIsNone(updates.release_metadata(release("0.1.3"), "0.1.3"))
+        self.assertEqual(updates.release_metadata(release("0.1.3"), "0.1.3")["version"], "0.1.3")
         self.assertIsNone(updates.release_metadata(release("0.1.2"), "0.1.3"))
         self.assertIsNotNone(updates.release_metadata(release("0.1.10"), "0.1.3"))
         for fixture in (release(prerelease=True), release(draft=True), release("0.2.0-rc.1"),
@@ -41,6 +41,28 @@ class WindowsUpdatesTests(unittest.TestCase):
             fixture["assets"][0][field] = value
             with self.assertRaises(updates.UpdateError):
                 updates.release_metadata(fixture, "0.1.3")
+
+    def test_packaged_unsigned_check_and_approval_never_fetch_installer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/"PACKAGED").write_text("0.1.9", encoding="ascii")
+            fixtures = [release("0.1.9"), release("0.1.9"), release("0.1.10")]
+            with patch.object(updates, "open_release", side_effect=[
+                io.BytesIO(json.dumps(fixture).encode()) for fixture in fixtures
+            ]) as fetch, patch.object(updates, "install") as install, patch.object(updates, "download") as download:
+                result = updates.windows_command(root, ["check", "0.1.9"])
+                self.assertEqual((result["status"], result["version"], result["can_install"]),
+                                 ("available", "0.1.9", False))
+                approval = ["open-windows-release", "0.1.9", "0.1.9", result["digest"]]
+                self.assertEqual(updates.windows_command(root, approval),
+                                 {"status": "manual", "version": "0.1.9"})
+                with self.assertRaises(updates.UpdateError):
+                    updates.windows_command(root, approval)
+                with self.assertRaises(updates.UpdateError):
+                    updates.windows_command(root, ["check", "0.1.10"])
+                self.assertEqual([call.args for call in fetch.call_args_list], [(updates.LATEST,)] * 3)
+                install.assert_not_called()
+                download.assert_not_called()
 
     def test_rejects_redirect_outside_github_https(self):
         handler = updates.ReleaseRedirect()
@@ -83,10 +105,11 @@ class WindowsUpdatesTests(unittest.TestCase):
                             signature.assert_called_once()
                             self.assertFalse(stage.exists())
                 stage.mkdir()
-                with patch.object(updates, "open_release", return_value=io.BytesIO(INSTALLER)), \
+                with patch.object(updates, "latest", return_value=updates.release_metadata(release("0.1.3"), "0.1.3")), \
+                        patch.object(updates, "open_release", return_value=io.BytesIO(INSTALLER)), \
                         patch.object(updates.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
                         patch.object(updates.subprocess, "Popen") as launch:
-                    self.assertEqual(updates.install(root, "0.1.3", PINS, "0.2.0", DIGEST, 123),
+                    self.assertEqual(updates.install(root, "0.1.3", PINS, "0.1.3", DIGEST, 123),
                                      {"status": "installing"})
                     launch.assert_called_once()
                     self.assertEqual(launch.call_args.kwargs["env"]["GITDOC_UPDATE_PARENT"], "123")
@@ -118,15 +141,30 @@ class ReleaseLookupTests(unittest.TestCase):
                 download.assert_not_called()
 
     def test_current_requires_valid_stable_metadata(self):
-        for version in ("0.1.8", "0.1.9"):
-            with patch.object(updates, "fetch_latest_release", return_value=release(version, assets=[])):
-                self.assertEqual(updates.cli_result(["check-release", "0.1.9"]), {"status": "current"})
+        with patch.object(updates, "fetch_latest_release", return_value=release("0.1.8", assets=[])):
+            self.assertEqual(updates.cli_result(["check-release", "0.1.9"]),
+                             {"status": "older", "version": "0.1.8"})
         for fixture in (release(prerelease=True), release(draft=True), release("0.1.10-rc.1"),
                         release(), release(assets=[])):
             with patch.object(updates, "fetch_latest_release", return_value=fixture), \
                     patch.object(updates.sys, "platform", "darwin"), \
                     patch.object(updates.platform, "machine", return_value="arm64"):
                 self.assertEqual(updates.cli_result(["check-release", "0.1.9"])["status"], "error")
+
+    def test_same_version_and_approved_windows_manual_path_fetch_metadata_only(self):
+        with patch.object(updates.sys, "platform", "win32"), \
+                patch.object(updates.platform, "machine", return_value="AMD64"), \
+                patch.object(updates, "open_release", side_effect=[
+                    io.BytesIO(json.dumps(release(version)).encode())
+                    for version in ("0.1.9", "0.1.9", "0.1.10")
+                ]) as fetch, patch.object(updates, "download") as download:
+            result = updates.cli_result(["check-release", "0.1.9"])
+            self.assertEqual((result["status"], result["version"]), ("available", "0.1.9"))
+            self.assertEqual(updates.cli_result(["open-release", "0.1.9", "0.1.9"]),
+                             {"status": "manual", "version": "0.1.9"})
+            self.assertEqual(updates.cli_result(["open-release", "0.1.9", "0.1.9"])["status"], "error")
+            self.assertEqual([call.args for call in fetch.call_args_list], [(updates.LATEST,)] * 3)
+            download.assert_not_called()
 
     def test_transport_invalid_payload_and_size_fail_as_errors(self):
         for error in (TimeoutError(), HTTPError(updates.LATEST, 404, "", {}, None), IncompleteRead(b"")):
