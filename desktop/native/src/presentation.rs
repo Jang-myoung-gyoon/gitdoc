@@ -2388,9 +2388,17 @@ impl Editor {
             // The canvas draws both kinds of caret so a mapped click restarts the blink.
             child.visuals_mut().text_cursor.stroke = Stroke::NONE;
             child.visuals_mut().text_cursor.blink = false;
+            if child.visuals().dark_mode {
+                // Draft selections are painted on the light page, so a dark app theme
+                // must not put a dark selection fill behind page text.
+                child.visuals_mut().selection.bg_fill = DRAFT_SELECTION_FILL;
+                child.visuals_mut().selection.stroke.color = DRAFT_SELECTION_TEXT;
+            }
             if raster_text_visible {
                 // egui recolors selected glyphs even if the text layouter drew them transparent.
                 child.visuals_mut().selection.stroke.color = Color32::TRANSPARENT;
+                // An opaque fill would hide the raster glyphs that stay visible below it.
+                child.visuals_mut().selection.bg_fill = selection_shade();
             }
             if exact_geometry {
                 child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
@@ -2478,13 +2486,13 @@ impl Editor {
                 {
                     let last = text::CCursor::new(last.index.min(prefix));
                     object.paint_rendered_selection(
-                        ui, canvas, text::CCursorRange::two(first, last), None,
+                        ui, canvas, text::CCursorRange::two(first, last), None, Some(texture),
                     );
                 }
             }
             if exact_geometry && !edit.changed() {
                 if let Some(range) = edit.rendered_range {
-                    object.paint_rendered_selection(ui, canvas, range, caret_elapsed);
+                    object.paint_rendered_selection(ui, canvas, range, caret_elapsed, Some(texture));
                 }
             } else if let (Some(range), Some(elapsed)) =
                 (rendered.cursor_range.or(edit.rendered_range), caret_elapsed)
@@ -2564,7 +2572,14 @@ impl Editor {
                 if let Some(range) = object.word_order.zip(object.text.as_ref())
                     .and_then(|(order, value)| self.docx_selection.range(order, value.chars().count()))
                 {
-                    object.paint_rendered_selection(ui, canvas, range, None);
+                    // A patched or edited object no longer matches the page raster.
+                    let raster = !self.patched.contains(&object.target)
+                        && !self.text.as_ref().is_some_and(|edit| {
+                            edit.target == object.target && edit.changed()
+                        });
+                    object.paint_rendered_selection(
+                        ui, canvas, range, None, raster.then_some(texture),
+                    );
                 }
             }
         }
@@ -2833,6 +2848,28 @@ fn editing_rect(canvas: Rect, object: &Object, width: f32, localized: bool) -> (
     (editor, erase.expand(1.5).intersect(canvas), size)
 }
 
+/// Multiplied over the page raster for a selection on unchanged text.
+const SELECTION_TINT: Color32 = Color32::from_rgb(196, 218, 255);
+/// Selection colors for draft text drawn on the page. They do not follow the
+/// application theme because the page itself stays light.
+const DRAFT_SELECTION_FILL: Color32 = Color32::from_rgb(217, 232, 248);
+const DRAFT_SELECTION_TEXT: Color32 = Color32::from_rgb(30, 95, 153);
+
+/// Translucent selection over a raster whose source texture cannot be repainted.
+fn selection_shade() -> Color32 {
+    Color32::from_rgba_unmultiplied(61, 124, 232, 76)
+}
+
+#[cfg(test)]
+fn is_selection_highlight(shape: &Shape) -> bool {
+    match shape {
+        Shape::Rect(rect) => rect.fill == selection_shade(),
+        Shape::Mesh(mesh) => !mesh.vertices.is_empty()
+            && mesh.vertices.iter().all(|vertex| vertex.color == SELECTION_TINT),
+        _ => false,
+    }
+}
+
 fn contrast(color: Color32) -> Color32 {
     if color.r() as u32 + color.g() as u32 + (color.b() as u32) < 390 {
         Color32::WHITE
@@ -2858,17 +2895,36 @@ impl Object {
         Some((start, canvas.top() + canvas.height() * seam, canvas.left() + canvas.width() * left))
     }
 
-    fn rendered_hit(&self, canvas: Rect, pointer: Pos2, near_row: bool)
-        -> Option<([f32; 4], text::CCursor)>
-    {
-        let line = |index| self.baselines.partition_point(|mark| mark.0 <= index);
-        self.glyph_boxes.chunk_by(|(a, before), (b, after)| {
+    /// Rendered glyph boxes grouped into visual lines of the current page revision.
+    fn rendered_rows(&self) -> impl Iterator<Item = &[(usize, [f32; 4])]> + '_ {
+        let line = move |index: usize| self.baselines.partition_point(|mark| mark.0 <= index);
+        self.glyph_boxes.chunk_by(move |(a, before), (b, after)| {
             if self.baselines.is_empty() {
                 before[1] < after[3] && after[1] < before[3]
             } else {
                 line(*a) == line(*b)
             }
-        }).filter_map(|row| {
+        })
+    }
+
+    /// One selection rectangle per rendered line. It spans the selected glyphs'
+    /// actual left and right edges and the tallest selected glyph's top and bottom.
+    fn rendered_selection_rects(&self, canvas: Rect, first: usize, last: usize) -> Vec<Rect> {
+        self.rendered_rows()
+            .filter_map(|row| {
+                let bounds = row
+                    .iter()
+                    .filter(|(offset, _)| (first..last).contains(offset))
+                    .fold(Rect::NOTHING, |rect, (_, bounds)| rect.union(project(canvas, *bounds)));
+                bounds.is_positive().then_some(bounds)
+            })
+            .collect()
+    }
+
+    fn rendered_hit(&self, canvas: Rect, pointer: Pos2, near_row: bool)
+        -> Option<([f32; 4], text::CCursor)>
+    {
+        self.rendered_rows().filter_map(|row| {
             let bounds = row.iter().fold(Rect::NOTHING, |rect, (_, box_)| {
                 rect.union(project(canvas, *box_))
             });
@@ -2900,17 +2956,24 @@ impl Object {
         canvas: Rect,
         range: text::CCursorRange,
         caret_elapsed: Option<f64>,
+        page: Option<TextureId>,
     ) {
         let [first, last] = range.sorted_cursors();
         let painter = ui.painter().with_clip_rect(canvas);
         if first.index != last.index {
-            let shade = Color32::from_rgba_unmultiplied(61, 124, 232, 76);
-            for (_, bounds) in self
-                .glyph_boxes
-                .iter()
-                .filter(|(offset, _)| (first.index..last.index).contains(offset))
-            {
-                painter.rect_filled(project(canvas, *bounds), 0.0, shade);
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+            for rect in self.rendered_selection_rects(canvas, first.index, last.index) {
+                match page {
+                    // Multiply the unchanged page raster instead of covering it, so every
+                    // glyph keeps its color and contrast. Repainting the source texture
+                    // also highlights overlapping glyph boxes only once.
+                    Some(texture) => {
+                        painter.with_clip_rect(rect).image(texture, canvas, uv, SELECTION_TINT);
+                    }
+                    None => {
+                        painter.rect_filled(rect, 0.0, selection_shade());
+                    }
+                }
             }
         } else if let Some(elapsed) = caret_elapsed {
             let cursor = range.primary;
