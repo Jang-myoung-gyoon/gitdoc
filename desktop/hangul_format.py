@@ -16,7 +16,8 @@ ALIGNMENTS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT",
               "justify": "JUSTIFY", "distribute": "DISTRIBUTE"}
 TOGGLES = {"bold": "bold", "italic": "italic", "underline": "underline", "strike": "strikeout"}
 PARTIAL_CHARACTER = {"script", "shade"}
-CHARACTER = {*TOGGLES, *PARTIAL_CHARACTER, "size", "color", "font", "width", "tracking"}
+FONT_LANGUAGES = ("hangul", "latin", "hanja", "japanese", "other", "symbol", "user")
+CHARACTER = {*TOGGLES, *PARTIAL_CHARACTER, "size", "color", "font", "font_language", "width", "tracking"}
 MARGINS = {"indent": "intent", "space_before": "prev", "space_after": "next"}
 PARAGRAPH = {"align", "spacing", *MARGINS}
 OPERATIONS = CHARACTER | PARAGRAPH
@@ -51,17 +52,25 @@ def plain_runs(paragraph):
     return texts
 
 
-def font_map(header):
-    by_face = {}
+def fonts_by_language(header):
     groups = header.findall(f"{HH}refList/{HH}fontfaces/{HH}fontface")
-    languages = {group.get("lang", "").lower() for group in groups}
-    for group in groups:
-        lang = group.get("lang", "").lower()
-        for font in group.findall(HH + "font"):
-            face, ident = font.get("face"), font.get("id")
-            if face and ident:
-                by_face.setdefault(face, {})[lang] = ident
-    return {face: ids for face, ids in by_face.items() if ids.keys() == languages}
+    return {group.get("lang", "").lower(): {
+        font.get("face"): font.get("id") for font in group.findall(HH + "font")
+        if font.get("face") and font.get("id")
+    } for group in groups}
+
+
+def font_map(header):
+    languages = fonts_by_language(header)
+    common = set.intersection(*(set(faces) for faces in languages.values())) if languages else set()
+    return {face: {lang: faces[face] for lang, faces in languages.items()} for face in common}
+
+
+def language_font_catalog(data):
+    with open_package(data) as archive:
+        languages = fonts_by_language(parse_part(archive, HEADER))
+    return {lang: sorted(languages[lang], key=str.casefold)
+            for lang in FONT_LANGUAGES if languages.get(lang)}
 
 
 def add_font(header, face):
@@ -327,6 +336,14 @@ def character_update(node, operation, value, active, fonts):
             raise ValueError(UNSUPPORTED)
         for key, ident in fonts[value].items():
             ref.set(key, ident)
+    elif operation == "font_language":
+        if not isinstance(value, dict):
+            raise ValueError(UNSUPPORTED)
+        lang, face = value.get("language"), value.get("face")
+        ref = node.find(HH + "fontRef")
+        if lang not in FONT_LANGUAGES or not isinstance(face, str) or ref is None or face not in fonts.get(lang, {}):
+            raise ValueError("선택한 문자 종류에 등록된 글꼴을 선택하세요.")
+        ref.set(lang, fonts[lang][face])
     else:
         raise ValueError(UNSUPPORTED)
 
@@ -388,7 +405,7 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
             changed = clone_properties(group, nodes, [paragraph], "paraPrIDRef",
                              lambda node: paragraph_update(node, operation, value))
         elif operation in CHARACTER:
-            if operation in PARTIAL_CHARACTER and selection is None:
+            if operation in PARTIAL_CHARACTER | {"font_language"} and selection is None:
                 raise ValueError(UNSUPPORTED)
             if not runs and operation == "font" and original == "" and selection is None:
                 runs = paragraph.findall(HANGUL + "run")
@@ -402,6 +419,8 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
             fonts = font_map(header) if operation == "font" else {}
             if operation == "font" and isinstance(value, str) and value not in fonts:
                 fonts = add_font(header, value)
+            if operation == "font_language":
+                fonts = fonts_by_language(header)
             active = True
             if operation in TOGGLES:
                 properties = [nodes.get(run.get("charPrIDRef")) for run in runs]
