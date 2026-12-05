@@ -98,9 +98,18 @@ impl Bridge {
         shared_checkout: Option<PathBuf>,
         ui: egui::Context,
     ) -> Self {
+        Self::start_worker(root, executable, shared_checkout, ui).0
+    }
+
+    pub(crate) fn start_worker(
+        root: PathBuf,
+        executable: OsString,
+        shared_checkout: Option<PathBuf>,
+        ui: egui::Context,
+    ) -> (Self, std::thread::JoinHandle<()>) {
         let (requests, input) = mpsc::channel::<Message>();
         let (output, replies) = mpsc::channel();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let mut command = Command::new(executable);
             // A release package ignores the user's own Python settings and packages, and writes no bytecode.
             if root.join("PACKAGED").is_file() {
@@ -227,10 +236,13 @@ impl Bridge {
             let _ = child.kill();
             let _ = child.wait();
         });
-        Self {
-            send: requests,
-            read: replies,
-        }
+        (
+            Self {
+                send: requests,
+                read: replies,
+            },
+            worker,
+        )
     }
 }
 

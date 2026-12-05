@@ -1944,15 +1944,18 @@
         "hwpx"
       ],
       "entry_point": "본문 편집 → 페이지·문단 탐색",
-      "fixture": "빈 페이지와 두 혼합 글꼴 문단, 한글 IME",
+      "fixture": "빈 페이지와 혼합 글꼴·크기의 합성 문단, 한글 IME",
       "steps": [
         "먼 빈 공간 클릭 및 커서 확인",
         "한글·Enter·붙여넣기·삭제",
+        "HWP·HWPX·DOCX에서 문자 입력과 IME 확정 직후 Up/Down 한 번으로 인접 시각 줄 이동",
+        "짧은 줄·자동 줄바꿈·문단 경계에서 연속 이동 및 목표 가로 위치 확인",
+        "이동 뒤 다음 문자 삽입, 동일 형식 저장 및 재열기",
         "역방향 선택",
         "실행 취소/다시 실행",
         "Esc 취소와 저장 단축키"
       ],
-      "expected_target": "첫 입력·문단 경계·커서·선택·단어별 실행 취소 확인",
+      "expected_target": "인접 줄의 기대 열에 다음 문자가 정확히 한 번 삽입되고 저장 후 유지. 페이지 첫·끝 줄, IME 후보 탐색, 선택 및 실행 취소 확인",
       "expected_unchanged_neighbor": "다른 문단과 기존 문자 서식",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -1961,12 +1964,14 @@
       "source_evidence": [
         "desktop/native/src/presentation.rs",
         "desktop/native/src/presentation/doc_keys.rs",
+        "desktop/native/src/presentation/docx_selection.rs",
         "desktop/paged_editor.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
+      "regression_sources": ["desktop/native/src/presentation/workspace.rs"],
       "backlog": {
         "owner": "ui",
         "automation_task": "격리 합성 픽스처에서 본문 편집 → 페이지·문단 탐색 경로를 구동하고 대상과 인접값을 단언한 뒤 결과 증거를 보관한다."
@@ -2175,11 +2180,13 @@
       "fixture": "반복 표식과 인접 문자열이 있는 여러 문단과 표",
       "steps": [
         "다음 찾기",
+        "DOCX 본문에 Alpha와 Beta를 두 줄로 입력하고 ⌘F 또는 Ctrl+F로 Beta 검색",
+        "DOCX 검색 응답을 지연시켜 닫기·Esc·검색어 변경·입력·저장·편집 종료 확인",
         "모두 바꾸기",
         "되돌리기",
         "재적용하고 저장"
       ],
-      "expected_target": "지원 범위의 일치 문자열만 수정",
+      "expected_target": "DOCX에서 최신 검색의 해당 문구만 강조하고 지연 중에도 편집 제어가 동작하며, 바꾸기는 지원 범위의 일치 문자열만 수정",
       "expected_unchanged_neighbor": "일치하지 않는 본문과 원래 확장자",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -2187,6 +2194,7 @@
       ],
       "source_evidence": [
         "desktop/find_replace.py",
+        "desktop/native/src/presentation/workspace.rs#docx_find_delayed_replies_keep_edit_controls_live",
         "editing.py",
         "desktop/bridge.py#OPERATIONS:edit",
         "mcp_server.py#edit_revision"

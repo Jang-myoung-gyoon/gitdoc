@@ -123,7 +123,16 @@ impl Editor {
             .is_some_and(|ime| toolbar.response.rect.contains(ime.rect.center())));
         let restore_focus = !popup_open && !toolbar_input
             && (toolbar_click || popup_closed || dismiss_menu);
-        let (find_action, closed) = self.find_replace.show(ui, self.session, !self.engine_ready(), self.extension == "DOC");
+        let match_count = self.word_find.visible.map(|(_, count)| count)
+            .or(self.word_find.missed.then_some(0));
+        let (find_action, closed, query_changed) = self.find_replace.show(
+            ui, self.session, !self.engine_ready() && !self.word_find.navigating,
+            self.extension == "DOC", match_count,
+        );
+        if closed || query_changed {
+            self.word_find.clear();
+            ui.ctx().request_repaint();
+        }
         if closed {
             self.error = None;
             self.focus_text(ui.ctx());
@@ -1112,6 +1121,256 @@ mod tests {
                 repeat: false,
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "requires desktop Python, LibreOffice and a new synthetic DOCVERS_DB"]
+    fn docx_find_delayed_replies_keep_edit_controls_live() {
+        let db =
+            std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let (bridge, worker) =
+            crate::bridge::Bridge::start_worker(root, python, shared, ctx.clone());
+        let call = |op, params| {
+            bridge
+                .send
+                .send(crate::bridge::Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .unwrap();
+            let reply = bridge
+                .read
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|error| panic!("{op}: {error}"))
+        };
+        call("desktop_review", json!({"enabled": false}));
+        let created = call(
+            "create_blank",
+            json!({"title":"DOCX Find QA", "extension":"docx"}),
+        );
+        let doc = &created["document_id"];
+        let base = &created["version_id"];
+        let open = |base: &Value| {
+            call(
+                "deck_open",
+                json!({"doc":doc, "branch":"main", "base":base, "number":1}),
+            )
+        };
+        let export_original = |name| {
+            let path = db.with_file_name(name);
+            call(
+                "save",
+                json!({
+                    "doc":doc, "version":base, "path":path, "format":"docx", "overwrite":false,
+                }),
+            );
+            std::fs::read(path).unwrap()
+        };
+        let original = export_original("original-before.docx");
+        let mut editor = Editor::new(1, Id::new("docx-find-qa"), Format::Word, "DOCX".into());
+        editor.update(&ctx, &open(base)).unwrap();
+        let size = vec2(1200.0, 1000.0);
+        let paper_rect = |editor: &mut Editor| {
+            frame(&ctx, editor, size, vec![])
+                .0
+                .shapes
+                .into_iter()
+                .filter_map(|entry| match entry.shape {
+                    Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .max_by(|a, b| a.area().total_cmp(&b.area()))
+                .unwrap()
+        };
+        let paper = paper_rect(&mut editor);
+        assert!(
+            click(
+                &ctx,
+                &mut editor,
+                size,
+                paper.min + paper.size() * vec2(0.6, 0.4)
+            )
+            .is_none()
+        );
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("Alpha".into())]);
+        frame(
+            &ctx,
+            &mut editor,
+            size,
+            doc_key(Key::Enter, Modifiers::NONE),
+        );
+        frame(&ctx, &mut editor, size, vec![Event::Text("Beta".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "Alpha\nBeta");
+        let search = |editor: &mut Editor, os, primary, query: &str| {
+            ctx.set_os(os);
+            let (panel, command) = frame(&ctx, editor, size, doc_key(Key::F, primary));
+            assert!(command.is_none());
+            find_text(&panel.shapes, "찾을 문구");
+            frame(&ctx, editor, size, doc_key(Key::A, Modifiers::COMMAND));
+            frame(&ctx, editor, size, vec![Event::Text(query.into())]);
+            assert!(
+                frame(&ctx, editor, size, doc_key(Key::Enter, Modifiers::NONE))
+                    .1
+                    .is_none()
+            );
+            editor.word_find.take_reply()
+        };
+        let mac = os::OperatingSystem::Mac;
+        let mac_cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let beta = search(&mut editor, mac, mac_cmd, "Beta");
+        let (hit, count) = beta.1.expect("Beta match");
+        assert_eq!((hit.page, hit.start, hit.end, count), (1, 6, 10, 1));
+        let paint = |editor: &mut Editor| frame(&ctx, editor, size, vec![]).0;
+        let highlights = |output: &FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|entry| match &entry.shape {
+                    Shape::Rect(rect)
+                        if rect.fill == super::super::find_replace::FIND_HIGHLIGHT =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(highlights(&paint(&mut editor)).is_empty());
+        editor.word_find.deliver_reply(beta);
+        paint(&mut editor);
+        let screen = paint(&mut editor);
+        find_text(&screen.shapes, "일치 1개");
+        let beta_rect = highlights(&screen);
+        assert_eq!(beta_rect.len(), 1);
+        let old = search(&mut editor, mac, mac_cmd, "Beta");
+        let new = search(&mut editor, mac, mac_cmd, "Alpha");
+        editor.word_find.deliver_reply(new);
+        paint(&mut editor);
+        let screen = paint(&mut editor);
+        let alpha_rect = highlights(&screen);
+        assert_eq!(alpha_rect.len(), 1);
+        assert!(alpha_rect[0].bottom() <= beta_rect[0].top());
+        editor.word_find.deliver_reply(old);
+        paint(&mut editor);
+        assert_eq!(highlights(&paint(&mut editor)), alpha_rect);
+        eprintln!("Mac Command+F: 1 match, Beta on the second line; older reply preserved Alpha");
+
+        for escape in [false, true] {
+            let delayed = search(&mut editor, mac, mac_cmd, "Beta");
+            if escape {
+                frame(
+                    &ctx,
+                    &mut editor,
+                    size,
+                    doc_key(Key::Escape, Modifiers::NONE),
+                );
+            } else {
+                assert!(press_control(&ctx, &mut editor, size, "닫기").is_none());
+            }
+            frame(&ctx, &mut editor, size, vec![Event::Text("!".into())]);
+            editor.word_find.deliver_reply(delayed);
+            paint(&mut editor);
+            let screen = paint(&mut editor);
+            assert!(highlights(&screen).is_empty());
+            assert!(
+                !screen
+                    .shapes
+                    .iter()
+                    .any(|entry| matches!(&entry.shape, Shape::Text(text)
+                if text.galley.job.text == "찾을 문구"))
+            );
+        }
+        assert_eq!(editor.text_edit().unwrap()["text"], "Alpha\nBeta!!");
+        eprintln!("Close button and Escape: late Beta replies discarded; later typing retained");
+
+        let delayed = search(&mut editor, mac, mac_cmd, "Beta");
+        assert!(
+            click(
+                &ctx,
+                &mut editor,
+                size,
+                beta_rect[0].right_center() + vec2(70.0, 0.0)
+            )
+            .is_none()
+        );
+        frame(&ctx, &mut editor, size, doc_key(Key::End, Modifiers::NONE));
+        frame(&ctx, &mut editor, size, vec![Event::Text("?".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "Alpha\nBeta!!?");
+        editor.word_find.deliver_reply(delayed);
+        paint(&mut editor);
+        let screen = paint(&mut editor);
+        find_text(&screen.shapes, "찾을 문구");
+        assert!(highlights(&screen).is_empty());
+        eprintln!("Body input with the search panel open invalidated the pending reply");
+
+        let delayed = search(
+            &mut editor,
+            os::OperatingSystem::Windows,
+            Modifiers::CTRL | Modifiers::COMMAND,
+            "Beta",
+        );
+        assert!(press_control(&ctx, &mut editor, size, "수정안 저장").is_none());
+        let Some(Command::Save(args)) = press_control(&ctx, &mut editor, size, "저장") else {
+            panic!("Save stayed locked during search");
+        };
+        editor.word_find.deliver_reply(delayed);
+        paint(&mut editor);
+        assert!(editor.word_find.visible.is_none());
+        let saved = call("deck_save", args);
+        let reopened = open(&saved["id"]);
+        let mut saved_rows = reopened["objects"].as_array().unwrap().iter().collect::<Vec<_>>();
+        saved_rows.sort_by_key(|row| row["word_order"].as_u64());
+        let saved_lines = saved_rows.iter().filter_map(|row| row["text"].as_str())
+            .collect::<Vec<_>>().join("\n");
+        assert_eq!(saved_lines, "Alpha\nBeta!!?");
+        assert_eq!(export_original("original-after.docx"), original);
+        eprintln!(
+            "Synthetic Windows Ctrl+F: save dispatched during delayed search; normal reopen and original bytes verified"
+        );
+
+        let mut editor = Editor::new(
+            1,
+            Id::new("docx-find-reopened"),
+            Format::Word,
+            "DOCX".into(),
+        );
+        editor.update(&ctx, &reopened).unwrap();
+        let paper = paper_rect(&mut editor);
+        let beta = editor.objects.iter()
+            .find(|item| item.text.as_deref() == Some("Beta!!?")).expect("saved Beta line");
+        let (_, bounds) = *beta.glyph_boxes.last().expect("last saved glyph");
+        let point = super::super::project(paper, bounds).right_center();
+        assert!(click(&ctx, &mut editor, size, point).is_none());
+        frame(&ctx, &mut editor, size, vec![Event::Text("discard".into())]);
+        assert!(editor.changed());
+        let delayed = search(&mut editor, mac, mac_cmd, "Beta");
+        assert!(press_control(&ctx, &mut editor, size, "편집 종료").is_none());
+        assert!(matches!(
+            press_control(&ctx, &mut editor, size, "변경 폐기"),
+            Some(Command::Close)
+        ));
+        call("deck_close", json!({}));
+        editor.word_find.deliver_reply(delayed);
+        paint(&mut editor);
+        assert!(editor.word_find.visible.is_none());
+        drop(bridge);
+        worker.join().unwrap();
+        eprintln!(
+            "Exit dispatched during delayed search; editor session closed and bridge child reaped"
+        );
     }
 
     #[test]
@@ -3676,7 +3935,6 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         check.check(before, &raster.render(ctx, output), true)
     }
 
-    #[cfg(target_os = "macos")]
     fn qa_formats<'a>(supported: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
         let requested = std::env::var("DOCVERS_QA_FORMAT").ok();
         if let Some(format) = &requested {
@@ -5116,6 +5374,284 @@ for extension in sys.argv[2:]:
         let (after, _) = frame(&ctx, &mut editor, size, vec![]);
         assert_eq!(editor.text.as_ref().unwrap().value, "가나\n첫 다라\n둘 마바");
         assert_eq!(font(after, "가나\n첫 다라\n둘 마바"), before);
+    }
+
+    #[test]
+    #[ignore = "requires document renderers and a fresh synthetic DOCVERS_DB"]
+    fn vertical_key_inputs_survive_same_format_save_and_reopen() {
+        use std::{path::{Path, PathBuf}, process::Command as Process, time::Duration};
+        let db = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let bridge = crate::bridge::Bridge::start(root.clone(), python.clone(), shared, ctx.clone());
+        let call = |op, params| {
+            bridge.send.send(crate::bridge::Message { op, scope: 0, params }).unwrap();
+            let reply = bridge.read.recv_timeout(Duration::from_secs(45)).unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|error| panic!("{op}: {error}"))
+        };
+        call("desktop_review", json!({"enabled": false}));
+        let size = vec2(1200.0, 960.0);
+        for extension in qa_formats(&["hwp", "hwpx", "docx"]) {
+            let hangul = extension != "docx";
+            let line = if hangul { "가가가가가가" } else { "mmmmmm" };
+            let ch = if hangul { "가" } else { "m" };
+            let body = if hangul { format!("{line}\n{line}") } else { line.to_owned() };
+            let path = db.with_extension(format!("source.{extension}"));
+            assert!(Process::new(&python).current_dir(&root).args(["-c", r#"
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+body = sys.argv[2]
+sys.path.insert(0, 'tests')
+if path.suffix == '.docx':
+    from lxml import etree
+    from test_docx_editor_selection import W, PART, run, blank_bytes, open_package, parse_part, rewrite_package
+    with open_package(blank_bytes('docx')) as package:
+        root = parse_part(package, PART)
+        word_body = root.find(W + 'body')
+        section = word_body.find(W + 'sectPr')
+        for node in list(word_body):
+            if node != section:
+                word_body.remove(node)
+        for value in (body, body + '2'):
+            paragraph = etree.Element(W + 'p')
+            section.addprevious(paragraph)
+            run(paragraph, value)
+        path.write_bytes(rewrite_package(package, {PART: root}))
+else:
+    from test_hangul_text_edit_preservation import blank_hangul, convert_format, rendered_sample
+    data = rendered_sample(blank_hangul('hwpx'), body)
+    path.write_bytes(convert_format('hwpx', 'hwp', data) if path.suffix == '.hwp' else data)
+"#]).arg(&path).arg(&body).status().unwrap().success());
+            let cases: &[(_, _, _, _, Option<&str>)] = if hangul {
+                &[
+                    ("within-up", Key::ArrowUp, 9, 3, None),
+                    ("within-down", Key::ArrowDown, 2, 11, None),
+                    ("paragraph-up", Key::ArrowUp, 0, 1, Some("보호 R78")),
+                    ("paragraph-down", Key::ArrowDown, 7, 1, Some("후속 S90")),
+                ]
+            } else {
+                &[
+                    ("paragraph-up", Key::ArrowUp, 2, 3, Some("mmmmmm")),
+                    ("paragraph-down", Key::ArrowDown, 2, 3, Some("mmmmmm2")),
+                ]
+            };
+            for &(case, key, start, destination, neighbor) in cases {
+                let source_body = if !hangul && key == Key::ArrowUp { "mmmmmm2" } else { &body };
+                let doc = call("register", json!({"file": path, "title": format!("Synthetic {extension} {case}")}));
+                let base = call("detail", json!({"doc": doc, "branch": "main"}))["branch"]["head_id"].clone();
+                let opened = call("deck_open", json!({"doc": doc, "branch": "main", "base": base, "number": 1}));
+                let mut editor = Editor::new(1, Id::new((extension, key)),
+                    if hangul { Format::Hangul } else { Format::Word }, extension.to_uppercase());
+                editor.update(&ctx, &opened).unwrap();
+                let target = editor.objects.iter().find(|item| item.text.as_deref() == Some(source_body))
+                    .expect("fixture source paragraph").target;
+                editor.select(&ctx, Some(target), false, Some(start));
+                frame(&ctx, &mut editor, size, vec![]);
+                let mut typed = doc_key(Key::M, Modifiers::NONE);
+                typed.insert(1, Event::Text(ch.into()));
+                let arrows = doc_key(key, Modifiers::NONE);
+                let arrow_frame = if !hangul && key == Key::ArrowDown {
+                    typed.extend(arrows);
+                    vec![]
+                } else {
+                    arrows
+                };
+                frame(&ctx, &mut editor, size, typed);
+                assert_eq!(editor.selection(&ctx), Some([start + 1; 2]));
+                let (_, page) = frame(&ctx, &mut editor, size, arrow_frame);
+                let source = if let Some(neighbor) = neighbor {
+                    let Some(Command::Page(params)) = page else {
+                        panic!("{extension} {case}: first arrow must submit the departing paragraph");
+                    };
+                    frame(&ctx, &mut editor, size, vec![]);
+                    assert_eq!(editor.text.as_ref().unwrap().value, neighbor);
+                    Some(params)
+                } else {
+                    assert!(page.is_none());
+                    None
+                };
+                let caret = editor.selection(&ctx);
+                eprintln!("{extension} {case}: typed at {start}, first {key:?} -> {caret:?}, document revision {}", editor.edit_digest);
+                assert_eq!(caret, Some([destination; 2]));
+                let mut mark = doc_key(Key::X, Modifiers::NONE);
+                mark.insert(1, Event::Text("X".into()));
+                frame(&ctx, &mut editor, size, mark);
+                let mut edited_body: Vec<char> = source_body.chars().collect();
+                edited_body.insert(start, ch.chars().next().unwrap());
+                let edited_body: String = edited_body.into_iter().collect();
+                let mut expected: Vec<char> = neighbor.unwrap_or(&edited_body).chars().collect();
+                expected.insert(destination, 'X');
+                let expected: String = expected.into_iter().collect();
+                if let Some(params) = source {
+                    let rendered = call("deck_page", params);
+                    editor.update(&ctx, &rendered).unwrap();
+                    assert_eq!(editor.selection(&ctx), Some([destination + 1; 2]));
+                }
+                assert_eq!(editor.text.as_ref().unwrap().value, expected);
+                assert!(editor.step_history(&ctx, false).is_none());
+                assert!(!editor.text.as_ref().unwrap().value.contains('X'));
+                assert!(editor.step_history(&ctx, true).is_none());
+                assert_eq!(editor.text.as_ref().unwrap().value, expected);
+                let saved = call("deck_save", json!({"number": 1, "reason": "Synthetic arrow QA", "text_edit": editor.text_edit()}));
+                let exported = db.with_extension(format!("reopened-{case}.{extension}"));
+                call("save", json!({"doc": doc, "version": saved["id"], "path": exported,
+                    "format": extension, "overwrite": false}));
+                let imported = call("register", json!({"file": exported, "title": "Reopened synthetic arrow QA"}));
+                let version = call("detail", json!({"doc": imported, "branch": "main"}))["branch"]["head_id"].clone();
+                let reopened = call("deck_open", json!({"doc": imported, "branch": "main", "base": version, "number": 1}));
+                assert!(reopened["objects"].as_array().unwrap().iter().any(|item| item["text"] == expected));
+                if neighbor.is_some() {
+                    assert!(reopened["objects"].as_array().unwrap().iter().any(|item| item["text"] == edited_body));
+                }
+                eprintln!("{extension} {case}: reopened {expected:?}");
+                call("deck_close", json!({}));
+            }
+        }
+    }
+
+    #[test]
+    fn hangul_vertical_key_crosses_paragraph_with_unsaved_input() {
+        let ctx = Context::default();
+        let size = vec2(940.0, 720.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.extension = "HWP".into();
+        for (index, value) in ["aaaaaa", "bb", "cccccc"].into_iter().enumerate() {
+            let top = 0.3 + index as f32 * 0.04;
+            let glyphs: Vec<_> = value.chars().enumerate().map(|(offset, _)| {
+                let left = 0.2 + offset as f32 * 0.012;
+                json!([offset, [left, top, left + 0.012, top + 0.025]])
+            }).collect();
+            let object = Object::read(&json!({
+                "id": index + 1, "box": [0.2, top, 0.8, top + 0.025],
+                "text": value, "glyph_boxes": glyphs
+            })).unwrap();
+            if index == 0 {
+                editor.objects.clear();
+            }
+            editor.objects.push(object);
+        }
+        let first = editor.objects[0].target;
+        let short = editor.objects[1].target;
+        let last = editor.objects[2].target;
+        editor.select(&ctx, Some(first), false, Some(5));
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("a".into())]);
+        let (_, submitted) = frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, Modifiers::NONE));
+        eprintln!("HWP Down after text: target {:?}, caret {:?}", editor.selected.map(|target| target.id), editor.selection(&ctx));
+        let Some(Command::Page(params)) = submitted else {
+            panic!("first Down should submit the edited paragraph and focus the next one");
+        };
+        assert_eq!(params["text_edit"]["text"], "aaaaaaa");
+        assert!(editor.selected == Some(short));
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.selection(&ctx), Some([2; 2]));
+        // A second arrow can arrive while the preceding paragraph is being rendered.
+        frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, Modifiers::NONE));
+        assert!(editor.selected == Some(short));
+        editor.waiting = false;
+        editor.pending_paragraph = None;
+        frame(&ctx, &mut editor, size, vec![]);
+        assert!(editor.selected == Some(last));
+        assert!(editor.selection(&ctx).unwrap()[0] > 2, "preferred X should survive the short line");
+        let boundary = editor.selection(&ctx);
+        frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, Modifiers::NONE));
+        assert_eq!(editor.selection(&ctx), boundary);
+    }
+
+    #[test]
+    fn hangul_vertical_key_uses_reflowed_mixed_size_rows_and_keeps_shift_anchor() {
+        let ctx = Context::default();
+        let size = vec2(940.0, 720.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        let value = "wide word ".repeat(16);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.25, 0.48, 0.8], "text": value, "size": 18,
+        })).unwrap();
+        let target = editor.objects[0].target;
+        editor.select(&ctx, Some(target), false, Some(5));
+        frame(&ctx, &mut editor, size, vec![]);
+        editor.apply_text_size(&ctx, 36);
+        let (paint, _) = frame(&ctx, &mut editor, size, vec![Event::Text("X".into())]);
+        let draft = editor.text.as_ref().unwrap().value.clone();
+        let galley = paint.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Text(shape) if shape.galley.text() == draft => Some(shape.galley.clone()),
+            _ => None,
+        }).expect("current draft galley");
+        assert!(galley.rows.len() >= 3);
+        let position = |editor: &Editor| {
+            galley.layout_from_cursor(editor.text_range(&ctx).unwrap().primary).row
+        };
+        let original = editor.text_range(&ctx).unwrap().primary.index;
+        let first = position(&editor);
+        frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, Modifiers::SHIFT));
+        assert_eq!(position(&editor), first + 1);
+        assert_eq!(editor.text_range(&ctx).unwrap().secondary.index, original);
+        frame(&ctx, &mut editor, size, doc_key(Key::ArrowUp, Modifiers::SHIFT));
+        assert_eq!(editor.selection(&ctx), Some([original; 2]));
+        frame(&ctx, &mut editor, size, doc_key(Key::ArrowUp, Modifiers::NONE));
+        assert_eq!(position(&editor), first);
+        assert_eq!(editor.text.as_ref().unwrap().value, draft);
+    }
+
+    #[test]
+    fn hangul_vertical_key_after_text() {
+        verify_hangul_vertical_after_input(false);
+    }
+
+    #[test]
+    fn hangul_vertical_key_after_ime_commit() {
+        verify_hangul_vertical_after_input(true);
+    }
+
+    fn verify_hangul_vertical_after_input(ime: bool) {
+        let ctx = Context::default();
+        let size = vec2(940.0, 720.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.extension = "HWPX".into();
+        let caret = |editor: &Editor| editor.selection(&ctx).unwrap()[1];
+        for (key, destination) in [(Key::ArrowUp, 2), (Key::ArrowDown, 13)] {
+            let original = if ime { "가가가가\n가가가가\n가가가가" } else { "aaaa\naaaa\naaaa" };
+            editor.objects[0] = Object::read(&json!({
+                "id": 1, "box": [0.2, 0.3, 0.8, 0.5], "text": original,
+            })).unwrap();
+            let target = editor.objects[0].target;
+            editor.text = None;
+            editor.select(&ctx, Some(target), false, Some(6));
+            frame(&ctx, &mut editor, size, vec![]);
+            let mut events = if ime {
+                frame(&ctx, &mut editor, size, vec![
+                    Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+                ]);
+                frame(&ctx, &mut editor, size, doc_key(key, Modifiers::NONE));
+                assert_eq!(caret(&editor), 7, "candidate navigation must stay with the IME");
+                vec![
+                    Event::Ime(ImeEvent::Preedit(String::new())),
+                    Event::Ime(ImeEvent::Commit("한".into())),
+                ]
+            } else {
+                let mut events = doc_key(Key::A, Modifiers::NONE);
+                events.insert(1, Event::Text("a".into()));
+                events
+            };
+            events.extend(doc_key(key, Modifiers::NONE));
+            events.push(Event::Text("!".into()));
+            frame(&ctx, &mut editor, size, events);
+            let immediate = caret(&editor);
+            frame(&ctx, &mut editor, size, vec![]);
+            eprintln!("HWPX {key:?} ime={ime} caret after first key: {immediate} -> {}", caret(&editor));
+            assert_eq!(caret(&editor), destination, "{key:?}, IME={ime}");
+            frame(&ctx, &mut editor, size, vec![]);
+            let mut expected: Vec<char> = original.chars().collect();
+            expected.insert(6, if ime { '한' } else { 'a' });
+            expected.insert(destination, '!');
+            assert_eq!(editor.text.as_ref().unwrap().value, expected.into_iter().collect::<String>());
+        }
     }
 
     #[test]
