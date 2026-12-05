@@ -3,11 +3,11 @@ use eframe::egui::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
-pub(super) struct Row(usize, f32, Vec<f32>);
+#[derive(Clone, Deserialize)]
+pub(super) struct Row(pub usize, pub f32, pub Vec<f32>, #[serde(default)] pub f32);
 
 impl Row {
-    fn end(&self) -> usize {
+    pub(super) fn end(&self) -> usize {
         self.0 + self.2.len().saturating_sub(1)
     }
 
@@ -21,6 +21,66 @@ impl Row {
             index: self.0 + column,
             prefer_next_row: column + 1 != self.2.len(),
         })
+    }
+
+    pub(super) fn hit(rows: &[Self], canvas: Rect, point: Pos2, near: bool)
+        -> Option<([f32; 4], text::CCursor)>
+    {
+        let point = (point - canvas.min) / canvas.size();
+        rows.iter().filter_map(|row| {
+            let dy = (row.1 - point.y).abs() * canvas.height();
+            let height = (row.3 * canvas.height()).max(8.0);
+            if near && dy > height * 1.25 {
+                return None;
+            }
+            let caret = row.caret(point.x)?;
+            let dx = (row.2[caret.index - row.0] - point.x).abs() * canvas.width();
+            let outside = point.x < *row.2.first()? || point.x > *row.2.last()?;
+            Some(([(dy - height * 0.5).max(0.0), dy, if outside { 1.0 } else { 0.0 }, dx], caret))
+        }).min_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+    }
+
+    pub(super) fn paint(rows: &[Self], ui: &Ui, painter: &Painter, canvas: Rect,
+                        range: text::CCursorRange, elapsed: Option<f64>, raster: Option<TextureId>) {
+        let [first, last] = range.sorted_cursors();
+        if first.index == last.index {
+            if let Some(elapsed) = elapsed
+                && let Some(index) = current_row_index(rows, range.primary)
+            {
+                let row = &rows[index];
+                let point = canvas.min + vec2(row.2[first.index - row.0], row.1) * canvas.size();
+                let half = vec2(0.0, (row.3 * canvas.height() * 0.5).max(4.0));
+                text_selection::visuals::paint_text_cursor(
+                    ui, painter, Rect::from_min_max(point - half, point + half), elapsed,
+                );
+            }
+        } else if ui.visuals().selection.bg_fill != Color32::TRANSPARENT {
+            for row in rows {
+                let a = first.index.max(row.0);
+                let b = last.index.min(row.end());
+                if a < b {
+                    let half = (row.3 * 0.5).max(4.0 / canvas.height());
+                    let left = canvas.min + vec2(row.2[a - row.0], row.1 - half) * canvas.size();
+                    let right = canvas.min + vec2(row.2[b - row.0], row.1 + half) * canvas.size();
+                    let rect = Rect::from_two_pos(left, right);
+                    if let Some(texture) = raster {
+                        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                        painter.with_clip_rect(rect).image(texture, canvas, uv, super::SELECTION_TINT);
+                    } else {
+                        painter.rect_filled(rect, 0.0, super::selection_shade());
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn move_vertical(rows: &[Self], range: text::CCursorRange, down: bool,
+                               preferred_x: &mut Option<f32>) -> Option<text::CCursor> {
+        let index = current_row_index(rows, range.primary)?;
+        let row = &rows[index];
+        let x = *preferred_x.get_or_insert(row.2[range.primary.index - row.0]);
+        let next = if down { index + 1 } else { index.checked_sub(1)? };
+        rows.get(next)?.caret(x)
     }
 
     pub(super) fn empty_caret(&self, canvas: Rect, index: usize) -> Option<Pos2> {
@@ -167,8 +227,12 @@ impl Selection {
     }
 
     pub fn remember_draft(&mut self, galley: &Galley, origin: Pos2, canvas: Rect) {
+        self.draft_rows = Self::galley_rows(galley, origin, canvas);
+    }
+
+    pub(super) fn galley_rows(galley: &Galley, origin: Pos2, canvas: Rect) -> Vec<Row> {
         let mut offset = 0;
-        self.draft_rows = galley
+        galley
             .rows
             .iter()
             .map(|row| {
@@ -182,13 +246,13 @@ impl Selection {
                             / canvas.width()
                     })
                     .collect();
-                Row(start, y, columns)
+                Row(start, y, columns, (row.max_y() - row.min_y()) / canvas.height())
             })
-            .collect();
+            .collect()
     }
 }
 
-fn current_row_index(rows: &[Row], caret: text::CCursor) -> Option<usize> {
+pub(super) fn current_row_index(rows: &[Row], caret: text::CCursor) -> Option<usize> {
     let contains = |row: &Row| (row.0..=row.end()).contains(&caret.index);
     if caret.prefer_next_row {
         rows.iter().rposition(contains)
@@ -197,7 +261,20 @@ fn current_row_index(rows: &[Row], caret: text::CCursor) -> Option<usize> {
     }
 }
 
-fn take_vertical_key(ctx: &Context) -> Option<(bool, bool)> {
+pub(super) fn defer_widget_input(events: &mut Vec<Event>) -> Vec<Event> {
+    let mut deferred = Vec::new();
+    events.retain(|event| {
+        let keyboard = matches!(event, Event::Key { .. } | Event::Text(_) | Event::Paste(_)
+                               | Event::Copy | Event::Cut | Event::Ime(_));
+        if keyboard {
+            deferred.push(event.clone());
+        }
+        !keyboard
+    });
+    deferred
+}
+
+pub(super) fn take_vertical_key(ctx: &Context) -> Option<(bool, bool)> {
     let direction = ctx.input_mut(|input| {
         let index = input
             .events
@@ -210,7 +287,7 @@ fn take_vertical_key(ctx: &Context) -> Option<(bool, bool)> {
     Some(direction)
 }
 
-fn vertical_direction(event: &Event) -> Option<(bool, bool)> {
+pub(super) fn vertical_direction(event: &Event) -> Option<(bool, bool)> {
     match event {
         Event::Key {
             key: key @ (Key::ArrowUp | Key::ArrowDown),
@@ -224,7 +301,10 @@ fn vertical_direction(event: &Event) -> Option<(bool, bool)> {
     }
 }
 
-fn hangul_rows(object: &Object) -> Vec<Row> {
+pub(super) fn hangul_rows(object: &Object) -> Vec<Row> {
+    if !object.hangul_rows.is_empty() {
+        return object.hangul_rows.clone();
+    }
     let Some(value) = object
         .text
         .as_ref()
@@ -232,34 +312,53 @@ fn hangul_rows(object: &Object) -> Vec<Row> {
     else {
         return Vec::new();
     };
-    if value.is_empty() {
-        let [left, top, _, bottom] = object.bounds;
-        return vec![Row(0, (top + bottom) / 2.0, vec![left])];
+    let chars: Vec<_> = value.chars().collect();
+    let [left, top, _, bottom] = object.bounds;
+    if object.glyph_boxes.is_empty() {
+        return if chars.iter().all(|c| c.is_whitespace()) {
+            vec![Row(0, (top + bottom) / 2.0, vec![left; chars.len() + 1], bottom - top)]
+        } else {
+            Vec::new()
+        };
     }
-    object
-        .rendered_rows()
-        .filter_map(|row| {
-            let (first, bounds) = row.first()?;
-            let (last, end) = row.last()?;
-            let mut positions = vec![bounds[0]; last - first + 2];
-            let mut previous = bounds[0];
-            let mut next = *first;
-            for (offset, [left, _, right, _]) in row {
-                positions[next - first..offset - first].fill(previous);
-                positions[offset - first] = *left;
-                positions[offset - first + 1] = *right;
-                previous = *right;
-                next = offset + 1;
+    let mut rows = object.rendered_rows().peekable();
+    let mut start = 0;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next() {
+        let &(_, first) = row.first().unwrap();
+        let &(last, tail) = row.last().unwrap();
+        let next = rows.peek().map_or(chars.len(), |row| row[0].0);
+        let end = (last + 1..next).find(|&i| matches!(chars.get(i), Some('\n' | '\u{b}')))
+            .unwrap_or(next);
+        let mut positions = vec![first[0]; end - start + 1];
+        let mut top = first[1];
+        let mut bottom = first[3];
+        let mut offset = start;
+        for &(index, [left, y, right, lower]) in row {
+            let x = positions[offset - start];
+            for i in offset..index {
+                positions[i - start] = x + (left - x) * (i - offset) as f32 / (index - offset) as f32;
             }
-            // Use the center of the row's full ink bounds for mixed glyph sizes.
-            let (top, bottom) = row
-                .iter()
-                .fold((bounds[1], end[3]), |(top, bottom), (_, rect)| {
-                    (top.min(rect[1]), bottom.max(rect[3]))
-                });
-            Some(Row(*first, (top + bottom) / 2.0, positions))
-        })
-        .collect()
+            positions[index - start] = left;
+            positions[index + 1 - start] = right;
+            top = top.min(y);
+            bottom = bottom.max(lower);
+            offset = index + 1;
+        }
+        positions[offset - start..].fill(tail[2]);
+        result.push(Row(start, (top + bottom) / 2.0, positions, bottom - top));
+        start = end;
+        // Hard breaks consume a logical character. Soft wraps share the boundary.
+        while matches!(chars.get(start), Some('\n' | '\u{b}')) {
+            start += 1;
+            if start < next || rows.peek().is_none() {
+                let height = bottom - top;
+                let y = result.last().unwrap().1 + height;
+                result.push(Row(start, y, vec![first[0]], height));
+            }
+        }
+    }
+    result
 }
 
 impl Editor {
@@ -551,33 +650,16 @@ impl Editor {
             .objects
             .iter()
             .position(|object| object.target == edit.target)?;
-        let saved_rows = if edit.changed() {
-            Vec::new()
-        } else {
-            hangul_rows(&self.objects[current])
-        };
-        let (rows, index) = current_row_index(&saved_rows, range.primary)
-            .map(|index| (saved_rows.as_slice(), index))
-            .or_else(|| {
-                let rows = self.docx_selection.draft_rows.as_slice();
-                Some((rows, current_row_index(rows, range.primary)?))
-            })?;
-        let row = &rows[index];
+        let visible = self.hangul_text_rows(&self.objects[current]);
+        let visual_range = self.hangul_visual_range(&self.objects[current], range);
+        current_row_index(&visible, visual_range.primary)?;
         let (down, shift) = take_vertical_key(ctx)?;
-        let x = *self
-            .docx_selection
-            .x
-            .get_or_insert(row.2[range.primary.index - row.0]);
-        let adjacent = if down {
-            index.checked_add(1)
-        } else {
-            index.checked_sub(1)
-        };
         let target = edit.target;
-        let destination = adjacent
-            .and_then(|index| rows.get(index))
-            .and_then(|row| row.caret(x))
-            .map(|cursor| (target, cursor));
+        let mut preferred_x = self.docx_selection.x;
+        let destination = Row::move_vertical(&visible, visual_range, down, &mut preferred_x)
+            .map(|cursor| (target, self.hangul_input_cursor(&self.objects[current], cursor)));
+        self.docx_selection.x = preferred_x;
+        let x = preferred_x?;
         let (target, cursor) = destination
             .or_else(|| {
                 // Hangul does not support a selection spanning multiple paragraph widgets.
@@ -627,7 +709,8 @@ impl Editor {
             return;
         }
         let waiting = self.waiting;
-        let awaiting_layout = edit.changed() && self.docx_selection.draft_rows.is_empty();
+        let awaiting_layout = self.format != Format::Hangul
+            && edit.changed() && self.docx_selection.draft_rows.is_empty();
         let mut composing = edit.history.composing();
         let mut edited = false;
         let mut ime_vertical_key = false;
@@ -660,6 +743,11 @@ impl Editor {
                     }
                     Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => {
                         composing = false;
+                        edited = true;
+                    }
+                    Event::PointerButton { button: PointerButton::Primary, pressed: true, .. }
+                        if self.format == Format::Hangul =>
+                    {
                         edited = true;
                     }
                     Event::Text(_)

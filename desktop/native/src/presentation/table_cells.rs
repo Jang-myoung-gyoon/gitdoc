@@ -672,7 +672,7 @@ impl Editor {
 #[derive(serde::Deserialize)]
 struct CellText {
     text: String,
-    rows: Vec<(usize, f32, Vec<f32>)>,
+    rows: Vec<super::docx_selection::Row>,
     ink: Option<[f32; 4]>,
     size: f32,
     word_id: Option<u64>,
@@ -682,7 +682,7 @@ struct CellText {
 pub(super) struct CellFocus {
     address: Vec<u32>,
     coordinate: [u32; 2],
-    cursor: usize,
+    cursor: text::CCursor,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -705,6 +705,10 @@ pub(super) struct InlineCell {
     redo: Vec<CellSnapshot>,
     focus: bool,
     composing: Option<CellSnapshot>,
+    visible_rows: Vec<super::docx_selection::Row>,
+    drag_anchor: Option<text::CCursor>,
+    preferred_x: Option<f32>,
+    deferred: Vec<Event>,
 }
 
 impl InlineCell {
@@ -783,16 +787,64 @@ impl Editor {
         let table = self.page_tables.get(self.selected_table?)?;
         let cell = self.selected_table_cell()?;
         let layout = cell.inline.as_ref()?;
-        let needle = (point - canvas.min) / canvas.size();
-        let (start, _, stops) = layout.rows.iter().min_by(|a, b| {
-            (a.1 - needle.y).abs().total_cmp(&(b.1 - needle.y).abs())
-        })?;
-        let (offset, _) = stops.iter().enumerate().min_by(|(_, a), (_, b)| {
-            (*a - needle.x).abs().total_cmp(&(*b - needle.x).abs())
-        })?;
-        Some(CellFocus {
-            address: table.address.clone(), coordinate: cell.coordinate, cursor: *start + offset,
-        })
+        let (_, cursor) = super::docx_selection::Row::hit(&layout.rows, canvas, point, false)?;
+        Some(CellFocus { address: table.address.clone(), coordinate: cell.coordinate, cursor })
+    }
+
+    pub(super) fn track_hangul_cell_pointer(&mut self, ui: &Ui, canvas: Rect) -> bool {
+        if self.format != Format::Hangul || !self.engine_ready() || self.track_changes
+            || self.saving || self.closing
+            || self.inline_cell.as_ref().is_some_and(InlineCell::composing)
+        {
+            return false;
+        }
+        let (point, pressed, down, shift) = ui.input(|input| (
+            input.pointer.interact_pos(),
+            input.pointer.button_pressed(PointerButton::Primary),
+            input.pointer.button_down(PointerButton::Primary),
+            input.modifiers.shift,
+        ));
+        let Some(point) = point else { return false };
+        if pressed && ui.rect_contains_pointer(canvas)
+            && self.inline_cell.is_none() && self.text_edit().is_none() && !shift
+            && self.page_tables.iter().any(|table| {
+                table.bounds.is_some_and(|bounds| project(canvas, bounds).shrink(1.5).contains(point))
+                    && table.cells.iter().any(|cell| cell.inline.is_some()
+                        && cell.bounds.is_some_and(|bounds| project(canvas, bounds).contains(point)))
+            })
+        {
+            self.select_table_at(canvas, Some(point), false);
+            let inside = self.selected_table.and_then(|index| self.page_tables.get(index))
+                .and_then(|table| table.bounds)
+                .is_some_and(|bounds| project(canvas, bounds).shrink(1.5).contains(point));
+            if inside && let Some(target) = self.cell_focus_at(canvas, point) {
+                self.focus_inline(target);
+            }
+        }
+        let Some(edit) = &mut self.inline_cell else { return false };
+        let Some(cell) = self.page_tables.iter().find(|table| table.address == edit.target.address)
+            .and_then(|table| table.cells.iter().find(|cell| cell.coordinate == edit.target.coordinate))
+        else { return false };
+        let Some(layout) = &cell.inline else { return false };
+        let rows = if edit.visible_rows.is_empty() { &layout.rows } else { &edit.visible_rows };
+        if let Some((_, cursor)) = super::docx_selection::Row::hit(rows, canvas, point, false) {
+            if pressed && ui.rect_contains_pointer(canvas)
+                && cell.bounds.is_some_and(|bounds| project(canvas, bounds).contains(point))
+            {
+                edit.drag_anchor = Some(if shift { edit.selection.secondary } else { cursor });
+                edit.preferred_x = None;
+            }
+            if let Some(anchor) = edit.drag_anchor {
+                edit.selection = text::CCursorRange::two(anchor, cursor);
+                edit.focus = true;
+                if !down {
+                    edit.drag_anchor = None;
+                    ui.ctx().request_repaint();
+                }
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn focus_inline(&mut self, target: CellFocus) {
@@ -803,16 +855,19 @@ impl Editor {
         };
         let original = layout.text.clone();
         let word_id = layout.word_id;
-        let cursor = target.cursor.min(original.chars().count());
+        let cursor = text::CCursor {
+            index: target.cursor.index.min(original.chars().count()), ..target.cursor
+        };
         self.error = None;
         self.text = None;
         self.selected = word_id.map(|id| super::Target { id, cell: None });
         self.docx_selection.span = None;
         self.inline_cell = Some(InlineCell {
             target, original: original.clone(), value: original,
-            selection: text::CCursorRange::one(text::CCursor::new(cursor)),
+            selection: text::CCursorRange::one(cursor),
             history: Vec::new(), redo: Vec::new(), changes: Vec::new(),
-            focus: true, composing: None,
+            focus: true, composing: None, visible_rows: Vec::new(), drag_anchor: None,
+            preferred_x: None, deferred: Vec::new(),
         });
     }
 
@@ -883,12 +938,12 @@ impl Editor {
         };
         let cell = table.cells.iter().find(|cell| cell.coordinate == coordinate)?;
         cell.inline.as_ref()?;
-        Some(CellFocus { address: table.address.clone(), coordinate, cursor: 0 })
+        Some(CellFocus { address: table.address.clone(), coordinate, cursor: text::CCursor::new(0) })
     }
 
     pub(super) fn resume_inline(&mut self) {
         self.next_cell = self.inline_cell.as_ref().map(|edit| CellFocus {
-            cursor: edit.selection.primary.index, ..edit.target.clone()
+            cursor: edit.selection.primary, ..edit.target.clone()
         });
     }
 
@@ -915,9 +970,11 @@ impl Editor {
         None
     }
 
-    pub(super) fn draw_inline_cell(&mut self, ui: &mut Ui, canvas: Rect) -> Option<super::Command> {
+    pub(super) fn draw_inline_cell(&mut self, ui: &mut Ui, canvas: Rect, mapped_pointer: bool) -> Option<super::Command> {
         let ready = self.engine_ready() && !self.closing;
         let docx = self.is_docx();
+        let hangul = self.format == Format::Hangul;
+        use super::docx_selection::{Row, Selection, defer_widget_input, take_vertical_key, vertical_direction};
         let edit = self.inline_cell.as_mut()?;
         // A save requested during composition must let the platform deliver its final event.
         let ready = ready && (!self.saving || edit.composing());
@@ -925,7 +982,7 @@ impl Editor {
         let cell = table.cells.iter().find(|cell| cell.coordinate == edit.target.coordinate)?;
         let layout = cell.inline.as_ref()?;
         let bounds = project(canvas, cell.bounds?);
-        let (_, y, xs) = layout.rows.first()?;
+        let Row(_, y, xs, _) = layout.rows.first()?;
         let x = canvas.left() + xs.first()? * canvas.width();
         let size = layout.size * canvas.width() / self.width;
         let start = pos2(x, (canvas.top() + y * canvas.height() - size * 0.6).max(bounds.top()));
@@ -937,6 +994,60 @@ impl Editor {
             state.cursor.set_char_range(Some(edit.selection));
             state.store(&ctx, id);
             ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+        if hangul && ready {
+            // Process at most one vertical key against the last painted layout.
+            // Text and IME input earlier in the event stream must paint first.
+            let mut move_key = false;
+            ctx.input_mut(|input| {
+                if mapped_pointer {
+                    edit.deferred.extend(defer_widget_input(&mut input.events));
+                    return;
+                }
+                input.events.splice(..0, std::mem::take(&mut edit.deferred));
+                let mut earlier_edit = false;
+                let mut composing = edit.composing();
+                input.events.retain(|event| {
+                    if vertical_direction(event).is_some() && composing {
+                        return false;
+                    }
+                    match event {
+                        Event::Ime(ImeEvent::Enabled | ImeEvent::Preedit(_)) => composing = true,
+                        Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => composing = false,
+                        _ => {}
+                    }
+                    true
+                });
+                let mut split = None;
+                for (index, event) in input.events.iter().enumerate() {
+                    if vertical_direction(event).is_some() {
+                        move_key = !earlier_edit;
+                        split = Some(index + usize::from(move_key));
+                        break;
+                    }
+                    if matches!(event, Event::Text(_) | Event::Paste(_) | Event::Ime(_) | Event::Cut
+                                | Event::Key { pressed: true, .. }) {
+                        earlier_edit = true;
+                        edit.preferred_x = None;
+                    }
+                }
+                if let Some(index) = split {
+                    edit.deferred = input.events.split_off(index);
+                }
+            });
+            if move_key && let Some((down, shift)) = take_vertical_key(&ctx) {
+                let rows = if edit.visible_rows.is_empty() { &layout.rows } else { &edit.visible_rows };
+                if let Some(cursor) = Row::move_vertical(rows, edit.selection, down, &mut edit.preferred_x) {
+                    let anchor = if shift { edit.selection.secondary } else { cursor };
+                    edit.selection = text::CCursorRange::two(anchor, cursor);
+                    let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(edit.selection));
+                    state.store(&ctx, id);
+                }
+            }
+            if !edit.deferred.is_empty() && !mapped_pointer {
+                ctx.request_repaint();
+            }
         }
         let before = edit.snapshot();
         let mut tab = None;
@@ -992,27 +1103,66 @@ impl Editor {
         let background = self.pixels.as_ref().map_or(Color32::WHITE, |image| {
             super::backdrop(image, canvas, layout.ink.map_or(editor, |ink| project(canvas, ink)))
         });
-        if let Some(ink) = layout.ink {
-            paint.rect_filled(project(canvas, ink).expand(1.0), 0.0, background);
-        }
+        let erase = layout.ink.map(|ink| project(canvas, ink).expand(1.0));
+        let background_shape = paint.add(Shape::Noop);
+        let original = &edit.original;
+        let foreground = super::contrast(background);
+        let font_id = FontId::proportional(size);
+        let layer = ui.layer_id();
+        let first_shape = ctx.graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0));
+        let layout_width = std::cell::Cell::new(editor.width());
+        let mut layouter = |ui: &Ui, value: &dyn TextBuffer, width: f32| {
+            layout_width.set(width);
+            let color = if value.as_str() == original { Color32::TRANSPARENT } else { foreground };
+            ui.fonts_mut(|fonts| fonts.layout(value.as_str().to_owned(), font_id.clone(), color, width))
+        };
         let output = ui.scope_builder(UiBuilder::new().max_rect(editor), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(bounds));
             if !ready { ui.disable(); }
-            TextEdit::multiline(&mut edit.value)
+            let widget = TextEdit::multiline(&mut edit.value)
                 .id(id)
-                .font(FontId::proportional(size))
-                .text_color(super::contrast(background))
+                .font(font_id.clone())
+                .text_color(foreground)
                 .margin(Margin::ZERO)
                 .desired_width(editor.width())
                 .desired_rows(1)
                 .frame(false)
                 .return_key(None)
                 .lock_focus(true)
-                .char_limit(20000)
-                .show(ui)
+                .char_limit(20000);
+            if hangul {
+                ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+                ui.visuals_mut().selection.stroke.color = Color32::PLACEHOLDER;
+                ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
+                widget.interactive(!mapped_pointer).layouter(&mut layouter).show(ui)
+            } else {
+                widget.show(ui)
+            }
         }).inner;
-        if let Some(range) = output.cursor_range {
+        if hangul && output.cursor_range.is_some_and(|range| !range.is_empty()) {
+            let clean = layouter(ui, &edit.value, layout_width.get());
+            super::restore_galley_paint(&ctx, layer, first_shape, &output.galley, clean);
+        }
+        if let Some(erase) = erase
+            && (!hangul || edit.changed())
+        {
+            paint.set(background_shape, Shape::rect_filled(erase, 0.0, background));
+        }
+        if !mapped_pointer && let Some(range) = output.cursor_range {
             edit.selection = range;
+        }
+        if hangul {
+            edit.visible_rows = if edit.changed() {
+                Selection::galley_rows(&output.galley, output.galley_pos, canvas)
+            } else {
+                Vec::new()
+            };
+            let rows = if edit.visible_rows.is_empty() { &layout.rows } else { &edit.visible_rows };
+            Row::paint(rows, ui, &paint, canvas, edit.selection,
+                       (ready && (mapped_pointer || output.response.has_focus())).then_some(0.0), None);
+            if mapped_pointer {
+                edit.focus = true;
+            }
         }
         if abandoned && let Some(snapshot) = edit.composing.take() {
             edit.value = snapshot.value;
@@ -1029,6 +1179,7 @@ impl Editor {
         }
         if edit.value.contains(['\n', '\r', '\t']) {
             edit.step(false);
+            ctx.request_repaint();
             self.error = Some("표 셀에는 한 문단의 텍스트를 입력하세요.".into());
         }
         if let Some(backwards) = tab {

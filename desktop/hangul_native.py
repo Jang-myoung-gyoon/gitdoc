@@ -210,6 +210,11 @@ def native_glyph_lines(glyphs, width, height):
     ]
 
 
+def native_visual_rows(rows, width, height):
+    return [[start, y / height, [x / width for x in stops], line_height / height]
+            for start, y, stops, line_height in rows]
+
+
 def native_fonts(objects, glyphs, declared_fonts, width, height, directory):
     by_paragraph = {item["paragraph"]: item for item in glyphs}
     requested = {}
@@ -236,6 +241,7 @@ def native_fonts(objects, glyphs, declared_fonts, width, height, directory):
                     item["fonts"].append([index, name, size, color])
                     requested[name] = requested.get(name, False) or east_asian
         if geometry is not None:
+            item["hangul_rows"] = native_visual_rows(geometry.get("rows", ()), width, height)
             item["glyph_boxes"] = [
                 [index, [left / width, top / height, right / width, bottom / height]]
                 for index, (left, top, right, bottom) in geometry["boxes"]
