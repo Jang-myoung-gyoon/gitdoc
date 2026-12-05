@@ -892,7 +892,10 @@ impl Editor {
 
     pub(crate) fn sequence_request(&mut self, mut request: Value) -> Value {
         if self.format == Format::Hangul {
-            self.hangul_requested_page = if request["operation"] == "find" {
+            // Find and Enter can move the caret to a later page.
+            self.hangul_requested_page = if request["operation"] == "find"
+                || request["operation"] == "hangul_text_break"
+            {
                 None
             } else {
                 request["number"].as_u64().map(|page| page as usize)
@@ -1268,6 +1271,7 @@ impl Editor {
                 operation,
                 "page"
                     | "docx_text_break"
+                    | "hangul_text_break"
                     | "find"
                     | "replace_all"
                     | "replace_current"
@@ -1858,6 +1862,9 @@ impl Editor {
         if command.is_none() && action.is_none()
             && let Some(command) = self.docx_body_break(ui.ctx())
         {
+            return Some(command);
+        }
+        if let Some(command) = self.hangul_body_break(ui.ctx(), command.is_some() || action.is_some()) {
             return Some(command);
         }
         if self.saving {
