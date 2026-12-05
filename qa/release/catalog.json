@@ -1973,6 +1973,33 @@
       }
     },
     {
+      "id": "editor.body.render-invalidation",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["docx"],
+      "entry_point": "본문 편집 → 입력·서식 확정 및 쪽 이동",
+      "fixture": "여러 쪽에 고유한 본문, 표, 도형과 보호할 인접 영역이 있는 합성 문서",
+      "steps": [
+        "연속 입력 중 캐럿과 선택을 움직이고 지연된 응답을 반영",
+        "문자·문단·표·도형 편집으로 줄바꿈과 뒤쪽 재배치를 유발",
+        "영향받은 쪽을 열어 전체 렌더와 픽셀 및 쪽 수 대조",
+        "실행 취소·다시 실행 후 저장하고 재열기"
+      ],
+      "expected_target": "최신 입력과 재배치가 반영되고 캐시된 PDF의 동일 페이지 화면 갱신은 픽셀 변경 범위에 한정됨",
+      "expected_unchanged_neighbor": "선택 이동만 할 때 문서 렌더 0회, 전체 렌더 기준과 인접 픽셀 일치",
+      "evidence": ["입력·확정 p50/p95, 변환기 및 레이아웃 처리 수, 텍스처 갱신 범위", "픽셀·저장 후 재열기 대조 결과"],
+      "source_evidence": ["desktop/paged_editor.py", "desktop/paged_preview.py", "desktop/native/src/presentation.rs"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_paged_editor_rendering.py", "desktop/native/src/presentation/workspace.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "Windows 및 표·도형이 포함된 합성 문서에서 실제 창의 프레임과 전체 렌더를 대조하고 지연 분포를 기록한다."
+      }
+    },
+    {
       "id": "editor.body.typography",
       "surface": [
         "desktop"

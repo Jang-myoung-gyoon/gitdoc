@@ -498,7 +498,245 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presentation::{Object, PageTable, Target};
+    use crate::presentation::{Object, PageImage, PageTable, Target};
+
+    #[test]
+    fn paged_background_only_uploads_changed_pixels() {
+        let ctx = Context::default();
+        let mut editor = fixture(Format::Word, &ctx);
+        let reply = json!({"page":1, "immutable_image":true});
+        let before = ColorImage::filled([12, 10], Color32::WHITE);
+        let mut after = before.clone();
+        after[(4, 5)] = Color32::BLACK;
+        after[(6, 7)] = Color32::RED;
+        let update = |editor: &mut Editor, result: &Value, pixels: PageImage| {
+            let output = ctx.run(RawInput::default(), |ctx| {
+                editor
+                    .update_background(ctx, result, Some(pixels.clone()))
+                    .unwrap();
+            });
+            let texture = editor.image.as_ref().unwrap().id();
+            output
+                .textures_delta
+                .set
+                .into_iter()
+                .filter_map(|(id, delta)| (id == texture).then_some(delta))
+                .collect::<Vec<_>>()
+        };
+        let initial = update(&mut editor, &reply, before.clone().into());
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].pos, None);
+        let patched = update(&mut editor, &reply, after.clone().into());
+        assert_eq!(patched.len(), 1);
+        assert_eq!(patched[0].pos, Some([4, 5]));
+        let ImageData::Color(patch) = &patched[0].image;
+        assert_eq!(patch.size, [3, 3]);
+        let mut reconstructed = before;
+        for y in 0..3 {
+            for x in 0..3 {
+                reconstructed[(4 + x, 5 + y)] = patch[(x, y)];
+            }
+        }
+        assert_eq!(reconstructed.pixels, after.pixels);
+        assert!(update(&mut editor, &reply, after.clone().into()).is_empty());
+        let cold = update(&mut editor, &json!({"page": 1}), after.clone().into());
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].pos, None);
+        let next = json!({"page":2, "immutable_image":true});
+        let full = update(&mut editor, &next, after.into());
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].pos, None);
+    }
+
+    #[test]
+    #[ignore = "requires synthetic fixtures, rendered PDFs and a new DOCVERS_DB"]
+    fn paged_editor_input_to_frame() {
+        let database = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").unwrap());
+        assert!(database.is_absolute() && !database.exists());
+        let fixtures = std::path::PathBuf::from(std::env::var_os("DOCVERS_QA_FIXTURES").unwrap());
+        let extension = std::env::var("DOCVERS_QA_FORMAT").unwrap();
+        assert!(matches!(extension.as_str(), "hwp" | "hwpx" | "docx"));
+        let root = std::env::var_os("DOCVERS_ROOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .canonicalize()
+            .unwrap();
+        let python = crate::python(&root, None);
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let bridge = crate::bridge::Bridge::start(root, python, None, ctx.clone());
+        let call = |op, params| {
+            bridge
+                .send
+                .send(crate::bridge::Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .unwrap();
+            let reply = bridge
+                .read
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            assert_eq!(reply.op, op);
+            (
+                reply.result.unwrap(),
+                reply.images.into_iter().next().flatten(),
+            )
+        };
+        let (doc, _) = call(
+            "register",
+            json!({
+                "file":fixtures.join(format!("fixture.{extension}")), "title":"Synthetic typing QA"
+            }),
+        );
+        let (detail, _) = call("detail", json!({"doc":doc,"branch":"main"}));
+        let (opened, preview) = call(
+            "deck_open",
+            json!({
+                "doc":doc,"branch":"main","base":detail["branch"]["head_id"],"number":1
+            }),
+        );
+        assert!(opened["count"].as_u64().unwrap() > 0);
+        let format = if extension == "docx" {
+            Format::Word
+        } else {
+            Format::Hangul
+        };
+        let mut editor = Editor::new(
+            1,
+            Id::new("paged-input-qa"),
+            format,
+            extension.to_uppercase(),
+        );
+        editor.update_background(&ctx, &opened, preview).unwrap();
+        let size = vec2(1100.0, 940.0);
+        let target = editor
+            .objects
+            .iter()
+            .find(|object| {
+                object
+                    .text
+                    .as_ref()
+                    .is_some_and(|text| text.starts_with("Fixture 000"))
+            })
+            .unwrap()
+            .target;
+        let (protected, protected_pixels) = if editor.count > 1 {
+            let (page, image) = call("deck_page", json!({"number":2,"operation":"page"}));
+            call("deck_page", json!({"number":1,"operation":"page"}));
+            (Some(page), image)
+        } else {
+            (None, None)
+        };
+        for index in 0..8 {
+            let text = editor
+                .objects
+                .iter()
+                .find(|object| object.target == target)
+                .and_then(|object| object.text.clone())
+                .unwrap();
+            editor.start_text(target, Some(text.chars().count()));
+            frame(&ctx, &mut editor, size, vec![]);
+            let input = std::time::Instant::now();
+            let (draft, command) = frame(&ctx, &mut editor, size, vec![Event::Text("X".into())]);
+            let draft_ms = input.elapsed().as_secs_f64() * 1000.0;
+            assert!(command.is_none());
+            let expected = format!("{text}X");
+            assert!(draft.shapes.iter().any(|shape| matches!(
+                &shape.shape, Shape::Text(item) if item.galley.job.text == expected
+            )));
+            let (caret, command) = frame(
+                &ctx,
+                &mut editor,
+                size,
+                vec![Event::Key {
+                    key: Key::ArrowLeft,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            assert!(command.is_none());
+            let texture = editor.image.as_ref().unwrap().id();
+            assert!(
+                caret
+                    .textures_delta
+                    .set
+                    .iter()
+                    .all(|(id, _)| *id != texture)
+            );
+            let start = std::time::Instant::now();
+            let Some(Command::Page(params)) = editor.select(&ctx, None, false, None) else {
+                panic!("expected a paragraph checkpoint");
+            };
+            let (result, preview) = call("deck_page", params);
+            editor.update_background(&ctx, &result, preview).unwrap();
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            let confirmed = std::time::Instant::now();
+            let commit_ms = confirmed.duration_since(start).as_secs_f64() * 1000.0;
+            let input_to_confirm_ms = confirmed.duration_since(input).as_secs_f64() * 1000.0;
+            let texture = editor.image.as_ref().unwrap().id();
+            let uploads: Vec<_> = display
+                .textures_delta
+                .set
+                .into_iter()
+                .filter_map(|(id, delta)| {
+                    (id == texture).then(|| json!({"origin":delta.pos,"size":delta.image.size()}))
+                })
+                .collect();
+            assert!(
+                editor
+                    .objects
+                    .iter()
+                    .any(|object| object.text.as_ref() == Some(&expected))
+            );
+            println!(
+                "{}",
+                json!({
+                    "format":extension,"index":index,"draft_ms":draft_ms,"commit_ms":commit_ms,
+                    "input_to_confirm_ms":input_to_confirm_ms,"uploads":uploads
+                })
+            );
+        }
+        if let (Some(protected), Some(protected_pixels)) = (protected, protected_pixels) {
+            let (after, image) = call("deck_page", json!({"number":2,"operation":"page"}));
+            assert_eq!(after["objects"], protected["objects"]);
+            assert_eq!(image.unwrap().as_ref(), protected_pixels.as_ref());
+        }
+        let (last, _) = call("deck_page", json!({"number":1,"operation":"page"}));
+        let (undone, _) = call("deck_page", json!({"number":1,"operation":"undo"}));
+        let (redone, _) = call("deck_page", json!({"number":1,"operation":"redo"}));
+        assert_ne!(undone["edit_digest"], last["edit_digest"]);
+        assert_eq!(redone["edit_digest"], last["edit_digest"]);
+        call("desktop_review", json!({"enabled":false}));
+        let start = std::time::Instant::now();
+        let (saved, _) = call(
+            "deck_save",
+            json!({"reason":"Synthetic typing QA","number":1}),
+        );
+        let save_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = std::time::Instant::now();
+        let (reopened, _) = call(
+            "deck_open",
+            json!({
+                "doc":doc,"branch":"main","base":saved["id"],"number":1
+            }),
+        );
+        let reopen_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(reopened["edit_digest"], last["edit_digest"]);
+        println!(
+            "{}",
+            json!({"format":extension,"save_ms":save_ms,"reopen_ms":reopen_ms})
+        );
+        call("deck_close", json!({}));
+        drop(bridge.send);
+        assert!(matches!(
+            bridge.read.recv_timeout(std::time::Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
 
     fn find_text(shapes: &[epaint::ClippedShape], label: &str) -> Pos2 {
         shapes
@@ -2222,11 +2460,11 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let (dragged, action) = frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]);
         assert!(action.is_none());
         assert_eq!(canvas_bounds(&dragged), canvas);
-        assert!(
-            frame(&ctx, &mut editor, size, vec![mouse(end, false)])
-                .1
-                .is_none()
-        );
+        let (released, action) = frame(&ctx, &mut editor, size, vec![mouse(end, false)]);
+        assert!(action.is_none());
+        for output in [dragged, released] {
+            assert!(output.textures_delta.set.iter().all(|(id, _)| *id != texture));
+        }
         assert_eq!(editor.selection(&ctx), Some([1, 7]));
         assert_eq!(editor.image.as_ref().unwrap().id(), texture);
         assert!(!editor.changed());

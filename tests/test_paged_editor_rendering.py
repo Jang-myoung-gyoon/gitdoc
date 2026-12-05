@@ -1,0 +1,264 @@
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image, ImageChops
+from lxml import etree
+from pypdf import PdfWriter
+from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+
+import preview
+import store
+from blank_documents import blank_bytes
+from desktop.bridge import CanvasSession, detail, register
+from desktop.paged_editor import PagedEditor
+from desktop.paged_preview import page_raster_key
+from editing import WORD, open_package, parse_part, rewrite_package
+from preview import (
+    BUNDLED_BIN, PreviewError, executable, preview_path, preview_png, rhwp_command, run_converter,
+)
+
+
+class PageRasterTests(unittest.TestCase):
+    def test_preview_cache_state_distinguishes_initial_and_reused_pdf(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(preview, "CACHE", Path(folder)):
+            writer = PdfWriter()
+            writer.add_blank_page(40, 50)
+            buffer = io.BytesIO()
+            writer.write(buffer)
+            path, reused = preview.preview_with_cache_state("pdf", "fixture", buffer.getvalue)
+            self.assertFalse(reused)
+            self.assertEqual(path.read_bytes(), buffer.getvalue())
+            with patch.object(buffer, "getvalue", side_effect=AssertionError("cache hit")) as load:
+                self.assertEqual(preview.preview_with_cache_state("pdf", "fixture", load), (path, True))
+
+    def require_converter_sandbox(self):
+        if sys.platform == "darwin":
+            result = subprocess.run(
+                ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", "/usr/bin/true"],
+                capture_output=True, timeout=10,
+            )
+            if result.returncode:
+                self.skipTest("macOS disallows the converter's nested sandbox")
+
+    def test_word_format_preserves_other_page_and_persists(self):
+        self.require_converter_sandbox()
+        try:
+            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "synthetic.docx"
+            w = "{" + WORD + "}"
+            part = "word/document.xml"
+            with open_package(blank_bytes("docx")) as package:
+                document = parse_part(package, part)
+                body = document.find(w + "body")
+                body.remove(body.find(w + "p"))
+                for index, label in enumerate(("Editable first page", "Protected second page")):
+                    paragraph = etree.Element(w + "p")
+                    body.insert(index, paragraph)
+                    if index:
+                        etree.SubElement(etree.SubElement(paragraph, w + "pPr"), w + "pageBreakBefore")
+                    etree.SubElement(etree.SubElement(paragraph, w + "r"), w + "t").text = label
+                source.write_bytes(rewrite_package(package, {part: document}))
+            with patch.object(store, "DATABASE", root / "synthetic.sqlite3"), \
+                    patch.object(preview, "CACHE", root / "previews"), closing(CanvasSession()) as canvas:
+                store.initialize()
+                store.set_desktop_review(False)
+                doc = register(str(source), "Synthetic Word formatting")
+                head = detail(doc, "main")["branch"]["head_id"]
+                first = canvas.open(doc, "main", head, 1)
+                self.assertEqual(first["count"], 2)
+                target = {"id": first["objects"][0]["id"]}
+                protected = canvas.page(number=2, operation="page")
+                with Image.open(protected["image"]) as image:
+                    protected_pixels = image.convert("RGB")
+                edited = canvas.page(number=1, operation="bold", target=target, selection=[0, 8])
+                self.assertNotEqual(edited["edit_digest"], first["edit_digest"])
+                data = canvas.working.data
+                pdf = preview_path("docx", edited["edit_digest"], lambda: data)
+                with Image.open(edited["image"]) as actual, Image.open(
+                        io.BytesIO(preview_png(pdf, 1, prefer_pdfium=True))) as expected:
+                    self.assertIsNone(ImageChops.difference(actual.convert("RGB"), expected.convert("RGB")).getbbox())
+                second = canvas.page(number=2, operation="page")
+                with Image.open(second["image"]) as after:
+                    self.assertIsNone(ImageChops.difference(protected_pixels, after.convert("RGB")).getbbox())
+                self.assertEqual(second["objects"], protected["objects"])
+                self.assertEqual(canvas.page(number=1, operation="undo")["edit_digest"], first["edit_digest"])
+                self.assertEqual(canvas.page(number=1, operation="redo")["edit_digest"], edited["edit_digest"])
+                saved = canvas.save("Synthetic formatting", 1)
+                self.assertEqual(canvas.open(doc, "main", saved["id"], 1)["edit_digest"], edited["edit_digest"])
+
+    def test_visual_identity_tracks_resources_and_rejects_annotations(self):
+        def write(path, color, extra_page, *, annotate=False):
+            pdf = PdfWriter()
+            # Renumber the form in the second document.
+            if extra_page:
+                pdf.add_blank_page(40, 50)
+            page = pdf.add_blank_page(40, 50)
+            form = DecodedStreamObject()
+            form.update({NameObject("/Type"): NameObject("/XObject"),
+                         NameObject("/Subtype"): NameObject("/Form"),
+                         NameObject("/BBox"): ArrayObject(map(NumberObject, (0, 0, 20, 20)))})
+            form.set_data(f"{color} rg 0 0 20 20 re f".encode())
+            page[NameObject("/Resources")] = DictionaryObject({
+                NameObject("/XObject"): DictionaryObject({NameObject("/Tile"): pdf._add_object(form)})
+            })
+            stream = DecodedStreamObject()
+            stream.set_data(b"q /Tile Do Q")
+            page[NameObject("/Contents")] = pdf._add_object(stream)
+            if annotate:
+                page[NameObject("/Annots")] = ArrayObject()
+            pdf.write(path)
+
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / f"{index}.pdf" for index in range(4)]
+            write(paths[0], "0 0 0", False)
+            write(paths[1], "0 0 0", True)
+            write(paths[2], "1 0 0", True)
+            write(paths[3], "0 0 0", False, annotate=True)
+            key = page_raster_key(paths[0], 1)
+            self.assertIsNotNone(key)
+            self.assertEqual(key, page_raster_key(paths[1], 2))
+            self.assertNotEqual(key, page_raster_key(paths[2], 2))
+            self.assertIsNone(page_raster_key(paths[3], 1))
+            with closing(PagedEditor("docx", b"")) as editor:
+                original = editor.cached_preview_image(paths[0], 1)
+                with patch("desktop.paged_editor.preview_raster", side_effect=AssertionError("cache hit")):
+                    self.assertEqual(original, editor.cached_preview_image(paths[1], 2))
+                changed = editor.cached_preview_image(paths[2], 2)
+                self.assertNotEqual(original, changed)
+                with Image.open(original) as before, Image.open(changed) as after:
+                    self.assertIsNotNone(ImageChops.difference(before, after).getbbox())
+
+    def test_fallback_raster_reuse_is_scoped_to_its_pdf(self):
+        with closing(PagedEditor("docx", b"")) as editor, \
+                patch("desktop.paged_editor.page_raster_key", return_value=("same-visual", "same-policy")), \
+                patch("desktop.paged_editor.preview_raster", side_effect=[(b"first", False), (b"second", False)]) as raster:
+            first = editor.cached_preview_image(Path("first.pdf"), 1)
+            self.assertEqual(editor.cached_preview_image(Path("first.pdf"), 1), first)
+            second = editor.cached_preview_image(Path("second.pdf"), 1)
+            self.assertEqual(first.read_bytes(), b"first")
+            self.assertEqual(second.read_bytes(), b"second")
+            self.assertEqual(raster.call_count, 2)
+
+    def test_page_navigation_reuses_snapshots_until_document_revision_changes(self):
+        before = blank_bytes("docx")
+        w = "{" + WORD + "}"
+        part = "word/document.xml"
+        with open_package(before) as package:
+            document = parse_part(package, part)
+            paragraph = document.find(f"{w}body/{w}p")
+            etree.SubElement(etree.SubElement(paragraph, w + "r"), w + "t").text = "Synthetic change"
+            after = rewrite_package(package, {part: document})
+        with tempfile.TemporaryDirectory() as folder, closing(PagedEditor("docx", before)) as editor:
+            pdf = Path(folder) / "two-pages.pdf"
+            writer = PdfWriter()
+            for _ in range(2):
+                writer.add_blank_page(40, 50)
+            writer.write(pdf)
+            with patch("desktop.paged_editor.preview_with_cache_state", return_value=(pdf, True)), \
+                    patch("desktop.paged_editor.word_locations", return_value=[[], []]) as layout, \
+                    patch("desktop.paged_editor.word_tables", return_value=[]), \
+                    patch("desktop.paged_editor.shape_catalog", return_value=[]):
+                with patch("desktop.paged_editor.preview_with_cache_state", return_value=(pdf, False)), \
+                        patch.object(editor, "cached_preview_image", side_effect=AssertionError("cold render")):
+                    cold = editor.render(before, 1)
+                    self.assertNotIn("immutable_image", cold)
+                first = editor.render(before, 1)
+                self.assertTrue(first["immutable_image"])
+                second = editor.render(before, 2)
+                returned = editor.render(before, 1)
+                self.assertEqual(returned["image"], first["image"])
+                self.assertNotIn("word_search_pages", returned)
+                self.assertNotEqual(returned["move_layout"], first["move_layout"])
+                self.assertEqual(editor.move_layout, returned["move_layout"])
+                self.assertEqual(editor.object_moves, returned["object_moves"])
+                self.assertEqual(editor.render(before, 2)["image"], second["image"])
+                self.assertEqual(layout.call_count, 1)
+                revised = editor.render(after, 1)
+                self.assertNotEqual(revised["edit_digest"], first["edit_digest"])
+                self.assertEqual(editor.render(after, 2)["edit_digest"], revised["edit_digest"])
+                self.assertEqual(layout.call_count, 2)
+                new_font_preview = pdf.with_name("different-font-policy.pdf")
+                new_font_preview.write_bytes(pdf.read_bytes())
+                with patch("desktop.paged_editor.preview_with_cache_state", return_value=(new_font_preview, True)):
+                    font_changed = editor.render(after, 2)
+                self.assertEqual(font_changed["edit_digest"], revised["edit_digest"])
+                self.assertEqual(layout.call_count, 3)
+
+    def test_legacy_doc_does_not_use_docx_optimization(self):
+        with patch("desktop.paged_editor.open_doc", return_value=blank_bytes("docx")), \
+                patch("desktop.paged_editor.tracking_enabled", return_value=False), \
+                closing(PagedEditor("doc", b"synthetic DOC")) as editor, \
+                patch("desktop.paged_editor.preview_with_cache_state") as preview_lookup, \
+                patch.object(editor, "render_page", return_value={"page": 1}) as render:
+            result = editor.render(editor.data, 1)
+            self.assertEqual(result, {"page": 1})
+            preview_lookup.assert_not_called()
+            self.assertEqual(render.call_args.args[4:6], (None, False))
+
+    def test_hangul_pdf_fallback_reflow_saves_and_reopens(self):
+        self.require_converter_sandbox()
+        try:
+            command = rhwp_command(require_current=True)
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            spec = root / "fixture.json"
+            spec.write_text(json.dumps({"version": "1", "blocks": [
+                {"type": "paragraph", "text": f"Synthetic {index:03} | 가나다라마"}
+                for index in range(82)
+            ]}), encoding="utf-8")
+            hwpx, hwp = root / "fixture.hwpx", root / "fixture.hwp"
+            run_converter([command, "scaffold", str(spec), "-o", str(hwpx)], root)
+            run_converter([command, "convert", str(hwpx), str(hwp), "--verify", "--verify-pages"], root)
+            for path in (hwp, hwpx):
+                with self.subTest(extension=path.suffix), patch.object(
+                        store, "DATABASE", path.with_suffix(path.suffix + ".sqlite3")
+                ), patch("desktop.paged_editor.native_worker", return_value=None), patch.object(
+                        preview, "CACHE", root / (path.suffix[1:] + "-previews")
+                ), closing(CanvasSession()) as canvas:
+                    store.initialize()
+                    store.set_desktop_review(False)
+                    doc = register(str(path), "Synthetic pagination fixture")
+                    head = detail(doc, "main")["branch"]["head_id"]
+                    opened = canvas.open(doc, "main", head, 1)
+                    self.assertGreaterEqual(opened["count"], 2)
+                    target = {"id": opened["objects"][0]["id"]}
+                    original = opened["objects"][0]["text"]
+                    self.assertNotIn("immutable_image", opened)
+                    self.assertNotIn("immutable_image", canvas.page(number=2, operation="page"))
+                    # A taller first paragraph changes layout on following pages.
+                    text = original + "\n" + "\n".join(f"extra line {index:02}" for index in range(18))
+                    revised = canvas.page(number=1, text_edit={"target": target, "text": text})
+                    self.assertNotEqual(revised["edit_digest"], opened["edit_digest"])
+                    data = canvas.working.data
+                    pdf = preview_path(path.suffix[1:], hashlib.sha256(data).hexdigest(), lambda: data,
+                                       hangul_editor=True)
+                    self.assertEqual(revised["count"], len(preview.page_dimensions(pdf)))
+                    for number in range(1, revised["count"] + 1):
+                        shown = canvas.page(number=number, operation="page")
+                        with Image.open(shown["image"]) as actual, Image.open(
+                                io.BytesIO(preview_png(pdf, number, prefer_pdfium=True))) as expected:
+                            self.assertIsNone(ImageChops.difference(actual.convert("RGB"),
+                                                                    expected.convert("RGB")).getbbox())
+                    self.assertEqual(canvas.page(number=1, operation="undo")["objects"][0]["text"], original)
+                    self.assertEqual(canvas.page(number=1, operation="redo")["objects"][0]["text"], text)
+                    saved = canvas.save("Synthetic pagination", 1)
+                    reopened = canvas.open(doc, "main", saved["id"], 1)
+                    self.assertEqual(reopened["objects"][0]["text"], text)
+
+
+if __name__ == "__main__":
+    unittest.main()

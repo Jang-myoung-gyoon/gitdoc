@@ -285,13 +285,18 @@ def publish_preview(extension, digest, staged):
 
 
 def preview_path(extension, digest, load_content, *, hangul_editor=False):
+    return preview_with_cache_state(extension, digest, load_content, hangul_editor=hangul_editor)[0]
+
+
+def preview_with_cache_state(extension, digest, load_content, *, hangul_editor=False):
+    """Return the preview path and whether it existed before the request."""
     cache_digest = f"{digest}-hangul-editor" if hangul_editor else digest
     path = preview_cache_path(extension, cache_digest)
     if path.is_file():
-        return path
+        return path, True
     with WORKERS:
         if path.is_file():
-            return path
+            return path, False
         CACHE.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=CACHE) as directory:
             folder = Path(directory)
@@ -309,7 +314,7 @@ def preview_path(extension, digest, load_content, *, hangul_editor=False):
                 raise PreviewError("미리보기를 생성할 수 없거나 변환 결과가 너무 큽니다.")
             read_page_dimensions(output)
             output.replace(path)
-    return path
+    return path, False
 
 
 @lru_cache(maxsize=64)
@@ -353,6 +358,11 @@ def unembedded_fonts(path):
 
 
 def preview_png(path, number, *, prefer_pdfium=False):
+    return preview_raster(path, number, prefer_pdfium=prefer_pdfium)[0]
+
+
+def preview_raster(path, number, *, prefer_pdfium=False):
+    """Return PNG bytes and whether PDFium produced them."""
     return cached_png(path, number, policy_key(), prefer_pdfium)
 
 
@@ -394,7 +404,7 @@ def cached_png(path, number, _font_policy, prefer_pdfium):
         if use_pdfium:
             try:
                 if data := pdfium_png(path, number):
-                    return data
+                    return data, True
             except (PdfiumError, ImportError, OSError, ValueError, OverflowError, ZeroDivisionError):
                 pass
         bin_path = executable("pdftoppm", "DOCVERS_PDFTOPPM", BUNDLED_BIN / "pdftoppm")
@@ -403,4 +413,4 @@ def cached_png(path, number, _font_policy, prefer_pdfium):
                              font_environment(CACHE, unembedded_fonts(path)))
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise PreviewError("페이지 이미지를 읽을 수 없습니다.")
-    return data
+    return data, False
