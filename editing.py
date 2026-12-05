@@ -142,6 +142,29 @@ def text_groups(paragraph, namespace, *, native_docm=False):
         yield runs
 
 
+def docx_paragraph_runs(paragraph):
+    """Return the text and soft breaks of a plain, directly editable paragraph."""
+    tag = f"{{{WORD}}}"
+    if (not docm_editable_paragraph(paragraph)
+            or any(child.tag not in (tag + "pPr", tag + "r") for child in paragraph)):
+        return None
+    nodes = []
+    for run in paragraph.findall(tag + "r"):
+        for node in run:
+            if node.tag == tag + "rPr":
+                continue
+            if (node.tag == tag + "br" and not node.attrib
+                    or node.tag == tag + "t" and not len(node)):
+                nodes.append(node)
+            else:
+                return None
+    return nodes
+
+
+def office_run_text(node):
+    return "\n" if node.tag == f"{{{WORD}}}br" else node.text or ""
+
+
 def edit_runs(runs, find, replacement, limit):
     original = "".join(node.text for node in runs)
     matches = list(islice(re.finditer(re.escape(find), original), limit + 1))
@@ -598,7 +621,11 @@ def office_blocks(archive, extension, *, include_empty=False):
                 name, name.replace("header", "머리글 ").replace("footer", "바닥글 "))
         field_paragraphs = docm_field_paragraphs(root) if extension == "docm" else ()
         for ordinal, paragraph in enumerate(root.iter(tag + "p")):
-            groups = list(text_groups(paragraph, namespace, native_docm=extension == "docm"))
+            plain = (docx_paragraph_runs(paragraph)
+                     if extension == "docx" and include_empty == "stable" and path == WORD_PART else None)
+            runs = [node for node in plain if office_run_text(node)] if plain is not None else None
+            groups = ([runs] if runs else []) if runs is not None else list(
+                text_groups(paragraph, namespace, native_docm=extension == "docm"))
             if include_empty and not groups and all(
                 child.tag in {tag + "pPr", tag + "endParaRPr"} or
                 child.tag == tag + "r" and all(
@@ -810,7 +837,7 @@ def split_selected_word_runs(tag, runs, selection):
     all_runs, selected = [], []
     offset = 0
     for content in runs:
-        value = content.text or ""
+        value = office_run_text(content)
         left, right = max(0, start - offset), min(len(value), end - offset)
         offset += len(value)
         if left >= right:
@@ -839,8 +866,9 @@ def split_selected_word_runs(tag, runs, selection):
                 fragment.extend(preceding)
                 if fragment_text:
                     node = deepcopy(content)
-                    node.text = fragment_text
-                    if node.text.strip() != node.text:
+                    if node.tag != tag + "br":
+                        node.text = fragment_text
+                    if node.text and node.text.strip() != node.text:
                         node.set(XML_SPACE, "preserve")
                     all_runs.append(node)
                     if is_selected:
@@ -900,7 +928,14 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
             if number not in edits:
                 continue
             replacement, style = edits.pop(number)
-            original = "".join(run.text for run in runs)
+            original = "".join(map(office_run_text, runs))
+            # Adapt soft breaks in the edited paragraph to the character-run
+            # replacement algorithm. Serialize them back as breaks below.
+            if original != replacement:
+                for run in runs:
+                    if run.tag == tag + "br":
+                        run.tag = tag + "t"
+                        run.text = "\n"
             if not runs and (replacement or style):
                 content = paragraph.find(f"{tag}r/{tag}t")
                 if content is None:

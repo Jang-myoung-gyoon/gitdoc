@@ -75,6 +75,11 @@ canvas() {
             DOCVERS_DB="$qa/$format-effects/synthetic.sqlite3" DOCVERS_QA_FORMAT="$format" \
                 run "$format-effects" native actual_hangul_size_preserves_mixed_effects -- --ignored --nocapture ;;
     esac
+    if [ "$format" = docx ]; then
+        mkdir "$qa/docx-breaks"
+        DOCVERS_DB="$qa/docx-breaks/synthetic.sqlite3" \
+            run docx-breaks native native_docx_enter_and_shift_enter_save_and_reopen -- --ignored --nocapture
+    fi
 }
 
 case "$suite" in
