@@ -1,5 +1,6 @@
 import hmac
 import io
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -441,4 +442,9 @@ def show_error(error):
 
 if __name__ == "__main__":
     initialize()
-    app.run(host=HOST, port=browser_port())
+    port = browser_port()
+    if executable := os.environ.get("DOCVERS_AXUM_BIN"):
+        from local_web import run_axum
+
+        raise SystemExit(run_axum(app, executable, port))
+    app.run(host=HOST, port=port)
