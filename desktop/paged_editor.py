@@ -48,11 +48,11 @@ from desktop.hangul_cells import (
 )
 from desktop.hangul_cells import grid_cells
 from desktop.hangul_format import (
-    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, PARTIAL_CHARACTER, declared_font_reader,
+    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, PARTIAL_CHARACTER, declared_character_readers,
     format_paragraph, formatting_catalog, language_font_catalog, text_with_breaks, verify_partial_character_format,
 )
 from desktop import legacy_word_text
-from desktop.hangul_native import NativeHangul, native_fonts, native_worker
+from desktop.hangul_native import NativeHangul, native_fonts, native_glyph_lines, native_worker
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, edit_legacy_shape_color, prepare_legacy_shapes, shape_catalog,
@@ -880,8 +880,10 @@ class PagedEditor:
                                 pass
                             else:
                                 movement_boxes = object_move.hangul_move_layout(body, rendered, placement)
+                                glyph_lines = (native_glyph_lines(native["glyphs"], render_bounds["w"], render_bounds["h"])
+                                               if native_frame else embedded_text(pdf, number, tight=True))
                                 rows = object_move.rendered_text_rows(
-                                    body, movement_boxes, embedded_text(pdf, number, tight=True), normalized)
+                                    body, movement_boxes, glyph_lines, normalized)
                                 moves = object_move.page_moves(body, movement_boxes, rows)
                 if len(placement["columns"]) == 1:
                     for item in placement["columns"][0]["items"]:
@@ -906,7 +908,7 @@ class PagedEditor:
                                                         exported_tables(source))
                         except PreviewError:
                             pass
-                glyphs = embedded_text(pdf, number) if tables else []
+                glyphs = embedded_text(pdf, number) if tables and not native_frame else []
                 for table in tables:
                     address = tuple(table["address"])
                     supported, grid, spans, layout, subdivision, repeat_header, page_mode, inline = (native_cells or {}).get(
@@ -1049,10 +1051,16 @@ class PagedEditor:
         if keep_inline_shape is not None and not any(
                 shape["address"] == keep_inline_shape for shape in page_shapes):
             raise ValueError("도형을 현재 쪽의 같은 문단 안에 배치할 수 없어 변경을 적용하지 않았습니다.")
-        font_xml = data if extension == "hwpx" else shape_xml if extension == "hwp" else None
+        font_xml = data if extension == "hwpx" else (hwp_move_xml if native_frame else shape_xml)
+        declared_fonts = None
+        if font_xml:
+            declared_fonts, has_effects, declared_sizes = declared_character_readers(font_xml)
+            for item in objects:
+                if item.get("hangul_format") and has_effects(item["id"]):
+                    item["hangul_character_effects"] = True
         font_directory = Path(self.directory.name) / "fonts"
         if native_frame:
-            fonts = native_fonts(objects, native["glyphs"], declared_font_reader(data if extension == "hwpx" else hwp_move_xml),
+            fonts = native_fonts(objects, native["glyphs"], declared_fonts,
                                  render_bounds["w"], render_bounds["h"], font_directory)
             raw = Path(self.directory.name) / "page.rgba"
             raw.write_bytes(pixels)
@@ -1063,8 +1071,13 @@ class PagedEditor:
             png.write_bytes(preview_png(pdf, number, prefer_pdfium=True))
             fonts = use_rendered_fonts(
                 objects, pdf, number, font_directory,
-                declared_fonts=declared_font_reader(font_xml) if font_xml else None,
+                declared_fonts=declared_fonts,
             )
+            if font_xml:
+                # Use declared sizes when the PDF paints glyphs as unsearchable outlines.
+                for item in objects:
+                    if item.get("hangul_character_effects") and not item.get("glyph_boxes"):
+                        item["hangul_character_sizes"] = declared_sizes(item["id"], item["text"])
             background = {"image": str(png)}
             if self.native_fallback:
                 background["native_fallback"] = self.native_fallback
