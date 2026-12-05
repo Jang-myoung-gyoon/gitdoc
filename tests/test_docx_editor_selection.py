@@ -21,6 +21,8 @@ LEFT = "Left 한글 Alpha"
 RIGHT = "Right 한글 Bravo"
 FONT_LEFT = "Left mixed Alpha"
 FONT_RIGHT = "Right mixed Bravo"
+MANUAL = f"{LEFT}\n{RIGHT}"
+FONT_MANUAL = f"{FONT_LEFT}\n{FONT_RIGHT}"
 WRAPPED = " ".join(f"token{i:02d}" for i in range(30))
 
 
@@ -139,7 +141,7 @@ class DocxEditorSelectionTests(unittest.TestCase):
     def test_collapsed_color_is_rejected_and_single_range_keeps_mixed_runs(self):
         original = fixture()
         blocks = docx_navigation_blocks(original)
-        target = {"id": next(block["id"] for block in blocks if block["text"] == LEFT)}
+        target = {"id": next(block["id"] for block in blocks if block["text"] == MANUAL)}
         with closing(PagedEditor("docx", original)) as editor:
             with self.assertRaisesRegex(ValueError, "먼저 선택"):
                 editor.apply(original, "color", None, target, "CE2B38", [3, 3])
@@ -153,22 +155,22 @@ class DocxEditorSelectionTests(unittest.TestCase):
         original = fixture()
         blocks = docx_navigation_blocks(original)
         ids = {block["text"]: block["id"] for block in blocks}
-        endpoints = [[ids["following paragraph"], 4], [ids[LEFT], 5]]
+        endpoints = [[ids["following paragraph"], 4], [ids[MANUAL], 5]]
         colored = color_docx_span(original, [blocks], endpoints, "CE2B38")
         start = len(WRAPPED) + len("tiny")
         end = start + len(LEFT) + len(RIGHT) + 4
         self.assert_only_recolored(original, colored, start + 5, end)
         with self.assertRaises(ValueError):
-            color_docx_span(original, [blocks], [[ids[LEFT], -1], endpoints[0]], "CE2B38")
+            color_docx_span(original, [blocks], [[ids[MANUAL], -1], endpoints[0]], "CE2B38")
         with self.assertRaises(ValueError):
-            color_docx_span(original, [[block for block in blocks if block["id"] != ids[RIGHT]]],
+            color_docx_span(original, [[block for block in blocks if block["id"] != ids[MANUAL]]],
                             endpoints, "CE2B38")
 
     def test_reverse_multiblock_font_and_size_share_selection_and_history(self):
         original = fixture(mixed_fonts=True)
         blocks = docx_navigation_blocks(original)
         ids = {block["text"]: block["id"] for block in blocks}
-        span = [[ids[FONT_RIGHT], 3], [ids[FONT_LEFT], 5]]
+        span = [[ids[FONT_MANUAL], len(FONT_LEFT) + 4], [ids[FONT_MANUAL], 5]]
         with closing(PagedEditor("docx", original)) as editor:
             # Keep the model test independent of the PDF converter.
             editor.locations = [blocks]
@@ -237,7 +239,7 @@ class DocxEditorSelectionTests(unittest.TestCase):
             base = detail(doc, "main")["branch"]["head_id"]
             opened = canvas.open(doc, "main", base, 1)
             ids = {item["text"]: item["id"] for item in opened["objects"]}
-            span = [[ids[FONT_RIGHT], 3], [ids[FONT_LEFT], 5]]
+            span = [[ids[FONT_MANUAL], len(FONT_LEFT) + 4], [ids[FONT_MANUAL], 5]]
             canvas.page(number=1, operation="font", value="Arial", text_span=span)
             canvas.page(number=1, operation="size", value=18, text_span=span)
             saved = canvas.save("Synthetic font and size", 1)
@@ -246,7 +248,7 @@ class DocxEditorSelectionTests(unittest.TestCase):
             reopened = canvas.open(doc, "main", saved["id"], 1)
             self.assertEqual(canvas.active().data, target.read_bytes())
             if rendered:
-                left = next(item for item in reopened["objects"] if item["text"] == FONT_LEFT)
+                left = next(item for item in reopened["objects"] if item["text"] == FONT_MANUAL)
                 self.assertTrue(Path(reopened["image"]).read_bytes().startswith(b"\x89PNG"))
                 self.assertEqual([round(next(span[2] for span in reversed(left["fonts"]) if span[0] <= offset))
                                   for offset in (0, 5)], [11, 18])
@@ -273,14 +275,13 @@ class DocxEditorSelectionTests(unittest.TestCase):
             objects = {item["text"]: item for item in opened["objects"]}
             self.assertGreater(len(objects[WRAPPED]["word_rows"]), 1)
             self.assertTrue(objects[""]["blank_caret"])
-            self.assertEqual(len(objects[LEFT]["word_rows"]), 1)
-            self.assertEqual(len(objects[RIGHT]["word_rows"]), 1)
+            self.assertEqual([row[0] for row in objects[MANUAL]["word_rows"]], [0, len(LEFT) + 1])
             self.assertIn("left cell 1", objects)
             self.assertEqual(opened["count"], 2)
             next_page = canvas.page(number=2)
             self.assertTrue(any(item["text"] == "Second page text" for item in next_page["objects"]))
             canvas.page(number=1)
-            first, last = objects[LEFT]["id"], objects["following paragraph"]["id"]
+            first, last = objects[MANUAL]["id"], objects["following paragraph"]["id"]
             canvas.page(number=1, operation="color", target={"id": last}, value="CE2B38",
                         text_span=[[first, 5], [last, 4]])
             colored = canvas.active().data

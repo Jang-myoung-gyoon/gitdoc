@@ -63,6 +63,8 @@ struct Object {
     word_paragraph: Option<usize>,
     word_cell: Option<[usize; 2]>,
     in_word_cell: bool,
+    docx_breaks: bool,
+    word_cell_box: Option<[f32; 4]>,
     word_order: Option<usize>,
     word_rows: Vec<docx_selection::Row>,
     hangul_format: bool,
@@ -93,6 +95,8 @@ impl Object {
             word_paragraph: value["word_paragraph"].as_u64().and_then(|n| usize::try_from(n).ok()),
             word_cell: serde_json::from_value(value["word_cell"].clone()).ok(),
             in_word_cell: value["in_word_cell"] == true,
+            docx_breaks: value["docx_breaks"] == true,
+            word_cell_box: serde_json::from_value(value["word_cell_box"].clone()).ok(),
             word_order: value["word_order"].as_u64().map(|order| order as usize),
             word_rows: serde_json::from_value(value["word_rows"].clone()).unwrap_or_default(),
             hangul_format: value["hangul_format"] == true,
@@ -182,6 +186,7 @@ struct TextResume {
     target: Target,
     range: Option<text::CCursorRange>,
     font_changed: bool,
+    docx_order: Option<usize>,
 }
 
 struct FontPreview {
@@ -459,6 +464,7 @@ impl Editor {
             self.trace_drawn_frames(current);
         }
         self.word_find.load_pages(&result["word_search_pages"]);
+        self.docx_selection.break_pending = false;
         self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
         self.find_replace.applied = result["replace_applied"] == true;
         self.word_styles = serde_json::from_value(result["word_styles"].clone()).unwrap_or_default();
@@ -641,6 +647,11 @@ impl Editor {
         self.selected = Target::read(&result["selected"])
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
+        let break_size = if result["docx_text_break"] == true {
+            self.text.as_ref().and_then(|edit| edit.typing_size)
+        } else {
+            None
+        };
         self.text = None;
         let find_selection = result["text_selection"].is_array();
         let next_text = self.next_text.take().or_else(|| {
@@ -650,6 +661,7 @@ impl Editor {
                     target,
                     range: None,
                     font_changed: false,
+                    docx_order: None,
                 })
             } else {
                 None
@@ -674,11 +686,19 @@ impl Editor {
             target,
             range,
             font_changed,
+            docx_order,
         }) = next_text
         {
-            self.start_text(target, None);
+            let target = match docx_order {
+                Some(order) => self.objects.iter()
+                    .find(|item| item.word_order == Some(order)).map(|item| item.target),
+                None => Some(target),
+            };
+            if let Some(target) = target {
+                self.start_text(target, None);
+            }
             if find_selection {
-                self.reveal = Some(target);
+                self.reveal = target;
             }
             let range = range.or_else(|| {
                 let key = if find_selection {
@@ -695,6 +715,7 @@ impl Editor {
             if let Some(edit) = &mut self.text
                 && let Some(range) = range
             {
+                edit.typing_size = break_size;
                 let limit = edit.value.chars().count();
                 let range = text::CCursorRange {
                     primary: text::CCursor {
@@ -707,7 +728,7 @@ impl Editor {
                     },
                     ..range
                 };
-                let id = text_id(self.session, self.history_page, target);
+                let id = text_id(self.session, self.history_page, edit.target);
                 let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
                 state.cursor.set_char_range(Some(range));
                 state.store(ctx, id);
@@ -722,7 +743,8 @@ impl Editor {
             }
         }
         self.waiting = false;
-        self.error = None;
+        self.error = (result["caret_unavailable"] == true)
+            .then(|| "줄바꿈은 적용됐지만 새 커서 위치를 화면에서 확인할 수 없습니다.".into());
         if std::mem::take(&mut self.word_find.navigating) && result["word_search_pages"].is_array() {
             // Navigation can commit a draft and repaginate. Search the new
             // index rather than using offsets from the previous layout.
@@ -771,6 +793,7 @@ impl Editor {
             self.word_find.clear();
         }
         self.waiting = false;
+        self.docx_selection.break_pending = false;
         self.next_cell = None;
         if let Some(cell) = &mut self.inline_cell {
             self.saving = false;
@@ -1162,6 +1185,7 @@ impl Editor {
             && !matches!(
                 operation,
                 "page"
+                    | "docx_text_break"
                     | "find"
                     | "replace_all"
                     | "replace_current"
@@ -1199,6 +1223,7 @@ impl Editor {
                 target: edit.target,
                 range: self.text_range(ctx),
                 font_changed: operation == "font",
+                docx_order: None,
             });
         }
         if operation == "page" {
@@ -1402,6 +1427,7 @@ impl Editor {
                 && self.objects.iter().any(|object| object.target == target && object.text.is_some())
                 && self.text.as_ref().is_some_and(|edit| {
                     !edit.history.composing() && (self.format != Format::Word || edit.keeps_word_blocks())
+                        && (!self.is_docx() || !edit.original.is_empty())
                 })
             {
                 let previous = self.text.take().unwrap();
@@ -1413,6 +1439,9 @@ impl Editor {
                 target,
                 range: cursor.map(|index| text::CCursorRange::one(text::CCursor::new(index))),
                 font_changed: false,
+                docx_order: self.is_docx().then(|| {
+                    self.objects.iter().find(|object| object.target == target && object.docx_breaks)?.word_order
+                }).flatten(),
             });
             self.waiting = true;
             return Some(Command::Page(
@@ -1614,6 +1643,7 @@ impl Editor {
     }
 
     fn show_editor(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        self.handle_docx_break_input(ui.ctx());
         self.page_moves.cancel_on_escape(ui.ctx());
         if self.pending_input.is_none() {
             self.typefaces.clear_preview(ui.ctx());
@@ -1671,6 +1701,11 @@ impl Editor {
             .then(|| self.shortcuts(ui.ctx())).flatten();
         let (mut action, command) = self.workspace(ui, title, version);
         self.refresh_caret_format(ui.ctx());
+        if command.is_none() && action.is_none()
+            && let Some(command) = self.docx_body_break(ui.ctx())
+        {
+            return Some(command);
+        }
         if self.saving {
             if self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::composing) {
                 return None;
@@ -2588,7 +2623,9 @@ impl Editor {
             let first_shape = flow_bottom.and_then(|_| ctx.graphics(|layers| {
                 layers.get(layer).map(|list| list.next_idx().0)
             }));
-            let rendered = TextEdit::multiline(&mut edit.value)
+            let widget = TextEdit::multiline(&mut edit.value);
+            let widget = if docx { widget.return_key(None) } else { widget };
+            let rendered = widget
                 .id(id)
                 .font(FontId::proportional(font_size))
                 .margin(0)
@@ -2894,7 +2931,8 @@ impl Editor {
                     return command;
                 }
                 if self.is_docx() && !self.track_changes && self.objects.iter().any(|item| {
-                    item.in_word_cell && project(canvas, item.ink.unwrap_or(item.bounds)).contains(point)
+                    item.in_word_cell && item.word_cell_box.is_none()
+                        && project(canvas, item.ink.unwrap_or(item.bounds)).contains(point)
                 }) {
                     self.error = Some("이 화면에서 편집할 셀의 위치를 확인할 수 없습니다.".into());
                     return None;
@@ -2975,19 +3013,26 @@ impl Editor {
         }
         // Slide whitespace belongs to the clicked shape, not another shape on the same line.
         let slide_target = if self.format == Format::Slides { Some(self.hit(canvas, point)?) } else { None };
+        let word_cell = self.objects.iter().filter_map(|item| item.word_cell_box)
+            .find(|bounds| project(canvas, *bounds).contains(point));
         self.objects.iter()
             .filter(|object| slide_target.is_none_or(|target| object.target == target))
-            .filter(|object| self.track_changes || !object.in_word_cell)
+            .filter(|object| {
+                self.track_changes || match word_cell {
+                    Some(bounds) => object.word_cell_box == Some(bounds),
+                    None => !object.in_word_cell,
+                }
+            })
             .filter(|object| !self.patched.contains(&object.target))
             .filter_map(|object| {
-                let (score, cursor) = if self.is_docx() && object.blank_caret
-                    && project(canvas, object.bounds).contains(point)
-                {
-                    let area = project(canvas, object.bounds);
-                    ([0.0, (area.center().y - point.y).abs(), 0.0, (area.left() - point.x).abs()],
-                     text::CCursor::new(0))
-                } else {
-                    object.rendered_hit(canvas, point, true)?
+                let hit = object.rendered_hit(canvas, point, true);
+                let empty = object.word_rows.iter()
+                    .filter_map(|row| row.empty_hit(canvas, point, 8.0))
+                    .min_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]));
+                let (score, cursor) = match (hit, empty) {
+                    (Some(glyph), Some(blank)) if blank.0[1] < glyph.0[1] => blank,
+                    (Some(glyph), _) => glyph,
+                    (None, blank) => blank?,
                 };
                 Some((score, object.target, cursor))
             })
@@ -3198,6 +3243,20 @@ impl Object {
             }
         } else if let Some(elapsed) = caret_elapsed {
             let cursor = range.primary;
+            let starts_soft_line = cursor.index > 0 && self.text.as_ref()
+                .is_some_and(|text| text.chars().nth(cursor.index - 1) == Some('\n'));
+            let point = self.word_rows.iter().find_map(|row| if starts_soft_line {
+                row.start_caret(canvas, cursor.index)
+            } else {
+                row.empty_caret(canvas, cursor.index)
+            });
+            if let Some(point) = point {
+                let height = (self.bounds[3] - self.bounds[1]) * canvas.height();
+                let half = (height * 0.5).clamp(4.0, 10.0);
+                text_selection::visuals::paint_text_cursor(ui, &painter,
+                    Rect::from_min_max(point - vec2(0.0, half), point + vec2(0.0, half)), elapsed);
+                return;
+            }
             let next = self
                 .glyph_boxes
                 .iter()

@@ -13,8 +13,8 @@ from PIL import Image
 
 from blank_documents import blank_bytes
 from desktop.document_objects import DRAWING, word_shape, word_table
-from desktop.docx_commands import PART, REL, RELS_PART, TYPES_PART, W, apply_docx_command
-from desktop.paged_editor import PagedEditor
+from desktop.docx_commands import PART, REL, RELS_PART, TYPES_PART, W, apply_docx_command, break_ordinal, insert_text_break
+from desktop.paged_editor import PagedEditor, docx_navigation_blocks
 from editing import (
     WORD, docx_tracked_changes, editable_office_blocks, office_replace, open_package, parse_part, rewrite_package,
 )
@@ -50,7 +50,79 @@ def edit(data, command, identity=None, selection=None, **params):
     return apply_docx_command(data, {"command": command, **params}, identity, selection, None)
 
 
+def break_fixture():
+    with open_package(fixture()) as package:
+        root = parse_part(package, PART)
+        body = root.find(W + "body")
+        first = body[0]
+        first[0][0].text = "Alpha"
+        props = etree.Element(W + "pPr")
+        first.insert(0, props)
+        etree.SubElement(props, W + "spacing", {W + "line": "240"})
+        etree.SubElement(props, W + "jc", {W + "val": "left"})
+        run = etree.SubElement(first, W + "r")
+        etree.SubElement(etree.SubElement(run, W + "rPr"), W + "i")
+        etree.SubElement(run, W + "t").text = "Bravo"
+        body.insert(1, etree.Element(W + "p"))
+        table = body.find(W + "tbl")
+        for node, value in zip(table.iter(W + "t"), ("CellAlphaBravo", "Cell second", "Cell third", "Cell fourth")):
+            node.text = value
+        return rewrite_package(package, {PART: root})
+
+
+def verify_saved_breaks(path):
+    with open_package(Path(path).read_bytes()) as package:
+        root = parse_part(package, PART)
+        body = root.find(W + "body")
+        text = lambda p: "".join(t.text or "" for t in p.iter(W + "t"))
+        assert [text(p) for p in body.findall(W + "p")][:5] == [
+            "Alpha", "Bravo", "", "New paragraph", "Field anchor",
+        ]
+        assert all(p.find(f".//{W}br") is None for p in body[:4])
+        assert body[0].find(f"{W}pPr/{W}jc").get(W + "val") == "left"
+        assert body[1].find(f"{W}pPr/{W}jc").get(W + "val") == "right"
+        assert body[0].find(f"{W}pPr/{W}spacing").get(W + "line") == "240"
+        assert body[1].find(f"{W}pPr/{W}spacing").get(W + "line") == "480"
+        assert body[1].find(f"{W}r/{W}rPr/{W}i") is not None
+        soft_body = next(p for p in body.findall(W + "p") if text(p) == "Break here")
+        assert len(list(soft_body.iter(W + "br"))) == 1
+        first = body.find(f"{W}tbl/{W}tr/{W}tc")
+        paragraphs = first.findall(W + "p")
+        assert [text(p) for p in paragraphs] == ["Cell", "AlphaBravo"]
+        assert not list(paragraphs[0].iter(W + "br"))
+        assert len(list(paragraphs[1].iter(W + "br"))) == 1
+        assert next(first.itersiblings(W + "tc")).findtext(f"{W}p/{W}r/{W}t") == "Cell second"
+        note = next(p for p in body.findall(W + "p") if text(p) == "Note")
+        committed = note.getnext()
+        assert committed.tag == W + "p" and text(committed) == "한"
+        note_tail = committed.getnext()
+        assert note_tail.tag == W + "p" and text(note_tail) == " anchor"
+        assert not any(list(p.iter(W + "br")) for p in [note, committed, note_tail])
+        for node in [body[0], body[1], soft_body, *paragraphs, note, committed, note_tail]:
+            print(etree.tostring(node, encoding="unicode", with_tail=False))
+
+
 class DocxCommandTests(unittest.TestCase):
+    def test_text_break_replaces_selection_preserves_runs_and_section(self):
+        original = break_fixture()
+        ordinal = break_ordinal(original, 1)
+        soft = insert_text_break(original, ordinal, [3, 7], soft=True)
+        self.assertEqual(docx_navigation_blocks(soft)[0]["text"], "Alp\navo")
+        hard = insert_text_break(soft, ordinal, [4, 4], soft=False)
+        with open_package(hard) as package:
+            body = parse_part(package, PART).find(W + "body")
+            self.assertEqual(body[0].findtext(f"{W}r/{W}t"), "Alp")
+            self.assertEqual(len(list(body[0].iter(W + "br"))), 1)
+            self.assertEqual(body[1].findtext(f"{W}r/{W}t"), "avo")
+            self.assertIsNotNone(body[1].find(f"{W}r/{W}rPr/{W}i"))
+            self.assertEqual(body[2].tag, W + "p")
+            self.assertEqual(body[3].findtext(f"{W}r/{W}t"), "Field anchor")
+            self.assertEqual(body[-1].tag, W + "sectPr")
+        with self.assertRaisesRegex(ValueError, "범위"):
+            insert_text_break(original, ordinal, [1, 900], soft=False)
+        with self.assertRaisesRegex(ValueError, "제한"):
+            break_ordinal(fixture(protected=True), 1)
+
     def test_common_character_actions_use_the_selected_range(self):
         data = fixture()
         editor = PagedEditor("docx", data)
@@ -230,8 +302,8 @@ class DocxCommandTests(unittest.TestCase):
             command = [sys.executable, "-c", """
 import subprocess
 import preview
-def render(args, cwd, env=None):
-    return subprocess.run(args, cwd=cwd, env=env, check=True, capture_output=True, timeout=45).stdout
+def render(args, cwd, env=None, *, timeout=45, macos_socket=None):
+    return subprocess.run(args, cwd=cwd, env=env, check=True, capture_output=True, timeout=timeout).stdout
 preview.run_converter = render
 from desktop.bridge import main
 main()
