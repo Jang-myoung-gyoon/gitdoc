@@ -6010,6 +6010,68 @@ for extension in sys.argv[2:]:
     }
 
     #[test]
+    fn hwpx_reflowing_input_stays_painted_until_the_new_frame() {
+        fn draft<'a>(output: &'a FullOutput, value: &str) -> Option<&'a epaint::TextShape> {
+            output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.job.text == value => Some(text),
+                _ => None,
+            })
+        }
+        fn colors(text: &epaint::TextShape) -> Vec<Color32> {
+            text.galley.rows.iter()
+                .flat_map(|row| row.visuals.mesh.vertices.iter().map(|vertex| vertex.color))
+                .filter(|color| color.a() != 0)
+                .collect()
+        }
+        // Default ink follows the light page; explicit white stays the document's color.
+        for (ink, expected) in [(json!(null), Color32::BLACK), (json!([255, 255, 255]), Color32::WHITE)] {
+            let ctx = Context::default();
+            let size = vec2(1100.0, 900.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.extension = "HWPX".into();
+            editor.count = 1;
+            editor.hangul_body_bottom = Some(0.88);
+            let object = |text: &str| json!({
+                "id": 1, "box": [0.2, 0.3, 0.8, 0.34], "text": text, "size": 14,
+                "fonts": [[0, "", 14, ink]], "hangul_fragment": [0, text.chars().count()],
+            });
+            editor.objects[0] = Object::read(&object("Body")).unwrap();
+            editor.start_text(editor.objects[0].target, Some(4));
+            frame(&ctx, &mut editor, size, vec![]);
+
+            // The fragment reflows on every edit. Its frame still paints the typed glyph.
+            let (output, command) = frame(&ctx, &mut editor, size, vec![Event::Text("X".into())]);
+            assert!(matches!(&command, Some(Command::Page(request))
+                if request["text_edit"]["text"] == "BodyX" && request["text_edit"]["hangul_caret"] == 5));
+            let text = draft(&output, "BodyX").expect("typed draft while pagination starts");
+            assert!(!colors(text).is_empty() && colors(text).iter().all(|&color| color == expected));
+            let layout = editor.hangul_draft_layout.as_ref().expect("caret rows of the painted draft");
+            assert_eq!(layout.text, "BodyX");
+
+            // Waiting for the engine keeps the same pixels and caret rows. Later input waits.
+            let rows = layout.rows.iter().map(|row| (row.0, row.2.clone())).collect::<Vec<_>>();
+            let (output, command) = frame(&ctx, &mut editor, size, vec![Event::Text("Y".into())]);
+            assert!(command.is_none());
+            let text = draft(&output, "BodyX").expect("confirmed draft while waiting");
+            assert!(colors(text).iter().all(|&color| color == expected));
+            assert_eq!(editor.hangul_queued_input.len(), 1);
+            let layout = editor.hangul_draft_layout.as_ref().unwrap();
+            assert_eq!(layout.rows.iter().map(|row| (row.0, row.2.clone())).collect::<Vec<_>>(), rows);
+            assert_eq!(editor.selection(&ctx), Some([5, 5]));
+
+            let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
+            editor.update_background(&ctx, &json!({
+                "page": 1, "count": 1, "edit_digest": "typed", "hangul_body_bottom": 0.88,
+                "objects": [object("BodyX")], "selected": {"id": 1}, "hangul_selection": [5, 5],
+            }), Some(page)).unwrap();
+            let (output, command) = frame(&ctx, &mut editor, size, vec![]);
+            assert!(matches!(&command, Some(Command::Page(request))
+                if request["text_edit"]["text"] == "BodyXY"));
+            assert!(draft(&output, "BodyXY").is_some_and(|text| !colors(text).is_empty()));
+        }
+    }
+
+    #[test]
     fn hangul_wheel_crosses_both_page_edges_and_keeps_known_count() {
         let ctx = Context::default();
         let mut editor = fixture(Format::Hangul, &ctx);

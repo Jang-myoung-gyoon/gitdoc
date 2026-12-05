@@ -2585,6 +2585,7 @@ impl Editor {
         let mut draft_cursor = None;
         let mut draft_insertion = None;
         let mut grown_text_box = None;
+        let mut reflow_command = None;
         if let Some(edit) = &mut self.text
             && let Some(object) = self.objects.iter().find(|item| item.target == edit.target)
         {
@@ -2903,7 +2904,31 @@ impl Editor {
                                     table.bounds.is_some_and(|bounds| bounds[1] > object.bounds[1])
                                 })))
             });
-            if awaiting_reflow || needs_reflow {
+            // A draft that keeps its line breaks stays inside the paragraph's
+            // clip, so keep painting it while the engine paginates. Otherwise the
+            // confirmed input would show the previous raster's blank paper until
+            // a later frame, such as the one after Enter, replaced the page.
+            let draft_visible = !reflowing && !localized && preview.is_none()
+                && edit.value.bytes().filter(|&byte| byte == b'\n').count()
+                    == edit.original.bytes().filter(|&byte| byte == b'\n').count();
+            if (awaiting_reflow || needs_reflow) && draft_visible {
+                if needs_reflow {
+                    let mut request = edit.request();
+                    if let Some(range) = rendered.cursor_range {
+                        request["hangul_caret"] = json!(range.primary.index);
+                    }
+                    let params = json!({"number": self.page, "text_edit": request});
+                    // Install the pending reflow after painting this frame, which still
+                    // borrows the current font preview state.
+                    reflow_command = Some((params, PendingInput {
+                        submitted: edit.value.clone(),
+                        sizes: edit.sizes.clone(),
+                        font: None,
+                        history: Some(std::mem::take(&mut edit.history)),
+                        reflow: true,
+                    }));
+                }
+            } else if awaiting_reflow || needs_reflow {
                 self.hangul_draft_layout = None;
                 // Keep the last complete page while pagination runs. The local galley
                 // cannot place later paragraphs or paint across a page boundary.
@@ -3075,6 +3100,12 @@ impl Editor {
             {
                 finish = true;
             }
+        }
+        if let Some((params, pending)) = reflow_command {
+            self.pending_input = Some(pending);
+            self.waiting = true;
+            self.error = None;
+            return Some(Command::Page(params));
         }
         if self.docx_selection.span.is_some() {
             for object in &self.objects {
