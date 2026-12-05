@@ -203,6 +203,15 @@ impl Bridge {
                         }
                         Ok(value)
                     }),
+                    "deck_save" => call(request.op, &request.params).map(|mut value| {
+                        if let Some(frame) = value.as_object_mut().and_then(|v| v.remove("committed_frame")) {
+                            images.push(decode_canvas_preview(&frame).ok().flatten());
+                            value["preview_page"] = frame["page"].clone();
+                            // A committed version must still be reported when its preview cannot be read.
+                            let _ = call("deck_close", &json!({}));
+                        }
+                        value
+                    }),
                     _ => call(request.op, &request.params),
                 };
                 let preview_font = (request.op == "deck_font_preview")
