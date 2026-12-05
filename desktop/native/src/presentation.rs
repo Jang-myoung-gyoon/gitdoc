@@ -220,6 +220,32 @@ struct WordHeading {
     text: String,
 }
 
+fn changed_page_pixels(before: &ColorImage, after: &ColorImage) -> Option<([usize; 2], ColorImage)> {
+    let [width, height] = after.size;
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (row, (old, new)) in before
+        .pixels
+        .chunks_exact(width)
+        .zip(after.pixels.chunks_exact(width))
+        .enumerate()
+    {
+        if old == new {
+            continue;
+        }
+        let matching = || old.iter().zip(new).map(|(a, b)| a == b);
+        left = left.min(matching().position(|equal| !equal).unwrap());
+        right = right.max(width - matching().rev().position(|equal| !equal).unwrap());
+        top = top.min(row);
+        bottom = row + 1;
+    }
+    (top < bottom).then(|| {
+        let pixels = (top..bottom)
+            .flat_map(|row| after.pixels[row * width + left..row * width + right].iter().copied())
+            .collect();
+        ([left, top], ColorImage::new([right - left, bottom - top], pixels))
+    })
+}
+
 pub struct Editor {
     pub page: usize,
     format: Format,
@@ -288,6 +314,8 @@ pub struct Editor {
     toolbar_popup: bool,
     font_families: Vec<String>,
     font_query: String,
+    #[cfg(test)]
+    font_picker_started: Option<std::time::Instant>,
     edit_digest: String,
     selected_table: Option<usize>,
     selected_cell: Option<usize>,
@@ -376,6 +404,8 @@ impl Editor {
             toolbar_popup: false,
             font_families: Vec::new(),
             font_query: String::new(),
+            #[cfg(test)]
+            font_picker_started: None,
             edit_digest: String::new(),
             selected_table: None,
             selected_cell: None,
@@ -397,17 +427,7 @@ impl Editor {
 
     #[cfg(test)]
     pub fn update(&mut self, ctx: &Context, result: &Value) -> Result<(), String> {
-        let preview = result["image"]
-            .as_str()
-            .and_then(|path| image::open(path).ok())
-            .map(|image| {
-                let image = image.into_rgba8();
-                ColorImage::from_rgba_unmultiplied(
-                    [image.width() as usize, image.height() as usize],
-                    image.as_raw(),
-                )
-                .into()
-            });
+        let preview = crate::bridge::decode_canvas_preview(result)?;
         self.update_background(ctx, result, preview)
     }
 
@@ -497,12 +517,23 @@ impl Editor {
         self.pending_paragraph = None;
         let live = if keep_draft { self.text.take() } else { None };
         self.patched.clear();
-        self.typefaces.update(ctx, &result["fonts"]);
-        self.image = Some(ctx.load_texture(
-            "editor-page",
-            ImageData::Color(pixels.clone()),
-            TextureOptions::LINEAR,
-        ));
+        self.typefaces.update(ctx, &result["fonts"], result["native_frame"].is_object());
+        if let (true, Some(texture), Some(previous)) = (
+            result["native_frame"].is_object(),
+            self.image.as_mut(),
+            self.pixels.as_ref(),
+        ) && previous.size == pixels.size
+        {
+            if let Some((origin, patch)) = changed_page_pixels(previous, &pixels) {
+                texture.set_partial(origin, patch, TextureOptions::LINEAR);
+            }
+        } else {
+            self.image = Some(ctx.load_texture(
+                "editor-page",
+                ImageData::Color(pixels.clone()),
+                TextureOptions::LINEAR,
+            ));
+        }
         self.pixels = Some(pixels);
         if self.page != page {
             self.multiple.clear();
@@ -1116,6 +1147,9 @@ impl Editor {
         let mut params = json!({"number": number, "operation": operation, "value": value,
             "target": target, "ids": self.multiple, "selection": selection,
             "patch_text": operation == "align" && self.image.is_some() && self.format == Format::Slides});
+        if self.format == Format::Hangul && operation == "font" && !self.edit_digest.is_empty() {
+            params["font_revision"] = json!(self.edit_digest);
+        }
         if let Some(span) = &word_span {
             params["text_span"] = span.clone();
         }
@@ -1433,6 +1467,10 @@ impl Editor {
                             .selectable_label(family == &current_font, family)
                             .clicked()
                         {
+                            #[cfg(test)]
+                            {
+                                self.font_picker_started = Some(std::time::Instant::now());
+                            }
                             *action = Some(("font", json!(family)));
                             ui.close();
                         }
