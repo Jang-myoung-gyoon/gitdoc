@@ -747,6 +747,11 @@ impl InlineCell {
         self.selection.sorted_cursors().map(|cursor| cursor.index)
     }
 
+    /// The loaded cell text and the current draft, for read-only format lookups.
+    pub(super) fn texts(&self) -> (&str, &str) {
+        (&self.original, &self.value)
+    }
+
     pub(super) fn refocus(&mut self) {
         self.focus = true;
     }
@@ -849,6 +854,11 @@ impl Editor {
             self.focus_inline(target);
             ui.ctx().request_repaint();
         } else if in_table && !extend && !table_frame {
+            if self.is_docx() && self.objects.iter().any(|item| item.word_cell_box
+                .is_some_and(|bounds| project(canvas, bounds).contains(point)))
+            {
+                return (false, None);
+            }
             if self.track_changes && self.selected_table_cell().is_some_and(|cell| cell.inline.is_some()) {
                 // Retain Word's tracked text editing path for supported existing text.
                 return (false, None);
@@ -907,6 +917,7 @@ impl Editor {
 
     pub(super) fn draw_inline_cell(&mut self, ui: &mut Ui, canvas: Rect) -> Option<super::Command> {
         let ready = self.engine_ready() && !self.closing;
+        let docx = self.is_docx();
         let edit = self.inline_cell.as_mut()?;
         // A save requested during composition must let the platform deliver its final event.
         let ready = ready && (!self.saving || edit.composing());
@@ -930,6 +941,7 @@ impl Editor {
         let before = edit.snapshot();
         let mut tab = None;
         let mut finish = false;
+        let mut text_break = None;
         let mut cancel = false;
         let mut composed = false;
         let mut abandoned = false;
@@ -957,12 +969,17 @@ impl Editor {
                     tab = if input.consume_key(Modifiers::SHIFT, Key::Tab) { Some(true) }
                         else if input.consume_key(Modifiers::NONE, Key::Tab) { Some(false) }
                         else { None };
-                    finish = input.consume_key(Modifiers::NONE, Key::Enter);
+                    if !docx {
+                        finish = input.consume_key(Modifiers::NONE, Key::Enter);
+                    }
                 }
                 if !ime_input {
                     cancel = input.consume_key(Modifiers::NONE, Key::Escape);
                 }
             });
+            if docx && !composed && !abandoned && !edit.composing() {
+                text_break = super::docx_selection::take_break_key(&ctx);
+            }
         }
         if cancel {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
@@ -1019,6 +1036,9 @@ impl Editor {
                 return self.finish_inline(&ctx, Some(target));
             }
             self.error = Some("이 방향에 같은 표에서 편집할 수 있는 인접 셀이 없습니다.".into());
+        } else if let Some(soft) = text_break {
+            let draft = edit.changed().then(|| edit.request(&self.edit_digest));
+            return self.request_docx_break(&ctx, soft, draft);
         } else if finish {
             return self.finish_inline(&ctx, None);
         }

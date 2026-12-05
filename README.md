@@ -117,6 +117,8 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 
 The viewer listens on loopback, normally `127.0.0.1:8796`. Open its URL in a browser on the same computer. If the default port serves another workspace, GitDoc finds a separate port. Set `DOCVERS_PORT` to use a fixed port, or run `python app.py` in the foreground. A workspace link verifies the store before resolving the document ID.
 
+To try the axum listener from source, build it with `cargo build --release --manifest-path desktop/local_web/Cargo.toml` and set `DOCVERS_AXUM_BIN` to the absolute path of `desktop/local_web/target/release/gitdoc-local-web` (add `.exe` on Windows). Run `python app.py` to start it with the existing SQLite engine. Browser links reuse an already running viewer for the workspace.
+
 ## Version history and comparison
 
 Use the browser's pinned toolbar to switch branches or inspect version history without losing your place. Use the desktop sidebar to submit a file proposal. In a current workbook, select a cell or Shift-select a range, then choose **셀 범위 편집**. Arrow keys move the selection and Shift with arrow keys extends it. Copy and paste tab-separated values with standard shortcuts. **선택 범위 비우기** stages a clear, and **저장** writes one revision in the original format. When review is required, **검토용으로 저장** opens the pending draft for comparison. Pasted nonempty values are stored as text and empty fields clear existing cells. Paste up to 1,000 cells at a time. This works with XLS, XLSX, XLSM, ODS, CSV and TSV. MCP also accepts `paste_cells` through `edit_revision`, with `sheet`, starting `cell` and `clipboard` fields.
@@ -204,6 +206,8 @@ Click whitespace beside a body line in a Word or Hangul document, or inside a Po
 
 Click editable text and open **글꼴** to search available fonts. In HWP and HWPX, the menu is in **편집** and **서식** and includes fonts already registered in the document. The font applies to the selected characters. With a caret, it applies to the current paragraph in Hangul or Word and the active text box in PPTX. In a blank Hangul or Word paragraph, choose a font before typing. Applying a font keeps the selected range visible. Press Enter immediately afterward to continue from the end of the range in the chosen font. The HWP and HWPX font picker lists fonts with Hangul support first, including in search results.
 
+With no text selected, the format readout at the end of the ribbon and the size and text color controls show the font, size, and color of the character just before the caret in the same paragraph or cell. At a boundary between two formats they use the earlier character. At the start of a paragraph or cell they show that paragraph's or cell's input format. A selected range shows differing values as mixed. Moving the caret does not change the text or the undo history.
+
 In DOCX, drag across editable text blocks to apply a font or point size to the full selection. Undo and Redo each formatting change before saving a new DOCX version. See the [Word-format feature inventory](docs/word-feature-inventory.ko.md) for DOCM, DOC, and ODT coverage.
 
 In the legacy DOC editor, select text to apply character formatting, change case, or copy its direct formatting. **서식 포함 클립보드** copies text within the current editing session and offers **원본 런 서식 유지**, **대상 서식과 병합**, and **텍스트만 붙여넣기**. **편집** also provides paragraph styles, single-level lists, spacing, indents, borders, shading, page-flow controls, and the default paragraph font. Use **찾기·바꾸기** to replace a selected match and **보기 → 제목 탐색** to navigate to an outlined heading. Saving keeps the original version and writes the revision as a Word 97–2003 DOC through LibreOffice.
@@ -212,7 +216,9 @@ In DOC, use **검토 → 변경 추적** to record plain inline insertions and d
 
 In the desktop app, open the current workbook and choose **셀 수정**. Select a sheet at the bottom or enter a cell address or range in the name box. Use the row and column headers to select a full row or column. Double-click a cell or press F2 to edit in place. The formula bar also shows and edits the selected cell's input. Enter moves down, Tab moves right, and Shift reverses those moves. Arrow keys move between cells outside edit mode, and Shift+arrow extends the selection. Esc cancels a cell edit or moves focus from the grid to the name box.
 
-The Home controls copy, paste, clear, undo, and save. Paste uses tab-delimited plain text. Undo restores the selection's prior contents, including formulas, before saving. A save creates one revision in the original format with up to 1,000 changed cells. In a workbook, prefix an entry with an apostrophe to enter literal text. See the [worksheet feature and format matrix](qa/release/README.ko.md#데스크톱-스프레드시트-셀-편집).
+The Home controls copy, paste, clear, undo, redo, and save. Paste uses tab-delimited plain text. Undo and Redo restore the prior and next contents, including formulas, before saving. A save creates one revision in the original format with up to 1,000 changed cells. In a workbook, prefix an entry with an apostrophe to enter literal text. See the [worksheet feature and format matrix](qa/release/README.ko.md#데스크톱-스프레드시트-셀-편집).
+
+Set `DOCVERS_XLSX_RUST_CELLS=1` when launching the desktop app to try the office_oxide pilot. It covers one rectangular range of existing text or number cells in a verified plain, single-sheet XLSX. Other edits use the established workbook path. See the [pilot verification report](qa/release/xlsx-rust-cell-pilot.ko.md).
 
 | Format | In-app edits |
 | --- | --- |
@@ -234,9 +240,11 @@ Open **슬라이드 편집** from the current approved PPTX version and click te
 
 Save with **수정안 저장**, **Cmd+S** on macOS, or **Ctrl+S** on Windows. The change reason is optional. Press **Enter** in the reason field to save. Changing text-box alignment redraws only that box on the editing canvas. When the slide order stays the same at save time, GitDoc renders the changed slides and reuses the verified unchanged pages for the comparison preview.
 
-Open **본문 편집** in DOC, DOCX, DOCM, HWP, or HWPX. Use **표** to select 1–12 rows and columns, or **도형** to insert a rectangle, ellipse, triangle, or right arrow. In Hangul, the body caret stays visible while you use **입력**, and the object is inserted at that position. If there is no insertion caret, choose the table or shape first, then click its position in the body. Press **Esc** to cancel. Shapes inserted at a paragraph end use the standalone shape controls. Use **수정안 저장** to save a new version in the original format, then review the comparison.
+Open **본문 편집** in DOC, DOCX, DOCM, HWP, or HWPX. Use **표** to select 1–12 rows and columns, or **도형** to insert a rectangle, ellipse, triangle, or right arrow. In Hangul, the body caret stays visible while you use **입력**, and the object is inserted at that position. If there is no insertion caret, choose the table or shape first, then click its position in the body. Press **Esc** to cancel. Shapes inserted at a paragraph end use the standalone shape controls. Use **수정안 저장** to save a new version in the original format, then review the comparison. When you reopen DOCX or HWPX for editing, the saved page stays visible until the editor is ready. Select **취소**, press **Esc**, or select **편집 종료** to stop opening and stay in the reader.
 
 In **본문 편집** or **슬라이드 편집**, open **찾기·바꾸기**. Press **Ctrl+F** or **⌘F** to find text, and **Ctrl+H** or **⌘⇧H** to replace it. **다음 찾기** selects the next match in editable canvas text, including on a later page or slide. **모두 바꾸기** updates matching text in the document and can be undone before saving.
+
+In DOCX, **다음 찾기** highlights the match and shows the total match count. While a search runs, you can close it with **닫기** or **Esc**, save, or exit the editor.
 
 In HWP and HWPX, click a table or select it from **기존 표**. GitDoc outlines the selection. In DOC and DOCX, use **문서 표** to select a top-level body table by its order, dimensions, and text. **표 전체 삭제** removes the selected table and its contents. Undo is available before saving.
 
@@ -244,7 +252,9 @@ In DOCX, use **편집** for character effects, existing paragraph styles, single
 
 In a mapped DOCX body paragraph, use ↑ and ↓ to move by visual line. Hold Shift to extend the selection. To change text color, drag over the characters you want to recolor, then choose **글자색** in **편집**. You can drag across multiple mapped body paragraphs. The color command requires a text selection.
 
-In DOCX, HWP, and HWPX, click inside a supported table cell to place the caret and type on the page. The same controls work in empty cells. Use the arrow keys to move the caret and hold Shift to extend the text selection, and Tab or Shift+Tab to move to the next or previous editable cell in the same table. Navigation stops at the table edge or an unsupported neighbor. Enter applies the current cell, Esc cancels its pending input, and Undo and Redo are available before saving. Protected, merged, nested, or ambiguous cells show an explanation. **수정안 저장** creates a new version in the original format.
+In DOCX, press Enter to start a separate paragraph or Shift+Enter to start a new line within the current paragraph. Both keys work with change tracking off in editable plain-text body paragraphs and regular table cells with identifiable positions. Each paragraph has its own alignment and spacing. Fields, links, embedded objects, and unresolved revisions restrict paragraph splitting.
+
+In DOCX, HWP, and HWPX, click inside a supported table cell to place the caret and type on the page, including in empty cells. Use the arrow keys to move the caret and hold Shift to extend the selection. In the single-line cell editor, Tab or Shift+Tab moves to the next or previous editable cell in the same table. Navigation stops at the table edge or an unsupported neighbor. In HWP and HWPX, Enter applies the current cell. Esc cancels pending input, and Undo and Redo are available before saving. Protected, merged, nested, or ambiguous cells show an explanation. **수정안 저장** creates a new version in the original format.
 
 In DOC, open **문서 표** and choose a cell by its row and column. Edit its text, paste a tab-separated range, or use the row, column, merge, and split controls. **DOC 표 속성** fits column widths to the current content, distributes columns, repeats header rows, controls page splitting, shades a cell, sorts rows, or splits the table.
 
@@ -271,6 +281,8 @@ Select a single regular cell and use **행·열로 나누기** to create up to s
 Use **셀 테두리** to set a solid line or remove the line on one or all four sides of each selected cell. **셀 배경** sets or clears a solid color. These actions support a single cell or a rectangle that fully covers any merged cells it touches. An adjoining cell's border can still draw a visible line along a shared edge. The commands leave protected or nested cells and unsupported styles unchanged. HWP changes are limited to 100 cells per action.
 
 DOC uses LibreOffice to convert to DOCX for editing and back to DOC when saving. HWP and HWPX use rhwp with table and shape insertion support. HWP triangles and right arrows use editable, closed HWPX polygons that rhwp saves back to HWP. Legacy format conversions can change existing layout or formatting. For direct text entry, the canvas uses the font, size, and color from the preview. Unavailable fonts follow the document font substitution rules.
+
+To change the font for one script in HWP or HWPX, select body text, open **서식 → 문자별 글꼴**, and choose the script and a font declared for it in the document. The selected range keeps its other script fonts. See the [HWP and HWPX editing inventory](docs/hangul-editor-feature-inventory.ko.md) for format coverage.
 
 The desktop app, MCP, and CLI use the same Rust PDF editor, powered by [lopdf](https://github.com/J-F-Liu/lopdf). The macOS app bundle includes the editor, and the standard Cargo build creates it alongside the Windows app. Password-protected and signed originals cannot be edited.
 

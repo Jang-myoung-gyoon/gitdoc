@@ -3,8 +3,11 @@
 import hashlib
 import io
 import math
+import os
 import re
 import tempfile
+import time
+from collections import Counter, deque
 from copy import deepcopy
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -23,11 +26,12 @@ from pptx.util import Pt
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.find_replace import find_next, replace_all
 from desktop.editor_fonts import use_rendered_fonts
+from desktop.slide_rust import rust_text_package
 from editing import SLIDE, format_block, open_package, replace_run_span, valid_text, XML_SPACE
 from font_policy import editor_font_families
 from page_text import embedded_text
 from preview import (CACHE, PreviewError, convert, page_dimensions, preview_cache_path, preview_path,
-                     preview_png, publish_preview)
+                     preview_png, publish_preview, read_page_dimensions)
 from page_alignment import reuse_fingerprints
 from uploads import MAX_FILE
 
@@ -394,6 +398,63 @@ def ungroup(shape):
     node.getparent().remove(node)
 
 
+SLIDE_NUMBER_FIELD = re.compile(rb"<(?:[\w.-]+:)?fld\b[^>]*\btype=[\"']slidenum[\"']")
+
+
+def isolation_blocker(presentation, index):
+    """Return why one slide cannot be rendered from a one-slide copy, or None.
+
+    Only slides whose pixels cannot depend on their neighbours qualify. Anything
+    that can see deck position or other slides keeps the full-deck conversion.
+    """
+    slides = presentation.slides
+    if len(slides) < 2:
+        return "single-slide"
+    slide = slides[index]
+    if slide._element.get("show") in ("0", "false"):
+        return "hidden-slide"
+    if SLIDE_NUMBER_FIELD.search(slide.part.blob):
+        return "slide-number-field"
+    for relationship in slide.part.rels.values():
+        if relationship.is_external:
+            continue
+        if relationship.reltype == RT.SLIDE:
+            return "slide-link"
+    return None
+
+
+def isolated_slide(data, index):
+    """Build a one-slide PPTX with the original master, layout and theme parts.
+
+    Returns (bytes, None) or (None, reason) when the full deck must be converted.
+    """
+    presentation = Presentation(io.BytesIO(data))
+    if not 0 <= index < len(presentation.slides):
+        return None, "slide-index"
+    reason = isolation_blocker(presentation, index)
+    if reason:
+        return None, reason
+    entries = presentation.slides._sldIdLst
+    keep = entries[index]
+    for entry in list(entries):
+        if entry is not keep:
+            presentation.part.drop_rel(entry.rId)
+            entries.remove(entry)
+    root = presentation.part._element
+    # Custom shows and section lists name slide ids; neither affects pixels.
+    for node in list(root):
+        if node.tag == qn("p:custShowLst"):
+            root.remove(node)
+    for ext_list in root.findall(qn("p:extLst")):
+        for ext in list(ext_list):
+            if any(child.tag.endswith("}sectionLst") for child in ext):
+                ext_list.remove(ext)
+    try:
+        return save(presentation), None
+    except ValueError:
+        return None, "isolated-size"
+
+
 class Deck:
     def __init__(self, data, digest=None):
         with open_package(data):
@@ -403,6 +464,10 @@ class Deck:
         self.position = 0
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-slide-")
         self.pdfs = {}
+        self.render_stats = Counter()
+        self.edit_stats = Counter()
+        # Pilot measurements: one entry per text save and slide render.
+        self.timings = deque(maxlen=512)
         original = Presentation(io.BytesIO(data))
         self.original_ids = [slide.slide_id for slide in original.slides]
         self.original_signature = [signature(slide) for slide in original.slides]
@@ -427,28 +492,77 @@ class Deck:
                      signature(slide) == self.original_signature[index] and
                      [entry.id for entry in slides._sldIdLst] == self.original_ids)
         if unchanged:
+            self.render_stats["base-cache"] += 1
             return self.base_preview, index + 1
 
-        # The complete slide order stays available to Impress for numbering and
-        # links. Only the requested output PDF page is rendered.
         data = self.data if data is None else data
         key = hashlib.sha256(data).digest(), index
-        if key not in self.pdfs:
-            with tempfile.TemporaryDirectory(dir=self.directory.name) as run:
-                folder = Path(run)
-                source, pdf = folder / "slide.pptx", folder / "slide.pdf"
-                source.write_bytes(data)
-                convert(source, pdf, "pptx", page_range=str(index+1), hidden_slides=True)
-                if not pdf.is_file() or len(page_dimensions(pdf)) != 1:
+        if key in self.pdfs:
+            self.render_stats["slide-cache"] += 1
+            return self.pdfs[key], 1
+        expected = None
+        if self.base_preview is not None:
+            sizes = page_dimensions(self.base_preview)
+            expected = sizes[0] if len(set(sizes)) == 1 else None
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as run:
+            folder = Path(run)
+            pdf = None
+            reason = "disabled" if os.environ.get("DOCVERS_SLIDE_ISOLATION") == "0" else None
+            if reason is None:
+                # Impress imports only this slide plus its master, layout and theme.
+                try:
+                    single, reason = isolated_slide(data, index)
+                except (AttributeError, KeyError, ValueError):
+                    single, reason = None, "isolated-build"
+                if single is not None:
+                    pdf = self.convert_slide(folder / "single", single, None, expected)
+                    reason = None if pdf else "isolated-render"
+            if pdf is None:
+                # The complete slide order stays available to Impress for
+                # numbering and links. Only the requested PDF page is exported.
+                self.render_stats[f"fallback:{reason}"] += 1
+                pdf = self.convert_slide(folder / "deck", data, str(index+1), None)
+                if pdf is None:
                     raise ValueError("선택한 슬라이드의 미리보기를 만들 수 없습니다.")
-                dst = Path(self.directory.name) / (key[0].hex() + f"-{index}.pdf")
-                pdf.replace(dst)
-            if len(self.pdfs) >= 32:
-                self.pdfs.pop(next(iter(self.pdfs))).unlink(missing_ok=True)
-            self.pdfs[key] = dst
-        return self.pdfs[key], 1
+                self.render_stats["full-deck"] += 1
+            else:
+                self.render_stats["isolated"] += 1
+            dst = Path(self.directory.name) / (key[0].hex() + f"-{index}.pdf")
+            pdf.replace(dst)
+        if len(self.pdfs) >= 32:
+            self.pdfs.pop(next(iter(self.pdfs))).unlink(missing_ok=True)
+        self.pdfs[key] = dst
+        return dst, 1
+
+    @staticmethod
+    def convert_slide(folder, data, page_range, expected):
+        folder.mkdir()
+        source, pdf = folder / "slide.pptx", folder / "slide.pdf"
+        source.write_bytes(data)
+        try:
+            convert(source, pdf, "pptx", page_range=page_range, hidden_slides=True)
+            if not pdf.is_file():
+                return None
+            sizes = read_page_dimensions(pdf)
+        except PreviewError:
+            if page_range is None:
+                return None
+            raise
+        if len(sizes) != 1:
+            return None
+        if expected is not None and any(abs(a - b) > 0.5 for a, b in zip(sizes[0], expected)):
+            return None
+        return pdf
 
     def render(self, presentation, index, data=None):
+        started, stats = time.perf_counter(), Counter(self.render_stats)
+        result = self.render_slide(presentation, index, data)
+        paths = sorted((self.render_stats - stats).elements())
+        self.timings.append({"stage": "render", "backend": "+".join(paths),
+                             "seconds": time.perf_counter() - started})
+        return result
+
+    def render_slide(self, presentation, index, data=None):
         slides = presentation.slides
         index = max(0, min(len(slides)-1, index))
         slide = slides[index]
@@ -499,9 +613,11 @@ class Deck:
         if not 0 <= index < len(deck.slides):
             raise ValueError("슬라이드 번호를 확인하세요.")
         edit_index = index if text_page is None else text_page - 1
+        text_change = {}
         if text_edit is not None:
             target = text_edit["target"]
-            shape_id = self.edit_text(deck, edit_index, target, text_edit["text"], text_edit.get("sizes", ()))
+            shape_id = self.edit_text(deck, edit_index, target, text_edit["text"], text_edit.get("sizes", ()),
+                                      change=text_change)
             if target["id"] == 0 and fields.get("target") == target and edit_index == index:
                 fields["target"] = {"id": shape_id}
         if operation in ("undo", "redo"):
@@ -536,7 +652,7 @@ class Deck:
                 index, selected = self.apply(deck, index, operation, **fields)
                 output = save(deck)
             elif text_edit is not None:
-                output = save(deck)
+                output = self.text_output(source, deck, text_change or None, text_edit["target"])
             if patch_text and operation == "align" and selected is not None:
                 shape = find_shape(deck.slides[index].shapes, selected["id"])
                 result = {"patch": dict(selected, **text_properties(
@@ -553,7 +669,18 @@ class Deck:
         return dict(result, undo=self.position > 0, redo=self.position+1 < len(self.states),
                     dirty=self.position > 0)
 
-    def edit_text(self, deck, index, target, value, size_ranges=()):
+    def text_output(self, source, deck, text_change, target):
+        """Save a pure text edit, using the opt-in Rust package when it matches exactly."""
+        started = time.perf_counter()
+        output = save(deck)
+        rust, reason = rust_text_package(source, output, text_change, target)
+        backend = "rust-text" if rust is not None else "python-pptx"
+        self.edit_stats[backend if rust is not None else f"fallback:{reason}"] += 1
+        self.timings.append({"stage": "edit", "backend": backend,
+                             "seconds": time.perf_counter() - started})
+        return output if rust is None else rust
+
+    def edit_text(self, deck, index, target, value, size_ranges=(), change=None):
         shapes = deck.slides[index].shapes
         shape = find_shape(shapes, target["id"])
         if shape is None and target == {"id": 0} and not shapes:
@@ -562,8 +689,17 @@ class Deck:
             raise ValueError("편집할 개체를 찾을 수 없습니다.")
         value = valid_text(value.replace("\t", " ").replace("\r", "").replace("\v", "\n"), 20000, multiline=True)
         frame = frame_at(shape, target)
-        resize_paragraphs(frame, value.split("\n"))
-        for first, last, size in valid_size_runs(size_ranges, value):
+        values = value.split("\n")
+        if change is not None:
+            before = frame.paragraphs
+            edited = next((p for p, new in zip(before, values) if p.text != new), None)
+            change.update(before=[p.text for p in before], after=values,
+                          runs=0 if edited is None else sum(1 for node in edited._p.iter(qn("a:t")) if node.text))
+        resize_paragraphs(frame, values)
+        sizes = valid_size_runs(size_ranges, value)
+        if change is not None:
+            change["sized"] = bool(sizes)
+        for first, last, size in sizes:
             format_text(frame, "size", size, (first, last))
         return shape.shape_id
 

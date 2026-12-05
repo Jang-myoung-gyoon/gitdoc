@@ -34,11 +34,12 @@ def valid_size_runs(ranges, text, minimum=6, maximum=120):
     return tuple(result)
 
 
-def append_edit(states, position, source, output, text_edit=None, *, anchor=None, separate_operation=False):
+def append_edit(states, position, source, output, text_edit=None, *, anchor=None,
+                separate_operation=False, operation_base=None):
     checkpoints = []
     if text_edit and isinstance(steps := text_edit.get("undo"), list):
         values = steps[-(MAX_STATES - 2):]
-        if separate_operation:
+        if separate_operation and operation_base is None:
             values = [*values, text_edit]
         for item in values:
             value = item.get("text") if isinstance(item, dict) else item
@@ -51,6 +52,8 @@ def append_edit(states, position, source, output, text_edit=None, *, anchor=None
                 continue
             if not checkpoints or (value, sizes) != (checkpoints[-1].value, checkpoints[-1].sizes):
                 checkpoints.append(TextCheckpoint(source, text_edit["target"], value, anchor, sizes))
+    if operation_base is not None and operation_base != source:
+        checkpoints.append(operation_base)
     states[position + 1:] = [*checkpoints, output]
     while len(states) > 2 and (len(states) > MAX_STATES or history_size(states) > MAX_HISTORY):
         del states[1]

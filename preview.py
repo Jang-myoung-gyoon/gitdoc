@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from collections import deque
 from functools import lru_cache
 from hashlib import md5
 from io import BytesIO
@@ -16,6 +18,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from pypdfium2 import PdfDocument, PdfiumError, raw
 
+import render_trace
 from delimited import SEPARATORS, normalized_table
 from font_policy import font_directories, font_environment, generic_fallback, office_replacements, policy_key
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
@@ -38,6 +41,20 @@ MACOS_OFFICE_BIND = ' (allow network-bind (local unix-socket (path-literal (para
 
 class PreviewError(Exception):
     pass
+
+
+# Recent converter calls for local performance evidence. Entries hold only the
+# format, requested range, wall time and success flag, never paths or content.
+CONVERSIONS = deque(maxlen=512)
+CONVERSIONS_LOCK = Lock()
+
+
+def conversion_log(clear=False):
+    with CONVERSIONS_LOCK:
+        entries = list(CONVERSIONS)
+        if clear:
+            CONVERSIONS.clear()
+    return entries
 
 
 def executable(name, env_name, alternative):
@@ -195,6 +212,25 @@ def rhwp_command(*, require_current=False):
 
 
 def convert(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
+    started, ok = time.perf_counter(), False
+    try:
+        convert_once(source, destination, extension, page_range=page_range,
+                     hidden_slides=hidden_slides, hangul_editor=hangul_editor)
+        ok = True
+    finally:
+        seconds = time.perf_counter() - started
+        with CONVERSIONS_LOCK:
+            CONVERSIONS.append({"extension": extension, "page_range": page_range, "ok": ok,
+                                "seconds": seconds})
+        # One converter run is a single process: start, load, layout and PDF
+        # export cannot be told apart from outside, so the span covers them all.
+        office = extension not in ("hwp", "hwpx")
+        render_trace.record("convert", seconds * 1000, ok=ok, extension=extension,
+                            converter="soffice" if office else "rhwp", page_range=bool(page_range),
+                            covers="process_start+document_load+layout+pdf_export")
+
+
+def convert_once(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
     folder = source.parent
     env = font_environment(CACHE)
     if extension in ("hwp", "hwpx"):
@@ -271,13 +307,25 @@ def publish_preview(extension, digest, staged):
 
 
 def preview_path(extension, digest, load_content, *, hangul_editor=False):
+    return preview_with_cache_state(extension, digest, load_content, hangul_editor=hangul_editor)[0]
+
+
+def preview_with_cache_state(extension, digest, load_content, *, hangul_editor=False):
+    """Return the preview path and whether it existed before the request."""
+    with render_trace.span("pdf_ready", extension=extension, version=render_trace.version(digest)) as trace:
+        path, cache_hit = _cached_preview_path(extension, digest, load_content, hangul_editor=hangul_editor)
+        trace["cache_hit"] = cache_hit
+        return path, cache_hit
+
+
+def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False):
     cache_digest = f"{digest}-hangul-editor" if hangul_editor else digest
     path = preview_cache_path(extension, cache_digest)
     if path.is_file():
-        return path
+        return path, True
     with WORKERS:
         if path.is_file():
-            return path
+            return path, False
         CACHE.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=CACHE) as directory:
             folder = Path(directory)
@@ -295,7 +343,7 @@ def preview_path(extension, digest, load_content, *, hangul_editor=False):
                 raise PreviewError("미리보기를 생성할 수 없거나 변환 결과가 너무 큽니다.")
             read_page_dimensions(output)
             output.replace(path)
-    return path
+    return path, False
 
 
 @lru_cache(maxsize=64)
@@ -339,7 +387,38 @@ def unembedded_fonts(path):
 
 
 def preview_png(path, number, *, prefer_pdfium=False):
-    return cached_png(path, number, policy_key(), prefer_pdfium)
+    return preview_raster(path, number, prefer_pdfium=prefer_pdfium)[0]
+
+
+def preview_raster(path, number, *, prefer_pdfium=False):
+    """Return PNG bytes and whether PDFium produced them."""
+    with render_trace.span("raster_ready", prefer_pdfium=prefer_pdfium) as trace:
+        misses = cached_png.cache_info().misses
+        result = cached_png(path, number, policy_key(), prefer_pdfium)
+        # Concurrent callers can blur this flag; the per-backend ``raster`` event is exact.
+        trace["cache_hit"] = cached_png.cache_info().misses == misses
+        return result
+
+
+def _raster_backend(path, number, prefer_pdfium):
+    """Return the PNG and the raster backend that produced it, without caching."""
+    use_pdfium = prefer_pdfium and not requires_poppler(path)
+    with WORKERS:
+        if use_pdfium:
+            try:
+                if data := pdfium_png(path, number):
+                    return data, "pdfium", None
+            except (PdfiumError, ImportError, OSError, ValueError, OverflowError, ZeroDivisionError) as error:
+                failure = type(error).__name__
+            else:
+                failure = "empty"
+        else:
+            failure = "poppler-required" if prefer_pdfium else None
+        bin_path = executable("pdftoppm", "DOCVERS_PDFTOPPM", BUNDLED_BIN / "pdftoppm")
+        data = run_converter([bin_path, "-f", str(number), "-l", str(number), "-cropbox", "-png",
+                              "-scale-to", "1650", "-singlefile", str(path)], path.parent,
+                             font_environment(CACHE, unembedded_fonts(path)))
+    return data, "pdftoppm", failure
 
 
 def poppler_available():
@@ -375,18 +454,10 @@ def pdfium_png(path, number):
 
 @lru_cache(maxsize=24)
 def cached_png(path, number, _font_policy, prefer_pdfium):
-    use_pdfium = prefer_pdfium and not requires_poppler(path)
-    with WORKERS:
-        if use_pdfium:
-            try:
-                if data := pdfium_png(path, number):
-                    return data
-            except (PdfiumError, ImportError, OSError, ValueError, OverflowError, ZeroDivisionError):
-                pass
-        bin_path = executable("pdftoppm", "DOCVERS_PDFTOPPM", BUNDLED_BIN / "pdftoppm")
-        data = run_converter([bin_path, "-f", str(number), "-l", str(number), "-cropbox", "-png",
-                              "-scale-to", "1650", "-singlefile", str(path)], path.parent,
-                             font_environment(CACHE, unembedded_fonts(path)))
+    started = time.perf_counter()
+    data, backend, fallback = _raster_backend(path, number, prefer_pdfium)
+    render_trace.record("raster", (time.perf_counter() - started) * 1000, backend=backend,
+                        fallback=fallback, page=number)
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise PreviewError("페이지 이미지를 읽을 수 없습니다.")
-    return data
+    return data, backend == "pdfium"

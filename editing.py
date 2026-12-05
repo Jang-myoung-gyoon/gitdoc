@@ -10,14 +10,16 @@ import tempfile
 from bisect import bisect_left, bisect_right
 from copy import copy, deepcopy
 from datetime import datetime, timezone
+from functools import lru_cache
 from itertools import islice
 from math import isfinite
 from pathlib import Path
+from time import perf_counter
 from urllib.parse import unquote
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from lxml import etree
-from office_oxide import EditableDocument, OfficeOxideError
+from office_oxide import EditableDocument, OfficeOxideError, XlsxWriter
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
@@ -44,6 +46,9 @@ WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 SLIDE = "http://schemas.openxmlformats.org/drawingml/2006/main"
 MAX_REPLACEMENTS = 10000
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+XLSX_RUST_ENV = "DOCVERS_XLSX_RUST_CELLS"
+PLAIN_SHEET = "xl/worksheets/sheet1.xml"
+SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 WORD_PART = "word/document.xml"
 WORD_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 OPC_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -135,6 +140,29 @@ def text_groups(paragraph, namespace, *, native_docm=False):
             runs.append(node)
     if runs:
         yield runs
+
+
+def docx_paragraph_runs(paragraph):
+    """Return the text and soft breaks of a plain, directly editable paragraph."""
+    tag = f"{{{WORD}}}"
+    if (not docm_editable_paragraph(paragraph)
+            or any(child.tag not in (tag + "pPr", tag + "r") for child in paragraph)):
+        return None
+    nodes = []
+    for run in paragraph.findall(tag + "r"):
+        for node in run:
+            if node.tag == tag + "rPr":
+                continue
+            if (node.tag == tag + "br" and not node.attrib
+                    or node.tag == tag + "t" and not len(node)):
+                nodes.append(node)
+            else:
+                return None
+    return nodes
+
+
+def office_run_text(node):
+    return "\n" if node.tag == f"{{{WORD}}}br" else node.text or ""
 
 
 def edit_runs(runs, find, replacement, limit):
@@ -593,7 +621,11 @@ def office_blocks(archive, extension, *, include_empty=False):
                 name, name.replace("header", "머리글 ").replace("footer", "바닥글 "))
         field_paragraphs = docm_field_paragraphs(root) if extension == "docm" else ()
         for ordinal, paragraph in enumerate(root.iter(tag + "p")):
-            groups = list(text_groups(paragraph, namespace, native_docm=extension == "docm"))
+            plain = (docx_paragraph_runs(paragraph)
+                     if extension == "docx" and include_empty == "stable" and path == WORD_PART else None)
+            runs = [node for node in plain if office_run_text(node)] if plain is not None else None
+            groups = ([runs] if runs else []) if runs is not None else list(
+                text_groups(paragraph, namespace, native_docm=extension == "docm"))
             if include_empty and not groups and all(
                 child.tag in {tag + "pPr", tag + "endParaRPr"} or
                 child.tag == tag + "r" and all(
@@ -805,7 +837,7 @@ def split_selected_word_runs(tag, runs, selection):
     all_runs, selected = [], []
     offset = 0
     for content in runs:
-        value = content.text or ""
+        value = office_run_text(content)
         left, right = max(0, start - offset), min(len(value), end - offset)
         offset += len(value)
         if left >= right:
@@ -834,8 +866,9 @@ def split_selected_word_runs(tag, runs, selection):
                 fragment.extend(preceding)
                 if fragment_text:
                     node = deepcopy(content)
-                    node.text = fragment_text
-                    if node.text.strip() != node.text:
+                    if node.tag != tag + "br":
+                        node.text = fragment_text
+                    if node.text and node.text.strip() != node.text:
                         node.set(XML_SPACE, "preserve")
                     all_runs.append(node)
                     if is_selected:
@@ -895,7 +928,14 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
             if number not in edits:
                 continue
             replacement, style = edits.pop(number)
-            original = "".join(run.text for run in runs)
+            original = "".join(map(office_run_text, runs))
+            # Adapt soft breaks in the edited paragraph to the character-run
+            # replacement algorithm. Serialize them back as breaks below.
+            if original != replacement:
+                for run in runs:
+                    if run.tag == tag + "br":
+                        run.tag = tag + "t"
+                        run.text = "\n"
             if not runs and (replacement or style):
                 content = paragraph.find(f"{tag}r/{tag}t")
                 if content is None:
@@ -1111,7 +1151,121 @@ def update_worksheet(archive, path, edits, shared):
     return root if changed else None
 
 
-def update_cells(data, sheets):
+@lru_cache(maxsize=1)
+def plain_workbook_parts():
+    """Use the pinned writer's default style and relationship profile."""
+    writer = XlsxWriter()
+    writer.add_sheet("Sheet1")
+    with open_package(writer.to_bytes()) as archive:
+        return {path: archive.read(path) for path in archive.namelist()
+                if path not in (ZIP_MARKERS["xlsx"], PLAIN_SHEET)}
+
+
+def plain_worksheet(archive):
+    if sum(entry.file_size for entry in archive.infolist()) > 4 * 1024 * 1024:
+        return None
+    defaults = plain_workbook_parts()
+    if (set(archive.namelist()) != defaults.keys() | {ZIP_MARKERS["xlsx"], PLAIN_SHEET}
+            or any(archive.read(path) != content for path, content in defaults.items())):
+        return None
+    workbook = parse_part(archive, ZIP_MARKERS["xlsx"])
+    sheets = workbook.find(SHEET_NS + "sheets")
+    if (workbook.tag != SHEET_NS + "workbook" or workbook.attrib or len(workbook) != 1
+            or sheets is None or sheets.attrib or len(sheets) != 1):
+        return None
+    sheet = sheets[0]
+    if (sheet.tag != SHEET_NS + "sheet" or len(sheet) or not sheet.get("name") or sheet.get("sheetId") != "1"
+            or sheet.get(f"{{{WORD_REL.rstrip('/')}}}id") != "rId1" or len(sheet.attrib) != 3):
+        return None
+    root = parse_part(archive, PLAIN_SHEET)
+    if (root.tag != SHEET_NS + "worksheet" or root.attrib or len(root) != 1
+            or root[0].tag != SHEET_NS + "sheetData" or root[0].attrib):
+        return None
+    addresses = set()
+    previous_row = 0
+    for row in root[0]:
+        number = row.get("r", "")
+        if (row.tag != SHEET_NS + "row" or len(row.attrib) != 1
+                or not re.fullmatch(r"[1-9][0-9]{0,6}", number) or int(number) <= previous_row):
+            return None
+        previous_row = int(number)
+        previous_column = 0
+        for cell in row:
+            address = cell.get("r", "")
+            y, x = cell_position(address)
+            if (cell.tag != SHEET_NS + "c" or y != previous_row or x <= previous_column
+                    or set(cell.attrib) - {"r", "t"} or len(cell) != 1):
+                return None
+            previous_column = x
+            value = cell[0]
+            if cell.get("t", "n") == "n":
+                if value.tag != SHEET_NS + "v" or value.attrib or len(value):
+                    return None
+                verify_cell_value("number", value.text or "")
+            elif cell.get("t") == "inlineStr":
+                if (value.tag != SHEET_NS + "is" or value.attrib or len(value) != 1
+                        or value[0].tag != SHEET_NS + "t" or len(value[0])
+                        or dict(value[0].attrib) not in ({}, {XML_SPACE: "preserve"})):
+                    return None
+            else:
+                return None
+            addresses.add(address)
+    return sheet.get("name"), addresses
+
+
+def rust_sheet_scope(extension, data):
+    if extension != "xlsx" or os.environ.get(XLSX_RUST_ENV) != "1" or len(data) > 512 * 1024:
+        return None
+    try:
+        with open_package(data) as archive:
+            scope = plain_worksheet(archive)
+        return scope if scope and scope[1] else None
+    except (BadZipFile, KeyError, ValueError, OSError, RuntimeError, etree.LxmlError):
+        return None
+
+
+def rust_sheet_edits(scope, sheets):
+    if scope is None or sheets.keys() != {scope[0]}:
+        return None
+    edits = sheets[scope[0]]
+    if len(edits) > 128 or any(address not in scope[1] or kind not in ("number", "text")
+                              for address, kind, _, _, _ in edits):
+        return None
+    rows, columns = zip(*((row, col) for _, _, _, row, col in edits))
+    if (max(rows) - min(rows) + 1) * (max(columns) - min(columns) + 1) != len(edits):
+        return None
+    return edits
+
+
+def rust_worksheet_result(data, reference, edits, metrics):
+    started = perf_counter() if metrics is not None else None
+    try:
+        with EditableDocument.from_bytes(data, "xlsx") as book:
+            for address, kind, value, _, _ in edits:
+                book.set_cell(0, address, float(value) if kind == "number" else value)
+            candidate = book.to_bytes()
+        if metrics is not None:
+            metrics["oxide_ms"] = (perf_counter() - started) * 1000
+        with open_package(candidate) as archive:
+            root = parse_part(archive, PLAIN_SHEET)
+        edited = {address for address, kind, _, _, _ in edits if kind == "text"}
+        # Keep the existing writer's whitespace policy on changed inline text.
+        for cell in root.findall(f"./{SHEET_NS}sheetData/{SHEET_NS}row/{SHEET_NS}c"):
+            if cell.get("r") in edited:
+                node = cell.find(f"{SHEET_NS}is/{SHEET_NS}t")
+                if node is not None:
+                    node.set(XML_SPACE, "preserve")
+        if etree.tostring(root, method="c14n") == etree.tostring(reference, method="c14n"):
+            return root
+        if metrics is not None:
+            metrics["fallback"] = "result-mismatch"
+    except (OfficeOxideError, BadZipFile, KeyError, TypeError, ValueError, OSError, RuntimeError, etree.LxmlError):
+        if metrics is not None:
+            metrics["fallback"] = "engine-error"
+    return None
+
+
+def update_cells(data, sheets, *, rust_edits=None, metrics=None):
     with open_package(data) as archive:
         paths = {name: path for (name,), path in
                  ordered_parts(archive, ZIP_MARKERS["xlsx"], "sheet", ("name",))}
@@ -1130,6 +1284,12 @@ def update_cells(data, sheets):
                 changes[path] = root
         if not changes:
             raise ValueError("셀 값이 바뀌지 않았습니다.")
+        if rust_edits is not None:
+            candidate = rust_worksheet_result(data, changes[PLAIN_SHEET], rust_edits, metrics)
+            if candidate is not None:
+                changes[PLAIN_SHEET] = candidate
+                if metrics is not None:
+                    metrics["backend"] = "office_oxide"
         workbook_path = ZIP_MARKERS["xlsx"]
         workbook = parse_part(archive, workbook_path)
         calculation = workbook.find("{*}calcPr")
@@ -1264,7 +1424,7 @@ def edit_pdf(data, fields, source=None):
                           valid_text(fields.get("note", ""), 1000, multiline=True), source)
 
 
-def modify_document(extension, data, fields, max_file):
+def modify_document(extension, data, fields, max_file, *, worksheet_pilot=False, metrics=None):
     kind = MODES.get(extension)
     try:
         if fields.get("operation") == "add_sheet":
@@ -1321,7 +1481,10 @@ def modify_document(extension, data, fields, max_file):
                     (row - 1, col - 1, "" if kind == "clear" else value)
                     for _, kind, value, row, col in sheets[TABLE_NAME]
                 ))
-            updated = update_cells(data, sheets)
+            edits = rust_sheet_edits(rust_sheet_scope(extension, data), sheets) if worksheet_pilot else None
+            if edits is None and metrics is not None:
+                metrics["fallback"] = "out-of-scope"
+            updated = update_cells(data, sheets, rust_edits=edits, metrics=metrics)
         if extension == "doc":
             preserve_review(data, updated)
             return verified_roundtrip(updated, structure=False)[0]

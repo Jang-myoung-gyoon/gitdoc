@@ -3,14 +3,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from lxml import etree
+
 import store
 from blank_documents import blank_bytes
-from desktop.bridge import CanvasSession
+from desktop.bridge import CanvasSession, save_file
 from desktop.document_objects import HANGUL
 from desktop.exporting import convert_format
 from desktop.hangul_format import HEADER, HH, declared_font_names, format_paragraph, text_with_breaks
 from desktop.paged_editor import rhwp
-from editing import open_package, parse_part
+from editing import open_package, parse_part, rewrite_package
+from font_policy import editor_font_families
 from mcp_server import get_preview_info, register_document, render_document_page
 from preview import PreviewError, rhwp_command
 from workflow import review_revision
@@ -41,7 +44,102 @@ def record_state(content, extension):
     return state
 
 
+def character_font_refs(data):
+    with open_package(data) as archive:
+        header = parse_part(archive, HEADER)
+        section = parse_part(archive, "Contents/section0.xml")
+    refs = {node.get("id"): node.find(HH + "fontRef").attrib for node in header.iter(HH + "charPr")}
+    return [[dict(refs[run.get("charPrIDRef")])
+             for run in paragraph.findall(HANGUL + "run")
+             for node in run.findall(HANGUL + "t")
+             for _ in text_with_breaks(node)]
+            for paragraph in section.findall(HANGUL + "p")]
+
+
 class HangulFormattingTests(unittest.TestCase):
+    def test_language_font_round_trip_keeps_other_slots_and_adjacent_content(self):
+        try:
+            rhwp_command()
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "blank.hwp").write_bytes(blank_bytes("hwp"))
+            rhwp(["edit", "insert-text", "blank.hwp", "--text", "이전 문단", "-o", "before.hwp"], folder)
+            rhwp(["edit", "split-paragraph", "before.hwp", "--offset", "5", "-o", "split.hwp"], folder)
+            text = "앞A한B글C뒤"
+            rhwp(["edit", "insert-text", "split.hwp", "--para", "1", "--text", text, "-o", "plain.hwp"], folder)
+            hwpx = convert_format("hwp", "hwpx", (folder / "plain.hwp").read_bytes())
+            with open_package(hwpx) as archive:
+                header = parse_part(archive, HEADER)
+                group = next(item for item in header.iter(HH + "fontface") if item.get("lang") == "LATIN")
+                group.set("fontCnt", "2")
+                etree.SubElement(group, HH + "font", id="1", face="Arial", type="TTF", isEmbedded="0")
+                hwpx = rewrite_package(archive, {HEADER: header})
+            hwpx = format_paragraph(hwpx, 0, 1, "bold", None, selection=[0, 4], original=text)
+            with patch.object(store, "DATABASE", folder / "language-font.sqlite3"):
+                store.initialize()
+                store.set_desktop_review(True)
+                for extension, data in {"hwp": convert_format("hwpx", "hwp", hwpx), "hwpx": hwpx}.items():
+                    with self.subTest(extension=extension):
+                        self.check_language_font(folder, extension, data, text)
+
+    def check_language_font(self, folder, extension, data, text):
+        source = folder / f"language-font.{extension}"
+        source.write_bytes(data)
+        entry = register_document(str(source), extension)["version"]
+        doc, base = entry["document_id"], entry["id"]
+        canvas = CanvasSession()
+        self.addCleanup(canvas.close)
+        initial = canvas.open(doc, "main", base, 1)
+        original_image = Path(initial["image"]).read_bytes()
+        self.assertIn("Arial", initial["hangul_language_fonts"]["latin"])
+        self.assertNotIn("Arial", initial["hangul_language_fonts"]["hangul"])
+        target = next({"id": item["id"]} for item in initial["objects"] if item["text"] == text)
+        selection = [2, 5]
+        value = {"language": "latin", "face": "Arial"}
+        for bad, bounds in [(value, None), (dict(value, language="hangul"), selection),
+                            (dict(value, language=[]), selection), (dict(value, face=[]), selection)]:
+            with self.assertRaises(ValueError):
+                canvas.page(number=1, operation="font_language", target=target, selection=bounds, value=bad)
+        self.assertEqual(canvas.working.data, data)
+        result = canvas.page(number=1, operation="font_language", target=target, selection=selection, value=value)
+        self.assertEqual(result["hangul_selection"], selection)
+        modified = canvas.working.data
+        canvas.page(number=1, operation="font_language", target=target, selection=selection, value=value)
+        self.assertEqual(canvas.working.data, modified)
+        canvas.page(number=1, operation="undo")
+        self.assertEqual(canvas.working.data, data)
+        canvas.page(number=1, operation="redo")
+        self.assertEqual(canvas.working.data, modified)
+        proposal = canvas.save("Change the Latin slot of selected characters", 1)
+        with store.database(readonly=True) as db:
+            self.assertEqual(store.find_version(db, doc, base, "content")["content"], data)
+            saved = store.find_version(db, doc, proposal["id"], "content, extension")
+        self.assertEqual((saved["extension"], saved["content"]), (extension, modified))
+        self.assertEqual(character_styles(modified, extension), character_styles(data, extension))
+        review_revision(doc, proposal["id"], "approve", base)
+        exported = folder / f"reopened.{extension}"
+        save_file(doc, proposal["id"], str(exported), extension)
+        self.assertEqual(exported.read_bytes(), modified)
+        imported = register_document(str(exported), f"Reopened {extension}")["version"]
+        reopened = canvas.open(imported["document_id"], "main", imported["id"], 1)
+        self.assertIn("이전 문단", [item["text"] for item in reopened["objects"]])
+        before, after = (convert_format("hwp", "hwpx", content) if extension == "hwp" else content
+                         for content in (data, exported.read_bytes()))
+        original_faces = declared_font_names(before, target["id"], text)
+        self.assertEqual(len(original_faces), len(text))
+        self.assertEqual(declared_font_names(after, target["id"], text),
+                         original_faces[:3] + ["Arial"] + original_faces[4:])
+        expected_refs = character_font_refs(before)
+        for index in range(*selection):
+            expected_refs[1][index]["latin"] = "1"
+        self.assertEqual(character_font_refs(after), expected_refs)
+        reopened_image = Path(reopened["image"]).read_bytes()
+        self.assertTrue(reopened_image.startswith(b"\x89PNG"))
+        if "Arial" in editor_font_families():
+            self.assertNotEqual(reopened_image, original_image)
+
     def test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen(self):
         try:
             rhwp_command()

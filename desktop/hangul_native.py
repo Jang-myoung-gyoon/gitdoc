@@ -180,6 +180,14 @@ class NativeHangul:
         return result, xml, pixels
 
 
+def native_glyph_lines(glyphs, width, height):
+    return [
+        [(paragraph["text"][index], [left / width, top / height, right / width, bottom / height])
+         for index, (left, top, right, bottom) in paragraph["boxes"]]
+        for paragraph in glyphs
+    ]
+
+
 def native_fonts(objects, glyphs, declared_fonts, width, height, directory):
     by_paragraph = {item["paragraph"]: item for item in glyphs}
     requested = {}
@@ -188,7 +196,7 @@ def native_fonts(objects, glyphs, declared_fonts, width, height, directory):
         geometry = by_paragraph.get((item["id"] & 0xffffffff) - 1)
         if geometry is not None and text != geometry["text"]:
             geometry = None
-        declared = declared_fonts(item["id"], text)
+        declared = declared_fonts(item["id"], text) if declared_fonts else ()
         if declared:
             names = [[index, name] for index, name in enumerate(declared)
                      if index == 0 or name != declared[index - 1]]
