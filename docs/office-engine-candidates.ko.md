@@ -121,3 +121,21 @@ python -m unittest discover -s tests -p test_office_text_edit_data_preservation.
 ```
 
 Windows에서는 해당 휠의 SBOM과 고지를 먼저 대조한 후 CPython 3.12 x64 격리 환경에서 `python -m pip install --only-binary=:all: office-oxide==0.1.17`로 설치하고 같은 합성 검사를 실행할 수 있다. 설치본 조립 경로는 macOS `sh packaging/macos.sh --assemble-only`, Windows `.\packaging\windows.ps1`이다. 이 명령들의 성공 기록은 이번 작업의 실행 증거에 포함되지 않는다.
+
+## DOCX 편집·렌더 활성화 판정
+
+작업 기준은 `2720737`이다. 1번 계측과 4번 대조군의 1쪽 합성 DOCX에서 단일 런 본문 문단을 첫 후보로 선택했다. 4번 실험 기록(`01de780:docs/docx-writer-preview-experiment.ko.md`)에서 단일 런 문단 6개가 있는 이 문서의 기존 변환은 2표본 합계 8건, 입력에서 확정 PNG 디코드까지 p50 26,702.5ms, p95 35,969.1ms였다. LibreOffice 세션 재사용과 미리보기 병합을 함께 적용하면 6건, p50 824.7ms, p95 862.2ms였다. 이 수치는 별도 빌드의 헤드리스 대조군 기록이다.
+
+| 문서·환경 | 판정 근거 | 편집·렌더 경로 |
+| --- | --- | --- |
+| 1쪽 단일 런 DOCX · macOS 27.2.1 ARM64 / CPython 3.12.14 | 검사 환경에 BetterOffice DOCX 0.2.2 휠이 없었다. 단일 런 교체, 동일 글꼴 등록, 조판·PNG와 페이지 넘침 판정은 미검증이다. | 기존 DOCX 캔버스와 LibreOffice |
+| 같은 유형 · Windows x64 및 기타 환경 | 실행 검증과 실측 기록이 없다. | 기존 DOCX 캔버스와 LibreOffice |
+| 페이지 나눔, 표·그림·머리글, 스타일·주석, 변경 추적 등 복합 DOCX 및 다른 형식 | 기능별 지원과 폴백 시 편집 상태 보존은 미검증이다. | 형식별 기존 경로 |
+
+검증을 충족한 유형·환경이 없어 제품 연결과 활성화를 보류했다. 2번에서 실행으로 확인한 `office_oxide` 치환 API에는 이 작업에 필요한 페이지 조판·래스터 계약이 확인되지 않았다. 현재 DOCX 진입점인 `CanvasSession.open/page`는 `PagedEditor`에서 PDF의 페이지 크기와 텍스트 위치를 이용해 편집 대상을 매핑한다. Rust 경로 연결에는 같은 편집 대상 좌표를 제공하고, 경계에서 현재 문서 바이트·커서·선택·Undo/Redo를 이어받는 동작의 검증이 필요하다. 기존 저장 경로는 `CanvasSession.save`다.
+
+합성 SQLite로 3번의 회귀(`cdd9c57:tests/test_office_word_fidelity.py`)와 작업 트리의 DOCX 선택·DOCM 편집·Office 내용 보존 검사를 실행했다. 기본 설정에서 구조·저장 관련 테스트 14개가 통과했고 렌더 테스트 4개는 건너뛰었다. 같은 진입점에서 3번의 단순 문단 문서를 실제로 열었을 때 중첩 `sandbox-exec`가 종료 코드 71을 반환했다. 첫 변환 시도 1건이 실패해 확정 프레임 표본을 얻지 못했다.
+
+3번의 문서화된 합성 테스트 설정(`GITDOC_WORD_QA_RENDER=1 GITDOC_DOCX_TEST_DIRECT_RENDER=1 SAL_USE_VCLPLUGIN=svp`)에서는 회귀 테스트 4개가 모두 통과했다. 기존 LibreOffice와 PDFium으로 DOCX 7개 사례 및 DOCM의 보호 영역·편집 대상·원문 구조, Undo/Redo와 저장 후 재열기를 검사했다. Rust 선택, 경계 폴백, 동일 조건의 변환 횟수 차이와 확정 프레임 p50·p95는 미측정이다.
+
+같은 유형·환경을 다시 판정하려면 고정 휠의 SHA-256, OS·아키텍처, 입력 DOCX, 글꼴, 실행 명령, 편집 전후 DOCX·PNG 및 페이지 수를 남긴다. 실제 캔버스에서 Rust 경로 선택과 페이지 경계 폴백을 관측하고 보호 영역, 편집 대상, 원문 구조, 저장 후 재열기, Undo/Redo를 검사한다. 같은 빌드·문서·폰트에서 1번 계측과 3번 회귀를 반복하고 4번 대조군의 변환 횟수와 확정 프레임 지연을 비교한다. 회귀 통과와 화면 확정 프레임 p50 ≤ 300ms, p95 ≤ 500ms를 모두 확인한 조합이 활성화 대상이다.
