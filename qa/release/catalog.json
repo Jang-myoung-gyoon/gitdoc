@@ -3269,10 +3269,10 @@
         "좁은 창에서 시트 탭과 행·열 머리글을 선택하고 이름 상자로 셀과 범위 이동",
         "더블클릭 또는 F2로 편집한 뒤 Enter·Tab·Shift+Tab으로 확정하고 이동",
         "방향키로 이동하고 Shift+방향키로 범위 선택",
-        "홈에서 복사·붙여넣기·비우기를 실행하고 실행 취소로 수식과 값을 대조",
+        "홈에서 복사·붙여넣기·비우기를 실행하고 실행 취소·다시 실행으로 수식과 값을 대조",
         "수정안 저장 후 같은 확장자로 내보내고 다시 열기"
       ],
-      "expected_target": "선택과 편집 중의 키 동작이 구분되고 붙여넣기·비우기가 각각 한 번의 실행 취소로 복원됨. 붙여넣기는 텍스트",
+      "expected_target": "선택과 편집 중의 키 동작이 구분되고 붙여넣기·비우기를 각각 한 단위로 실행 취소·다시 실행함. 붙여넣기는 텍스트",
       "expected_unchanged_neighbor": "인접 셀·시트·VBA, CSV·TSV 원래 행 순서",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -3298,6 +3298,34 @@
       "backlog": {
         "owner": "ui",
         "automation_task": "격리 설치본에서 800px 너비, 키보드 포커스, 홈 명령 및 시스템 클립보드를 확인하고 형식별 원본·저장본을 대조한다."
+      }
+    },
+    {
+      "id": "editor.grid.rust-pilot",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["xlsx", "xlsm"],
+      "entry_point": "DOCVERS_XLSX_RUST_CELLS=1 → 최신 XLSX → 셀 수정",
+      "fixture": "기본 서식의 합성 단일 시트 XLSX와 수식·다중 시트·서식·XLSM 폴백 대조본",
+      "steps": [
+        "일반 셀 범위에 값 입력 후 초안과 확정 프레임 및 주변 셀을 대조",
+        "실행 취소·다시 실행 및 수정안 저장과 파일 재열기를 확인",
+        "수식·복합·미검증 서식·XLSM 파일의 기존 경로를 확인"
+      ],
+      "expected_target": "검증된 단일 영역만 office_oxide 결과를 사용하고 값·좌표·파일 왕복 충실도를 유지함",
+      "expected_unchanged_neighbor": "편집 영역 바깥의 셀 픽셀·좌표와 기존 워크북 파트",
+      "evidence": ["프레임 캡처", "브리지 백엔드와 처리 시간", "파일 저장·재열기 대조"],
+      "source_evidence": ["editing.py", "desktop/bridge.py", "desktop/native/src/worksheet.rs", "qa/release/xlsx-rust-cell-pilot.ko.md"],
+      "regression_sources": ["tests/test_worksheet_desktop.py", "desktop/native/src/worksheet_integration.rs"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {
+        "bridge": ["sheet_preview"]
+      },
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "같은 빌드·파일·폰트로 캐시 초기/재사용, 소형/여러 화면 분량, 파일럿/폴백 프레임을 비교한다."
       }
     },
     {
