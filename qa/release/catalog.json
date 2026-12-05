@@ -2020,6 +2020,32 @@
       }
     },
     {
+      "id": "editor.hangul.enter-pagination",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["hwp", "hwpx"],
+      "entry_point": "한글 본문에서 Enter",
+      "fixture": "크기와 줄간격을 섞은 합성 문단 및 페이지 끝의 식별 문구",
+      "steps": [
+        "상단 문단에서 Enter를 한 번 누른 뒤 렌더링 완료 전 한 번 더 누른다.",
+        "스크롤과 확대를 사용해 같은 쪽에서 밀린 글자와 다음 쪽의 글리프를 확인한다.",
+        "실행 취소와 다시 실행 후 원래 확장자로 저장하고 다시 연다."
+      ],
+      "expected_target": "페이지 배치와 미리보기 갱신 후 이동한 글자 전체를 표시",
+      "expected_unchanged_neighbor": "기존 본문, 글자 서식과 편집 범위 밖의 그리기 영역",
+      "evidence": ["Enter 전후 및 다음 쪽의 이미지", "저장과 재열기 비교"],
+      "source_evidence": ["desktop/native/src/presentation.rs", "desktop/paged_editor.py"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["desktop/native/src/presentation/workspace.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "격리된 데스크톱에서 HWP와 HWPX의 렌더링 전후, 페이지 이동, 저장·재열기를 확인한다."
+      }
+    },
+    {
       "id": "editor.hangul.native-font-canvas",
       "surface": ["desktop"],
       "platforms": ["macos"],
