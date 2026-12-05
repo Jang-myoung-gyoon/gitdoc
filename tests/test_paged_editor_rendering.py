@@ -17,7 +17,7 @@ from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, Na
 import preview
 import store
 from blank_documents import blank_bytes
-from desktop.bridge import CanvasSession, detail, register
+from desktop.bridge import CanvasSession, content, detail, register
 from desktop.paged_editor import PagedEditor
 from desktop.paged_preview import page_raster_key
 from editing import WORD, open_package, parse_part, rewrite_package
@@ -258,6 +258,95 @@ class PageRasterTests(unittest.TestCase):
                     saved = canvas.save("Synthetic pagination", 1)
                     reopened = canvas.open(doc, "main", saved["id"], 1)
                     self.assertEqual(reopened["objects"][0]["text"], text)
+
+    def test_hangul_bridge_follows_wrapped_body_across_four_pages(self):
+        self.require_converter_sandbox()
+        try:
+            command = rhwp_command(require_current=True)
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, paragraphs in (("stored", [f"합성 문단 {i}" for i in range(125)]),
+                                     ("growing", ["시작 표식", "보존 본문"])):
+                spec = root / f"{name}.json"
+                spec.write_text(json.dumps({"version": "1", "blocks": [
+                    {"type": "paragraph", "text": para} for para in paragraphs
+                ]}), encoding="utf-8")
+                hwpx, hwp = root / f"{name}.hwpx", root / f"{name}.hwp"
+                run_converter([command, "scaffold", str(spec), "-o", str(hwpx)], root)
+                if name == "growing":
+                    with_table = root / "with-table.hwpx"
+                    run_converter([command, "edit", "insert-table", str(hwpx), "--section", "0", "--para", "1",
+                                   "--offset", "5", "--rows", "1", "--cols", "2", "-o", str(with_table)], root)
+                    with_table.replace(hwpx)
+                run_converter([command, "convert", str(hwpx), str(hwp), "--verify", "--verify-pages"], root)
+            for extension in ("hwp", "hwpx"):
+                with self.subTest(extension=extension), patch.object(
+                        store, "DATABASE", root / f"{extension}.sqlite3"
+                ), patch.object(preview, "CACHE", root / "previews"), closing(CanvasSession()) as canvas:
+                    store.initialize()
+                    store.set_desktop_review(False)
+                    stored = root / f"stored.{extension}"
+                    doc = register(str(stored), "Stored four-page fixture")
+                    version = detail(doc, "main")["branch"]["head_id"]
+                    cli = json.loads(run_converter([command, "dump-pages", str(stored), "--json"], root))
+                    self.assertEqual(cli["pageCount"], 4)
+                    opened = canvas.open(doc, "main", version, 1)
+                    self.assertEqual((opened["page"], opened["count"]), (1, 4))
+                    for number in (2, 3, 4, 3, 2, 1):
+                        frame = canvas.page(number=number, operation="page")
+                        self.assertEqual((frame["page"], frame["count"]), (number, 4))
+
+                    source = root / f"growing.{extension}"
+                    doc = register(str(source), "Wrapped body fixture")
+                    version = detail(doc, "main")["branch"]["head_id"]
+                    stored_data = stored.read_bytes()
+                    oversized = preview_path(extension, hashlib.sha256(stored_data).hexdigest(),
+                                             lambda: stored_data, hangul_editor=True)
+
+                    def inconsistent_preview(*args, **kwargs):
+                        if kwargs.get("hangul_editor"):
+                            return oversized
+                        return preview_path(*args, **kwargs)
+
+                    with patch("desktop.paged_editor.native_worker", return_value=None), patch(
+                        "desktop.paged_editor.preview_path", side_effect=inconsistent_preview
+                    ):
+                        clamped = canvas.open(doc, "main", version, 4)
+                        self.assertEqual((clamped["page"], clamped["count"]), (1, 1))
+                    frame = canvas.open(doc, "main", version, 1)
+                    self.assertEqual(frame["count"], 1)
+                    full = frame["objects"][0]["text"]
+                    original_texts = dict(canvas.working.texts)
+                    original_tables = [(table["address"], table["rows"], table["columns"])
+                                       for table in frame["tables"]]
+                    self.assertEqual(len(original_tables), 1)
+                    for page, repetitions in ((2, 250), (3, 240), (4, 240)):
+                        item = frame["objects"][0]
+                        # The first crossing is automatic wrapping alone. Enter
+                        # and later text edits operate on the visible fragment.
+                        marker = f"끝 표식 {page}"
+                        addition = "가나다라마바사 " * repetitions + ("" if page == 2 else "\n") + marker
+                        draft = item["text"] + addition
+                        full += addition
+                        frame = canvas.page(number=frame["page"], text_edit={
+                            "target": {"id": item["id"]}, "text": draft, "hangul_caret": len(draft),
+                        })
+                        self.assertEqual((frame["page"], frame["count"]), (page, page))
+                        self.assertEqual(canvas.working.texts[(0, 0)], full)
+                        current = frame["objects"][0]["text"]
+                        self.assertTrue(current.endswith(marker))
+                        self.assertEqual(frame["hangul_selection"], [len(current)] * 2)
+                    self.assertEqual(canvas.page(number=4, operation="undo")["count"], 3)
+                    self.assertEqual(canvas.page(number=4, operation="redo")["count"], 4)
+                    saved = canvas.save("Synthetic four pages", 4)
+                    frame = canvas.open(doc, "main", saved["id"], 4)
+                    self.assertEqual((frame["page"], frame["count"]), (4, 4))
+                    self.assertEqual(canvas.working.texts, {**original_texts, (0, 0): full})
+                    self.assertEqual([(table["address"], table["rows"], table["columns"])
+                                      for table in frame["tables"]], original_tables)
+                    self.assertEqual(content(doc, version), source.read_bytes())
 
 
 if __name__ == "__main__":
