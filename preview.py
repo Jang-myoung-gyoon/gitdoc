@@ -232,7 +232,8 @@ def convert_once(source, destination, extension, *, page_range=None, hidden_slid
                     args.extend([f"--fallback-{kind}", family])
     else:
         command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        profile = office_profile(folder, office_replacements(source), disable_active_content=extension == "docm")
+        profile = office_profile(folder, office_replacements(source),
+                                 disable_active_content=extension in ("docm", "xlsm"))
         options = OFFICE_FILTERS[extension]
         properties = {}
         if extension in WORKBOOK_EXTENSIONS and extension not in DELIMITED_EXTENSIONS:
