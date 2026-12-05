@@ -39,6 +39,7 @@ python -B -m unittest discover -s qa/release -p 'test_*.py'
 복사·붙여넣기·비우기는 한 번에 최대 1,000개 셀까지 적용하며 수정안 한 건에도 최대 1,000개 셀을 저장한다. 원본 확정본의 데이터를 유지하고 저장 전에 편집을 취소할 수 있다.
 
 - `tests/test_worksheet_desktop.py`는 격리 SQLite에서 데스크톱 브리지의 저장·내보내기·재열기 절차, 인접 수식과 추가 시트, XLSM의 합성 VBA 바이트, CSV·TSV 필드 및 행 순서를 확인한다.
+- `tests/test_additional_formats.py`는 DOCM·XLSM·PPTM의 원래 형식 저장·재등록과 VBA·서명 파트 보존을 대조한다. `macro_status`의 구조 상태와 남은 암호학 검증 범위는 [F373–F381 기능표](../../docs/qa/file-roundtrip-macros.ko.md)에 기록한다.
 - Rust의 `worksheet::tests`는 폭 500px의 egui 프레임에 키와 클립보드 이벤트를 보내 조작과 포커스 이동을 검증한다. 설치본의 OS 클립보드·보조 기술·실제 키 이벤트 경로는 별도 확인이 필요하다.
 - 이 환경에서 Excel 합성 파일의 새 인스턴스 실행은 macOS Launch Services 오류 `-10827`로 차단됐다. 격리 LibreOffice 변환도 중첩 `sandbox-exec`의 `sandbox_apply: Operation not permitted`로 차단됐다. 별도 번들 ID의 GitDoc QA 빌드는 GUI 도구에서 `Computer Use was not approved to use GitDoc Worksheet QA`로 거절됐다. 직접 실행한 시험 PID 종료를 확인했다. 설치형 앱에서 동작 관찰 및 XLS·ODS 실제 저장·재열기는 설치 QA로 남긴다.
 
