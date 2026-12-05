@@ -66,6 +66,8 @@ struct Object {
     word_rows: Vec<docx_selection::Row>,
     hangul_format: bool,
     hangul_paragraph_format: bool,
+    hangul_character_effects: bool,
+    hangul_character_sizes: Vec<(usize, f32)>,
     fonts: Vec<Span>,
     font_names: Vec<(usize, String)>,
     baselines: Vec<(usize, f32, f32)>,
@@ -94,6 +96,8 @@ impl Object {
             word_rows: serde_json::from_value(value["word_rows"].clone()).unwrap_or_default(),
             hangul_format: value["hangul_format"] == true,
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
+            hangul_character_effects: value["hangul_character_effects"] == true,
+            hangul_character_sizes: serde_json::from_value(value["hangul_character_sizes"].clone()).unwrap_or_default(),
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
             fonts: serde_json::from_value(value["fonts"].clone()).unwrap_or_default(),
             font_names: serde_json::from_value(value["font_names"].clone()).unwrap_or_default(),
@@ -1704,6 +1708,9 @@ impl Editor {
             Some(("size", value)) if self.is_docx() && self.docx_selection.span.is_some() => {
                 Some(self.request(ui.ctx(), "size", value))
             }
+            Some(("size", value)) if self.hangul_size_needs_document_render(ui.ctx()) => {
+                Some(self.request(ui.ctx(), "size", value))
+            }
             Some(("size", value)) if value.as_u64().is_some() => {
                 self.apply_text_size(ui.ctx(), value.as_u64().unwrap() as u16);
                 None
@@ -1728,6 +1735,18 @@ impl Editor {
         }
     }
 
+    fn hangul_size_needs_document_render(&self, ctx: &Context) -> bool {
+        // The inline size preview only has font, size and color. Reflow styled
+        // runs through the document renderer, keeping its last frame until then.
+        self.format == Format::Hangul
+            && self.text.as_ref().is_some_and(|edit| {
+                !edit.history.composing() && self.objects.iter().any(|item| {
+                    item.target == edit.target && item.hangul_character_effects
+                })
+            })
+            && self.text_range(ctx).is_some_and(|range| !range.is_empty())
+    }
+
     fn current_text_size(&self, ctx: &Context) -> i32 {
         let Some(edit) = &self.text else { return self.font_size };
         let selection = self.selection(ctx).unwrap_or([0, 0]);
@@ -1750,9 +1769,11 @@ impl Editor {
                         crate::editor_fonts::change_bounds(&edit.original, &edit.value);
                     if index >= new_end { old_end + index - new_end } else { index.min(prefix) }
                 };
-                item.fonts.iter().rev().find(|span| span.0 <= index)
+                item.hangul_character_sizes.iter().rev().find(|span| span.0 <= index)
+                    .map(|span| span.1)
+                    .or_else(|| item.fonts.iter().rev().find(|span| span.0 <= index).map(|span| span.2))
             })
-            .map_or(self.font_size, |span| span.2.round() as i32)
+            .map_or(self.font_size, |size| size.round() as i32)
     }
 
     fn apply_text_size(&mut self, ctx: &Context, size: u16) {
