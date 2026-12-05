@@ -25,6 +25,10 @@ Release Actions sets up Node 22.21.1 on both runner platforms. The controller in
 
 The development graph's separate `browser` profile runs `tests/test_browser_scroll.cjs` against source and also needs Python with the repository dependencies and a compatible `rhwp` on its worker. Run that profile on a worker that can bind loopback, launch Chromium and execute the viewer's converter sandbox.
 
+## Source local listener contract
+
+With the [local web contract replay](check_local_contract.py) present, build `desktop/local_web/Cargo.toml` and pass the resulting `gitdoc-local-web` binary to `python -B qa/release/web/check_axum_contract.py PATH_TO_BINARY`. Use a host that can bind loopback and add `--port` if the default test port `48796` is occupied. The runner restores the same synthetic database before starting the second listener, compares both against the contract, and checks the Rust dispatch trace for representative reads and legacy paths.
+
 ## Standalone desktop handoff
 
 After saving and reopening the synthetic first-slice DOCX, close the desktop test session. Give the runner a JSON manifest and the isolated synthetic database under the same directory. Include SQLite sidecars if the desktop process left them. The runner opens the DB read-only and uses SQLite backup so the web viewer and MCP fixture reads share one disposable snapshot with the original document, branch and version IDs intact. The independent MCP edit and rejection checks use a separate synthetic database. A tool inventory or roundtrip failure therefore leaves the browser handoff available for verification. All app state, downloads and generated DOCX files are discarded on exit.
