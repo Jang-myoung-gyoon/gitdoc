@@ -560,7 +560,66 @@ def rhwp(args, folder):
     return run_converter([rhwp_command(), *args], folder, env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
 
 
-def hwp_locations(source, page, placement, text, *, rendered=None):
+def hangul_line_runs(tree):
+    body = next((item for item in tree["children"] if item["type"] == "Body"), {})
+    for column in body.get("children", ()):
+        for line in column.get("children", ()):
+            if line["type"] == "TextLine" and "pi" in line:
+                yield line["pi"], [
+                    run for run in line.get("children", ())
+                    if run["type"] == "TextRun" and run.get("text")
+                ]
+
+
+def hangul_fragments(source, pages, texts):
+    """Join the engine's fragments in page order and verify them against source text."""
+    fragments = defaultdict(dict)
+    for placement in pages:
+        for column in placement["columns"]:
+            for item in column["items"]:
+                if item["kind"] == "partialParagraph" and not item.get("isEndnote"):
+                    address = placement["section"], item["paraIndex"]
+                    fragments[address][placement["pageIndex"] + 1] = []
+    if not fragments:
+        return {}
+    rhwp(["export-render-tree", str(source), "-o", str(source.parent)], source.parent)
+    indexes = {placement["pageIndex"] + 1: placement["section"] for placement in pages}
+    for page in sorted({page for parts in fragments.values() for page in parts}):
+        tree = json.loads((source.parent / f"render_tree_{page:03d}.json").read_bytes())
+        for paragraph, runs in hangul_line_runs(tree):
+            parts = fragments.get((indexes[page], paragraph), {})
+            if page in parts:
+                parts[page].extend(run["text"] for run in runs)
+    resolved = {}
+    for address, parts in fragments.items():
+        value = texts.get(address, "")
+        # Canonicalization can expand a scalar. Only accept boundaries between
+        # complete source characters, including in repeated text and ligatures.
+        offsets = {0: 0}
+        length = 0
+        for index, char in enumerate(value):
+            token = normalized(char)
+            if token:
+                offsets[length] = index if length else 0
+                length += len(token)
+        offsets[length] = len(value)
+        ordered = [(page, normalized("".join(parts[page]))) for page in sorted(parts)]
+        if not length or "".join(token for _, token in ordered) != normalized(value):
+            continue
+        start = 0
+        spans = {}
+        for page, token in ordered:
+            end = start + len(token)
+            if start not in offsets or end not in offsets or start == end:
+                break
+            spans[page] = offsets[start], offsets[end]
+            start = end
+        if len(spans) == len(parts):
+            resolved[address] = spans
+    return resolved
+
+
+def hwp_locations(source, page, placement, text, *, rendered=None, fragments=None):
     folder = source.parent
     number = page - 1
     section = placement["section"]
@@ -617,8 +676,13 @@ def hwp_locations(source, page, placement, text, *, rendered=None):
     full = {item["paraIndex"] for column in placement["columns"] for item in column["items"]
             if item["kind"] == "fullParagraph" and not item.get("isEndnote")}
     items = []
-    for paragraph in sorted(full & lines.keys()):
+    partial = {paragraph: spans[page] for (sec, paragraph), spans in (fragments or {}).items()
+               if sec == section and page in spans}
+    for paragraph in sorted((full | partial.keys()) & lines.keys()):
+        fragment = partial.get(paragraph)
         value = text.get((section, paragraph), "")
+        if fragment is not None:
+            value = value[slice(*fragment)]
         if not value or len(value) > 20000:
             continue
         # Match the saved paragraph against rendered runs, excluding generated list numbers.
@@ -640,7 +704,8 @@ def hwp_locations(source, page, placement, text, *, rendered=None):
             ink = hit_box(positions)
             items.append({"id": hwp_id(section, paragraph), "name": value[:60], "text": value,
                           "box": [ink[0], ink[1], max(ink[2], .85), ink[3]], "ink": ink,
-                          "size": max(8, min(40, (positions[0][3]-positions[0][1])*height*.75))})
+                          "size": max(8, min(40, (positions[0][3]-positions[0][1])*height*.75)),
+                          **({"hangul_fragment": fragment} if fragment is not None else {})})
     if text == {(section, 0): ""} and not tables and full == {0} and 0 in empty_lines:
         box = empty_lines[0]
         x, y, w, h = (box[key] for key in ("x", "y", "w", "h"))
@@ -888,6 +953,7 @@ class PagedEditor:
         # Body texts expected after a resident-worker edit, keyed by the checkpoint digest.
         self.native_expected = {}
         self.native_caret = None
+        self.hangul_fragment_cache = None
         self.native_text_applied = False
         if extension == "hwp":
             with olefile.OleFileIO(io.BytesIO(data)) as document:
@@ -1078,7 +1144,7 @@ class PagedEditor:
             evicted.unlink(missing_ok=True)
         return png
 
-    def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None,
+    def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None, follow_hangul=None,
                moved_object=None, preserve_hangul_text=False):
         key = self.current_key if data is self.current_source else hashlib.sha256(data).hexdigest()
         changed = key != self.current_key
@@ -1110,6 +1176,7 @@ class PagedEditor:
         result = self.render_page(
             data, number, key, changed, docx_preview, cached_pdf, keep_inline_shape=keep_inline_shape,
             table_layout=table_layout, follow_word=follow_word, moved_object=moved_object,
+            follow_hangul=follow_hangul,
             preserve_hangul_text=preserve_hangul_text,
         )
         if cached_pdf:
@@ -1124,7 +1191,8 @@ class PagedEditor:
         return result
 
     def render_page(self, data, number, key, changed, docx_preview, cached_pdf, *,
-                    keep_inline_shape, table_layout, follow_word, moved_object, preserve_hangul_text):
+                    keep_inline_shape, table_layout, follow_word, follow_hangul, moved_object, preserve_hangul_text):
+        requested_page = number
         extension = self.source_extension
         direct_hangul_layout = True
         native_frame = None
@@ -1185,11 +1253,75 @@ class PagedEditor:
                 if native_frame:
                     placement, rendered = geometry["placement"], geometry["tree"]
                 else:
-                    placement = json.loads(rhwp(["dump-pages", str(source), "-p", str(number-1), "--json"], folder))["pages"][0]
-                    rhwp(["export-render-tree", str(source), "-p", str(number-1), "-o", str(folder)], folder)
-                    rendered = json.loads((folder/f"render_tree_{number:03d}.json").read_bytes())
+                    # A cached count is safe for this revision. For new bytes,
+                    # query page one before using indices from the PDF.
+                    probe = 1 if changed else min(number, self.page_count)
+                    layout = json.loads(rhwp(["dump-pages", str(source), "-p", str(probe-1), "--json"], folder))
+                    if layout["pageCount"] != count:
+                        # An incomplete direct PDF must not limit the editor's
+                        # navigation range while the engine has more pages.
+                        if direct_hangul_layout:
+                            direct_hangul_layout = False
+                            pdf = preview_path(extension, key, lambda: data)
+                            sizes = page_dimensions(pdf)
+                        count = layout["pageCount"]
+                        if len(sizes) != count:
+                            raise PreviewError("한글 조판 결과와 미리보기의 쪽 수가 일치하지 않습니다.")
+                        number = max(1, min(count, requested_page))
+                        width, height = sizes[number - 1]
+                    if number != probe:
+                        layout = json.loads(rhwp(
+                            ["dump-pages", str(source), "-p", str(number-1), "--json"], folder))
+                    placement = layout["pages"][0]
+                fragments = {}
+                if follow_hangul or any(
+                    item["kind"] == "partialParagraph" and not item.get("isEndnote")
+                    for column in placement["columns"] for item in column["items"]
+                ):
+                    if self.hangul_fragment_cache is None or self.hangul_fragment_cache[0] != key:
+                        if native_frame:
+                            source.write_bytes(data)
+                        layout = json.loads(rhwp(["dump-pages", str(source), "--json"], folder))
+                        if layout["pageCount"] != count:
+                            raise ValueError("Hangul pagination differs between the renderers")
+                        pages = layout["pages"]
+                        self.hangul_fragment_cache = key, pages, hangul_fragments(source, pages, texts)
+                    _, pages, fragments = self.hangul_fragment_cache
+                    if follow_hangul:
+                        identity, offset = follow_hangul
+                        address = identity >> 32, (identity & 0xffffffff) - 1
+                        spans = fragments.get(address, {})
+                        destination = next((page for page, (first, last) in spans.items()
+                                            if first <= offset < last), None)
+                        if destination is None and spans and offset == len(texts.get(address, "")):
+                            destination = max(spans)
+                        if destination is None:
+                            destination = next((page["pageIndex"] + 1 for page in pages
+                                                if page["section"] == address[0]
+                                                and any(item["kind"] == "fullParagraph"
+                                                        and item["paraIndex"] == address[1]
+                                                        and not item.get("isEndnote")
+                                                        for column in page["columns"]
+                                                        for item in column["items"])), number)
+                        if destination != number:
+                            number = destination
+                            if native_frame:
+                                catalog = native["tables"]
+                                native, _, pixels = self.native.render(number, False)
+                                native["tables"] = catalog
+                                geometry = native["geometry"]
+                                placement, rendered = geometry["placement"], geometry["tree"]
+                                width, height = (geometry["tree"]["bbox"][axis] * .75 for axis in ("w", "h"))
+                            else:
+                                placement = pages[number - 1]
+                                width, height = sizes[number - 1]
+                if not native_frame:
+                    tree = folder / f"render_tree_{number:03d}.json"
+                    if not tree.exists():
+                        rhwp(["export-render-tree", str(source), "-p", str(number-1), "-o", str(folder)], folder)
+                    rendered = json.loads(tree.read_bytes())
                 objects, tables, page_cells, cell_geometry = hwp_locations(
-                    source, number, placement, texts, rendered=rendered)
+                    source, number, placement, texts, rendered=rendered, fragments=fragments)
                 render_bounds = rendered["bbox"]
                 if (self.hwp_shapes_allowed and direct_hangul_layout
                         and abs(render_bounds["w"] - width * 96 / 72) < 1
@@ -1275,8 +1407,8 @@ class PagedEditor:
                 for item in objects:
                     identity = item["id"]
                     address = identity >> 32, (identity & 0xffffffff) - 1
-                    item["hangul_format"] = address in formatting
-                    item["hangul_paragraph_format"] = address in paragraph_formats
+                    item["hangul_format"] = "hangul_fragment" not in item and address in formatting
+                    item["hangul_paragraph_format"] = "hangul_fragment" not in item and address in paragraph_formats
             else:
                 if changed:
                     word_tables_base = word_tables(data)
@@ -1385,6 +1517,16 @@ class PagedEditor:
         declared_fonts = None
         if font_xml:
             declared_fonts, has_effects, declared_sizes = declared_character_readers(font_xml)
+            names_at = declared_fonts
+            fragment_spans = {item["id"]: item["hangul_fragment"] for item in objects
+                              if "hangul_fragment" in item}
+            if fragment_spans:
+                def declared_fonts(identity, value):
+                    if identity not in fragment_spans:
+                        return names_at(identity, value)
+                    address = identity >> 32, (identity & 0xffffffff) - 1
+                    return names_at(identity, texts[address])[slice(*fragment_spans[identity])]
+
             for item in objects:
                 if item.get("hangul_format") and has_effects(item["id"]):
                     item["hangul_character_effects"] = True
@@ -1496,10 +1638,35 @@ class PagedEditor:
         native_format_applied = False
         self.native_text_applied = False
         self.native_caret = None
+        follow_hangul = None
+        history_text = text_edit
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             identity = (text_edit.get("target") or target or {}).get("id")
             if type(identity) is int:
                 text_anchor = self.texts.get((identity >> 32, (identity & 0xffffffff) - 1))
+                item = next((obj for obj in self.page_objects if obj["id"] == identity), {})
+                fragment = item.get("hangul_fragment")
+                caret = text_edit.get("hangul_caret")
+                if type(caret) is int and 0 <= caret <= len(text_edit["text"]):
+                    follow_hangul = identity, (fragment[0] if fragment else 0) + caret
+                if fragment is not None:
+                    first, last = fragment
+
+                    def whole_paragraph(step):
+                        step = step if isinstance(step, dict) else {"text": step}
+                        if not isinstance(value := step.get("text"), str):
+                            raise ValueError("편집 이력의 본문을 확인하세요.")
+                        sizes = valid_size_runs(step.get("sizes", ()), value, 7, 72)
+                        return dict(step, text=text_anchor[:first] + value + text_anchor[last:],
+                                    sizes=[(a + first, b + first, size) for a, b, size in sizes])
+
+                    steps = []
+                    for step in text_edit.get("undo") or ():
+                        try:
+                            steps.append(whole_paragraph(step))
+                        except ValueError:
+                            continue
+                    history_text = dict(whole_paragraph(text_edit), undo=steps)
         track_changes = self.track_changes
         structured_export = None
         if self.extension == "doc" and track_changes and operation not in (
@@ -1699,7 +1866,7 @@ class PagedEditor:
             layout = {"address": value["address"], "coordinates": coordinates,
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
         render_options = dict(keep_inline_shape=selected_shape, table_layout=layout,
-                              follow_word=follow_word, moved_object=moved_object)
+                              follow_word=follow_word, follow_hangul=follow_hangul, moved_object=moved_object)
         render_trace.record("edit_apply", (time.perf_counter() - started) * 1000, extension=self.extension,
                             operation=operation, text_edit=bool(text_edit))
         # PDF, layout analysis and raster for the exact layout of this edit version;
@@ -1734,6 +1901,13 @@ class PagedEditor:
                 result["native_fallback"] = f"{operation}: unsupported selection or native worker unavailable"
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             result["text_backend"] = "native-rhwp" if self.native_text_applied else "legacy"
+        if follow_hangul:
+            identity, offset = follow_hangul
+            selected = next((item for item in result["objects"] if item["id"] == identity), None)
+            if selected is not None:
+                first, _ = selected.get("hangul_fragment", (0, 0))
+                local = max(0, min(offset - first, len(selected["text"])))
+                result.update(selected={"id": identity}, hangul_selection=[local, local])
         # A deletion can remove a block and renumber following blocks. Never select its successor.
         if expected is not None and found and not any(
                 item["id"] == follow_word and item["text"] == expected for item in result["objects"]):
@@ -1751,7 +1925,7 @@ class PagedEditor:
         result.update(found)
         changed = index == self.position and updated != source
         if changed:
-            history_input = None if self.track_changes else text_edit
+            history_input = None if self.track_changes else history_text
             index = append_edit(self.states, index, source, updated, history_input, anchor=text_anchor,
                                 separate_operation=operation not in (None, "page", "find"),
                                 operation_base=break_base)
@@ -2516,7 +2690,14 @@ class PagedEditor:
                 not original and not any(item["id"] == identity for item in self.page_objects)
             ):
                 raise ValueError("편집할 한글 문단을 확인하세요.")
-            return self.replace_hangul_text(source, identity, original, edited, text_edit.get("sizes", ()))
+            sizes = text_edit.get("sizes", ())
+            item = next((obj for obj in self.page_objects if obj["id"] == identity), {})
+            if fragment := item.get("hangul_fragment"):
+                first, last = fragment
+                sizes = [(start + first, end + first, size)
+                         for start, end, size in valid_size_runs(sizes, edited)]
+                edited = valid_text(original[:first] + edited + original[last:], 20000, multiline=True)
+            return self.replace_hangul_text(source, identity, original, edited, sizes)
         legacy_format = self.extension == "doc" and operation in (
             legacy_word_text.CHARACTER | legacy_word_text.PARAGRAPH | {legacy_word_text.PASTE_FORMAT})
         if legacy_format and text_edit and (target or {}).get("id") != identity:

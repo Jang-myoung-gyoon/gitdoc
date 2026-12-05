@@ -69,6 +69,7 @@ struct Object {
     word_rows: Vec<docx_selection::Row>,
     hangul_format: bool,
     hangul_paragraph_format: bool,
+    hangul_fragment: bool,
     hangul_character_effects: bool,
     hangul_character_sizes: Vec<(usize, f32)>,
     fonts: Vec<Span>,
@@ -101,6 +102,7 @@ impl Object {
             word_rows: serde_json::from_value(value["word_rows"].clone()).unwrap_or_default(),
             hangul_format: value["hangul_format"] == true,
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
+            hangul_fragment: value["hangul_fragment"].is_array(),
             hangul_character_effects: value["hangul_character_effects"] == true,
             hangul_character_sizes: serde_json::from_value(value["hangul_character_sizes"].clone()).unwrap_or_default(),
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
@@ -267,6 +269,10 @@ pub struct Editor {
     width: f32,
     height: f32,
     hangul_body_bottom: Option<f32>,
+    hangul_scroll_entry: Option<bool>,
+    hangul_scroll_request: Option<usize>,
+    hangul_reveal_caret: bool,
+    hangul_queued_input: Vec<Event>,
     image: Option<TextureHandle>,
     pixels: Option<PageImage>,
     objects: Vec<Object>,
@@ -366,6 +372,10 @@ impl Editor {
             width: 720.0,
             height: 405.0,
             hangul_body_bottom: None,
+            hangul_scroll_entry: None,
+            hangul_scroll_request: None,
+            hangul_reveal_caret: false,
+            hangul_queued_input: Vec::new(),
             image: None,
             pixels: None,
             objects: Vec::new(),
@@ -509,7 +519,13 @@ impl Editor {
             self.error = None;
             return Ok(());
         }
-        let page = result["page"].as_u64().unwrap_or(1) as usize;
+        let page = result["page"].as_u64().filter(|&page| page > 0)
+            .map_or(self.page, |page| page as usize);
+        let count = result["count"].as_u64().filter(|&count| count > 0)
+            .map_or(self.count.max(page), |count| count as usize);
+        if page > count {
+            return Err("편집 미리보기의 쪽 번호를 확인할 수 없습니다.".into());
+        }
         let objects: Vec<_> = result["objects"]
             .as_array()
             .into_iter()
@@ -527,8 +543,9 @@ impl Editor {
                 pending.submitted == edit.value && pending.sizes == edit.sizes
             })
         });
+        let resume_hangul = completed_reflow && result["hangul_selection"].is_array();
         let keep_draft = (self.pending_input.is_some() || self.pending_paragraph.is_some())
-            && (!completed_reflow || can_resume && self.page == page);
+            && !resume_hangul && (!completed_reflow || can_resume && self.page == page);
         if keep_draft
             && let Some(edit) = &mut self.text
             && (preview.is_none()
@@ -591,6 +608,7 @@ impl Editor {
             ctx.request_repaint();
         }
         if self.page != page {
+            self.hangul_reveal_caret = resume_hangul && self.hangul_scroll_request.is_none();
             self.multiple.clear();
             self.pending_insertion = None;
         }
@@ -598,7 +616,7 @@ impl Editor {
         if live.is_none() {
             self.history_page = self.history_page.wrapping_add(1);
         }
-        self.count = result["count"].as_u64().unwrap_or(1) as usize;
+        self.count = count;
         self.width = result["width"].as_f64().unwrap_or(720.0) as f32;
         self.height = result["height"].as_f64().unwrap_or(405.0) as f32;
         self.hangul_body_bottom = result["hangul_body_bottom"].as_f64().map(|y| y as f32);
@@ -653,7 +671,7 @@ impl Editor {
         self.selected = Target::read(&result["selected"])
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
-        let break_size = if result["docx_text_break"] == true {
+        let break_size = if result["docx_text_break"] == true || resume_hangul {
             self.text.as_ref().and_then(|edit| edit.typing_size)
         } else {
             None
@@ -799,6 +817,8 @@ impl Editor {
             self.word_find.clear();
         }
         self.waiting = false;
+        self.hangul_scroll_entry = None;
+        self.hangul_scroll_request = None;
         self.docx_selection.break_pending = false;
         self.next_cell = None;
         if let Some(cell) = &mut self.inline_cell {
@@ -1672,6 +1692,28 @@ impl Editor {
     }
 
     fn show_editor(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        if self.pending_input.as_ref().is_some_and(|pending| pending.reflow) {
+            // Keep input addressed to the logical caret while the engine
+            // replaces the visible fragment. Replay once its new page is ready.
+            ui.input_mut(|input| input.events.retain(|event| {
+                let queued = matches!(event, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy
+                    | Event::Ime(_) | Event::Key { key: Key::Enter | Key::Backspace
+                        | Key::Delete | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
+                        .. }) || matches!(event, Event::Key { key: Key::Z | Key::Y, modifiers, .. }
+                            if modifiers.command || modifiers.ctrl);
+                if queued {
+                    self.hangul_queued_input.push(event.clone());
+                }
+                !queued
+            }));
+        } else if !self.hangul_queued_input.is_empty() {
+            ui.input_mut(|input| {
+                input.events.splice(0..0, self.hangul_queued_input.drain(..));
+            });
+        }
+        if self.format == Format::Hangul && ui.input(|input| input.raw_scroll_delta.y.abs() > 0.5) {
+            self.hangul_reveal_caret = false;
+        }
         self.handle_docx_break_input(ui.ctx());
         self.page_moves.cancel_on_escape(ui.ctx());
         if self.pending_input.is_none() {
@@ -1791,6 +1833,16 @@ impl Editor {
         }
         if self.saving || self.closing {
             return None;
+        }
+        if command.is_none() && action.is_none() && history_key.is_none()
+            && let Some(number) = self.hangul_scroll_request.take()
+        {
+            let number = number.min(self.count);
+            if number != self.page {
+                self.hangul_scroll_entry = Some(number < self.page);
+                self.hangul_reveal_caret = false;
+                return Some(self.request(ui.ctx(), "page", json!(number)));
+            }
         }
         if let Some(redo) = history_key {
             return self.step_history(ui.ctx(), redo);
@@ -2667,6 +2719,16 @@ impl Editor {
                 .interactive(can_type && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
+            if std::mem::take(&mut self.hangul_reveal_caret)
+                && let Some(range) = rendered.cursor_range
+                && !ctx.input(|input| input.raw_scroll_delta.y != 0.0)
+            {
+                let caret = rendered.galley.pos_from_cursor(range.primary)
+                    .translate(rendered.galley_pos.to_vec2());
+                if !ui.clip_rect().contains_rect(caret) {
+                    ui.scroll_to_rect(caret, Some(Align::Center));
+                }
+            }
             if (docx && edit.changed()) || self.format == Format::Hangul {
                 self.docx_selection.remember_draft(&rendered.galley, rendered.galley_pos, canvas);
             }
@@ -2712,19 +2774,23 @@ impl Editor {
                 edit.rendered_range = Some(range);
             }
             let needs_reflow = flow_bottom.is_some_and(|bottom| {
+                let draft_bottom = rendered.galley_pos.y + rendered.galley.rect.bottom();
+                let line_break_changed = edit.value.bytes().filter(|&byte| byte == b'\n').count()
+                    != edit.original.bytes().filter(|&byte| byte == b'\n').count();
+                let height_changed = (draft_bottom - ink_area.bottom()).abs() > font_size * 0.8;
                 !self.waiting && (self.error.is_none() || rendered.response.changed())
                     && !self.saving && !self.closing
                     && !edit.history.composing()
-                    && edit.value.bytes().filter(|&byte| byte == b'\n').count()
-                        != edit.original.bytes().filter(|&byte| byte == b'\n').count()
-                    && (rendered.galley_pos.y + rendered.galley.rect.bottom() >= bottom
-                        || self.page < self.count
-                        || self.objects.iter().any(|other| {
-                            other.target.id > object.target.id && other.text.is_some()
-                        })
-                        || self.page_tables.iter().any(|table| {
-                            table.bounds.is_some_and(|bounds| bounds[1] > object.bounds[1])
-                        }))
+                    && edit.changed()
+                    && (object.hangul_fragment || draft_bottom >= bottom
+                        || (line_break_changed || height_changed)
+                            && (self.page < self.count
+                                || self.objects.iter().any(|other| {
+                                    other.target.id > object.target.id && other.text.is_some()
+                                })
+                                || self.page_tables.iter().any(|table| {
+                                    table.bounds.is_some_and(|bounds| bounds[1] > object.bounds[1])
+                                })))
             });
             if awaiting_reflow || needs_reflow {
                 // Keep the last complete page while pagination runs. The local galley
@@ -2739,7 +2805,11 @@ impl Editor {
                     });
                 }
                 if needs_reflow {
-                    let params = json!({"number": self.page, "text_edit": edit.request()});
+                    let mut request = edit.request();
+                    if let Some(range) = rendered.cursor_range {
+                        request["hangul_caret"] = json!(range.primary.index);
+                    }
+                    let params = json!({"number": self.page, "text_edit": request});
                     self.pending_input = Some(PendingInput {
                         submitted: edit.value.clone(),
                         sizes: edit.sizes.clone(),
