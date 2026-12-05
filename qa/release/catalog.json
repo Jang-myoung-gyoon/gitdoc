@@ -2180,11 +2180,13 @@
       "fixture": "반복 표식과 인접 문자열이 있는 여러 문단과 표",
       "steps": [
         "다음 찾기",
+        "DOCX 본문에 Alpha와 Beta를 두 줄로 입력하고 ⌘F 또는 Ctrl+F로 Beta 검색",
+        "DOCX 검색 응답을 지연시켜 닫기·Esc·검색어 변경·입력·저장·편집 종료 확인",
         "모두 바꾸기",
         "되돌리기",
         "재적용하고 저장"
       ],
-      "expected_target": "지원 범위의 일치 문자열만 수정",
+      "expected_target": "DOCX에서 최신 검색의 해당 문구만 강조하고 지연 중에도 편집 제어가 동작하며, 바꾸기는 지원 범위의 일치 문자열만 수정",
       "expected_unchanged_neighbor": "일치하지 않는 본문과 원래 확장자",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -2192,6 +2194,7 @@
       ],
       "source_evidence": [
         "desktop/find_replace.py",
+        "desktop/native/src/presentation/workspace.rs#docx_find_delayed_replies_keep_edit_controls_live",
         "editing.py",
         "desktop/bridge.py#OPERATIONS:edit",
         "mcp_server.py#edit_revision"
