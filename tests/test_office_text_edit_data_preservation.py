@@ -9,8 +9,8 @@ from unittest.mock import patch
 from lxml import etree
 
 from blank_documents import blank_builtin_bytes, blank_bytes
-from delimited import TABLE_NAME, decode, table_rows
-from desktop.bridge import detail, edit, edit_contents, register, save_file, view
+from delimited import SEPARATORS, TABLE_NAME, decode, table_rows, update_fields
+from desktop.bridge import detail, edit, edit_contents, register, save_file, save_worksheet, view
 from editing import SLIDE, WORD, format_block, office_blocks, open_package, parse_part, rewrite_package
 import store
 
@@ -24,6 +24,80 @@ def export_and_reopen(directory, extension, doc, version):
 
 
 class DelimitedTextPreservationTests(unittest.TestCase):
+    def test_record_endings_and_bom_survive_edit_export_and_reopen(self):
+        encodings = (
+            ("utf-8", b"", "\n", ""),
+            ("utf-8", codecs.BOM_UTF8, "\r\n", "\r\n"),
+            ("utf-16-le", codecs.BOM_UTF16_LE, "\n", "\n"),
+            ("utf-16-be", codecs.BOM_UTF16_BE, "\r\n", ""),
+            ("cp949", b"", "\r", ""),
+        )
+        for extension, delimiter in SEPARATORS.items():
+            for encoding, bom, ending, final in encodings:
+                with self.subTest(extension=extension, encoding=encoding, ending=ending):
+                    self.check_record_endings(extension, delimiter, encoding, bom, ending, final)
+
+    def check_record_endings(self, extension, delimiter, encoding, bom, ending, final):
+        first = delimiter.join(('""', '"00123"', '"한글\r\n원본"', '', '')) + ending
+        second = delimiter.join(('편집', '', '"보호""값"', '')) + final
+        value = f'새{delimiter}값\r\n"따옴표"\n마지막\r'
+        escaped_value = value.replace('"', '""')
+        before = bom + (first + second).encode(encoding)
+        after = bom + (first + delimiter.join((
+            f'"{escaped_value}"', '', '"보호""값"', '',
+        )) + final).encode(encoding)
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
+                store.initialize()
+                path = directory / f"source.{extension}"
+                path.write_bytes(before)
+                doc = register(str(path), "Synthetic row endings")
+                base = detail(doc, "main")["branch"]["head_id"]
+                version = save_worksheet(doc, "main", base, [{
+                    "sheet": TABLE_NAME, "cell": "A2", "value_kind": "text", "value": value,
+                }])["id"]
+                reopened, head, output = export_and_reopen(directory, extension, doc, version)
+                self.assertEqual(output, after)
+                self.assertEqual(path.read_bytes(), before)
+                with store.database(readonly=True) as database:
+                    self.assertEqual(store.find_version(database, doc, base, "content")["content"], before)
+                self.assertEqual(table_rows(extension, output),
+                                 [["", "00123", "한글\r\n원본", "", ""], [value, "", '보호"값', ""]])
+                sheet, = view(reopened, [head])["books"][0]
+                self.assertEqual((sheet["row_count"], sheet["column_count"]), (2, 5))
+                self.assertEqual(sheet["cells"]["A2"][:2], [value, None])
+                self.assertEqual(sheet["cells"]["B1"][:2], ["00123", None])
+                self.assertEqual(sheet["cells"]["C1"][:2], ["한글\r\n원본", None])
+                self.assertEqual(sheet["cells"]["C2"][:2], ['보호"값', None])
+                self.assertNotIn("B2", sheet["cells"])
+
+    def test_mixed_record_endings_and_append_after_unterminated_row(self):
+        for extension, delimiter in SEPARATORS.items():
+            with self.subTest(extension=extension):
+                before = f'"original"{delimiter}\nchange\r\n"last"'.encode()
+                after = update_fields(extension, before, [(1, 0, ""), (4, 0, "new\rvalue")])
+                self.assertEqual(after, f'"original"{delimiter}\n""\r\n"last"\n\n"new\rvalue"'.encode())
+                self.assertEqual(table_rows(extension, after),
+                                 [["original", ""], [""], ["last"], [], ["new\rvalue"]])
+
+    def test_bom_like_first_value_is_quoted_and_unencodable_edits_fail(self):
+        for extension in SEPARATORS:
+            with self.subTest(extension=extension):
+                data = update_fields(extension, b"first\n", [(0, 0, "\ufefftext")])
+                self.assertEqual(table_rows(extension, data), [["\ufefftext"]])
+                self.assertFalse(data.startswith(codecs.BOM_UTF8))
+                with self.assertRaisesRegex(ValueError, "원본 인코딩"):
+                    update_fields(extension, "한글\n".encode("cp949"), [(0, 0, "🙂")])
+
+    def test_cp949_edit_cannot_reopen_as_different_utf8_text(self):
+        for extension in SEPARATORS:
+            with self.subTest(extension=extension):
+                original = "한글\n".encode("cp949")
+                with self.assertRaisesRegex(ValueError, "다시 열 때 텍스트가 손실"):
+                    update_fields(extension, original, [(0, 0, "징")])
+                self.assertEqual(update_fields(extension, original, [(0, 0, "ASCII")]), b"ASCII\n")
+
     def test_multiline_text_keeps_neighbor_fields_and_original_encoding(self):
         originals = (
             ("csv", codecs.BOM_UTF16_BE, "utf-16-be", ','),

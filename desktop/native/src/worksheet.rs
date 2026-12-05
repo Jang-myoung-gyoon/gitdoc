@@ -1246,6 +1246,54 @@ mod tests {
     }
 
     #[test]
+    fn delimited_grid_undo_and_save_preserve_literal_multiline_fields() {
+        for extension in ["csv", "tsv"] {
+            let ctx = Context::default();
+            let mut editor = Editor::new(extension.into(), None, None, false);
+            editor.load(json!([{
+                "name": "데이터", "cells": {
+                    "A1": ["00123", null, {}, "text"],
+                    "B1": ["neighbor", null, {}, "text"],
+                    "A2": ["below", null, {}, "text"]
+                }
+            }]));
+            frame(&mut editor, &ctx, vec![]);
+            let (_, baseline) = rendered_frame(&mut editor, &ctx, vec![]);
+            let neighbor = text_rect(&baseline, "neighbor");
+            let below = text_rect(&baseline, "below");
+            let value = "=literal\r\n\"quoted\"\tfield\r";
+            let clipboard = format!("\"{}\"", value.replace('"', "\"\""));
+            let command = frame(&mut editor, &ctx, vec![Event::Paste(clipboard.clone())]);
+            assert!(
+                matches!(command, Some(Command::Paste { cell, clipboard: sent })
+                if cell == "A1" && sent == clipboard)
+            );
+            let parsed = json!([["A1", "text", value]]);
+            editor.pasted(parsed.clone());
+            let (_, pasted) = rendered_frame(&mut editor, &ctx, vec![]);
+            assert_eq!(text_rect(&pasted, "neighbor"), neighbor, "{extension}");
+            assert_eq!(text_rect(&pasted, "below"), below, "{extension}");
+            assert_eq!(editor.input((0, 0)), Input::new("text", value));
+            let (_, undone) =
+                rendered_frame(&mut editor, &ctx, vec![press(Key::Z, Modifiers::COMMAND)]);
+            assert_eq!(
+                text_rect(&undone, "00123"),
+                text_rect(&baseline, "00123"),
+                "{extension}"
+            );
+            assert_eq!(editor.input((0, 0)), Input::new("text", "00123"));
+            assert!(editor.save().is_none());
+            editor.pasted(parsed);
+            assert_eq!(editor.input((0, 1)), Input::new("text", "neighbor"));
+            assert!(
+                matches!(editor.save(), Some(Command::Save(changes)) if changes == json!([
+                    {"sheet":"데이터","cell":"A1","value_kind":"text","value":value}
+                ]))
+            );
+        }
+    }
+
+    #[test]
     fn paste_undo_restores_formula_and_number_and_save_includes_only_current_changes() {
         let ctx = Context::default();
         let mut editor = editor();
