@@ -2439,6 +2439,14 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                 "targets": [{"address": [0, 2], "edge": "after", "line": [0.15, 0.45, 0.8]}]
             }]
         }));
+        editor.page_tables = serde_json::from_value(json!([{
+            "address": [0, 5, 0], "box": [0.3, 0.15, 0.5, 0.21], "rows": 1, "columns": 1,
+            "cells": [{
+                "coordinate": [0, 0], "box": [0.3, 0.15, 0.5, 0.21],
+                "inline": {"text": "ABC", "rows": [[0, 0.18, [0.32, 0.335, 0.35, 0.365]]],
+                           "size": 11.0}
+            }]
+        }])).unwrap();
         let marker = "A\tB\n[GitDoc 표 조각 0123456789abcdef]";
         let table_command = |command: Option<Command>| match command {
             Some(Command::Page(params)) if params["operation"] == "table_clipboard" => Some(params["value"].clone()),
@@ -2447,13 +2455,20 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         // Without an object selection the shortcuts are not table commands.
         assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Copy, Event::Cut]).1).is_none());
         let texture = editor.image.as_ref().unwrap().id();
-        let (output, _) = frame(&ctx, &mut editor, size, vec![]);
-        let canvas = output.shapes.iter().find_map(|shape| match &shape.shape {
+        let canvas_bounds = |output: FullOutput| output.shapes.iter().find_map(|shape| match &shape.shape {
             Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
             _ => None,
         }).expect("page canvas");
+        let canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+        let cell = canvas.min + canvas.size() * vec2(0.335, 0.18);
+        assert!(click(&ctx, &mut editor, size, cell).is_none());
+        assert!(editor.inline_cell.is_some());
+        assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Copy]).1).is_none());
+        let canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
         let border = pos2(canvas.left() + canvas.width() * 0.3 - 2.0, canvas.top() + canvas.height() * 0.18);
         assert!(click(&ctx, &mut editor, size, border).is_none());
+        assert!(editor.inline_cell.is_none());
+        assert!(editor.selected_cell.is_none());
 
         // Duplicate platform events for one keystroke produce a single copy request.
         let copy = table_command(frame(&ctx, &mut editor, size, vec![Event::Copy, Event::Copy]).1)
@@ -2490,7 +2505,8 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let paste = table_command(frame(&ctx, &mut editor, size, vec![Event::Paste(marker.into())]).1)
             .expect("paste at the caret");
         assert_eq!(paste["destination"], json!({"id": 1, "offset": 4}));
-        editor.waiting = false;
+        // A failed insertion returns the caret to the original paragraph.
+        editor.set_error("invalid insertion".into());
         assert!(frame(&ctx, &mut editor, size, vec![Event::Paste(" plain".into())]).1.is_none());
         assert_eq!(editor.text.as_ref().unwrap().value, "Body plain");
         // Copy and cut of body text never become table commands without an object selection.

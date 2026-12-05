@@ -14,8 +14,10 @@ pub(super) fn holds_table(text: &str) -> bool {
     text.trim_end_matches(['\r', '\n'])
         .rsplit('\n')
         .next()
-        .map(|line| line.trim_end_matches('\r'))
-        .is_some_and(|line| line.starts_with(MARKER) && line.ends_with(']'))
+        .and_then(|line| line.trim_end_matches('\r').strip_prefix(MARKER)?.strip_suffix(']'))
+        .is_some_and(|token| {
+            token.len() == 16 && token.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
 }
 
 enum Action {
@@ -25,6 +27,28 @@ enum Action {
 }
 
 impl Editor {
+    pub(super) fn focus_table_object(&mut self, ctx: &Context) {
+        if self.format != Format::Hangul || self.page_moves.selected_table().is_none() {
+            return;
+        }
+        if let Some(edit) = self.text.take() {
+            ctx.memory_mut(|memory| {
+                memory.surrender_focus(text_id(self.session, self.history_page, edit.target));
+            });
+        }
+        if let Some(cell) = self.inline_cell.take() {
+            let id = cell.widget_id(self.session, &self.edit_digest);
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
+        }
+        self.selected = None;
+        self.selected_table = None;
+        self.selected_cell = None;
+        self.cell_range_end = None;
+        self.text_drag = None;
+        self.hangul_draft_layout = None;
+        ctx.request_repaint();
+    }
+
     fn table_clipboard_ready(&self) -> bool {
         self.engine_ready()
             && !self.saving
@@ -48,11 +72,20 @@ impl Editor {
     /// Takes at most one clipboard command per frame, so duplicate platform events
     /// for one keystroke never copy, cut or paste twice.
     pub(super) fn route_table_clipboard(&mut self, ctx: &Context) -> Option<Command> {
-        if self.format != Format::Hangul {
+        if self.format != Format::Hangul || !ctx.input(|input| input.focused)
+            || self.find_replace.field_focused(ctx, self.session)
+            || self.pending_insertion.is_some() || self.grid_removal.is_some()
+            || self.cell_draft.is_some() || self.toolbar_popup || Popup::is_any_open(ctx)
+        {
             return None;
         }
         let object = self.table_object();
-        let caret = self.text.is_some() || self.inline_cell.is_some();
+        let caret = self.text.as_ref().is_some_and(|edit| {
+            let id = text_id(self.session, self.history_page, edit.target);
+            ctx.memory(|memory| memory.has_focus(id) || edit.focus && memory.focused().is_none())
+        }) || self.inline_cell.as_ref().is_some_and(|cell| {
+            ctx.memory(|memory| memory.has_focus(cell.widget_id(self.session, &self.edit_digest)))
+        });
         let mut action = None;
         let mut typed = false;
         ctx.input_mut(|input| {
@@ -65,7 +98,7 @@ impl Editor {
                         false
                     }
                     Event::Key { key, pressed: true, modifiers, .. }
-                        if !(modifiers.command || modifiers.ctrl) && *key != Key::Escape =>
+                        if !(modifiers.command || modifiers.ctrl) || *key == Key::Escape =>
                     {
                         typed = true;
                         false
@@ -85,8 +118,8 @@ impl Editor {
         });
         let Some(action) = action else {
             if typed && object.is_some() {
-                // Typing continues in the text; later shortcuts belong to that text again.
                 self.page_moves.clear_selection();
+                ctx.request_repaint();
             }
             return None;
         };
@@ -144,6 +177,7 @@ impl Editor {
                         let edit = self.text.as_ref()?;
                         match self.selection(ctx) {
                             Some([first, last]) if first == last && edit.target.cell.is_none() => {
+                                self.table_paste_at_caret = true;
                                 json!({"id": edit.target.id, "offset": first})
                             }
                             _ => {
@@ -190,6 +224,7 @@ mod tests {
         assert!(holds_table("a\tb\n[GitDoc 표 조각 0123456789abcdef]"));
         assert!(holds_table("a\tb\r\n[GitDoc 표 조각 0123456789abcdef]\r\n"));
         assert!(!holds_table("[GitDoc 표 조각 0123456789abcdef]\nexternal"));
+        assert!(!holds_table("[GitDoc 표 조각 …]"));
         assert!(!holds_table("plain text"));
         assert!(!holds_table(""));
     }

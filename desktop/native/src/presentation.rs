@@ -298,6 +298,7 @@ pub struct Editor {
     failed_paragraph: Option<Text>,
     pending_target: Option<Target>,
     pending_event: Option<Event>,
+    table_paste_at_caret: bool,
     pending_insertion: Option<(&'static str, Value)>,
     find_replace: find_replace::FindReplace,
     word_find: find_replace::WordFind,
@@ -403,6 +404,7 @@ impl Editor {
             failed_paragraph: None,
             pending_target: None,
             pending_event: None,
+            table_paste_at_caret: false,
             pending_insertion: None,
             find_replace: find_replace::FindReplace::default(),
             word_find: find_replace::WordFind::default(),
@@ -518,6 +520,9 @@ impl Editor {
             self.word_text_copied = copied;
         }
         self.copy_table_fragment(ctx, result);
+        if result["table_clipboard"]["action"] == "paste" {
+            self.table_paste_at_caret = false;
+        }
         self.undo = result["undo"] == true;
         self.redo = result["redo"] == true;
         self.dirty = result["dirty"] == true;
@@ -853,6 +858,9 @@ impl Editor {
         if let Some(cell) = &mut self.inline_cell {
             self.saving = false;
             cell.refocus();
+        }
+        if std::mem::take(&mut self.table_paste_at_caret) && let Some(edit) = &mut self.text {
+            edit.focus = true;
         }
         if let Some(pending) = self.pending_input.take()
             && let Some(history) = pending.history
@@ -2443,6 +2451,11 @@ impl Editor {
         );
         if let Some(value) = drop {
             return Some(self.request(ui.ctx(), "move_page_object", value));
+        }
+        if handling_move && can_move
+            && ui.input(|input| input.pointer.button_released(PointerButton::Primary))
+        {
+            self.focus_table_object(ui.ctx());
         }
         // Before the body and cell editors read this frame's clipboard events.
         if let Some(command) = self.route_table_clipboard(ui.ctx()) {

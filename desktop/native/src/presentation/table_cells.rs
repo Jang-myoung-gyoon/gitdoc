@@ -712,6 +712,10 @@ pub(super) struct InlineCell {
 }
 
 impl InlineCell {
+    pub(super) fn widget_id(&self, session: Id, digest: &str) -> Id {
+        session.with(("inline-cell", &self.target.address, self.target.coordinate, digest))
+    }
+
     pub(super) fn changed(&self) -> bool {
         self.value != self.original
     }
@@ -987,7 +991,7 @@ impl Editor {
         let size = layout.size * canvas.width() / self.width;
         let start = pos2(x, (canvas.top() + y * canvas.height() - size * 0.6).max(bounds.top()));
         let editor = Rect::from_min_max(start, bounds.right_bottom());
-        let id = self.session.with(("inline-cell", &edit.target.address, edit.target.coordinate, &self.edit_digest));
+        let id = edit.widget_id(self.session, &self.edit_digest);
         let ctx = ui.ctx().clone();
         if ready && std::mem::take(&mut edit.focus) {
             let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
