@@ -191,6 +191,7 @@ struct PendingInput {
     sizes: Vec<Option<u16>>,
     font: Option<FontPreview>,
     history: Option<text_history::History>,
+    reflow: bool,
 }
 
 pub enum Command {
@@ -255,6 +256,7 @@ pub struct Editor {
     count: usize,
     width: f32,
     height: f32,
+    hangul_body_bottom: Option<f32>,
     image: Option<TextureHandle>,
     pixels: Option<PageImage>,
     objects: Vec<Object>,
@@ -346,6 +348,7 @@ impl Editor {
             count: 0,
             width: 720.0,
             height: 405.0,
+            hangul_body_bottom: None,
             image: None,
             pixels: None,
             objects: Vec::new(),
@@ -484,14 +487,24 @@ impl Editor {
             .flatten()
             .filter_map(Object::read)
             .collect();
-        let keep_draft = self.pending_input.is_some() || self.pending_paragraph.is_some();
+        let reflow = self.pending_input.as_ref().filter(|pending| pending.reflow);
+        let can_resume = self.text.as_ref().is_some_and(|edit| {
+            objects.iter().any(|item| item.target == edit.target && item.text.is_some())
+        });
+        // Pagination can split the edited paragraph across pages. Install the new page
+        // even if that paragraph no longer has an editable object on it.
+        let completed_reflow = reflow.is_some_and(|pending| {
+            preview.is_some() && self.text.as_ref().is_some_and(|edit| {
+                pending.submitted == edit.value && pending.sizes == edit.sizes
+            })
+        });
+        let keep_draft = (self.pending_input.is_some() || self.pending_paragraph.is_some())
+            && (!completed_reflow || can_resume && self.page == page);
         if keep_draft
             && let Some(edit) = &mut self.text
             && (preview.is_none()
                 || self.page != page
-                || !objects
-                    .iter()
-                    .any(|item| item.target == edit.target && item.text.is_some()))
+                || !can_resume)
         {
             if let Some(pending) = self.pending_input.take() {
                 edit.original = pending.submitted;
@@ -521,7 +534,7 @@ impl Editor {
         self.patched.clear();
         self.typefaces.update(ctx, &result["fonts"], result["native_frame"].is_object());
         if let (true, Some(texture), Some(previous)) = (
-            result["native_frame"].is_object(),
+            result["native_frame"].is_object() || self.format == Format::Hangul && self.page == page,
             self.image.as_mut(),
             self.pixels.as_ref(),
         ) && previous.size == pixels.size
@@ -548,6 +561,7 @@ impl Editor {
         self.count = result["count"].as_u64().unwrap_or(1) as usize;
         self.width = result["width"].as_f64().unwrap_or(720.0) as f32;
         self.height = result["height"].as_f64().unwrap_or(405.0) as f32;
+        self.hangul_body_bottom = result["hangul_body_bottom"].as_f64().map(|y| y as f32);
         self.objects = objects;
         self.docx_selection.neighbors =
             serde_json::from_value(result["word_neighbors"].clone()).unwrap_or_default();
@@ -1047,6 +1061,7 @@ impl Editor {
                 sizes: if defer_draft { Vec::new() } else { edit.sizes.clone() },
                 font,
                 history: (!defer_draft).then(|| std::mem::take(&mut edit.history)),
+                reflow: false,
             });
         }
     }
@@ -2421,6 +2436,12 @@ impl Editor {
             } else {
                 0.0
             };
+            let flow_bottom = self.hangul_body_bottom.map(|y| canvas.top() + y * canvas.height());
+            let awaiting_reflow = self.pending_input.as_ref().is_some_and(|pending| pending.reflow);
+            let layer = child.layer_id();
+            let first_shape = flow_bottom.and_then(|_| ctx.graphics(|layers| {
+                layers.get(layer).map(|list| list.next_idx().0)
+            }));
             let rendered = TextEdit::multiline(&mut edit.value)
                 .id(id)
                 .font(FontId::proportional(font_size))
@@ -2469,6 +2490,48 @@ impl Editor {
                     edit.font_selection = None;
                 }
                 edit.rendered_range = Some(range);
+            }
+            let needs_reflow = flow_bottom.is_some_and(|bottom| {
+                !self.waiting && (self.error.is_none() || rendered.response.changed())
+                    && !self.saving && !self.closing
+                    && !edit.history.composing()
+                    && edit.value.bytes().filter(|&byte| byte == b'\n').count()
+                        != edit.original.bytes().filter(|&byte| byte == b'\n').count()
+                    && (rendered.galley_pos.y + rendered.galley.rect.bottom() >= bottom
+                        || self.page < self.count
+                        || self.objects.iter().any(|other| {
+                            other.target.id > object.target.id && other.text.is_some()
+                        })
+                        || self.page_tables.iter().any(|table| {
+                            table.bounds.is_some_and(|bounds| bounds[1] > object.bounds[1])
+                        }))
+            });
+            if awaiting_reflow || needs_reflow {
+                // Keep the last complete page while pagination runs. The local galley
+                // cannot place later paragraphs or paint across a page boundary.
+                if let Some(first) = first_shape {
+                    ctx.graphics_mut(|layers| {
+                        if let Some(list) = layers.get_mut(layer) {
+                            for index in first..list.next_idx().0 {
+                                list.reset_shape(layers::ShapeIdx(index));
+                            }
+                        }
+                    });
+                }
+                if needs_reflow {
+                    let params = json!({"number": self.page, "text_edit": edit.request()});
+                    self.pending_input = Some(PendingInput {
+                        submitted: edit.value.clone(),
+                        sizes: edit.sizes.clone(),
+                        font: None,
+                        history: Some(std::mem::take(&mut edit.history)),
+                        reflow: true,
+                    });
+                    self.waiting = true;
+                    self.error = None;
+                    return Some(Command::Page(params));
+                }
+                return None;
             }
             let caret_elapsed = if mapped_pointer {
                 Some(0.0)
