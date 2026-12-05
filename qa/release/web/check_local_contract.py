@@ -9,11 +9,12 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 ROOT = Path(__file__).resolve().parents[3]
 OLD_CSV = b"id,value\r\na,old\r\nb,same\r\n"
@@ -70,10 +71,10 @@ class Reply:
         return json.loads(self.body)
 
 
-def over_http(port, method, path, headers):
+def over_http(port, method, path, headers, data=None):
     connection = HTTPConnection("127.0.0.1", port, timeout=20)
     try:
-        connection.request(method, path, headers=headers)
+        connection.request(method, path, body=data, headers=headers)
         with connection.getresponse() as response:
             return Reply(response.status, dict(response.headers), response.read())
     finally:
@@ -104,7 +105,7 @@ def foreground_viewer(scratch, port, store_id):
                 # An unrelated listener must never receive fixture requests.
                 if ready.status == 200 and ready.json().get("workspace_id") == store_id:
                     print(f"BOUND pid={process.pid} {origin}", flush=True)
-                    yield origin, lambda method, path, headers: over_http(port, method, path, headers)
+                    yield origin, lambda method, path, headers, data: over_http(port, method, path, headers, data)
                     return
                 time.sleep(0.05)
             raise RuntimeError(f"Foreground app could not start on port {port}:\n{log_path.read_text(errors='replace')}")
@@ -134,8 +135,9 @@ def replay(send, origin, prefix, fixture):
     pdf_pair = f"base={pdf_base}&target={pdf_target}"
 
     def check(name, path, status=200, *, method="GET", mime="text/html", headers=None,
-              location=None, workspace_miss=False, contains=(), absent=(), body=None, response_headers=None):
-        response = send(method, path, headers or {})
+              location=None, workspace_miss=False, contains=(), absent=(), body=None, response_headers=None,
+              data=None):
+        response = send(method, path, headers or {}, data)
         context = f"{name}: {method} {path}"
         assert response.status == status, (context, response.status, status, response.body[:250] if status < 400 else "")
         assert response.headers.get("Location") == location, (context, response.headers.get("Location"), location)
@@ -154,7 +156,8 @@ def replay(send, origin, prefix, fixture):
             assert part.encode() not in response.body, (context, part)
         if body is not None:
             assert response.body == body, context
-        print(f"{name:<25} {method:<7} {status} {mime or '-':<24} {path}", flush=True)
+        redirect = f" -> {response.headers['Location']}" if location else ""
+        print(f"{name:<25} {method:<7} {status} {mime or '-':<24} {path}{redirect}", flush=True)
         return response
 
     health = check("health-unprefixed", "/healthz", mime="application/json").json()
@@ -163,7 +166,8 @@ def replay(send, origin, prefix, fixture):
         "workspace_name": "contract", "web_approval": True, "web_workbook_edit": True, "web_review_policy": True,
     }, health
     assert check("health-scoped", prefix + "/healthz", mime="application/json").json() == health
-    check("workspace-root", prefix, contains=(f'href="{prefix}/static/app.css"', "Contract Table"))
+    library = check("workspace-root", prefix, contains=(f'href="{prefix}/static/app.css"', "Contract Table",
+                                                        "수정안 검토 꺼짐"))
     check("workspace-search", prefix + "/?q=+Table+&q=Pages&unused=x",
           contains=("Contract Table", f'href="{scoped}"'), absent=("Contract Pages",))
     check("legacy-root", "/", contains=(f'href="{d}"', "Contract Pages"))
@@ -280,6 +284,13 @@ def replay(send, origin, prefix, fixture):
     check("approval-rejected", prefix + u + "/approve", 400, method="POST")
     check("paste-rejected", workbook + "/paste", 400, method="POST", mime="application/json")
     check("legacy-edit-absent", scoped + "/edit", 404, method="POST")
+    token = re.search(rb'name="token" value="([0-9a-f]{64})"', library.body)
+    assert token is not None, "Missing review setting token in the fixture library"
+    form = urlencode({"enabled": "on", "token": token[1].decode("ascii")}).encode("ascii")
+    check("review-setting-redirect", prefix + "/settings/review?return=reader&x=a%2Bb", 303, method="POST",
+          data=form, headers={"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"},
+          location=prefix + "/")
+    check("review-setting-enabled", prefix + "/", contains=("수정안 검토 켜짐",))
 
 
 def main():
@@ -304,8 +315,8 @@ def main():
 
             origin = "http://127.0.0.1"
             with app.test_client() as client:
-                def send(method, path, headers):
-                    with client.open(path, method=method, headers=headers, base_url=origin) as response:
+                def send(method, path, headers, data):
+                    with client.open(path, method=method, headers=headers, data=data, base_url=origin) as response:
                         return Reply(response.status_code, dict(response.headers), response.get_data())
                 replay(send, origin, WORKSPACE_PREFIX, fixture)
         else:

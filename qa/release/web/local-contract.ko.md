@@ -10,9 +10,10 @@
 .venv/bin/python -B qa/release/web/check_local_contract.py
 .venv/bin/python -B qa/release/web/check_local_contract.py --port 48796
 .venv/bin/python -B qa/release/web/check_local_contract.py --wsgi
+.venv/bin/python -B -m unittest discover -s tests -p test_browser_workspace.py -v
 ```
 
-앞의 두 명령은 각각 기본 포트와 고정 포트에서 정상 진입점인 `python app.py`를 자식 프로세스로 실행한다. 시작 로그와 `/healthz`의 작업 공간 ID를 확인한 뒤 HTTP 요청을 보낸다. 실행기는 사례별 메서드, URL, 상태와 콘텐츠 형식을 출력한다. `Location`을 직접 검사하며 자동 추적은 하지 않는다. 실행기는 시작한 서버를 종료하고 종료 코드를 확인한 뒤 임시 DB와 미리보기 캐시를 정리한다. `--wsgi`는 소켓이 제한된 환경에서 같은 앱의 처리기를 직접 호출한다.
+앞의 두 명령은 각각 기본 포트와 고정 포트에서 정상 진입점인 `python app.py`를 자식 프로세스로 실행한다. 지정 포트가 비어 있고 루프백 소켓을 열 수 있는 환경에서 실행한다. 시작 로그와 `/healthz`의 작업 공간 ID를 확인한 뒤 HTTP 요청을 보낸다. 실행기는 사례별 메서드, URL, 상태, 콘텐츠 형식 및 리디렉션의 `Location`을 출력한다. 리디렉션은 자동으로 추적하지 않는다. 실행기는 시작한 서버를 종료하고 종료 코드를 기록한 뒤 임시 DB와 미리보기 캐시를 정리한다. `--wsgi`는 소켓이 제한된 환경에서 같은 앱의 처리기를 직접 호출한다. 마지막 명령은 Flask에 전달하는 시작 인자와 CLI 포트 선택 규칙을 실제 소켓 없이 검증한다.
 
 [재실행 코드](check_local_contract.py)의 `seed`는 기존 `prepare_upload`와 저장소 생성·브랜치·버전 함수를 사용한다.
 
@@ -26,9 +27,9 @@
 
 | 경로 | 기대 동작 | 근거와 결과 |
 | --- | --- | --- |
-| `python app.py` | `127.0.0.1`, 기본 `8796`. `DOCVERS_PORT`로 지정된 포트가 있으면 그 포트 하나를 시도한다. 정수가 아니거나 1–65535 범위 밖이면 오류다. | [app.py](../../../app.py), [browser_viewer.py](../../../browser_viewer.py). 기본 포트와 고정 `48796`에서 각각 정상 진입점을 실행했다. 두 프로세스 모두 소켓 바인딩에서 `Operation not permitted`로 종료 코드 1을 반환했다. 실제 리스너와 HTTP 전송은 **미검증**. |
+| `python app.py` | `127.0.0.1`, 기본 `8796`. `DOCVERS_PORT`로 지정된 포트가 있으면 그 포트 하나를 시도한다. 정수가 아니거나 1–65535 범위 밖이면 오류다. | [단위 테스트](../../../tests/test_browser_workspace.py)에서 정상 진입점이 Flask에 전달하는 호스트·포트와 잘못된 포트가 서버 시작 전에 거부되는 것을 **확인**했다. 실제 실행에서는 기본 포트와 고정 `48796` 모두 소켓 바인딩에서 `Operation not permitted`로 종료 코드 1을 반환했다. 실제 리스너와 HTTP 전송은 **미검증**. |
 | `python docvers.py open DOCUMENT --browser --url` | 문서·버전·브랜치 인자를 확인한 뒤 `http://127.0.0.1:PORT/workspace/ID/…`를 출력한다. `--url`은 브라우저 탭을 열지 않는다. `ID`는 정규화된 절대 DB 경로의 파일시스템 바이트를 SHA-256으로 해시한 값이다. | [docvers.py](../../../docvers.py), [desktop_link.py](../../../desktop_link.py), [browser_viewer.py](../../../browser_viewer.py). 작업 공간 식별과 접두 경로는 WSGI에서 **확인**. CLI에서 리스너를 띄우는 흐름은 **미검증**. |
-| CLI의 작업 공간 포트 선택 | 포트를 고정하지 않으면 `8796`에 이어 `49152 + (int(ID[:8], 16) + offset) % 16384`의 후보 8개를 순서대로 조회한다. `/healthz`에 같은 `workspace_id`와 `web_review_policy=true`가 있는 실행을 발견하면 앞선 빈 후보보다 우선해 재사용한다. 재사용할 실행이 없으면 첫 빈 후보에서 시작한다. 고정 포트의 기존 서비스가 다른 작업 공간이면 포트 변경 오류로 끝난다. | [browser_viewer.py](../../../browser_viewer.py), [test_browser_workspace.py](../../../tests/test_browser_workspace.py). 모의 상태로 대체 포트 재사용 우선순위를 **확인**. 실제 포트 충돌과 대체 포트 기동은 **미검증**. |
+| CLI의 작업 공간 포트 선택 | 포트를 고정하지 않으면 `8796`에 이어 `49152 + (int(ID[:8], 16) + offset) % 16384`의 후보 8개를 순서대로 조회한다. `/healthz`에 같은 `workspace_id`와 `web_review_policy=true`가 있는 실행을 발견하면 앞선 빈 후보보다 우선해 재사용한다. 재사용할 실행이 없으면 첫 빈 후보에서 시작한다. 고정 포트의 기존 서비스가 다른 작업 공간이면 포트 변경 오류로 끝난다. | [browser_viewer.py](../../../browser_viewer.py), [test_browser_workspace.py](../../../tests/test_browser_workspace.py). 후보 범위 순환, 조회 순서, 재사용 우선순위, 첫 빈 대체 포트 선택, 고정 포트 충돌 거부를 **확인**했다. 실제 포트 충돌과 대체 포트 기동은 **미검증**. |
 
 ## 대표 읽기 경로
 
@@ -50,7 +51,8 @@
 
 - `normalized-path`의 `W/documents//DOC?branch=revision&version=2&page=2&x=a%2Bb&x=c`는 단일 슬래시로 정규화된 절대 `Location`과 308을 반환했다. 작업 공간 접두 경로, 쿼리 순서, 중복 키, 인코딩이 그대로 남았다. `trailing-slash`의 `W/D/`는 404이며 `Location`이 없었다.
 - Flask에 도달한 응답에는 `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`와 CSP가 붙었다. 실행기는 CSP 전체를 대조한다. `Host: localhost`는 200이고 외부 호스트 예시는 400이었다. 외부 작업 공간 접두 경로는 WSGI에서 곧바로 404 `text/plain`을 반환했다. 그 응답에는 `Cache-Control: no-store`가 있으며 Flask 후처리에서 붙는 두 헤더는 없었다.
-- [작업 공간 단위 테스트](../../../tests/test_browser_workspace.py)에서 합성 쓰기의 303과 `Location`을 **확인**했다. 검토 설정은 `W/`로 이동하며 요청의 `return`과 `x`는 전달되지 않는다. 승인은 `W/D/compare?branch=main&base=BASE&target=TARGET`으로 이동하며 요청의 `x`와 `branch=discard` 대신 확정본의 브랜치와 버전 ID로 비교 쿼리를 구성한다.
+- `review-setting-redirect`에서 검토 설정 변경은 303과 `Location: W/`를 반환했다. 요청의 `return`과 `x`는 전달되지 않았다. 별도 GET인 `review-setting-enabled`에서 변경된 설정을 확인했다.
+- [작업 공간 단위 테스트](../../../tests/test_browser_workspace.py)에서 합성 승인의 303과 `Location: W/D/compare?branch=main&base=BASE&target=TARGET`을 **확인**했다. 비교 쿼리는 확정본의 브랜치와 버전 ID로 구성되며 요청의 `x`와 `branch=discard`는 전달되지 않았다.
 
 ## 기존 처리기에 남길 경로
 
@@ -63,4 +65,4 @@
 
 ## 검증 환경
 
-Darwin arm64에서 Flask 3.1.3, Werkzeug 3.1.9, pypdf 6.21.4, PDFium 바인딩 5.15.0, Pillow 12.2.0으로 `--wsgi` 요청 60개와 `test_browser_workspace.py`의 테스트 8개가 통과했다. 실제 HTTP 리스너와 CLI 포트 충돌, 브라우저 JS 탐색·다운로드 UI·반응형 배치, 다른 파일 형식의 외부 변환 및 저장소 손상에 대한 500 응답은 **미검증**이다.
+Darwin arm64에서 Flask 3.1.3, Werkzeug 3.1.9, pypdf 6.21.4, PDFium 바인딩 5.15.0, Pillow 12.2.0으로 `--wsgi` 요청 62개와 `test_browser_workspace.py`의 테스트 12개가 통과했다. 독립 `browser` 프로필의 `node tests/test_browser_scroll.cjs`는 합성 HWP 생성 단계에서 macOS 변환기 샌드박스가 종료 코드 71을 반환해 중단됐다. 별도의 Chromium 시작 확인도 Mach 포트 권한 오류로 종료됐다. 실제 HTTP 리스너와 CLI 포트 충돌, 브라우저 JS 탐색·다운로드 UI·반응형 배치, 다른 파일 형식의 외부 변환 및 저장소 손상에 대한 500 응답은 **미검증**이다.

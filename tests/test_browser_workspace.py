@@ -1,4 +1,6 @@
+import os
 import re
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +8,7 @@ from unicodedata import normalize
 from unittest.mock import patch
 
 from app import aligned_tables, app, approval_token, workbook_token
-from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_url, workspace_port
+from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
 from delimited import TABLE_NAME, table_rows
 from desktop.bridge import desktop_workspace, open_browser_view
 import store
@@ -146,11 +148,48 @@ class BrowserWorkspaceTests(unittest.TestCase):
         self.assertEqual(rows[1][1], ["a", "updated"])
         self.assertEqual(source, [[1, 2, 3, None], [1, 3, 2, 4]])
 
+    def test_foreground_entry_point_passes_loopback_and_selected_port_to_flask(self):
+        for environment, port in (({}, 8796), ({"DOCVERS_PORT": "48796"}, 48796)):
+            with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True), \
+                    patch("store.initialize") as initialize, patch("flask.Flask.run") as serve:
+                runpy.run_path(str(Path(app.root_path) / "app.py"), run_name="__main__")
+                initialize.assert_called_once_with()
+                serve.assert_called_once_with(host="127.0.0.1", port=port)
+
+        for value in ("invalid", "0", "65536"):
+            with self.subTest(value=value), patch.dict(os.environ, {"DOCVERS_PORT": value}), \
+                    patch("store.initialize"), patch("flask.Flask.run") as serve:
+                with self.assertRaises(ValueError):
+                    runpy.run_path(str(Path(app.root_path) / "app.py"), run_name="__main__")
+                serve.assert_not_called()
+
+    def test_default_ports_are_ordered_and_wrap_at_end_of_dynamic_range(self):
+        with patch.dict(os.environ, {}, clear=True), patch("browser_viewer.STORE_ID", "00003fff"):
+            self.assertEqual(list(viewer_ports()), [8796, 65535, *range(49152, 49159)])
+
     def test_existing_viewer_is_reused_even_when_preferred_port_is_free(self):
-        with patch("browser_viewer.viewer_ports", return_value=[8796, 50123]), \
-                patch("browser_viewer.viewer_status", side_effect=[None, True]), \
+        with patch.dict(os.environ, {}, clear=True), patch("browser_viewer.STORE_ID", "00003fff"), \
+                patch("browser_viewer.viewer_status", side_effect=[None, True]) as status, \
                 patch("browser_viewer.ensure_viewer") as start:
-            self.assertEqual(workspace_port(), 50123)
+            self.assertEqual(workspace_port(), 65535)
+            self.assertEqual([call.args[0] for call in status.call_args_list], [8796, 65535])
+            start.assert_not_called()
+
+    def test_occupied_default_leaves_first_free_alternate_for_startup(self):
+        with patch.dict(os.environ, {}, clear=True), patch("browser_viewer.STORE_ID", "00003fff"), \
+                patch("browser_viewer.viewer_status", side_effect=[False, None, None, *([False] * 6)]), \
+                patch("browser_viewer.ensure_viewer", return_value=True) as start:
+            self.assertEqual(workspace_port(), 65535)
+            start.assert_called_once_with(65535)
+
+    def test_occupied_fixed_port_has_no_fallback(self):
+        with patch.dict(os.environ, {"DOCVERS_PORT": "48796"}), \
+                patch("browser_viewer.viewer_status", return_value=False) as status, \
+                patch("browser_viewer.ensure_viewer") as start:
+            self.assertEqual(list(viewer_ports()), [48796])
+            with self.assertRaisesRegex(ValueError, r"48796.*DOCVERS_PORT"):
+                workspace_port()
+            status.assert_called_once_with(48796)
             start.assert_not_called()
 
     def test_native_copy_uses_workspace_url_without_launching_browser(self):
