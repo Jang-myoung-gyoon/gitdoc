@@ -115,6 +115,11 @@ fn is_break_key(event: &Event) -> bool {
         if !(modifiers.alt || modifiers.command || modifiers.ctrl || modifiers.mac_cmd))
 }
 
+/// Enter without Shift. Shift+Enter stays a line break inside the paragraph.
+fn is_paragraph_key(event: &Event) -> bool {
+    is_break_key(event) && matches!(event, Event::Key { modifiers, .. } if !modifiers.shift)
+}
+
 fn line_break_text(event: &Event) -> Option<usize> {
     let (Event::Text(value) | Event::Paste(value) | Event::Ime(ImeEvent::Commit(value))) = event else {
         return None;
@@ -196,6 +201,8 @@ pub(super) struct Selection {
     pub reveal_y: Option<f32>,
     pub break_pending: bool,
     pub break_input: Vec<Event>,
+    /// Enter taken from a Hangul body paragraph before the text widget saw it.
+    pub hangul_break: bool,
 }
 
 impl Selection {
@@ -399,8 +406,41 @@ impl Editor {
         None
     }
 
+    /// A focused Hangul body paragraph, where Enter splits the source paragraph.
+    /// Table cells keep their own line-break handling.
+    pub(super) fn hangul_paragraph_focused(&self, ctx: &Context) -> bool {
+        self.format == Format::Hangul && self.inline_cell.is_none()
+            && self.text.as_ref().is_some_and(|edit| {
+                // `focus` is the pending focus request of a paragraph just entered.
+                edit.target.cell.is_none() && self.selected == Some(edit.target)
+                    && (edit.focus || ctx.memory(|memory| {
+                        memory.has_focus(text_id(self.session, self.history_page, edit.target))
+                    }))
+            })
+    }
+
+    /// Request the split for an Enter taken in this frame. Other commands win;
+    /// the key then waits for the next frame in front of the input after it.
+    pub(super) fn hangul_body_break(&mut self, ctx: &Context, blocked: bool) -> Option<Command> {
+        if !std::mem::take(&mut self.docx_selection.hangul_break) {
+            return None;
+        }
+        if blocked || !self.engine_ready() || !self.hangul_paragraph_focused(ctx) || self.selection(ctx).is_none() {
+            self.docx_selection.break_input.insert(0, enter_key());
+            ctx.request_repaint();
+            return None;
+        }
+        self.docx_selection.break_pending = true;
+        Some(self.request(ctx, "hangul_text_break", json!({"digest": self.edit_digest})))
+    }
+
     pub(super) fn handle_docx_break_input(&mut self, ctx: &Context) {
-        let editing = self.is_docx() && (self.inline_cell.is_some() || self.text.as_ref().is_some_and(|edit| {
+        if std::mem::take(&mut self.docx_selection.hangul_break) {
+            // An earlier frame returned before requesting the split.
+            self.docx_selection.break_input.insert(0, enter_key());
+        }
+        let hangul = self.hangul_paragraph_focused(ctx);
+        let editing = hangul || self.is_docx() && (self.inline_cell.is_some() || self.text.as_ref().is_some_and(|edit| {
             edit.focus || ctx.memory(|memory| memory.has_focus(text_id(self.session, self.history_page, edit.target)))
         }));
         if editing {
@@ -416,7 +456,11 @@ impl Editor {
             }));
             return;
         }
-        if !self.docx_selection.break_input.is_empty() {
+        // A deferred Hangul Enter must not reach the text widget as a line break
+        // while another request runs. Replay it once the engine can split again.
+        let hangul_waits = self.format == Format::Hangul && !self.engine_ready()
+            && self.docx_selection.break_input.iter().any(is_paragraph_key);
+        if !self.docx_selection.break_input.is_empty() && !hangul_waits {
             let mut events = std::mem::take(&mut self.docx_selection.break_input);
             if self.text.is_some() || self.inline_cell.is_some() {
                 ctx.input_mut(|input| {
@@ -462,6 +506,27 @@ impl Editor {
                     break_seen |= is_break_key(event);
                     true
                 });
+            });
+        }
+        if hangul && self.engine_ready() && self.doc_keys_available(ctx)
+            && self.pending_insertion.is_none() && self.text_drag.is_none()
+        {
+            // Take Enter before the text widget, which would insert `hp:lineBreak`.
+            // Input after it waits for the caret in the new paragraph.
+            ctx.input_mut(|input| {
+                let mut taken = false;
+                input.events.retain(|event| {
+                    if taken {
+                        if is_edit_input(event) {
+                            self.docx_selection.break_input.push(event.clone());
+                            return false;
+                        }
+                        return true;
+                    }
+                    taken = is_paragraph_key(event);
+                    !taken
+                });
+                self.docx_selection.hangul_break = taken;
             });
         }
     }

@@ -260,6 +260,8 @@ In a mapped DOCX body paragraph, use ↑ and ↓ to move by visual line. Hold Sh
 
 In DOCX, press Enter to start a separate paragraph or Shift+Enter to start a new line within the current paragraph. Both keys work with change tracking off in editable plain-text body paragraphs and regular table cells with identifiable positions. Each paragraph has its own alignment and spacing. Fields, links, embedded objects, and unresolved revisions restrict paragraph splitting.
 
+In HWP and HWPX body text, Enter likewise saves a separate paragraph with the same paragraph and character formatting and puts the caret at its start, and Shift+Enter adds a line break inside the paragraph. Automatic wrapping never adds a line break to the file. Table cells keep their current line-break behavior.
+
 In DOCX, HWP, and HWPX, click inside a supported table cell to place the caret and type on the page, including in empty cells. Use the arrow keys to move the caret and hold Shift to extend the selection. In the single-line cell editor, Tab or Shift+Tab moves to the next or previous editable cell in the same table. Navigation stops at the table edge or an unsupported neighbor. In HWP and HWPX, Enter applies the current cell. Esc cancels pending input, and Undo and Redo are available before saving. Protected, merged, nested, or ambiguous cells show an explanation. **수정안 저장** creates a new version in the original format.
 
 In DOC, open **문서 표** and choose a cell by its row and column. Edit its text, paste a tab-separated range, or use the row, column, merge, and split controls. **DOC 표 속성** fits column widths to the current content, distributes columns, repeats header rows, controls page splitting, shades a cell, sorts rows, or splits the table.
