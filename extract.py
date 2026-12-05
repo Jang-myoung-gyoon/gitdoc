@@ -216,9 +216,9 @@ def extract(extension, data):
             source.write_bytes(data)
             if extension == "hwp":
                 command = Path(sys.executable).with_name("hwp5txt.exe" if os.name == "nt" else "hwp5txt")
-                # Release packages ship the converter module without its launcher script.
+                # The bundled converter must not write bytecode into the signed app.
                 command = [str(command)] if command.is_file() else [
-                    sys.executable, "-c", "from hwp5.hwp5txt import main; main()"]
+                    sys.executable, "-B", "-c", "from hwp5.hwp5txt import main; main()"]
                 try:
                     result = subprocess.run([*command, str(source)], capture_output=True,
                                             check=True, timeout=20)
@@ -226,7 +226,8 @@ def extract(extension, data):
                     from preview import rhwp_command, run_converter
 
                     output = folder / "document.hwpx"
-                    run_converter([rhwp_command(), "export-hwpx", str(source), str(output)], folder)
+                    run_converter([rhwp_command(), "export-hwpx", str(source), str(output)], folder,
+                                  env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
                     yield from office_lines("hwpx", output.read_bytes())
                 else:
                     yield from result.stdout.decode("utf-8").splitlines()

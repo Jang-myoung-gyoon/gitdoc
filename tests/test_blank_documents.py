@@ -18,6 +18,7 @@ import store
 from blank_documents import WORD_CONTENT_TYPE, blank_bytes
 from desktop.bridge import OPERATIONS, CanvasSession, content, create_blank, edit, library, save_file, view
 from editing import OPC_REL, OPC_TYPE, WORD, open_package, parse_part, rewrite_package
+from extract import extract
 from mcp_server import create_blank_document, get_preview_info, list_branches, render_document_page
 from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command, rhwp_version
 
@@ -276,6 +277,68 @@ class BlankDocumentTests(unittest.TestCase):
             with patch("preview.PACKAGED", True):
                 with self.assertRaises(PreviewError):
                     rhwp_command(require_current=True)
+
+    def test_packaged_rhwp_precedes_path_and_data_tools_but_respects_override(self):
+        root = store.DATABASE.parent / "GitDoc 설치"
+        engine = root / "app" if os.name == "nt" else root / "Contents/Resources/app"
+        binary = root / ("rhwp.exe" if os.name == "nt" else "Contents/MacOS/rhwp")
+        binary.parent.mkdir(parents=True)
+        binary.touch()
+        reported = {str(binary): b"rhwp v0.9.0\n"}
+        self.addCleanup(rhwp_version.cache_clear)
+
+        def probe(args, _folder, env):
+            if args[0] not in reported:
+                raise PreviewError("missing")
+            return reported[args[0]]
+
+        with patch.object(store, "ROOT", engine), patch.object(store, "PACKAGED", True), \
+                patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("preview.executable") as fallback, \
+                patch("preview.run_converter", side_effect=probe) as run:
+            self.assertEqual(rhwp_command(), str(binary))
+            run.assert_not_called()
+            self.assertEqual(rhwp_command(require_current=True), str(binary))
+            self.assertEqual([item.args[0] for item in run.call_args_list], [[str(binary), "--version"]])
+            fallback.assert_not_called()
+            # A damaged or stale bundle never falls back to PATH or data-folder tools.
+            for output in (b"rhwp v0.8.7\n", b"broken\n"):
+                with self.subTest(output=output):
+                    reported[str(binary)] = output
+                    binary.write_bytes(output)
+                    with self.assertRaises(PreviewError):
+                        rhwp_command(require_current=True)
+                    with patch("blank_documents.run_converter") as create, \
+                            self.assertRaisesRegex(ValueError, r"설치본.*rhwp 0\.9\.0.*다시 설치"):
+                        create_blank("새 한글", "hwpx")
+                    create.assert_not_called()
+            fallback.assert_not_called()
+            with patch.dict(os.environ, {"DOCVERS_RHWP": "explicit-rhwp"}):
+                self.assertEqual(rhwp_command(), "explicit-rhwp")
+                with self.assertRaises(PreviewError):
+                    rhwp_command(require_current=True)
+
+    def test_hwp_extraction_fallback_uses_selected_tool_offline(self):
+        bundled_python = str(store.DATABASE.parent / "python" / Path(sys.executable).name)
+
+        def convert(args, _folder, *, env):
+            self.assertEqual(args[:2], ["bundled-rhwp", "export-hwpx"])
+            self.assertEqual(env["RHWP_WEBFONT_OFFLINE"], "1")
+            self.assertEqual(Path(args[2]).read_bytes(), b"test HWP")
+            Path(args[3]).write_bytes(b"converted HWPX")
+
+        with patch("extract.sys.executable", bundled_python), \
+                patch("extract.subprocess.run", side_effect=FileNotFoundError) as pyhwp, \
+                patch("preview.rhwp_command", return_value="bundled-rhwp"), \
+                patch("preview.run_converter", side_effect=convert) as converter, \
+                patch("extract.office_lines", return_value=["한글"]) as lines, \
+                patch.dict(os.environ, {"RHWP_WEBFONT_OFFLINE": "0"}):
+            self.assertEqual(list(extract("hwp", b"test HWP")), ["한글"])
+        pyhwp.assert_called_once()
+        self.assertEqual(pyhwp.call_args.args[0][:-1], [
+            bundled_python, "-B", "-c", "from hwp5.hwp5txt import main; main()",
+        ])
+        converter.assert_called_once()
+        lines.assert_called_once_with("hwpx", b"converted HWPX")
 
     def test_hangul_desktop_canvas_and_mcp_protocol_round_trip(self):
         try:
