@@ -525,6 +525,8 @@ class CanvasSession:
         result = self.remember_frame(working.page(**params))
         if sequence is not None:
             self.edit_sequence = sequence
+            if self.extension in ("hwp", "hwpx"):
+                result["request_sequence"] = sequence
         return result
 
     def active(self, generation=None, sequence=None):

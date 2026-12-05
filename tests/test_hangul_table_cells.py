@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from copy import deepcopy
@@ -261,8 +262,25 @@ class HangulTableCellTests(unittest.TestCase):
         cells = {tuple(cell["coordinate"]): cell for cell in table["cells"]}
         self.assertEqual(cells[(1, 0)]["text"], cells[(1, 1)]["text"])
         self.assertLess(cells[(1, 0)]["box"][0], cells[(1, 1)]["box"][0])
-        with Image.open(opened["image"]) as image:
-            first = image.convert("RGB")
+        def pixels(snapshot):
+            if frame := snapshot.get("native_frame"):
+                self.assertEqual((frame["revision"], frame["page"]),
+                                 (snapshot["edit_digest"], snapshot["page"]))
+                return Image.frombytes("RGBA", (frame["width"], frame["height"]),
+                                       Path(frame["path"]).read_bytes()).convert("RGB")
+            with Image.open(snapshot["image"]) as image:
+                return image.convert("RGB")
+
+        if opened.get("native_frame"):
+            for coordinate in [(1, 0), (1, 1)]:
+                cell = cells[coordinate]
+                rows = cell["inline"]["rows"]
+                self.assertEqual(rows[0][0], 0)
+                if len(rows[0]) == 4:  # Native worker visual row with exact line height.
+                    self.assertGreater(rows[0][3], 0)
+                    self.assertEqual(rows[-1][0] + len(rows[-1][2]) - 1, len(cell["text"]))
+                    self.assertTrue(all(a < b for _, _, xs, _ in rows for a, b in zip(xs, xs[1:])))
+        first = pixels(opened)
         protected = [cells[(1, 0)]["box"]]
         target_box = [cells[(1, 1)]["box"]]
         action = {"address": address, "coordinate": [1, 1],
@@ -273,8 +291,13 @@ class HangulTableCellTests(unittest.TestCase):
             current = {tuple(cell["coordinate"]): cell["text"] for cell in current_table["cells"]}
             self.assertEqual(current, {key: expected_text if key == (1, 1) else cell["text"]
                                        for key, cell in cells.items()})
-            with Image.open(snapshot["image"]) as image:
-                frame = image.convert("RGB")
+            frame = pixels(snapshot)
+            if stage in ("rendered", "reopened") and (directory := os.environ.get("DOCVERS_QA_ARTIFACTS")):
+                artifacts = Path(directory)
+                artifacts.mkdir(parents=True, exist_ok=True)
+                for name, image in (("before", first), ("after", frame),
+                                    ("diff", ImageChops.difference(first, frame))):
+                    image.save(artifacts / f"{extension}-cell-{stage}-{name}.png")
             with self.subTest(extension=extension, stage=stage):
                 outside, target, report = pixel_checkpoint(
                     extension, first, frame, protected, target_box, "cell-replace-" + stage,
