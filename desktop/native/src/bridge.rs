@@ -157,7 +157,11 @@ impl Bridge {
             let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
             let mut line = String::new();
             let mut renderer = None;
+            let mut editor_image: Option<(String, PageImage)> = None;
             for request in input {
+                if matches!(request.op, "deck_open" | "deck_close" | "deck_save") {
+                    editor_image = None;
+                }
                 let mut call = |op: &str, params: &Value| {
                     writeln!(stdin, "{}", json!({"op":op,"params":params}))
                         .map_err(|error| error.to_string())?;
@@ -196,9 +200,20 @@ impl Bridge {
                         // Copy the bounded frame before the next request can reuse the canvas file.
                         if value["native_frame"].is_null() {
                             if let Some(path) = value["image"].as_str() {
-                                images.push(decode_preview(path).ok());
+                                let immutable = value["immutable_image"] == true;
+                                let cached = editor_image
+                                    .as_ref()
+                                    .filter(|(previous, _)| immutable && previous == path)
+                                    .map(|(_, image)| image.clone());
+                                let image = cached.or_else(|| decode_preview(path).ok());
+                                editor_image = image
+                                    .as_ref()
+                                    .filter(|_| immutable)
+                                    .map(|image| (path.to_owned(), image.clone()));
+                                images.push(image);
                             }
                         } else {
+                            editor_image = None;
                             images.push(decode_canvas_preview(&value)?);
                         }
                         Ok(value)
