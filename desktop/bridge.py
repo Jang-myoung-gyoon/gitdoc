@@ -34,11 +34,12 @@ from page_text import page_text
 from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
 import render_trace
 from store import (
-    VERSION_FIELDS, branch_history, branch_list, create_document, database, desktop_review_enabled, find_branch,
+    VERSION_FIELDS, branch_list, create_document, database, desktop_review_enabled, find_branch,
     detached_branch_document, find_document, find_version, first_parent_ids, initialize, merge_state, new_branch,
     search_documents, set_desktop_review, split_origin, text_diff, view_branch,
 )
 from uploads import MAX_FILE, load_local_file, prepare_upload
+import version_reader
 from workbook import read_workbook
 from pdf_edit import extract_pdf_pages, extract_separate_pdf_pages
 from pdf_text_edit import pdf_text_targets
@@ -63,7 +64,7 @@ def detail(doc, branch=None, version=None):
         if active is None and branch and (detached := detached_branch_document(db, doc, branch)):
             raise ValueError(f"분리된 브랜치입니다. 새 문서 ID: {detached['document_id']}")
         active = require(active, "브랜치")
-        history = [dict(row) for row in branch_history(db, active)]
+        history = version_reader.history(db, active)
         if opened and opened["split_document_id"] is not None and all(row["id"] != version for row in history):
             history.append(dict(opened))
         origin = split_origin(db, doc)
@@ -91,8 +92,7 @@ def versions(doc, values, text=False):
 
 
 def content(doc, version):
-    with database() as db:
-        return item(db, doc, version, "content")["content"]
+    return require(version_reader.content(doc, version), "버전")
 
 
 def page_path(record):
