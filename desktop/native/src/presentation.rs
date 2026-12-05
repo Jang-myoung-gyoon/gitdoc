@@ -8,6 +8,7 @@ mod object_move;
 pub(crate) mod pixel_qa;
 mod shape_tools;
 mod table_cells;
+mod table_clipboard;
 mod text_history;
 mod text_sizes;
 mod toolbar;
@@ -297,6 +298,7 @@ pub struct Editor {
     failed_paragraph: Option<Text>,
     pending_target: Option<Target>,
     pending_event: Option<Event>,
+    table_paste_at_caret: bool,
     pending_insertion: Option<(&'static str, Value)>,
     find_replace: find_replace::FindReplace,
     word_find: find_replace::WordFind,
@@ -402,6 +404,7 @@ impl Editor {
             failed_paragraph: None,
             pending_target: None,
             pending_event: None,
+            table_paste_at_caret: false,
             pending_insertion: None,
             find_replace: find_replace::FindReplace::default(),
             word_find: find_replace::WordFind::default(),
@@ -515,6 +518,10 @@ impl Editor {
         }
         if let Some(copied) = result["word_text_copied"].as_bool() {
             self.word_text_copied = copied;
+        }
+        self.copy_table_fragment(ctx, result);
+        if result["table_clipboard"]["action"] == "paste" {
+            self.table_paste_at_caret = false;
         }
         self.undo = result["undo"] == true;
         self.redo = result["redo"] == true;
@@ -666,6 +673,7 @@ impl Editor {
             .sort_by_cached_key(|name| (!hangul_font_families.contains(name), name.to_lowercase()));
         self.font_families.dedup();
         self.page_moves.replace_layout(result);
+        self.show_table_clipboard(result);
         self.hangul_language_fonts =
             serde_json::from_value(result["hangul_language_fonts"].clone()).unwrap_or_default();
         self.page_tables = serde_json::from_value(result["tables"].clone()).unwrap_or_default();
@@ -851,6 +859,9 @@ impl Editor {
             self.saving = false;
             cell.refocus();
         }
+        if std::mem::take(&mut self.table_paste_at_caret) && let Some(edit) = &mut self.text {
+            edit.focus = true;
+        }
         if let Some(pending) = self.pending_input.take()
             && let Some(history) = pending.history
             && let Some(edit) = &mut self.text
@@ -892,7 +903,10 @@ impl Editor {
 
     pub(crate) fn sequence_request(&mut self, mut request: Value) -> Value {
         if self.format == Format::Hangul {
-            self.hangul_requested_page = if request["operation"] == "find" {
+            // Find and Enter can move the caret to a later page.
+            self.hangul_requested_page = if request["operation"] == "find"
+                || request["operation"] == "hangul_text_break"
+            {
                 None
             } else {
                 request["number"].as_u64().map(|page| page as usize)
@@ -1268,6 +1282,7 @@ impl Editor {
                 operation,
                 "page"
                     | "docx_text_break"
+                    | "hangul_text_break"
                     | "find"
                     | "replace_all"
                     | "replace_current"
@@ -1284,6 +1299,7 @@ impl Editor {
                     | "delete_object"
                     | "delete_table"
                     | "move_page_object"
+                    | "table_clipboard"
                     | "doc_shape_color"
                     | "doc_picture"
                     | "doc_table"
@@ -1860,6 +1876,9 @@ impl Editor {
         {
             return Some(command);
         }
+        if let Some(command) = self.hangul_body_break(ui.ctx(), command.is_some() || action.is_some()) {
+            return Some(command);
+        }
         if self.saving {
             if self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::composing) {
                 return None;
@@ -1940,6 +1959,11 @@ impl Editor {
             return self.move_doc_caret(ui.ctx(), target, range);
         }
         action = action.or(doc_action).or_else(|| (!doc).then(|| self.shortcuts(ui.ctx())).flatten());
+        if let Some((operation @ ("copy" | "cut"), _)) = &action
+            && let Some(handled) = self.toolbar_table_clipboard(ui.ctx(), operation)
+        {
+            return handled;
+        }
         match action {
             Some(("select", value)) => {
                 self.selected_shape = None;
@@ -2434,6 +2458,15 @@ impl Editor {
         );
         if let Some(value) = drop {
             return Some(self.request(ui.ctx(), "move_page_object", value));
+        }
+        if handling_move && can_move
+            && ui.input(|input| input.pointer.button_released(PointerButton::Primary))
+        {
+            self.focus_table_object(ui.ctx());
+        }
+        // Before the body and cell editors read this frame's clipboard events.
+        if let Some(command) = self.route_table_clipboard(ui.ctx()) {
+            return Some(command);
         }
         let mapped_cell = !handling_move && !picking && self.track_hangul_cell_pointer(ui, canvas);
         let mapped_pointer = handling_move || mapped_cell || (!picking

@@ -1068,8 +1068,9 @@ mod tests {
             choose_size(&ctx, &mut editor, area, 32);
             assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[2, 3, 28]]));
             frame(&ctx, &mut editor, area, vec![Event::Text("한".into())]);
+            // Shift+Enter is the in-paragraph line break. Hangul Enter splits the paragraph.
             let enter = Event::Key {
-                key: Key::Enter, physical_key: None, modifiers: Modifiers::NONE,
+                key: Key::Enter, physical_key: None, modifiers: Modifiers::SHIFT,
                 pressed: true, repeat: false,
             };
             frame(&ctx, &mut editor, area, vec![enter]);
@@ -2144,7 +2145,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]).1.is_none());
         assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 ");
 
-        frame(&ctx, &mut editor, size, vec![key(Key::Enter, Modifiers::NONE)]);
+        frame(&ctx, &mut editor, size, vec![key(Key::Enter, Modifiers::SHIFT)]);
         frame(&ctx, &mut editor, size, vec![Event::Paste("여러 단어".into())]);
         assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 \n여러 단어");
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
@@ -2163,12 +2164,13 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let typed = format!("{entered}다음 B12");
         let end = original.chars().count();
         let size = vec2(1200.0, 960.0);
+        // The local line break. Hangul Enter requests a source paragraph split instead.
         let enter = Event::Key {
             key: Key::Enter,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers: Modifiers::SHIFT,
         };
         for format in [Format::Hangul, Format::Word, Format::Slides] {
             let ctx = Context::default();
@@ -2423,6 +2425,94 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                     && value["value"]["destination"] == json!([0, 2])
             ));
         }
+    }
+
+    #[test]
+    fn selected_hangul_table_owns_one_clipboard_command_per_keystroke() {
+        let ctx = Context::default();
+        let size = vec2(1000.0, 1000.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.zoom = 125.0;
+        editor.edit_digest = "original".into();
+        editor.page_moves.replace_layout(&json!({
+            "move_layout": "clip-layout",
+            "object_moves": [{
+                "kind": "table", "address": [0, 5, 0], "box": [0.3, 0.15, 0.5, 0.21],
+                "targets": [{"address": [0, 2], "edge": "after", "line": [0.15, 0.45, 0.8]}]
+            }]
+        }));
+        editor.page_tables = serde_json::from_value(json!([{
+            "address": [0, 5, 0], "box": [0.3, 0.15, 0.5, 0.21], "rows": 1, "columns": 1,
+            "cells": [{
+                "coordinate": [0, 0], "box": [0.3, 0.15, 0.5, 0.21],
+                "inline": {"text": "ABC", "rows": [[0, 0.18, [0.32, 0.335, 0.35, 0.365]]],
+                           "size": 11.0}
+            }]
+        }])).unwrap();
+        let marker = "A\tB\n[GitDoc 표 조각 0123456789abcdef]";
+        let table_command = |command: Option<Command>| match command {
+            Some(Command::Page(params)) if params["operation"] == "table_clipboard" => Some(params["value"].clone()),
+            _ => None,
+        };
+        // Without an object selection the shortcuts are not table commands.
+        assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Copy, Event::Cut]).1).is_none());
+        let texture = editor.image.as_ref().unwrap().id();
+        let canvas_bounds = |output: FullOutput| output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).expect("page canvas");
+        let canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+        let cell = canvas.min + canvas.size() * vec2(0.335, 0.18);
+        assert!(click(&ctx, &mut editor, size, cell).is_none());
+        assert!(editor.inline_cell.is_some());
+        assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Copy]).1).is_none());
+        let canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+        let border = pos2(canvas.left() + canvas.width() * 0.3 - 2.0, canvas.top() + canvas.height() * 0.18);
+        assert!(click(&ctx, &mut editor, size, border).is_none());
+        assert!(editor.inline_cell.is_none());
+        assert!(editor.selected_cell.is_none());
+
+        // Duplicate platform events for one keystroke produce a single copy request.
+        let copy = table_command(frame(&ctx, &mut editor, size, vec![Event::Copy, Event::Copy]).1)
+            .expect("table copy");
+        assert_eq!(copy["action"], "copy");
+        assert_eq!(copy["address"], json!([0, 5, 0]));
+        assert_eq!((copy["layout"].as_str(), copy["digest"].as_str()), (Some("clip-layout"), Some("original")));
+        // A repeated cut while the copy is pending is held, not sent or given to the text.
+        assert!(frame(&ctx, &mut editor, size, vec![Event::Cut]).1.is_none());
+        editor.waiting = false;
+        let cut = table_command(frame(&ctx, &mut editor, size, vec![Event::Cut]).1).expect("table cut");
+        assert_eq!(cut["action"], "cut");
+        editor.waiting = false;
+        // External clipboard text is never a table paste.
+        assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Paste("external".into())]).1).is_none());
+        let paste = table_command(frame(&ctx, &mut editor, size, vec![Event::Paste(marker.into())]).1)
+            .expect("paste after the selected table");
+        assert_eq!(paste["destination"], json!({"table": [0, 5, 0]}));
+        assert_eq!(paste["clipboard"], marker);
+        editor.waiting = false;
+
+        // The engine's fragment text reaches the system clipboard unchanged.
+        let output = ctx.run(RawInput::default(), |ctx| {
+            editor.copy_table_fragment(ctx, &json!({"table_clipboard": {"text": marker}}));
+        });
+        assert!(output.platform_output.commands.iter().any(|command| matches!(command,
+            OutputCommand::CopyText(value) if value == marker)));
+
+        // A body caret receives the table; ordinary text keeps the text paste.
+        editor.page_moves.clear_selection();
+        let body = Target { id: 1, cell: None };
+        editor.start_text(body, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        let paste = table_command(frame(&ctx, &mut editor, size, vec![Event::Paste(marker.into())]).1)
+            .expect("paste at the caret");
+        assert_eq!(paste["destination"], json!({"id": 1, "offset": 4}));
+        // A failed insertion returns the caret to the original paragraph.
+        editor.set_error("invalid insertion".into());
+        assert!(frame(&ctx, &mut editor, size, vec![Event::Paste(" plain".into())]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body plain");
+        // Copy and cut of body text never become table commands without an object selection.
+        assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Copy]).1).is_none());
     }
 
     #[test]
@@ -4026,9 +4116,10 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             assert_eq!(editor.selection(&ctx), Some([end, end]));
             let protected = row_region(&output, original, 0);
             let before = raster.render(&ctx, output);
+            // Shift+Enter keeps the line inside the same paragraph in every format.
             let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Key {
                 key: Key::Enter, physical_key: None, pressed: true, repeat: false,
-                modifiers: Modifiers::NONE,
+                modifiers: Modifiers::SHIFT,
             }]);
             assert_eq!(editor.text_edit().unwrap()["text"], entered);
             assert_eq!(editor.selection(&ctx), Some([end + 1, end + 1]));
@@ -5201,12 +5292,13 @@ for extension in sys.argv[2:]:
             assert!(clip.contains_rect(ink), "{extension}: resized inline ink {ink:?}, clip {clip:?}");
             capture(&mut raster, resized, "inline-size-before-enter");
             assert!(editor.step_history(&ctx, false).is_none());
+            // The in-paragraph line break; Hangul Enter splits the source paragraph.
             let enter = Event::Key {
                 key: Key::Enter,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: Modifiers::NONE,
+                modifiers: Modifiers::SHIFT,
             };
             let (break_frame, _) = frame_at(&ctx, &mut editor, size, vec![enter], Some(time + 0.5));
             let (break_text, break_clip) = break_frame
@@ -5461,26 +5553,15 @@ for extension in sys.argv[2:]:
                 image
             };
             let before = capture(&mut raster, initial, "before-enter");
-            let enter = Event::Key {
+            // DOCX and Hangul Enter split the paragraph. Shift+Enter is the
+            // in-paragraph break: DOCX `w:br` from the engine, Hangul `hp:lineBreak` in the draft.
+            let docx = extension == "docx";
+            let event = Event::Key {
                 key: Key::Enter,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: Modifiers::NONE,
-            };
-            // DOCX newline text now splits the paragraph. Shift+Enter is the
-            // in-paragraph break (`w:br`) and is applied by the document engine.
-            let docx = extension == "docx";
-            let event = if docx {
-                Event::Key {
-                    key: Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::SHIFT,
-                }
-            } else {
-                enter
+                modifiers: Modifiers::SHIFT,
             };
             let (initial, command) =
                 frame_at(&ctx, &mut editor, size, vec![event], Some(time + 0.5));
@@ -5877,7 +5958,7 @@ for extension in sys.argv[2:]:
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers: Modifiers::SHIFT,
         };
         frame(&ctx, &mut editor, size, vec![key]);
         frame(&ctx, &mut editor, size, vec![Event::Text("Second".into())]);
@@ -5926,7 +6007,7 @@ for extension in sys.argv[2:]:
         frame(&ctx, &mut editor, size, vec![]);
         let enter = Event::Key {
             key: Key::Enter, physical_key: None, pressed: true, repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers: Modifiers::SHIFT,
         };
         let (output, request) = frame(&ctx, &mut editor, size, vec![enter.clone()]);
         let Some(Command::Page(request)) = request else {
@@ -6133,7 +6214,7 @@ for extension in sys.argv[2:]:
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers: Modifiers::SHIFT,
         };
         let after = baseline(
             frame(&ctx, &mut editor, size, vec![enter]).0,
@@ -6169,16 +6250,67 @@ for extension in sys.argv[2:]:
         let key = |key| Event::Key {
             key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
         };
-        frame(&ctx, &mut editor, size, vec![key(Key::Enter)]);
+        let line_break = Event::Key {
+            key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT,
+        };
+        frame(&ctx, &mut editor, size, vec![line_break.clone()]);
         frame(&ctx, &mut editor, size, vec![Event::Text("첫".into())]);
         for _ in 0..3 {
             frame(&ctx, &mut editor, size, vec![key(Key::ArrowRight)]);
         }
-        frame(&ctx, &mut editor, size, vec![key(Key::Enter)]);
+        frame(&ctx, &mut editor, size, vec![line_break]);
         frame(&ctx, &mut editor, size, vec![Event::Text("둘".into())]);
         let (after, _) = frame(&ctx, &mut editor, size, vec![]);
         assert_eq!(editor.text.as_ref().unwrap().value, "가나\n첫 다라\n둘 마바");
         assert_eq!(font(after, "가나\n첫 다라\n둘 마바"), before);
+    }
+
+    #[test]
+    fn hangul_enter_splits_the_paragraph_after_ime_commit_and_types_in_the_new_one() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.edit_digest = "before-split".into();
+        editor.start_text(editor.objects[0].target, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        let enter = Event::Key {
+            key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        };
+        // The input method commits before Enter. The syllable stays in the first
+        // paragraph, the split happens once and later typing waits for the new caret.
+        let input = vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("한".into())),
+            Event::Ime(ImeEvent::Commit("한".into())),
+            Event::Ime(ImeEvent::Disabled),
+            enter,
+            Event::Text("다".into()),
+        ];
+        assert!(frame(&ctx, &mut editor, size, input).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Bo한dy");
+        let Some(Command::Page(request)) = frame(&ctx, &mut editor, size, vec![]).1 else {
+            panic!("Hangul Enter must request a source paragraph split");
+        };
+        assert_eq!(request["operation"], "hangul_text_break");
+        assert_eq!(request["value"]["digest"], "before-split");
+        assert_eq!(request["selection"], json!([3, 3]));
+        assert_eq!(request["text_edit"]["text"], "Bo한dy");
+        assert!(frame(&ctx, &mut editor, size, vec![Event::Text("라".into())]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Bo한dy");
+
+        let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
+        editor.update_background(&ctx, &json!({
+            "page": 1, "count": 1, "edit_digest": "split", "width": 612, "height": 792,
+            "objects": [
+                {"id": 1, "box": [0.2, 0.3, 0.8, 0.32], "text": "Bo한"},
+                {"id": 2, "box": [0.2, 0.33, 0.8, 0.35], "text": "dy"},
+            ],
+            "selected": {"id": 2}, "hangul_selection": [0, 0], "undo": true,
+        }), Some(page)).unwrap();
+        assert_eq!(editor.text.as_ref().unwrap().target.id, 2);
+        assert!(frame(&ctx, &mut editor, size, vec![]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "다라dy");
+        assert_eq!(editor.selection(&ctx), Some([2, 2]));
     }
 
     #[test]

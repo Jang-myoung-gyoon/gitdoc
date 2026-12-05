@@ -18,7 +18,7 @@ import olefile
 from lxml import etree
 from pypdfium2 import PdfiumError
 
-from desktop import docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move
+from desktop import docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move, table_clipboard
 from desktop.cell_text import UNSAFE_CELL, validate_edits
 from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
@@ -55,6 +55,9 @@ from desktop.hangul_format import (
     format_paragraph, formatting_catalog, language_font_catalog, text_with_breaks, verify_partial_character_format,
 )
 from desktop import legacy_word_text
+from desktop.hangul_paragraphs import (
+    BREAK_TARGET as HANGUL_BREAK_TARGET, blank_paragraphs, split_hwpx, split_plan, verify_split,
+)
 from desktop.hangul_native import NativeHangul, native_fonts, native_glyph_lines, native_visual_rows, native_worker
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
@@ -619,7 +622,7 @@ def hangul_fragments(source, pages, texts):
     return resolved
 
 
-def hwp_locations(source, page, placement, text, *, rendered=None, fragments=None):
+def hwp_locations(source, page, placement, text, *, rendered=None, fragments=None, blank=()):
     folder = source.parent
     number = page - 1
     section = placement["section"]
@@ -706,15 +709,22 @@ def hwp_locations(source, page, placement, text, *, rendered=None, fragments=Non
                           "box": [ink[0], ink[1], max(ink[2], .85), ink[3]], "ink": ink,
                           "size": max(8, min(40, (positions[0][3]-positions[0][1])*height*.75)),
                           **({"hangul_fragment": fragment} if fragment is not None else {})})
-    if text == {(section, 0): ""} and not tables and full == {0} and 0 in empty_lines:
-        box = empty_lines[0]
+    # Empty paragraphs, such as one made by Enter at a paragraph end, accept a caret.
+    blank = {paragraph for sec, paragraph in blank if sec == section}
+    if text == {(section, 0): ""} and not tables and full == {0}:
+        blank.add(0)
+    for paragraph in sorted((full & blank) - set(lines)):
+        if text.get((section, paragraph)) != "" or paragraph not in empty_lines:
+            continue
+        box = empty_lines[paragraph]
         x, y, w, h = (box[key] for key in ("x", "y", "w", "h"))
         if min(width, height, w, h) > 0:
             bounds = [x/width, y/height, (x+w)/width, (y+h)/height]
-            items.append({"id": hwp_id(section, 0), "name": "빈 문단", "text": "", "box": bounds,
+            items.append({"id": hwp_id(section, paragraph), "name": "빈 문단", "text": "", "box": bounds,
                           "blank_caret": True,
                           "ink": [bounds[0], bounds[1], (x + min(w, h * 2))/width, bounds[3]],
                           "size": max(8, min(40, h * .75))})
+    items.sort(key=lambda item: item["id"])
     return items, tables, table_cells, cell_text_geometry
 
 
@@ -755,15 +765,37 @@ def verify_hwp_streams(source, output, section, message=GRID_MISMATCH, *, doc_in
             raise ValueError(message)
 
 
+def hangul_text_offset(source, original, section, paragraph):
+    """Engine offset of the paragraph's first editable character."""
+    if not original:
+        return 0
+    matches = json.loads(rhwp(["search", str(source), original, "--json"], source.parent))["matches"]
+    address = [m for m in matches if m["section"] == section and m["paragraph"] == paragraph]
+    if len(address) != 1:
+        raise ValueError("한글 원본에서 선택한 문단을 정확히 확인할 수 없습니다.")
+    return address[0]["charOffset"]
+
+
+def split_hangul_paragraph(folder, extension, data, section, paragraph, caret):
+    """Split one body paragraph at the caret and keep the source format."""
+    source = folder / f"split-source.{extension}"
+    source.write_bytes(data)
+    before = hangul_xml(source)
+    text = split_plan(before, section, paragraph, caret)
+    offset = hangul_text_offset(source, text, section, paragraph)
+    output = folder / f"split-output.{extension}"
+    try:
+        rhwp(["edit", "split-paragraph", str(source), "--section", str(section), "--para", str(paragraph),
+              "--offset", str(offset + caret), "-o", str(output)], folder)
+    except PreviewError as error:
+        raise ValueError("한글 문단을 나눌 수 없습니다. 설치한 rhwp의 편집 명령을 확인하세요.") from error
+    verify_split(before, hangul_xml(output), section, paragraph, caret)
+    return output.read_bytes()
+
+
 def change_hwp(source, original, value, section, paragraph):
     folder = source.parent
-    offset = 0
-    if original:
-        matches = json.loads(rhwp(["search", str(source), original, "--json"], folder))["matches"]
-        address = [m for m in matches if m["section"] == section and m["paragraph"] == paragraph]
-        if len(address) != 1:
-            raise ValueError("한글 원본에서 선택한 문단을 정확히 확인할 수 없습니다.")
-        offset = address[0]["charOffset"]
+    offset = hangul_text_offset(source, original, section, paragraph)
     left = 0
     for a, b in zip(original, value):
         if a != b:
@@ -926,6 +958,9 @@ class PagedEditor:
         self.word_move_boxes = {}
         self.hwp_move_xml = None
         self.texts = {}
+        self.hangul_blank_paragraphs = set()
+        # Caret before and after each Hangul paragraph split, keyed by the split state.
+        self.hangul_break_history = {}
         self.locations = []
         self.page_objects = []
         self.page_count = 0
@@ -1220,6 +1255,7 @@ class PagedEditor:
             number = max(1, min(count, number))
             width, height = sizes[number-1]
         texts, locations = self.texts, self.locations
+        blank_texts = self.hangul_blank_paragraphs
         shapes, shape_xml = self.shapes, self.shape_xml
         formatting = self.hangul_formatting
         paragraph_formats, hangul_fonts = self.hangul_paragraph_formatting, self.hangul_fonts
@@ -1239,6 +1275,7 @@ class PagedEditor:
                 if changed:
                     content = (native_xml if extension == "hwp" else data) if native_frame else hangul_xml(source)
                     texts = dict(hwp_paragraphs(content))
+                    blank_texts = blank_paragraphs(content)
                     expected_texts = self.native_expected.pop(key, None) if native_frame else None
                     if expected_texts is None and preserve_hangul_text:
                         expected_texts = self.texts
@@ -1321,7 +1358,7 @@ class PagedEditor:
                         rhwp(["export-render-tree", str(source), "-p", str(number-1), "-o", str(folder)], folder)
                     rendered = json.loads(tree.read_bytes())
                 objects, tables, page_cells, cell_geometry = hwp_locations(
-                    source, number, placement, texts, rendered=rendered, fragments=fragments)
+                    source, number, placement, texts, rendered=rendered, fragments=fragments, blank=blank_texts)
                 render_bounds = rendered["bbox"]
                 if (self.hwp_shapes_allowed and direct_hangul_layout
                         and abs(render_bounds["w"] - width * 96 / 72) < 1
@@ -1599,6 +1636,7 @@ class PagedEditor:
         self.cell_catalog = native_cells
         self.word_cell_boxes, self.word_tables = word_cell_boxes, word_tables_base
         self.texts, self.locations = texts, locations
+        self.hangul_blank_paragraphs = blank_texts
         self.hangul_formatting, self.hangul_fonts = formatting, hangul_fonts
         self.hangul_paragraph_formatting = paragraph_formats
         neighbors = []
@@ -1647,6 +1685,7 @@ class PagedEditor:
         self.native_text_applied = False
         self.native_caret = None
         follow_hangul = None
+        hangul_break = None
         history_text = text_edit
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             identity = (text_edit.get("target") or target or {}).get("id")
@@ -1735,6 +1774,27 @@ class PagedEditor:
             next_id = break_target(updated, next_ordinal)
             caret = selection[0] + 1 if value["soft"] else 0
             break_selection = ((old_id, selection), (next_id, [caret, caret]))
+        elif operation == "hangul_text_break":
+            identity = (target or {}).get("id")
+            item = next((item for item in self.page_objects if item["id"] == identity), None)
+            if (self.extension not in HANGUL_EXTENSIONS or self.current_page != number
+                    or type(identity) is not int or item is None or not isinstance(item.get("text"), str)
+                    or not isinstance(value, dict) or value.get("digest") != self.current_key
+                    or not isinstance(selection, list) or len(selection) != 2
+                    or any(type(offset) is not int or offset < 0 for offset in selection)
+                    or text_edit and (text_edit.get("target") or {}).get("id") != identity):
+                raise ValueError(HANGUL_BREAK_TARGET)
+            if not self.hwp_shapes_allowed:
+                raise ValueError("보호된 한글 문서의 문단을 나눌 수 없습니다.")
+            pending = self.apply(source, None, text_edit, target, None) if text_edit else source
+            break_base = pending
+            section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+            first = (item.get("hangul_fragment") or (0, 0))[0]
+            start, end = sorted(selection)
+            updated = self.split_paragraph(pending, section, paragraph, first + start, first + end)
+            # Enter leaves the caret at the start of the new paragraph, on its page.
+            follow_hangul = hwp_id(section, paragraph + 1), 0
+            hangul_break = (identity, first + start), follow_hangul
         elif operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
@@ -1782,6 +1842,8 @@ class PagedEditor:
                     selection_change = ((item["text"], selection), (expected, span))
         elif operation == "move_page_object":
             updated, moved_object = self.move_page_object(source, number, text_edit, value)
+        elif operation == "table_clipboard":
+            updated, found = self.table_clipboard(source, number, text_edit, value)
         elif operation == "replace_all":
             if self.track_changes:
                 raise ValueError("모두 바꾸려면 먼저 변경 추적을 끄세요.")
@@ -1859,6 +1921,10 @@ class PagedEditor:
                     and editable_office_blocks("docx", source) == editable_office_blocks("docx", updated)):
                 follow_word = identity
                 found = {"selected": target, "text_selection": selection, "text_selection_focus": True}
+        if self.extension in HANGUL_EXTENSIONS and operation in ("undo", "redo") and index != self.position:
+            change = self.hangul_break_history.get(id(self.states[max(index, self.position)]))
+            if change is not None:
+                follow_hangul = change[operation == "redo"]
         selected_shape = None
         if operation in ("shape_up", "shape_down", "shape_size") and len(value["address"]) == 3:
             selected_shape = value["address"]
@@ -1942,6 +2008,12 @@ class PagedEditor:
             if self.docx_break_history:
                 retained = {id(state) for state in self.states}
                 self.docx_break_history = {key: val for key, val in self.docx_break_history.items() if key in retained}
+            if hangul_break is not None:
+                self.hangul_break_history[id(updated)] = hangul_break
+            if self.hangul_break_history:
+                retained = {id(state) for state in self.states}
+                self.hangul_break_history = {key: val for key, val in self.hangul_break_history.items()
+                                             if key in retained}
             if structured_export is not None:
                 digest = hashlib.sha256(updated).digest()
                 self.structured_word_export = digest, structured_export
@@ -2037,6 +2109,82 @@ class PagedEditor:
             document.write_bytes(binary)
             object_move.verify_hwp_order(updated, hangul_xml(document), section)
         return binary
+
+    def table_clipboard(self, source, number, text_edit, value):
+        """Copy, cut or paste a selected body table as a native fragment of this format."""
+        clip = table_clipboard
+        if self.extension not in HANGUL_EXTENSIONS:
+            raise ValueError(clip.SCOPE)
+        if not self.hwp_shapes_allowed:
+            raise ValueError(clip.PROTECTED)
+        action = value.get("action") if isinstance(value, dict) else None
+        if (action not in ("copy", "cut", "paste") or text_edit or type(number) is not int
+                or number != self.current_page or value.get("digest") != self.current_key
+                or hashlib.sha256(source).hexdigest() != self.current_key):
+            raise ValueError(object_move.STALE)
+        xml = self.hwp_move_xml if self.extension == "hwp" else source
+        if xml is None:
+            raise ValueError(clip.PROTECTED)
+        label = self.extension.upper()
+        if action in ("copy", "cut"):
+            address = value.get("address")
+            if (self.move_layout is None or value.get("layout") != self.move_layout
+                    or value.get("kind") != "table"):
+                raise ValueError(object_move.STALE)
+            move = next((move for move in self.object_moves
+                         if move["kind"] == "table" and move["address"] == address), None)
+            if move is None:
+                raise ValueError(clip.SELECT)
+            if move.get("reason"):
+                raise ValueError(clip.UNSUPPORTED)
+            if action == "copy":
+                fragment, updated = clip.copy_table(self.extension, source, xml, address), source
+            else:
+                fragment, updated = clip.cut_table(self.extension, source, xml, address, self.hangul_package)
+            # The source is removed only by returning `updated` after the fragment is kept.
+            clip.CLIPBOARD.keep(fragment)
+            verb = "복사했" if action == "copy" else "잘라냈"
+            message = (f"표를 {verb}습니다. GitDoc 안에서 서식 정의가 같은 {label} 문서의 "
+                       "본문 문단 처음·끝이나 선택한 표 뒤에 붙여 넣을 수 있습니다.")
+            return updated, {"table_clipboard": {"action": action, "text": fragment.text,
+                                                 "address": address, "message": message}}
+        fragment = clip.CLIPBOARD.resolve(value.get("clipboard"))
+        section, paragraph, edge = self.table_destination(value.get("destination"))
+        updated = clip.paste_table(self.extension, source, xml, fragment, section, paragraph, edge,
+                                   self.hangul_package)
+        return updated, {"table_clipboard": {"action": "paste", "message": "표를 붙여 넣었습니다."}}
+
+    def table_destination(self, destination):
+        clip = table_clipboard
+        if not isinstance(destination, dict):
+            raise ValueError(clip.BOUNDARY)
+        if "table" in destination:
+            address = destination["table"]
+            if not any(move["kind"] == "table" and move["address"] == address and not move.get("reason")
+                       for move in self.object_moves) or len(address) != 3:
+                raise ValueError(clip.SELECT)
+            return address[0], address[1], "after"
+        identity, offset = destination.get("id"), destination.get("offset")
+        if type(identity) is not int or type(offset) is not int:
+            raise ValueError(clip.BOUNDARY)
+        item = next((item for item in self.page_objects if item["id"] == identity), None)
+        address = identity >> 32, (identity & 0xffffffff) - 1
+        text = self.texts.get(address)
+        if item is None or text is None:
+            raise ValueError(clip.BOUNDARY)
+        fragment = item.get("hangul_fragment")
+        offset += fragment[0] if fragment else 0
+        if offset == len(text):
+            return address[0], address[1], "after"
+        if offset == 0:
+            return address[0], address[1], "before"
+        raise ValueError(clip.BOUNDARY)
+
+    def hangul_package(self, binary):
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            document = Path(work) / f"table.{self.extension}"
+            document.write_bytes(binary)
+            return hangul_xml(document)
 
     def resize_page_object(self, source, move, delta):
         if not move.get("resize"):
@@ -2135,6 +2283,21 @@ class PagedEditor:
                     return after, 0
                 if prefix and visible.get(identity) == prefix:
                     return identity, offset
+
+    def split_paragraph(self, source, section, paragraph, start, end):
+        """Enter in a Hangul body paragraph: replace any selection, then start a new paragraph."""
+        if self.extension == "hwpx":
+            return split_hwpx(source, section, paragraph, start, end)
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            folder = Path(work)
+            if start != end:
+                document = folder / f"document.{self.extension}"
+                document.write_bytes(source)
+                text = dict(hwp_paragraphs(hangul_xml(document))).get((section, paragraph))
+                if text is None or not 0 <= start < end <= len(text):
+                    raise ValueError(HANGUL_BREAK_TARGET)
+                source = self.replace_hangul_text(source, hwp_id(section, paragraph), text, text[:start] + text[end:])
+            return split_hangul_paragraph(folder, self.extension, source, section, paragraph, start)
 
     def replace_hangul_text(self, source, identity, original, edited, ranges=()):
         sizes = valid_size_runs(ranges, edited, 7, 72)

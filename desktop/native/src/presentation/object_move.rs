@@ -98,6 +98,27 @@ impl PageMoves {
         }
     }
 
+    /// The table selected as a whole object, as addressed by the engine's move layout.
+    pub(super) fn selected_table(&self) -> Option<Value> {
+        let object = self.objects.get(self.selected?)?;
+        (object.kind == "table" && object.reason.is_none() && self.drag.is_none() && self.layout.is_some())
+            .then(|| json!({"kind": "table", "address": object.address, "layout": self.layout}))
+    }
+
+    pub(super) fn select_table(&mut self, address: &[u32]) {
+        self.selected = self.objects.iter().position(|object| {
+            object.kind == "table" && object.reason.is_none() && object.address == address
+        });
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
+    pub(super) fn notify(&mut self, message: impl Into<String>) {
+        self.status = Some(message.into());
+    }
+
     pub(super) fn cancel_on_escape(&mut self, ctx: &Context) {
         if self.drag.is_some()
             && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
