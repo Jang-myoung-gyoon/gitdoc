@@ -1096,6 +1096,8 @@ class PagedEditor:
                                      for item in locations[page - 1] if item.get("word_rows"))
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
                 "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
+                **({"hangul_body_bottom": (placement["bodyArea"]["y"] + placement["bodyArea"]["height"])
+                   / render_bounds["h"]} if extension in HANGUL_EXTENSIONS else {}),
                 "object_moves": moves, "move_layout": self.move_layout,
                 "word_neighbors": neighbors, "hangul_language_fonts": language_font_catalog(font_xml) if font_xml else {},
                 **background, "fonts": fonts, "font_families": families,
