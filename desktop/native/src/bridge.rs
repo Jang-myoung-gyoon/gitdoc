@@ -5,9 +5,20 @@ use std::{
     ffi::OsString,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, Sender},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
 };
+
+/// Upper bound for stopping this window's document engine and the work it started on exit.
+pub const SHUTDOWN_LIMIT: Duration = Duration::from_secs(3);
+/// Part of the limit given to a polite stop before remaining processes are killed.
+#[cfg(unix)]
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 
 pub struct Message {
     pub op: &'static str,
@@ -113,12 +124,183 @@ fn native_canvas_rejects_stale_revision_and_wrong_page() {
     assert_eq!(decode_canvas_preview(&value).unwrap_err(), stale_error);
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn shutdown_reaps_owned_engine_and_stubborn_helper_but_keeps_unrelated_work() {
+    use std::os::unix::process::CommandExt;
+    let alive = |pid: i32| {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { kill(pid, 0) == 0 }
+    };
+    let mut unrelated = Command::new("sleep").arg("60").spawn().unwrap();
+    // The engine ignores SIGTERM and its helper (like a busy OCR converter) does too.
+    let mut engine = Command::new("sh")
+        .args(["-c", "trap '' TERM; (trap '' TERM; exec sleep 60) & echo $!; wait"])
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let engine_pid = engine.id() as i32;
+    let mut helper = String::new();
+    BufReader::new(engine.stdout.take().unwrap()).read_line(&mut helper).unwrap();
+    let helper_pid: i32 = helper.trim().parse().unwrap();
+    assert!(alive(engine_pid) && alive(helper_pid));
+
+    let owned = Owned::default();
+    *owned.child.lock().unwrap() = Some(engine);
+    let started = Instant::now();
+    owned.stop();
+    let elapsed = started.elapsed();
+    assert!(elapsed <= SHUTDOWN_LIMIT + Duration::from_millis(250), "{elapsed:?}");
+    assert!(!alive(engine_pid), "engine {engine_pid} survived");
+    assert!(!signal_group(engine_pid, 0), "helper {helper_pid} survived");
+    assert!(owned.closing() && owned.child.lock().unwrap().is_none());
+    owned.stop();
+
+    assert!(matches!(unrelated.try_wait(), Ok(None)), "unrelated process was stopped");
+    unrelated.kill().unwrap();
+    unrelated.wait().unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn idle_engine_stops_politely_before_the_grace_period() {
+    use std::os::unix::process::CommandExt;
+    let engine = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+    let pid = engine.id() as i32;
+    let owner = Owner::default();
+    *owner.0.child.lock().unwrap() = Some(engine);
+    let started = Instant::now();
+    drop(owner);
+    assert!(started.elapsed() < SHUTDOWN_GRACE, "{:?}", started.elapsed());
+    assert!(!signal_group(pid, 0));
+}
+
+/// The engine process this window started. On Unix it leads its own process group, so the
+/// converters and OCR helpers it launches can be stopped without touching other windows or jobs.
+#[derive(Default)]
+struct Owned {
+    child: Mutex<Option<Child>>,
+    closing: AtomicBool,
+}
+
+impl Owned {
+    fn closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    /// Stops new requests, then terminates and reaps the engine and its helpers within
+    /// `SHUTDOWN_LIMIT`. Later callers wait for an earlier stop to finish.
+    fn stop(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let mut slot = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(child) = slot.take() {
+            Self::reap(child, Instant::now());
+        }
+    }
+
+    fn reap(mut child: Child, started: Instant) {
+        let running = |child: &mut Child| matches!(child.try_wait(), Ok(None));
+        let pause = || std::thread::sleep(Duration::from_millis(15));
+        #[cfg(unix)]
+        let group = i32::try_from(child.id()).ok().filter(|pid| *pid > 1);
+        #[cfg(unix)]
+        if let Some(group) = group {
+            signal_group(group, SIGTERM);
+            while started.elapsed() < SHUTDOWN_GRACE && running(&mut child) {
+                pause();
+            }
+            // Helpers that ignored the polite request are killed with the rest of the group.
+            signal_group(group, SIGKILL);
+        }
+        #[cfg(windows)]
+        kill_tree(&child, started);
+        let _ = child.kill();
+        while started.elapsed() < SHUTDOWN_LIMIT && running(&mut child) {
+            pause();
+        }
+        #[cfg(unix)]
+        if let Some(group) = group {
+            // Orphaned helpers are reaped by the system once killed; wait until the group is empty.
+            while started.elapsed() < SHUTDOWN_LIMIT && signal_group(group, 0) {
+                pause();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+
+/// Signals every process in the group led by this app's engine. Returns whether any member exists.
+#[cfg(unix)]
+fn signal_group(group: i32, signal: i32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    // SAFETY: `kill` only reads its integer arguments; a negative id addresses one process group.
+    unsafe { kill(-group, signal) == 0 }
+}
+
+/// Ends the engine and the processes it started, using the system tool by its fixed path.
+#[cfg(windows)]
+fn kill_tree(child: &Child, started: Instant) {
+    use std::os::windows::process::CommandExt;
+    let Some(system) = std::env::var_os("SystemRoot") else {
+        return;
+    };
+    let tool = PathBuf::from(system).join("System32").join("taskkill.exe");
+    let Ok(mut taskkill) = Command::new(tool)
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()
+    else {
+        return;
+    };
+    while started.elapsed() < SHUTDOWN_LIMIT && matches!(taskkill.try_wait(), Ok(None)) {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let _ = taskkill.kill();
+    let _ = taskkill.wait();
+}
+
+/// Stops the owned engine when the last handle goes away, even if the app skipped `on_exit`.
+#[derive(Default)]
+struct Owner(Arc<Owned>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
 pub struct Bridge {
     pub send: Sender<Message>,
     pub read: Receiver<Reply>,
+    owner: Owner,
 }
 
 impl Bridge {
+    /// A bridge backed by plain channels, for tests that answer requests themselves.
+    #[cfg(test)]
+    pub fn from_channels(send: Sender<Message>, read: Receiver<Reply>) -> Self {
+        Self { send, read, owner: Owner::default() }
+    }
+
+    /// Called once the window close is confirmed: cancels this window's engine work and reaps
+    /// the engine and its helper processes within `SHUTDOWN_LIMIT`.
+    pub fn shutdown(&self) {
+        self.owner.0.stop();
+    }
+
     pub fn start(
         root: PathBuf,
         executable: OsString,
@@ -136,6 +318,8 @@ impl Bridge {
     ) -> (Self, std::thread::JoinHandle<()>) {
         let (requests, input) = mpsc::channel::<Message>();
         let (output, replies) = mpsc::channel();
+        let owner = Owner::default();
+        let owned = owner.0.clone();
         let worker = std::thread::spawn(move || {
             let mut command = Command::new(executable);
             // A release package ignores the user's own Python settings and packages, and writes no bytecode.
@@ -174,6 +358,16 @@ impl Bridge {
                 use std::os::windows::process::CommandExt;
                 command.creation_flags(0x08000000);
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
+            // Holding the slot while spawning makes a concurrent stop wait for, then reap, the engine.
+            let mut slot = owned.child.lock().unwrap_or_else(PoisonError::into_inner);
+            if owned.closing() {
+                return;
+            }
             let mut child = match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
@@ -191,10 +385,15 @@ impl Bridge {
             };
             let mut stdin = child.stdin.take().expect("piped stdin");
             let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+            *slot = Some(child);
+            drop(slot);
             let mut line = String::new();
             let mut renderer = None;
             let mut editor_image: Option<(String, PageImage)> = None;
             for request in input {
+                if owned.closing() {
+                    break;
+                }
                 if matches!(request.op, "deck_open" | "deck_close" | "deck_save") {
                     editor_image = None;
                 }
@@ -278,6 +477,9 @@ impl Bridge {
                 let preview_font = (request.op == "deck_font_preview")
                     .then(|| result.as_ref().ok().and_then(crate::editor_fonts::PreviewFont::load))
                     .flatten();
+                if owned.closing() {
+                    break;
+                }
                 if output
                     .send(Reply {
                         op: request.op,
@@ -294,13 +496,13 @@ impl Bridge {
                 ui.request_repaint();
             }
             drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait();
+            owned.stop();
         });
         (
             Self {
                 send: requests,
                 read: replies,
+                owner,
             },
             worker,
         )

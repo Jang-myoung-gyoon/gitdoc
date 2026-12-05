@@ -2073,7 +2073,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                 "{os:?}: paragraph and cell navigation, selection, clipboard, undo, alignment, reverse search, scoped font size and binary DOC reopen passed"
             );
         }
-        let crate::bridge::Bridge { send, read } = bridge;
+        let crate::bridge::Bridge { send, read, .. } = bridge;
         drop(send);
         assert!(matches!(
             read.recv_timeout(std::time::Duration::from_secs(5)),
@@ -3128,7 +3128,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert!(Process::new(&python).current_dir(&root).args([
             "-c", "import sys; sys.path.insert(0, 'tests'); from test_docx_commands import verify_saved_breaks; verify_saved_breaks(sys.argv[1])",
         ]).arg(&path).status().unwrap().success());
-        let crate::bridge::Bridge { send, read } = bridge;
+        let crate::bridge::Bridge { send, read, .. } = bridge;
         drop(send);
         assert!(matches!(
             read.recv_timeout(std::time::Duration::from_secs(5)),
