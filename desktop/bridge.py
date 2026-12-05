@@ -24,7 +24,7 @@ from desktop.exporting import convert_format, export_formats, write_export
 from desktop.legacy_word import open_doc, read_structure
 from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
 from editing import (
-    docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, open_package,
+    docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, office_macro_status, open_package,
     paste_cells, read_pdf_notes, rust_sheet_scope,
 )
 from extract import comparison_text
@@ -93,6 +93,12 @@ def versions(doc, values, text=False):
 def content(doc, version):
     with database() as db:
         return item(db, doc, version, "content")["content"]
+
+
+def macro_status(doc, version):
+    with database(readonly=True) as db:
+        record = item(db, doc, version, "extension, content")
+    return office_macro_status(record["extension"], record["content"])
 
 
 def page_path(record):
@@ -573,7 +579,7 @@ OPERATIONS = {
     "save_pdf_annotations": save_pdf_annotations,
     "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects, "docx_revision_targets": docx_revision_targets,
     "odt_targets": odt_targets,
-    "legacy_word_structure": legacy_word_structure,
+    "legacy_word_structure": legacy_word_structure, "macro_status": macro_status,
     "browser": open_browser_view, "font_raster": font_raster,
     "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_preview": preview_worksheet,
     "sheet_save": save_worksheet,

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from lxml import etree
@@ -12,13 +13,74 @@ from lxml import etree
 import store
 from blank_documents import blank_bytes
 from delimited import TABLE_NAME, table_rows
+from desktop import bridge
 from desktop.bridge import content as version_content, edit, edit_contents, register, save_file, view
-from editing import modify_document, parse_part, rewrite_package
-from extract import matches_format
+from editing import (
+    OPC_REL, OPC_TYPE, PACKAGE_SIGNATURE_REL, PACKAGE_SIGNATURE_TYPE, VBA_REL, XML_SIGNATURE,
+    modify_document, office_macro_status, parse_part, rewrite_package,
+)
+from extract import ZIP_MARKERS, matches_format
 from mcp_server import server
 from preview import BUNDLED_BIN, PreviewError, executable
 from uploads import MAX_FILE
 from workbook import read_workbook
+
+
+def macro_package(extension, *, signature_target="vbaProjectSignature.bin", package_signature=None):
+    """Synthetic package with linked, opaque VBA and signature placeholders."""
+    folder, main = ZIP_MARKERS[extension].split("/")
+    with ZipFile(io.BytesIO(blank_bytes(extension))) as source:
+        parts = {name: source.read(name) for name in source.namelist()}
+    types = ElementTree.fromstring(parts["[Content_Types].xml"])
+    project = f"{folder}/vbaProject.bin"
+    signature = f"{folder}/vbaProjectSignature.bin"
+    for name, kind in ((project, "vbaProject"), (signature, "vbaProjectSignature")):
+        ElementTree.SubElement(types, OPC_TYPE + "Override", PartName="/" + name,
+                               ContentType="application/vnd.ms-office." + kind)
+    parts["[Content_Types].xml"] = ElementTree.tostring(types)
+    parts[project] = b"synthetic opaque project"
+    parts[signature] = b"synthetic opaque signature"
+    main_rels = f"{folder}/_rels/{main}.rels"
+    relations = ElementTree.fromstring(parts[main_rels])
+    ElementTree.SubElement(relations, OPC_REL + "Relationship", Id="rIdSyntheticVba",
+                           Type=VBA_REL, Target="vbaProject.bin")
+    parts[main_rels] = ElementTree.tostring(relations)
+    relations = ElementTree.Element(OPC_REL + "Relationships")
+    ElementTree.SubElement(relations, OPC_REL + "Relationship", Id="rIdSyntheticSignature",
+                           Type=VBA_REL + "Signature", Target=signature_target)
+    parts[f"{folder}/_rels/vbaProject.bin.rels"] = ElementTree.tostring(relations)
+    if package_signature:
+        relations = ElementTree.fromstring(parts["_rels/.rels"])
+        ElementTree.SubElement(relations, OPC_REL + "Relationship", Id="rIdSyntheticOrigin",
+                               Type=PACKAGE_SIGNATURE_REL + "origin", Target="custom/origin.sigs")
+        parts["_rels/.rels"] = ElementTree.tostring(relations)
+        parts["custom/origin.sigs"] = b""
+        ElementTree.SubElement(types, OPC_TYPE + "Default", Extension="sigs",
+                               ContentType=PACKAGE_SIGNATURE_TYPE + "origin")
+        if package_signature != "wrong_type":
+            ElementTree.SubElement(types, OPC_TYPE + "Override", PartName="/custom/signature.xml",
+                                   ContentType=PACKAGE_SIGNATURE_TYPE + "xmlsignature+xml")
+        parts["[Content_Types].xml"] = ElementTree.tostring(types)
+        if package_signature != "origin_only":
+            relations = ElementTree.Element(OPC_REL + "Relationships")
+            target = {"external": "https://example.invalid/signature.xml",
+                      "dangling": "missing.xml"}.get(package_signature, "signature.xml")
+            relation = ElementTree.SubElement(relations, OPC_REL + "Relationship", Id="rIdSignature",
+                                              Type=PACKAGE_SIGNATURE_REL + "signature", Target=target)
+            if package_signature == "external":
+                relation.set("TargetMode", "External")
+            parts["custom/_rels/origin.sigs.rels"] = ElementTree.tostring(relations)
+            signature_xml = ElementTree.Element(XML_SIGNATURE + "Signature")
+            ElementTree.SubElement(signature_xml, XML_SIGNATURE + "SignedInfo")
+            if package_signature != "missing_value":
+                ElementTree.SubElement(signature_xml, XML_SIGNATURE + "SignatureValue").text = "AA=="
+            parts["custom/signature.xml"] = (b"<" if package_signature == "malformed"
+                                             else ElementTree.tostring(signature_xml))
+    result = io.BytesIO()
+    with ZipFile(result, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    return result.getvalue()
 
 
 class AdditionalFormatTests(unittest.TestCase):
@@ -215,6 +277,101 @@ class AdditionalFormatTests(unittest.TestCase):
         for extension in ("xls", "ods", "csv", "tsv", "docx", "pdf"):
             with self.subTest(extension=extension), self.assertRaisesRegex(ValueError, "XLSX·XLSM"):
                 modify_document(extension, b"", {"operation": "add_sheet"}, MAX_FILE)
+
+    def test_macro_signature_inspection_and_same_format_bridge_save(self):
+        for extension, part in (("docm", "word/document.xml"), ("pptm", "ppt/slides/slide1.xml"),
+                                ("xlsm", "xl/worksheets/sheet1.xml")):
+            with self.subTest(extension=extension), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory) / f"source.{extension}"
+                saved = Path(directory) / f"updated.{extension}"
+                original = macro_package(extension)
+                source.write_bytes(original)
+                doc = bridge.register(str(source), "Synthetic macro package")
+                base = bridge.detail(doc)["branch"]["head_id"]
+                status = dict(vba_project="present", vba_signature="present_unverified", package_signature="absent")
+                self.assertEqual(bridge.macro_status(doc, base), status)
+                if extension == "xlsm":
+                    fields = {"sheet": "Sheet1", "cell": "A1", "value_kind": "text", "value": "Updated"}
+                else:
+                    block = bridge.edit_contents(doc, base)[0]
+                    fields = {"operation": "edit_blocks", "changes": [{"id": block["id"], "text": "Updated"}]}
+                version = bridge.edit(doc, "main", base, fields, "Synthetic edit")["id"]
+                self.assertEqual(bridge.save_file(doc, version, str(saved), extension), extension)
+                reopened = bridge.register(str(saved), "Reopened macro package")
+                head = bridge.detail(reopened)["branch"]["head_id"]
+                self.assertEqual(bridge.macro_status(reopened, head), status)
+                if extension == "xlsm":
+                    self.assertEqual(bridge.open_worksheet(reopened, head)[0]["cells"]["A1"][0], "Updated")
+                else:
+                    self.assertEqual(bridge.edit_contents(reopened, head)[0]["text"], "Updated")
+                with ZipFile(source) as before, ZipFile(saved) as after:
+                    self.assertEqual(before.namelist(), after.namelist())
+                    self.assertEqual([name for name in before.namelist()
+                                      if before.read(name) != after.read(name)], [part])
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(bridge.content(doc, base), original)
+
+    def test_macro_signature_status_distinguishes_absent_incomplete_and_unreadable(self):
+        for extension in ("docm", "pptm", "xlsm"):
+            with self.subTest(extension=extension):
+                self.assertEqual(office_macro_status(extension, blank_bytes(extension)), {
+                    "vba_project": "absent", "vba_signature": "absent", "package_signature": "absent"})
+                for target in ("missing.bin", "https://example.invalid/signature.bin", "vbaProject.bin"):
+                    state = office_macro_status(extension, macro_package(extension, signature_target=target))
+                    self.assertEqual(state["vba_signature"], "incomplete")
+                self.assertEqual(office_macro_status(extension, b"not a package")["vba_signature"], "unreadable")
+
+    def test_macro_status_detects_corrupt_vba_members_after_same_format_save(self):
+        for extension in ("docm", "pptm", "xlsm"):
+            for field, payload in (("vba_project", b"synthetic opaque project"),
+                                   ("vba_signature", b"synthetic opaque signature")):
+                with self.subTest(extension=extension, field=field), tempfile.TemporaryDirectory() as directory:
+                    original = macro_package(extension, package_signature="linked")
+                    damaged = original.replace(payload, b"!" + payload[1:], 1)
+                    self.assertNotEqual(original, damaged)
+                    source = Path(directory) / f"source.{extension}"
+                    saved = Path(directory) / f"saved.{extension}"
+                    source.write_bytes(damaged)
+                    doc = bridge.register(str(source), "Synthetic damaged VBA member")
+                    base = bridge.detail(doc)["branch"]["head_id"]
+                    expected = dict(vba_project="present", vba_signature="present_unverified",
+                                    package_signature="present_unverified")
+                    expected[field] = "unreadable"
+                    self.assertEqual(bridge.macro_status(doc, base), expected)
+                    self.assertEqual(bridge.save_file(doc, base, str(saved), extension), extension)
+                    self.assertEqual(saved.read_bytes(), damaged)
+                    reopened = bridge.register(str(saved), "Reopened damaged VBA member")
+                    head = bridge.detail(reopened)["branch"]["head_id"]
+                    self.assertEqual(bridge.macro_status(reopened, head), expected)
+                    self.assertEqual(source.read_bytes(), damaged)
+
+    def test_package_signature_structure_survives_same_format_save_and_blocks_edits(self):
+        cases = {"linked": "present_unverified", "origin_only": "incomplete", "dangling": "incomplete",
+                 "external": "incomplete", "missing_value": "incomplete", "wrong_type": "incomplete",
+                 "malformed": "unreadable"}
+        for extension in ("docm", "pptm", "xlsm"):
+            for shape, expected in cases.items():
+                with self.subTest(extension=extension, shape=shape), tempfile.TemporaryDirectory() as directory:
+                    data = macro_package(extension, package_signature=shape)
+                    source = Path(directory) / f"source.{extension}"
+                    source.write_bytes(data)
+                    doc = bridge.register(str(source), "Synthetic package signature")
+                    base = bridge.detail(doc)["branch"]["head_id"]
+                    status = {"vba_project": "present", "vba_signature": "present_unverified",
+                              "package_signature": expected}
+                    self.assertEqual(bridge.macro_status(doc, base), status)
+                    fields = ({"sheet": "Sheet1", "cell": "A1", "value_kind": "text", "value": "Updated"}
+                              if extension == "xlsm" else
+                              {"operation": "edit_blocks", "changes": [{"id": 1, "text": "Updated"}]})
+                    with self.assertRaisesRegex(ValueError, "디지털 서명"):
+                        bridge.edit(doc, "main", base, fields, "Synthetic edit")
+                    saved = Path(directory) / f"saved.{extension}"
+                    self.assertEqual(bridge.save_file(doc, base, str(saved), extension), extension)
+                    self.assertEqual(saved.read_bytes(), data)
+                    reopened = bridge.register(str(saved), "Reopened package signature")
+                    head = bridge.detail(reopened)["branch"]["head_id"]
+                    self.assertEqual(bridge.macro_status(reopened, head), status)
+                    self.assertEqual(source.read_bytes(), data)
 
     def test_table_edit_keeps_other_values_and_the_original_encoding(self):
         for extension, data in (

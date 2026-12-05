@@ -6,7 +6,8 @@
     "README.ko.md",
     "docs/desktop-interaction-qa.md",
     "docs/editor-feature-parity.md",
-    "docs/doc-review-compatibility.ko.md"
+    "docs/doc-review-compatibility.ko.md",
+    "docs/qa/file-roundtrip-macros.ko.md"
   ],
   "formats": [
     "hwp",
@@ -2408,14 +2409,17 @@
         "xlsm",
         "pptm"
       ],
-      "entry_point": "텍스트·셀 수정 → 수정안 저장",
+      "entry_point": "텍스트·셀 수정 → 수정안 저장 → 같은 형식으로 내보내기 및 재등록, 브리지 macro_status",
       "fixture": "실행하지 않는 합성 VBA 파트가 있는 문서",
       "steps": [
         "일반 텍스트 또는 셀 수정",
-        "동일 확장자로 저장",
-        "파트 해시 확인"
+        "동일 확장자로 저장하고 재등록",
+        "VBA·서명 파트와 본문 이웃 및 기준본을 대조",
+        "서명 없음·연결 불완전·읽기 실패·존재하나 미검증 상태를 확인하고, 패키지 서명 표식이 있는 파일은 편집을 거부하며 같은 형식 저장·재등록 시 바이트와 상태를 보존하는지 확인",
+        "각 형식에서 연결된 VBA 프로젝트와 서명 파트의 ZIP 체크섬을 하나씩 손상시키고, 같은 형식으로 저장·재등록한 뒤 해당 파트의 읽기 실패와 나머지 상태의 보존을 확인",
+        "격리 Office 변환 프로필의 매크로·OLE·DDE 및 Writer·Calc 링크 갱신 차단 확인"
       ],
-      "expected_target": "일반 내용만 바뀌고 보호 파일은 거부",
+      "expected_target": "일반 내용만 바뀌며 패키지에 서명된 파일은 편집 거부. 브리지는 VBA 서명 상태와 패키지 서명 연결 구조를 각각 반환",
       "expected_unchanged_neighbor": "VBA·서명 파트·관계 및 원본",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -2423,15 +2427,26 @@
       ],
       "source_evidence": [
         "editing.py",
-        "docs/docm-editing-qa.ko.md"
+        "desktop/bridge.py",
+        "preview.py",
+        "docs/qa/file-roundtrip-macros.ko.md"
       ],
-      "automation": "manual",
+      "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
-      "coverage": {},
+      "coverage": {
+        "bridge": [
+          "macro_status"
+        ]
+      },
+      "regression_sources": [
+        "tests/test_additional_formats.py",
+        "tests/test_office_docm_editing.py",
+        "tests/test_font_policy.py"
+      ],
       "backlog": {
         "owner": "ui",
-        "automation_task": "격리 합성 픽스처에서 텍스트·셀 수정 → 수정안 저장 경로를 구동하고 대상과 인접값을 단언한 뒤 결과 증거를 보관한다."
+        "automation_task": "격리 앱에서 편집·실행 취소·다시 실행 및 새 버전 재열기, 서명 상태 표시와 플랫폼별 비실행을 검증한다."
       }
     },
     {
