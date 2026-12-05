@@ -6,7 +6,8 @@ import math
 import os
 import re
 import tempfile
-from collections import Counter
+import time
+from collections import Counter, deque
 from copy import deepcopy
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -25,6 +26,7 @@ from pptx.util import Pt
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.find_replace import find_next, replace_all
 from desktop.editor_fonts import use_rendered_fonts
+from desktop.slide_rust import rust_text_package
 from editing import SLIDE, format_block, open_package, replace_run_span, valid_text, XML_SPACE
 from font_policy import editor_font_families
 from page_text import embedded_text
@@ -463,6 +465,9 @@ class Deck:
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-slide-")
         self.pdfs = {}
         self.render_stats = Counter()
+        self.edit_stats = Counter()
+        # Pilot measurements: one entry per text save and slide render.
+        self.timings = deque(maxlen=512)
         original = Presentation(io.BytesIO(data))
         self.original_ids = [slide.slide_id for slide in original.slides]
         self.original_signature = [signature(slide) for slide in original.slides]
@@ -550,6 +555,14 @@ class Deck:
         return pdf
 
     def render(self, presentation, index, data=None):
+        started, stats = time.perf_counter(), Counter(self.render_stats)
+        result = self.render_slide(presentation, index, data)
+        paths = sorted((self.render_stats - stats).elements())
+        self.timings.append({"stage": "render", "backend": "+".join(paths),
+                             "seconds": time.perf_counter() - started})
+        return result
+
+    def render_slide(self, presentation, index, data=None):
         slides = presentation.slides
         index = max(0, min(len(slides)-1, index))
         slide = slides[index]
@@ -600,9 +613,11 @@ class Deck:
         if not 0 <= index < len(deck.slides):
             raise ValueError("슬라이드 번호를 확인하세요.")
         edit_index = index if text_page is None else text_page - 1
+        text_change = {}
         if text_edit is not None:
             target = text_edit["target"]
-            shape_id = self.edit_text(deck, edit_index, target, text_edit["text"], text_edit.get("sizes", ()))
+            shape_id = self.edit_text(deck, edit_index, target, text_edit["text"], text_edit.get("sizes", ()),
+                                      change=text_change)
             if target["id"] == 0 and fields.get("target") == target and edit_index == index:
                 fields["target"] = {"id": shape_id}
         if operation in ("undo", "redo"):
@@ -637,7 +652,7 @@ class Deck:
                 index, selected = self.apply(deck, index, operation, **fields)
                 output = save(deck)
             elif text_edit is not None:
-                output = save(deck)
+                output = self.text_output(source, deck, text_change or None, text_edit["target"])
             if patch_text and operation == "align" and selected is not None:
                 shape = find_shape(deck.slides[index].shapes, selected["id"])
                 result = {"patch": dict(selected, **text_properties(
@@ -654,7 +669,18 @@ class Deck:
         return dict(result, undo=self.position > 0, redo=self.position+1 < len(self.states),
                     dirty=self.position > 0)
 
-    def edit_text(self, deck, index, target, value, size_ranges=()):
+    def text_output(self, source, deck, text_change, target):
+        """Save a pure text edit, using the opt-in Rust package when it matches exactly."""
+        started = time.perf_counter()
+        output = save(deck)
+        rust, reason = rust_text_package(source, output, text_change, target)
+        backend = "rust-text" if rust is not None else "python-pptx"
+        self.edit_stats[backend if rust is not None else f"fallback:{reason}"] += 1
+        self.timings.append({"stage": "edit", "backend": backend,
+                             "seconds": time.perf_counter() - started})
+        return output if rust is None else rust
+
+    def edit_text(self, deck, index, target, value, size_ranges=(), change=None):
         shapes = deck.slides[index].shapes
         shape = find_shape(shapes, target["id"])
         if shape is None and target == {"id": 0} and not shapes:
@@ -663,8 +689,17 @@ class Deck:
             raise ValueError("편집할 개체를 찾을 수 없습니다.")
         value = valid_text(value.replace("\t", " ").replace("\r", "").replace("\v", "\n"), 20000, multiline=True)
         frame = frame_at(shape, target)
-        resize_paragraphs(frame, value.split("\n"))
-        for first, last, size in valid_size_runs(size_ranges, value):
+        values = value.split("\n")
+        if change is not None:
+            before = frame.paragraphs
+            edited = next((p for p, new in zip(before, values) if p.text != new), None)
+            change.update(before=[p.text for p in before], after=values,
+                          runs=0 if edited is None else sum(1 for node in edited._p.iter(qn("a:t")) if node.text))
+        resize_paragraphs(frame, values)
+        sizes = valid_size_runs(size_ranges, value)
+        if change is not None:
+            change["sized"] = bool(sizes)
+        for first, last, size in sizes:
             format_text(frame, "size", size, (first, last))
         return shape.shape_id
 
