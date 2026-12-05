@@ -31,6 +31,7 @@ impl Editor {
                 && (object.hangul_paragraph_format || object.hangul_format))
         });
         let color_range = self.selection(ui.ctx()).is_some_and(|[start, end]| start < end);
+        let caret_color = self.caret_text_color(ui.ctx(), ui.visuals().text_color());
         ui.horizontal_wrapped(|ui| {
                 ui.strong("글자");
                 self.font_picker(ui, action);
@@ -56,7 +57,7 @@ impl Editor {
                     });
                 }
                 ui.add_enabled_ui(color_range, |ui| {
-                    ui.menu_button("글자 색", |ui| {
+                    ui.menu_button(RichText::new("글자 색").color(caret_color), |ui| {
                         for (name, value) in [
                             ("검정", "000000"),
                             ("파랑", "1852A3"),
@@ -117,6 +118,7 @@ impl Editor {
                 format_number_menu(ui, action, "장평", "width", &[50, 75, 90, 100, 110, 125, 150, 200], "%");
                 format_number_menu(ui, action, "자간", "tracking", &[-20, -10, -5, 0, 5, 10, 20], "%");
             });
+            self.caret_format_indicator(ui);
         });
         if !expanded {
             return;
