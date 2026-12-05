@@ -284,10 +284,33 @@ class BlankDocumentTests(unittest.TestCase):
         binary = root / ("rhwp.exe" if os.name == "nt" else "Contents/MacOS/rhwp")
         binary.parent.mkdir(parents=True)
         binary.touch()
+        reported = {str(binary): b"rhwp v0.9.0\n"}
+        self.addCleanup(rhwp_version.cache_clear)
+
+        def probe(args, _folder, env):
+            if args[0] not in reported:
+                raise PreviewError("missing")
+            return reported[args[0]]
+
         with patch.object(store, "ROOT", engine), patch.object(store, "PACKAGED", True), \
-                patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("preview.executable") as fallback:
+                patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("preview.executable") as fallback, \
+                patch("preview.run_converter", side_effect=probe) as run:
             self.assertEqual(rhwp_command(), str(binary))
+            run.assert_not_called()
             self.assertEqual(rhwp_command(require_current=True), str(binary))
+            self.assertEqual([item.args[0] for item in run.call_args_list], [[str(binary), "--version"]])
+            fallback.assert_not_called()
+            # A damaged or stale bundle never falls back to PATH or data-folder tools.
+            for output in (b"rhwp v0.8.7\n", b"broken\n"):
+                with self.subTest(output=output):
+                    reported[str(binary)] = output
+                    binary.write_bytes(output)
+                    with self.assertRaises(PreviewError):
+                        rhwp_command(require_current=True)
+                    with patch("blank_documents.run_converter") as create, \
+                            self.assertRaisesRegex(ValueError, r"설치본.*rhwp 0\.9\.0.*다시 설치"):
+                        create_blank("새 한글", "hwpx")
+                    create.assert_not_called()
             fallback.assert_not_called()
             with patch.dict(os.environ, {"DOCVERS_RHWP": "explicit-rhwp"}):
                 self.assertEqual(rhwp_command(), "explicit-rhwp")

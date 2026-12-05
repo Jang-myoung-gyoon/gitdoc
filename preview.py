@@ -148,7 +148,18 @@ def rhwp_command(*, require_current=False):
         candidates = [override]
     else:
         # Resolve from the installed engine, independent of the launcher, cwd, and PATH.
-        if bundled := packaged_tool("rhwp"):
+        bundled = packaged_tool("rhwp")
+        if bundled and not require_current:
+            return str(bundled)
+        if bundled:
+            # Installed apps trust only their own engine; DOCVERS_RHWP stays the explicit escape hatch.
+            try:
+                stat = bundled.stat()
+                version = rhwp_version(str(bundled), (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+            except OSError as error:
+                raise PreviewError("설치본에 포함된 rhwp를 실행할 수 없습니다.") from error
+            if version < RHWP_CURRENT:
+                raise PreviewError("설치본에 포함된 rhwp가 지원 버전보다 오래되었습니다.")
             return str(bundled)
         candidates = []
         try:
