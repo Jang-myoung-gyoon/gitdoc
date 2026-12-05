@@ -138,6 +138,33 @@
       ]
     },
     {
+      "id": "desktop.body.reopen-after-save",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["docx", "hwpx"],
+      "entry_point": "본문 편집 → 수정안 저장 → 즉시 본문 편집",
+      "fixture": "첫 입력을 저장한 합성 DOCX·HWPX 문서",
+      "steps": [
+        "저장 직후 본문 편집을 눌러 방금 저장한 페이지와 준비 상태가 보이는지 확인",
+        "응답을 늦춰 Esc, 취소와 편집 종료로 읽기 화면에 복귀한 뒤 다시 열기",
+        "열기 실패 후 재시도하고 이전 요청의 응답이 새 입력을 덮지 않는지 확인",
+        "입력을 추가하고 같은 확장자로 다시 저장한 뒤 본문 확인"
+      ],
+      "expected_target": "저장한 본문을 유지하고 준비 중 즉시 취소할 수 있으며 재저장한 문서에 새 입력이 남음",
+      "expected_unchanged_neighbor": "취소·실패한 요청의 기준본 및 새 편집 세션의 입력",
+      "evidence": ["격리 합성 데스크톱 조작 로그, 경과 시간, 저장 전후 화면"],
+      "source_evidence": ["desktop/native/src/screen.rs", "desktop/bridge.py"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "backlog": {
+        "owner": "ui",
+        "automation_task": "DOCX·HWPX 합성 DB에서 화면의 저장과 재진입을 조작하고 취소, 실패, 늦은 응답, 재저장 결과를 비교한다."
+      },
+      "pass_evidence_suffixes": [[".log", ".txt", ".json"]]
+    },
+    {
       "id": "web.docx.compare-saved",
       "surface": [
         "web"
@@ -2048,6 +2075,37 @@
       "backlog": {
         "owner": "logic",
         "automation_task": "격리된 데스크톱에서 HWP와 HWPX의 렌더링 전후, 페이지 이동, 저장·재열기를 확인한다."
+      }
+    },
+    {
+      "id": "editor.toolbar.caret-format",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["doc", "docx", "hwp", "hwpx"],
+      "entry_point": "편집/서식 리본 → 커서 서식 표시",
+      "fixture": "한글·영문·숫자·결합 문자와 서로 다른 글꼴·크기·글자색 run, 줄바꿈, 빈 문단, 표 셀이 있는 합성 문서",
+      "steps": [
+        "선택 없이 각 run 안과 두 run의 경계를 마우스로 클릭하고 좌우·상하 화살표로 이동한다.",
+        "줄바꿈 직후, 빈 문단과 표 셀 맨 앞에 커서를 둔다.",
+        "범위를 선택해 혼합 표시를 확인하고, 커서에서 크기를 지정한 뒤 다음 글자를 입력한다.",
+        "실행 취소·다시 실행 후 원래 확장자로 저장하고 다시 연 뒤 같은 위치를 다시 확인한다."
+      ],
+      "expected_target": "리본의 글꼴·크기·글자색 표시가 커서 바로 앞 글자(경계에서는 앞 글자, 단위 시작에서는 그 문단·셀의 입력 서식)와 일치",
+      "expected_unchanged_neighbor": "본문, 선택, 실행 취소 이력과 페이지 렌더. 이전 문단·셀·문서의 서식 값을 표시하지 않음",
+      "evidence": ["위치별 리본 표시와 재열기 후 문자 서식 대조", "커서 이동 중 브리지 요청이 없다는 로그"],
+      "source_evidence": [
+        "desktop/native/src/presentation/caret_format.rs",
+        "desktop/native/src/presentation/toolbar.rs",
+        "desktop/native/src/presentation/hangul_ribbon.rs"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["desktop/native/src/presentation/caret_format.rs"],
+      "backlog": {
+        "owner": "ui",
+        "automation_task": "격리된 데스크톱에서 네 형식의 합성 문서로 클릭·화살표 이동 직후 리본 서식과 재열기한 문자 서식을 대조한다. 굵게·기울임·밑줄 상태는 브리지가 문자별 값을 제공한 뒤 추가한다."
       }
     },
     {

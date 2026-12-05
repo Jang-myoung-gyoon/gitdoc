@@ -747,6 +747,11 @@ impl InlineCell {
         self.selection.sorted_cursors().map(|cursor| cursor.index)
     }
 
+    /// The loaded cell text and the current draft, for read-only format lookups.
+    pub(super) fn texts(&self) -> (&str, &str) {
+        (&self.original, &self.value)
+    }
+
     pub(super) fn refocus(&mut self) {
         self.focus = true;
     }

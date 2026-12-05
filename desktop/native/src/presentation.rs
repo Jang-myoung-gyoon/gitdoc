@@ -1,10 +1,11 @@
+mod caret_format;
 mod doc_keys;
 mod docx_selection;
 pub(crate) mod find_replace;
 mod hangul_ribbon;
 mod object_move;
 #[cfg(all(test, target_os = "macos"))]
-mod pixel_qa;
+pub(crate) mod pixel_qa;
 mod shape_tools;
 mod table_cells;
 mod text_history;
@@ -732,6 +733,15 @@ impl Editor {
         }
     }
 
+    #[cfg(test)]
+    pub fn awaiting_initial_frame(&self) -> bool {
+        self.waiting && self.count == 0
+    }
+
+    pub fn keeps_committed_preview(&self) -> bool {
+        matches!(self.extension.as_str(), "DOCX" | "HWPX")
+    }
+
     pub fn release_fonts(&mut self, ctx: &Context) {
         self.typefaces.reset(ctx);
     }
@@ -1454,17 +1464,17 @@ impl Editor {
         if opening {
             self.font_query.clear();
         }
-        let current_font = self
+        let caret_font = self
+            .caret_format(ui.ctx())
+            .filter(|format| format.basis != caret_format::Basis::Range)
+            .and_then(|format| format.font);
+        let current_font = if let Some(font) = caret_font {
+            font.unwrap_or_else(|| "기본 글꼴".to_owned())
+        } else { self
             .selected
             .and_then(|target| self.objects.iter().find(|item| item.target == target))
             .and_then(|item| {
-                let index = self.selection(ui.ctx()).map_or(0, |[first, last]| {
-                    if first == last {
-                        first.saturating_sub(1)
-                    } else {
-                        first
-                    }
-                });
+                let index = self.selection(ui.ctx()).map_or(0, |[first, _]| first);
                 item.font_names
                     .iter()
                     .rev()
@@ -1480,7 +1490,7 @@ impl Editor {
                     })
             })
             .unwrap_or(&self.font)
-            .to_owned();
+            .to_owned() };
         Popup::menu(&button).show(|ui| {
             ui.set_min_width(210.0);
             ui.label(format!("현재 글꼴 · {current_font}"));
@@ -1612,6 +1622,7 @@ impl Editor {
         let doc_action = (doc_keys && self.engine_ready() && self.doc_canvas_has_focus(ui.ctx()))
             .then(|| self.shortcuts(ui.ctx())).flatten();
         let (mut action, command) = self.workspace(ui, title, version);
+        self.refresh_caret_format(ui.ctx());
         if self.saving {
             if self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::composing) {
                 return None;
@@ -1800,9 +1811,15 @@ impl Editor {
     }
 
     fn current_text_size(&self, ctx: &Context) -> i32 {
-        let Some(edit) = &self.text else { return self.font_size };
         let selection = self.selection(ctx).unwrap_or([0, 0]);
         let at_caret = selection[0] == selection[1];
+        // A collapsed caret shows the character before it in the same unit.
+        if at_caret
+            && let Some(size) = self.caret_format(ctx).and_then(|format| format.size)
+        {
+            return size;
+        }
+        let Some(edit) = &self.text else { return self.font_size };
         if at_caret && let Some(size) = edit.typing_size {
             return i32::from(size);
         }

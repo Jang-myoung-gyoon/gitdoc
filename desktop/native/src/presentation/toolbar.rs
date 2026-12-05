@@ -383,6 +383,7 @@ impl Editor {
         let legacy = self.extension == "DOC";
         self.font_picker(ui, action);
         let current_size = self.current_text_size(ui.ctx());
+        let caret_color = self.caret_text_color(ui.ctx(), self.color);
         ui.add_enabled_ui(text, |ui| {
             let size_button = ui.add_sized(
                 [36.0, ui.spacing().interact_size.y],
@@ -469,7 +470,8 @@ impl Editor {
                 if operation == "highlight" && self.format == Format::Word && self.extension != "DOCM" {
                     continue;
                 }
-                ui.menu_button(RichText::new(label).color(*color), |ui| {
+                let shown = if operation == "color" { caret_color } else { *color };
+                ui.menu_button(RichText::new(label).color(shown), |ui| {
                     if operation == "highlight" && self.extension == "DOCM" && ui.button("없음").clicked() {
                         *action = Some((operation, json!("none")));
                         ui.close();
@@ -499,6 +501,7 @@ impl Editor {
                 });
             }
         });
+        self.caret_format_indicator(ui);
     }
 
     fn office_paragraph_tools(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
