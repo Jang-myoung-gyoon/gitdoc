@@ -7,6 +7,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
+from time import perf_counter
 
 import pypdfium2_raw
 from pypdf.errors import PyPdfError
@@ -22,7 +23,10 @@ from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
 from desktop.legacy_word import open_doc, read_structure
 from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
-from editing import docx_tracked_changes, editable_office_blocks, odt_edit_targets, open_package, paste_cells, read_pdf_notes
+from editing import (
+    docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, open_package,
+    paste_cells, read_pdf_notes, rust_sheet_scope,
+)
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions, reused_pages
@@ -33,7 +37,7 @@ from store import (
     detached_branch_document, find_document, find_version, first_parent_ids, initialize, merge_state, new_branch,
     search_documents, set_desktop_review, split_origin, text_diff, view_branch,
 )
-from uploads import load_local_file, prepare_upload
+from uploads import MAX_FILE, load_local_file, prepare_upload
 from workbook import read_workbook
 from pdf_edit import extract_pdf_pages, extract_separate_pdf_pages
 from pdf_text_edit import pdf_text_targets
@@ -319,7 +323,7 @@ def edit(doc, branch, base, fields, reason, file=None):
     return saved_version(doc, version)
 
 
-def open_worksheet(doc, version):
+def open_worksheet(doc, version, pilot=False):
     with database(readonly=True) as db:
         record = item(db, doc, version, "extension, content")
     extension, data = record["extension"], record["content"]
@@ -329,13 +333,33 @@ def open_worksheet(doc, version):
         # Check the package guard before offering edits to a signed workbook.
         with open_package(data):
             pass
-    return read_workbook(extension, data, for_edit=True)
+    sheets = read_workbook(extension, data, for_edit=True)
+    if not pilot:
+        return sheets
+    scope = rust_sheet_scope(extension, data)
+    return {"sheets": sheets, "pilot_cells": sorted(scope[1]) if scope else []}
+
+
+def preview_worksheet(doc, base, changes, generation):
+    started = perf_counter()
+    with database(readonly=True) as db:
+        record = item(db, doc, base, "extension, content")
+    extension = record["extension"]
+    metrics = {"backend": "fallback"}
+    updated = modify_document(extension, record["content"],
+                             {"operation": "edit_worksheet_cells", "changes": changes}, MAX_FILE,
+                             worksheet_pilot=True, metrics=metrics)
+    written = perf_counter()
+    sheets = {sheet["name"]: sheet["cells"] for sheet in read_workbook(extension, updated, for_edit=True)}
+    values = {edit["cell"]: sheets[edit["sheet"]].get(edit["cell"], [None])[0] for edit in changes}
+    return {"generation": generation, "values": values, **metrics,
+            "write_ms": (written - started) * 1000, "read_ms": (perf_counter() - written) * 1000}
 
 
 def save_worksheet(doc, branch, base, changes):
     fields = {"operation": "edit_worksheet_cells", "changes": changes}
     version = save_document_edit(doc, branch, base, fields, "셀 편집",
-                                 expected_mode="cell", use_workspace_policy=True)
+                                 expected_mode="cell", use_workspace_policy=True, worksheet_pilot=True)
     return saved_version(doc, version)
 
 
@@ -525,7 +549,8 @@ OPERATIONS = {
     "odt_targets": odt_targets,
     "legacy_word_structure": legacy_word_structure,
     "browser": open_browser_view, "font_raster": font_raster,
-    "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_save": save_worksheet,
+    "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_preview": preview_worksheet,
+    "sheet_save": save_worksheet,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,
 }

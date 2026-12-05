@@ -20,6 +20,9 @@ use std::{
 
 #[path = "worksheet.rs"]
 mod worksheet;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "worksheet_integration.rs"]
+mod worksheet_integration;
 
 fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
@@ -522,7 +525,7 @@ impl GitDoc {
             let sheet = self.pane.sheets.get(self.pane.sheet).cloned();
             let cell = cell_position(&self.pane.cell);
             self.epoch += 1;
-            if self.request("sheet_open", self.epoch, json!({"doc": self.doc, "version": self.head()})) {
+            if self.request("sheet_open", self.epoch, json!({"doc": self.doc, "version": self.head(), "pilot": true})) {
                 self.worksheet = Some(worksheet::Editor::new(extension, sheet, cell, edit_cell));
             }
         } else {
@@ -736,12 +739,18 @@ impl GitDoc {
             "deck_close" => return,
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
             | "edit_contents" | "pdf_text_targets" | "docx_revision_targets"
-            | "sheet_open" | "sheet_paste" | "sheet_save" => {
+            | "sheet_open" | "sheet_paste" | "sheet_preview" | "sheet_save" => {
                 reply.scope == self.epoch
             }
             _ => true,
         };
         if !wanted {
+            return;
+        }
+        if reply.op == "sheet_preview" {
+            if let (Some(editor), Ok(data)) = (&mut self.worksheet, reply.result) {
+                editor.previewed(data);
+            }
             return;
         }
         if matches!(reply.op, "sheet_open" | "sheet_paste" | "sheet_save") {
@@ -2413,6 +2422,9 @@ impl GitDoc {
                     Some(worksheet::Command::Paste { cell, clipboard }) => {
                         Some(("sheet_paste", json!({"anchor":cell,"text":clipboard})))
                     }
+                    Some(worksheet::Command::Preview { changes, generation }) => Some((
+                        "sheet_preview", json!({"doc":self.doc,"base":self.head(),"changes":changes,"generation":generation}),
+                    )),
                     Some(worksheet::Command::Save(changes)) => Some((
                         "sheet_save", json!({"doc":self.doc,"branch":self.branch,"base":self.head(),"changes":changes}),
                     )),
