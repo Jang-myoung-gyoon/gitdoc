@@ -21,7 +21,7 @@ from extract import ZIP_MARKERS
 from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS
 from odt_edit import blank_odt
 from preview import PreviewError, rhwp_command, run_converter
-from store import create_document, database, find_document
+from store import create_document, database, find_document, packaged_tool
 from uploads import MAX_FILE, prepare_upload, read_local_file
 
 BLANK_FORMATS = ("docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", "odt", *OFFICE_EDIT_FORMATS,
@@ -29,6 +29,10 @@ BLANK_FORMATS = ("docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", "odt", *OFFICE_ED
 RHWP_REQUIRED = (
     "한글 빈 문서에는 rhwp 0.9.0 이상이 필요합니다. PATH 또는 GitDoc 데이터 폴더의 "
     "tools/rhwp/rhwp (Windows는 rhwp.exe)에 설치하거나 DOCVERS_RHWP에 실행 파일 경로를 지정하세요."
+)
+RHWP_PACKAGED = (
+    "설치본에 포함된 rhwp 0.9.0을 실행하거나 버전을 확인할 수 없습니다. GitDoc을 다시 설치하거나 "
+    "DOCVERS_RHWP에 rhwp 0.9.0 이상 실행 파일 경로를 지정하세요."
 )
 WORD_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml."
 OFFICE_DOCUMENT_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
@@ -44,6 +48,8 @@ def blank_hangul(extension):
                 "DOCVERS_RHWP에 지정한 도구를 실행할 수 없거나 rhwp 0.9.0 이상인지 확인할 수 없습니다. "
                 "지원 버전의 실행 파일을 지정하거나 이 설정을 해제하세요."
             ) from error
+        if packaged_tool("rhwp"):
+            raise ValueError(RHWP_PACKAGED) from error
         raise ValueError(RHWP_REQUIRED) from error
     with TemporaryDirectory(prefix="gitdoc-blank-hangul-") as directory:
         folder = Path(directory)
