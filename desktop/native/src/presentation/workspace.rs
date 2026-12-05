@@ -2064,6 +2064,34 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn hangul_language_font_menu_keeps_the_selected_range() {
+        let ctx = Context::default();
+        let size = vec2(1000.0, 750.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0].hangul_format = true;
+        editor.hangul_language_fonts.insert("latin".into(), vec!["Arial".into()]);
+        let target = editor.objects[0].target;
+        editor.start_text(target, None);
+        let id = crate::presentation::text_id(editor.session, editor.history_page, target);
+        let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(text::CCursorRange::two(
+            text::CCursor::new(1),
+            text::CCursor::new(3),
+        )));
+        state.store(&ctx, id);
+
+        assert!(press_control(&ctx, &mut editor, size, "서식").is_none());
+        assert_eq!(editor.selection(&ctx), Some([1, 3]));
+        assert!(press_control(&ctx, &mut editor, size, "문자별 글꼴").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "영문").is_none());
+        assert!(matches!(press_control(&ctx, &mut editor, size, "Arial"), Some(Command::Page(params))
+            if params["operation"] == "font_language"
+                && params["target"]["id"] == editor.objects[0].target.id
+                && params["selection"] == json!([1, 3])
+                && params["value"] == json!({"language":"latin","face":"Arial"})));
+    }
+
+    #[test]
     fn hangul_formatting_tab_routes_a_narrow_toolbar_click_to_the_selected_paragraph() {
         let ctx = Context::default();
         let size = vec2(560.0, 650.0);

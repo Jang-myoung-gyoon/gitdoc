@@ -272,6 +272,8 @@ Use **셀 테두리** to set a solid line or remove the line on one or all four 
 
 DOC uses LibreOffice to convert to DOCX for editing and back to DOC when saving. HWP and HWPX use rhwp with table and shape insertion support. HWP triangles and right arrows use editable, closed HWPX polygons that rhwp saves back to HWP. Legacy format conversions can change existing layout or formatting. For direct text entry, the canvas uses the font, size, and color from the preview. Unavailable fonts follow the document font substitution rules.
 
+To change the font for one script in HWP or HWPX, select body text, open **서식 → 문자별 글꼴**, and choose the script and a font declared for it in the document. The selected range keeps its other script fonts. See the [HWP and HWPX editing inventory](docs/hangul-editor-feature-inventory.ko.md) for format coverage.
+
 The desktop app, MCP, and CLI use the same Rust PDF editor, powered by [lopdf](https://github.com/J-F-Liu/lopdf). The macOS app bundle includes the editor, and the standard Cargo build creates it alongside the Windows app. Password-protected and signed originals cannot be edited.
 
 Use **페이지 도구 → 페이지 순서 변경** to move the current PDF page to its final page number. The edit creates a new PDF version and keeps links and bookmarks pointing to the same page. The local MCP equivalent is `edit_revision` with `{"operation":"move","page":1,"destination":3}`. Both numbers are one-based. Moves across separate page-tree branches are unavailable.
