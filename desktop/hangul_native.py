@@ -88,6 +88,9 @@ class NativeHangul:
         os.set_blocking(self.output, False)
         self.revision = 0
         self.digest = None
+        # Per-session request counts; "open" is a full reload of the document bytes.
+        self.calls = {}
+        self.last_edit = None
 
     def close(self):
         if self.process.poll() is None:
@@ -156,20 +159,39 @@ class NativeHangul:
             raise ValueError("source outside native worker limits")
         self.revision += 1
         self.request("open", data, format=extension, length=len(data))
+        self.calls["open"] = self.calls.get("open", 0) + 1
         self.digest = digest
 
-    def font(self, identity, text, family, selection):
-        first, last = selection
+    def edit(self, op, identity, text, first, last, **params):
+        """Apply one edit to the resident document and return its serialized checkpoint."""
         next_revision = self.revision + 1
-        _, data, _ = self.request(
-            "font", expected=next_revision, next=next_revision, section=identity >> 32,
-            paragraph=(identity & 0xffffffff) - 1, text=text, family=family, first=first, last=last,
+        started = monotonic()
+        result, data, _ = self.request(
+            op, expected=next_revision, next=next_revision, section=identity >> 32,
+            paragraph=(identity & 0xffffffff) - 1, text=text, first=first, last=last, **params,
         )
         self.revision = next_revision
+        self.calls[op] = self.calls.get(op, 0) + 1
+        self.last_edit = dict(result.get("timings", {}), op=op, roundTripMs=(monotonic() - started) * 1000)
         return data
 
-    def render(self, number, catalog):
-        result, xml, pixels = self.request("render", page=number - 1, catalog=catalog)
+    def font(self, identity, text, family, selection):
+        return self.edit("font", identity, text, *selection, family=family)
+
+    def format(self, identity, text, prop, value, selection):
+        if prop == "font":
+            return self.font(identity, text, value, selection)
+        return self.edit("format", identity, text, *selection, property=prop, value=value)
+
+    def text(self, identity, original, first, last, insert):
+        return self.edit("text", identity, original, first, last, insert=insert)
+
+    def render(self, number, catalog, caret=None):
+        started = monotonic()
+        params = {"caret": caret} if caret else {}
+        result, xml, pixels = self.request("render", page=number - 1, catalog=catalog, **params)
+        self.calls["render"] = self.calls.get("render", 0) + 1
+        result.setdefault("timings", {})["roundTripMs"] = (monotonic() - started) * 1000
         geometry = result["geometry"]
         width, height = result["width"], result["height"]
         if (geometry["schemaVersion"] != 1 or geometry["page"] != min(number, geometry["pageCount"]) - 1
