@@ -14,7 +14,7 @@ from preview import PreviewError
 MAX_CELLS = 25000
 
 
-def xlsx_sheets(data, *, for_edit=False):
+def xlsx_sheets(data, *, for_edit=False, visible_only=False):
     with ZipFile(io.BytesIO(data)) as package:
         names = package.namelist()
         shared = []
@@ -44,7 +44,9 @@ def xlsx_sheets(data, *, for_edit=False):
                     "format": formats.get(number, number),
                     "signature": [signature(node) for node in (font, fill, border, align)],
                 })
-        for (name,), path in ordered_parts(package, ZIP_MARKERS["xlsx"], "sheet", ("name",)):
+        for (name, state), path in ordered_parts(package, ZIP_MARKERS["xlsx"], "sheet", ("name", "state")):
+            if visible_only and state in ("hidden", "veryHidden"):
+                continue
             root = read_xml(package, path)
             if root.tag.rsplit("}", 1)[-1] != "worksheet":
                 continue
@@ -134,9 +136,10 @@ def xls_sheets(data):
         book.release_resources()
 
 
-def read_workbook(extension, data, *, for_edit=False):
+def read_workbook(extension, data, *, for_edit=False, visible_only=False):
     if extension in DELIMITED_EXTENSIONS:
         return [delimited_sheet(table_rows(extension, data))]
+    visible_only = visible_only and extension in ("xlsx", "xlsm")
     if for_edit and extension in ("xls", "ods"):
         data = convert_for_edit(extension, "xlsx", data)
         extension = "xlsx"
@@ -145,7 +148,8 @@ def read_workbook(extension, data, *, for_edit=False):
             data = convert_format("ods", "xlsx", data)
         except PreviewError as error:
             raise ValueError("ODS를 셀 보기로 열 수 없습니다. LibreOffice 설치와 원본 파일을 확인하세요.") from error
-    source = xls_sheets(data) if extension == "xls" else xlsx_sheets(data, for_edit=for_edit)
+    source = (xls_sheets(data) if extension == "xls"
+              else xlsx_sheets(data, for_edit=for_edit, visible_only=visible_only))
     sheets = []
     budget = MAX_CELLS
     for sheet in source:

@@ -331,7 +331,7 @@ def workbook(document_id, version_id):
     if item["extension"] not in WORKBOOK_EXTENSIONS:
         abort(404)
     try:
-        sheets = read_workbook(item["extension"], item["content"])
+        sheets = read_workbook(item["extension"], item["content"], visible_only=True)
     except ValueError as error:
         return jsonify(error=str(error)), 422
     except Exception:
