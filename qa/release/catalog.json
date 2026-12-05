@@ -2078,6 +2078,37 @@
       }
     },
     {
+      "id": "editor.toolbar.caret-format",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["doc", "docx", "hwp", "hwpx"],
+      "entry_point": "편집/서식 리본 → 커서 서식 표시",
+      "fixture": "한글·영문·숫자·결합 문자와 서로 다른 글꼴·크기·글자색 run, 줄바꿈, 빈 문단, 표 셀이 있는 합성 문서",
+      "steps": [
+        "선택 없이 각 run 안과 두 run의 경계를 마우스로 클릭하고 좌우·상하 화살표로 이동한다.",
+        "줄바꿈 직후, 빈 문단과 표 셀 맨 앞에 커서를 둔다.",
+        "범위를 선택해 혼합 표시를 확인하고, 커서에서 크기를 지정한 뒤 다음 글자를 입력한다.",
+        "실행 취소·다시 실행 후 원래 확장자로 저장하고 다시 연 뒤 같은 위치를 다시 확인한다."
+      ],
+      "expected_target": "리본의 글꼴·크기·글자색 표시가 커서 바로 앞 글자(경계에서는 앞 글자, 단위 시작에서는 그 문단·셀의 입력 서식)와 일치",
+      "expected_unchanged_neighbor": "본문, 선택, 실행 취소 이력과 페이지 렌더. 이전 문단·셀·문서의 서식 값을 표시하지 않음",
+      "evidence": ["위치별 리본 표시와 재열기 후 문자 서식 대조", "커서 이동 중 브리지 요청이 없다는 로그"],
+      "source_evidence": [
+        "desktop/native/src/presentation/caret_format.rs",
+        "desktop/native/src/presentation/toolbar.rs",
+        "desktop/native/src/presentation/hangul_ribbon.rs"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["desktop/native/src/presentation/caret_format.rs"],
+      "backlog": {
+        "owner": "ui",
+        "automation_task": "격리된 데스크톱에서 네 형식의 합성 문서로 클릭·화살표 이동 직후 리본 서식과 재열기한 문자 서식을 대조한다. 굵게·기울임·밑줄 상태는 브리지가 문자별 값을 제공한 뒤 추가한다."
+      }
+    },
+    {
       "id": "editor.hangul.native-font-canvas",
       "surface": ["desktop"],
       "platforms": ["macos"],
