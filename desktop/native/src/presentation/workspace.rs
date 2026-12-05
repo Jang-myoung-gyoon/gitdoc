@@ -123,7 +123,16 @@ impl Editor {
             .is_some_and(|ime| toolbar.response.rect.contains(ime.rect.center())));
         let restore_focus = !popup_open && !toolbar_input
             && (toolbar_click || popup_closed || dismiss_menu);
-        let (find_action, closed) = self.find_replace.show(ui, self.session, !self.engine_ready(), self.extension == "DOC");
+        let match_count = self.word_find.visible.map(|(_, count)| count)
+            .or(self.word_find.missed.then_some(0));
+        let (find_action, closed, query_changed) = self.find_replace.show(
+            ui, self.session, !self.engine_ready() && !self.word_find.navigating,
+            self.extension == "DOC", match_count,
+        );
+        if closed || query_changed {
+            self.word_find.clear();
+            ui.ctx().request_repaint();
+        }
         if closed {
             self.error = None;
             self.focus_text(ui.ctx());
@@ -1112,6 +1121,256 @@ mod tests {
                 repeat: false,
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "requires desktop Python, LibreOffice and a new synthetic DOCVERS_DB"]
+    fn docx_find_delayed_replies_keep_edit_controls_live() {
+        let db =
+            std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let (bridge, worker) =
+            crate::bridge::Bridge::start_worker(root, python, shared, ctx.clone());
+        let call = |op, params| {
+            bridge
+                .send
+                .send(crate::bridge::Message {
+                    op,
+                    scope: 0,
+                    params,
+                })
+                .unwrap();
+            let reply = bridge
+                .read
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|error| panic!("{op}: {error}"))
+        };
+        call("desktop_review", json!({"enabled": false}));
+        let created = call(
+            "create_blank",
+            json!({"title":"DOCX Find QA", "extension":"docx"}),
+        );
+        let doc = &created["document_id"];
+        let base = &created["version_id"];
+        let open = |base: &Value| {
+            call(
+                "deck_open",
+                json!({"doc":doc, "branch":"main", "base":base, "number":1}),
+            )
+        };
+        let export_original = |name| {
+            let path = db.with_file_name(name);
+            call(
+                "save",
+                json!({
+                    "doc":doc, "version":base, "path":path, "format":"docx", "overwrite":false,
+                }),
+            );
+            std::fs::read(path).unwrap()
+        };
+        let original = export_original("original-before.docx");
+        let mut editor = Editor::new(1, Id::new("docx-find-qa"), Format::Word, "DOCX".into());
+        editor.update(&ctx, &open(base)).unwrap();
+        let size = vec2(1200.0, 1000.0);
+        let paper_rect = |editor: &mut Editor| {
+            frame(&ctx, editor, size, vec![])
+                .0
+                .shapes
+                .into_iter()
+                .filter_map(|entry| match entry.shape {
+                    Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .max_by(|a, b| a.area().total_cmp(&b.area()))
+                .unwrap()
+        };
+        let paper = paper_rect(&mut editor);
+        assert!(
+            click(
+                &ctx,
+                &mut editor,
+                size,
+                paper.min + paper.size() * vec2(0.6, 0.4)
+            )
+            .is_none()
+        );
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![Event::Text("Alpha".into())]);
+        frame(
+            &ctx,
+            &mut editor,
+            size,
+            doc_key(Key::Enter, Modifiers::NONE),
+        );
+        frame(&ctx, &mut editor, size, vec![Event::Text("Beta".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "Alpha\nBeta");
+        let search = |editor: &mut Editor, os, primary, query: &str| {
+            ctx.set_os(os);
+            let (panel, command) = frame(&ctx, editor, size, doc_key(Key::F, primary));
+            assert!(command.is_none());
+            find_text(&panel.shapes, "찾을 문구");
+            frame(&ctx, editor, size, doc_key(Key::A, Modifiers::COMMAND));
+            frame(&ctx, editor, size, vec![Event::Text(query.into())]);
+            assert!(
+                frame(&ctx, editor, size, doc_key(Key::Enter, Modifiers::NONE))
+                    .1
+                    .is_none()
+            );
+            editor.word_find.take_reply()
+        };
+        let mac = os::OperatingSystem::Mac;
+        let mac_cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let beta = search(&mut editor, mac, mac_cmd, "Beta");
+        let (hit, count) = beta.1.expect("Beta match");
+        assert_eq!((hit.page, hit.start, hit.end, count), (1, 6, 10, 1));
+        let paint = |editor: &mut Editor| frame(&ctx, editor, size, vec![]).0;
+        let highlights = |output: &FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|entry| match &entry.shape {
+                    Shape::Rect(rect)
+                        if rect.fill == super::super::find_replace::FIND_HIGHLIGHT =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(highlights(&paint(&mut editor)).is_empty());
+        editor.word_find.deliver_reply(beta);
+        paint(&mut editor);
+        let screen = paint(&mut editor);
+        find_text(&screen.shapes, "일치 1개");
+        let beta_rect = highlights(&screen);
+        assert_eq!(beta_rect.len(), 1);
+        let old = search(&mut editor, mac, mac_cmd, "Beta");
+        let new = search(&mut editor, mac, mac_cmd, "Alpha");
+        editor.word_find.deliver_reply(new);
+        paint(&mut editor);
+        let screen = paint(&mut editor);
+        let alpha_rect = highlights(&screen);
+        assert_eq!(alpha_rect.len(), 1);
+        assert!(alpha_rect[0].bottom() <= beta_rect[0].top());
+        editor.word_find.deliver_reply(old);
+        paint(&mut editor);
+        assert_eq!(highlights(&paint(&mut editor)), alpha_rect);
+        eprintln!("Mac Command+F: 1 match, Beta on the second line; older reply preserved Alpha");
+
+        for escape in [false, true] {
+            let delayed = search(&mut editor, mac, mac_cmd, "Beta");
+            if escape {
+                frame(
+                    &ctx,
+                    &mut editor,
+                    size,
+                    doc_key(Key::Escape, Modifiers::NONE),
+                );
+            } else {
+                assert!(press_control(&ctx, &mut editor, size, "닫기").is_none());
+            }
+            frame(&ctx, &mut editor, size, vec![Event::Text("!".into())]);
+            editor.word_find.deliver_reply(delayed);
+            paint(&mut editor);
+            let screen = paint(&mut editor);
+            assert!(highlights(&screen).is_empty());
+            assert!(
+                !screen
+                    .shapes
+                    .iter()
+                    .any(|entry| matches!(&entry.shape, Shape::Text(text)
+                if text.galley.job.text == "찾을 문구"))
+            );
+        }
+        assert_eq!(editor.text_edit().unwrap()["text"], "Alpha\nBeta!!");
+        eprintln!("Close button and Escape: late Beta replies discarded; later typing retained");
+
+        let delayed = search(&mut editor, mac, mac_cmd, "Beta");
+        assert!(
+            click(
+                &ctx,
+                &mut editor,
+                size,
+                beta_rect[0].right_center() + vec2(70.0, 0.0)
+            )
+            .is_none()
+        );
+        frame(&ctx, &mut editor, size, doc_key(Key::End, Modifiers::NONE));
+        frame(&ctx, &mut editor, size, vec![Event::Text("?".into())]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "Alpha\nBeta!!?");
+        editor.word_find.deliver_reply(delayed);
+        paint(&mut editor);
+        let screen = paint(&mut editor);
+        find_text(&screen.shapes, "찾을 문구");
+        assert!(highlights(&screen).is_empty());
+        eprintln!("Body input with the search panel open invalidated the pending reply");
+
+        let delayed = search(
+            &mut editor,
+            os::OperatingSystem::Windows,
+            Modifiers::CTRL | Modifiers::COMMAND,
+            "Beta",
+        );
+        assert!(press_control(&ctx, &mut editor, size, "수정안 저장").is_none());
+        let Some(Command::Save(args)) = press_control(&ctx, &mut editor, size, "저장") else {
+            panic!("Save stayed locked during search");
+        };
+        editor.word_find.deliver_reply(delayed);
+        paint(&mut editor);
+        assert!(editor.word_find.visible.is_none());
+        let saved = call("deck_save", args);
+        let reopened = open(&saved["id"]);
+        let mut saved_rows = reopened["objects"].as_array().unwrap().iter().collect::<Vec<_>>();
+        saved_rows.sort_by_key(|row| row["word_order"].as_u64());
+        let saved_lines = saved_rows.iter().filter_map(|row| row["text"].as_str())
+            .collect::<Vec<_>>().join("\n");
+        assert_eq!(saved_lines, "Alpha\nBeta!!?");
+        assert_eq!(export_original("original-after.docx"), original);
+        eprintln!(
+            "Synthetic Windows Ctrl+F: save dispatched during delayed search; normal reopen and original bytes verified"
+        );
+
+        let mut editor = Editor::new(
+            1,
+            Id::new("docx-find-reopened"),
+            Format::Word,
+            "DOCX".into(),
+        );
+        editor.update(&ctx, &reopened).unwrap();
+        let paper = paper_rect(&mut editor);
+        let beta = editor.objects.iter()
+            .find(|item| item.text.as_deref() == Some("Beta!!?")).expect("saved Beta line");
+        let (_, bounds) = *beta.glyph_boxes.last().expect("last saved glyph");
+        let point = super::super::project(paper, bounds).right_center();
+        assert!(click(&ctx, &mut editor, size, point).is_none());
+        frame(&ctx, &mut editor, size, vec![Event::Text("discard".into())]);
+        assert!(editor.changed());
+        let delayed = search(&mut editor, mac, mac_cmd, "Beta");
+        assert!(press_control(&ctx, &mut editor, size, "편집 종료").is_none());
+        assert!(matches!(
+            press_control(&ctx, &mut editor, size, "변경 폐기"),
+            Some(Command::Close)
+        ));
+        call("deck_close", json!({}));
+        editor.word_find.deliver_reply(delayed);
+        paint(&mut editor);
+        assert!(editor.word_find.visible.is_none());
+        drop(bridge);
+        worker.join().unwrap();
+        eprintln!(
+            "Exit dispatched during delayed search; editor session closed and bridge child reaped"
+        );
     }
 
     #[test]

@@ -1094,13 +1094,19 @@ class PagedEditor:
                     neighbors.extend({"page": page, "id": item["id"], "word_order": item["word_order"],
                                       "word_rows": item["word_rows"]}
                                      for item in locations[page - 1] if item.get("word_rows"))
+        search = {}
+        if self.extension == "docx" and changed:
+            search["word_search_pages"] = [
+                [(item["id"], item["text"]) for item in items if isinstance(item.get("text"), str)]
+                for items in locations
+            ]
         return {"page": number, "edit_digest": key, "count": count, "width": width, "height": height,
                 "objects": objects, "tables": tables, "shapes": self.page_shapes, "hangul_fonts": hangul_fonts,
                 **({"hangul_body_bottom": (placement["bodyArea"]["y"] + placement["bodyArea"]["height"])
                    / render_bounds["h"]} if extension in HANGUL_EXTENSIONS else {}),
                 "object_moves": moves, "move_layout": self.move_layout,
                 "word_neighbors": neighbors, "hangul_language_fonts": language_font_catalog(font_xml) if font_xml else {},
-                **background, "fonts": fonts, "font_families": families,
+                **background, **search, "fonts": fonts, "font_families": families,
                 "word_styles": self.word_styles, "word_headings": self.word_headings,
                 "hangul_font_families": hangul_families}
 
