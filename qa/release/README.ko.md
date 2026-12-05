@@ -71,3 +71,35 @@ macOS 후보는 Developer ID 서명 및 스테이플 결과를 검증한 DMG에�
 | 슬라이드·워크북·PDF | 원래 형식의 개체와 셀 주소를 대조한다. PDF는 선택된 페이지·문단·개체와 주변 렌더링을 각각 검사한다. |
 | 내보내기·설정·업데이트 | 출력 파일 검증, 가상 프린터 취소, 모의 신고 및 에이전트 연결, 독립 시험 피드에서 설치·취소·복구를 자동화한다. |
 | 외부 Hub | 독립 시험 저장소에서만 권한과 공동 편집·재접속을 실행하고 로컬 릴리스 결과와 별도로 기록한다. |
+
+## 설치본 한글 문서 회귀
+
+macOS arm64 DMG와 Windows x64 Inno 설치본 각각에서 `packaging/smoke-hangul.py <엔진 폴더> <설치 경로>`를 내장 Python으로 실행한다. 릴리스 워크플로도 실제 설치한 경로에서 이 스모크를 실행한다. 스모크는 새 테스트 프로필과 DB, 빈 PATH와 `DOCVERS_RHWP` 미설정 상태에서 설치된 도구의 절대 경로와 버전을 기록한다. 데스크톱 브리지를 통해 빈 HWP와 HWPX에 한글을 입력하고 같은 확장자로 저장한다. 저장 파일을 다시 등록해 편집하고 새 브리지 프로세스에서 두 저장본의 본문과 렌더를 확인한다. 웹 미리보기 경로에서 PNG 응답을 확인하고, 설치본의 MCP stdio에서 두 형식을 만든 뒤 새 연결에서 페이지를 렌더링한다.
+
+실제 조작 검증은 깨끗한 테스트 계정이나 VM에서 한다. rhwp와 데이터 폴더의 `tools`가 없는 상태에서 후보를 설치하고 외부 네트워크를 끈다. macOS에서는 Finder에서 복사한 앱과 별도 테스트 피드의 Sparkle 교체 앱을 열어 확인한다. Developer ID 후보는 앱과 rhwp의 서명, DMG 스테이플, Gatekeeper, 현재 변환 샌드박스에서의 동작을 확인한다. Windows에서는 공백과 한글이 들어간 경로에 Inno 설치본을 설치하고 앱 로컬 Visual C++ DLL과 선택된 `rhwp.exe`를 확인한다.
+
+- 두 형식에 **문서함 → ＋ 새 문서**로 들어가 한글을 입력하고 같은 확장자로 저장한다. 프로세스를 재시작해 본문과 렌더를 확인한다. 기존 한글 파일 등록, 편집, 동일 형식 저장과 재열기에도 반복한다.
+- 설치본 내장 Python으로 MCP 서버를 stdio에서 실행한다. `create_blank_document`로 두 형식을 생성한 뒤 접속을 끊고 다시 연결해 문서 ID·버전 ID로 렌더링한다.
+- 격리 설치 경로에 v0.1.9를 설치하고 `packaging/desktop-migration.py seed <이전 앱 엔진> <격리 작업 폴더> --previous-version 0.1.9`로 DB와 검토 설정을 준비한다. 후보로 덮어쓴 뒤 후보의 내장 Python으로 같은 인자를 쓰되 `verify` 모드와 후보의 엔진 경로를 지정한다.
+- 설치 파일 SHA-256, OS와 아키텍처, 선택된 바이너리·버전, 조작 화면, 오류와 재열기 증거를 남긴다. 스모크와 테스트에 사용한 프로세스의 종료를 확인한다. [실제 조작 지침](../../docs/desktop-interaction-qa.md)
+
+### 기준 커밋 a9836164 작업 트리 검증
+
+| 대상 | 결과 |
+| --- | --- |
+| 공식 rhwp v0.9.0 | macOS와 Windows CLI 자산의 SHA-256을 대조했다. 두 아카이브의 원본 MIT 라이선스와 제3자 고지를 추출했다. 누락 자산, 변조 SHA-256과 잘못된 아키텍처를 거부했다. 도구 선택, 빈 문서 생성 및 설치 QA 검증기 회귀 검사 9개가 통과했다. |
+| macOS arm64 | 번들 위치의 CLI가 빈 PATH 및 공백·한글 경로에서 scaffold, HWP 변환, 두 형식에 한글을 입력한 뒤 동일 형식으로 저장·재열기 및 PDF 렌더를 통과했다. ad-hoc 앱 및 CLI 서명을 검증했다. 기존 0.1.9 엔진으로 만든 합성 DB를 새로 스테이징한 엔진에서 열어 이력·검토 설정·기존 PDF 렌더를 확인했다. |
+| macOS 설치본 | 복사한 ad-hoc 앱에서 번들 경로를 선택했다. 관리형 작업 환경이 `sandbox-exec`에 `Operation not permitted`를 반환해 스모크가 버전 확인에서 중단됐다. DMG 생성은 `hdiutil` 장치 오류로 중단됐다. 별도 진단용 복사본에서 변환기 래퍼 없이 브리지·웹·MCP 왕복을 확인했다. Finder·Sparkle·Developer ID·공증 및 실제 설치본 검증은 미완료다. |
+| Windows x64 | PE32+ AMD64와 Visual C++ 런타임 import를 확인했다. Inno 설치, 실행, 덮어쓰기 및 GUI 검증은 Windows 러너에서 수행해야 한다. |
+
+업스트림 패키지 워크플로는 공식 v0.1.9 설치 자산의 SHA-256을 확인한 뒤 동일 설치 경로에서 교체와 데이터 보존을 검사한다. 후보의 설치 파일 SHA-256, 번들 rhwp의 경로·버전 및 바이너리 확인 결과는 작업 로그에 남는다. 화면 조작과 네트워크를 끈 환경의 결과는 별도로 기록한다. [GitDoc v0.1.9 설치 자산 및 SHA-256](https://github.com/Jang-myoung-gyoon/gitdoc/releases/expanded_assets/v0.1.9)
+
+macOS DMG 재검증에서 빈 빌드 캐시의 GitHub 조회는 DNS 오류로 실패했다. macOS 패키저는 시스템 curl로 다운로드를 재시도하고, 같은 오류가 반복되면 종료 코드와 원인을 패키징 로그에 남긴다. `GITDOC_RHWP_ARCHIVE`로 지정한 공식 아카이브는 동일한 SHA-256 검사와 HWP/HWPX 왕복 검사를 통과했다. 서명된 앱과 rhwp도 검증했다. 합성 텍스트 파일 하나를 담은 DMG도 이 작업 환경에서 기기 구성 오류로 생성되지 않아, 설치본 검증은 디스크 이미지 서비스를 사용할 수 있는 러너에서 계속해야 한다.
+
+후속 검증에서 합성 DB를 사용한 도구 선택·문서 생성·오프라인 HWP 추출 검사 7개와 출시 QA 검사 20개가 통과했다. ad-hoc 앱의 arm64 rhwp 0.9.0으로 두 형식의 한글 저장·재열기와 PDF 내보내기도 확인했다. 공백·한글 경로의 복사 앱에서 설치 스모크는 `Contents/MacOS/rhwp`를 선택했고 버전 확인에서 `sandbox_apply: Operation not permitted`를 기록했다. 같은 환경의 빈 명령에서 오류가 재현됐으며 DOCX·PPTX 미리보기 검사에도 영향을 줬다. macOS DMG 설치와 Windows Inno 설치, GUI·업데이터·정식 서명 및 공증 검증은 미완료다.
+
+macOS 패키저는 이미지에 들어갈 복사본에 서명한 뒤 DMG가 생성되면 서명된 앱을 출력 경로에 반영한다. 같은 조립본으로 패키징을 두 번 실행했다. 두 실행 모두 호환성 검사와 서명을 통과한 뒤 DMG 장치 오류가 났으며 조립본 rhwp의 SHA-256은 보존됐다. 이미지 생성 성공을 모의한 검사에서는 이미지에 전달한 rhwp와 출력 앱의 rhwp가 일치했고 출력 앱의 서명이 유효했다.
+
+전체 Python 검사에서 후보 220개와 기준 커밋 218개를 별도 합성 DB로 실행했다. 실패 24개, 오류 31개, 건너뜀 26개로 같았고 실패와 오류의 테스트 이름도 일치했다. 관리형 환경에서 변환기 샌드박스 적용, 루프백 포트 바인딩, Rust PDF 도구 빌드가 차단됐다. arm64 번들 CLI의 추가 호환성 검사에서는 두 형식의 편집기 페이지 배치와 렌더 트리, HWP를 HWPX로 변환하는 텍스트 추출 경로를 확인했다.
+
+공식 CLI 아카이브의 MIT 라이선스와 제3자 공지 파일을 설치본에 그대로 포함한다. [rhwp v0.9.0 릴리스 및 소스](https://github.com/edwardkim/rhwp/releases/tag/v0.9.0), [자산 SHA-256](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0), [MIT 라이선스](https://github.com/edwardkim/rhwp/blob/v0.9.0/LICENSE), [제3자 라이선스](https://github.com/edwardkim/rhwp/blob/v0.9.0/THIRD_PARTY_LICENSES.md)
