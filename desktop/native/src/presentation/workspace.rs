@@ -4049,6 +4049,141 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "requires macOS offscreen rendering, rhwp and a new DOCVERS_DB"]
+    fn actual_hangul_size_preserves_mixed_effects() {
+        let database = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").unwrap());
+        assert!(database.is_absolute() && !database.exists());
+        let directory = database.parent().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..").canonicalize().unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        assert!(std::process::Command::new(&python)
+            .current_dir(&root).args(["-c", r#"
+import sys
+from pathlib import Path
+sys.path.insert(0, "tests")
+from test_hangul_text_edit_preservation import mixed_effects_sample
+from desktop.exporting import convert_format
+data, _ = mixed_effects_sample()
+folder = Path(sys.argv[1])
+for extension in sys.argv[2:]:
+    source = data if extension == "hwpx" else convert_format("hwpx", "hwp", data)
+    (folder / f"mixed-effects.{extension}").write_bytes(source)
+"#]).arg(directory).args(qa_formats(&["hwp", "hwpx"]))
+            .status().unwrap().success());
+
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+        let bridge = crate::bridge::Bridge::start(root, python, shared, ctx.clone());
+        let call = |op, params| {
+            bridge.send.send(crate::bridge::Message { op, params, scope: 0 }).unwrap();
+            let reply = bridge.read.recv_timeout(std::time::Duration::from_secs(45)).unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|error| panic!("{op}: {error}"))
+        };
+        let size = vec2(1200.0, 960.0);
+        let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+        for extension in qa_formats(&["hwp", "hwpx"]) {
+            let file = directory.join(format!("mixed-effects.{extension}"));
+            let doc = call("register", json!({"file":file, "title":format!("Mixed effects {extension}")}));
+            let base = call("detail", json!({"doc":doc, "branch":"main"}))["branch"]["head_id"].clone();
+            let opened = call("deck_open", json!({"doc":doc, "branch":"main", "base":base, "number":1}));
+            let mut editor = Editor::new(1, Id::new(extension), Format::Hangul, extension.to_uppercase());
+            editor.update(&ctx, &opened).unwrap();
+            let (initial, _) = frame(&ctx, &mut editor, size, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let (canvas, viewport) = initial.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some((mesh.calc_bounds(), entry.clip_rect)),
+                _ => None,
+            }).expect("drawn page texture");
+            // All fixture ink is inside the upper half, away from the busy indicator.
+            let ink = Rect::from_min_max(canvas.min, pos2(canvas.right(), canvas.center().y));
+            let [left, top, right, bottom] = pixel_region(ink.intersect(viewport));
+            raster.render(&ctx, initial);
+            let object = editor.objects.iter().find(|object| {
+                object.text.as_deref().is_some_and(|text| text.starts_with("가B1"))
+            }).unwrap();
+            let point = |index, fraction| {
+                let (_, bounds) = object.glyph_boxes.iter().find(|(offset, _)| *offset == index).unwrap();
+                let rect = super::super::project(canvas, *bounds);
+                pos2(rect.left() + rect.width() * fraction, rect.center().y)
+            };
+            if object.glyph_boxes.is_empty() {
+                // The PDF fallback can paint an effect as outlines without a text map.
+                editor.start_text(object.target, Some(6));
+                frame(&ctx, &mut editor, size, vec![]);
+                let right = Event::Key {
+                    key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                };
+                frame(&ctx, &mut editor, size, vec![right; 3]);
+            } else {
+                let (first, last) = (point(6, 0.2), point(8, 0.8));
+                let pointer = |pos, pressed| Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                };
+                for events in [
+                    vec![Event::PointerMoved(first), pointer(first, true)],
+                    vec![Event::PointerMoved(last)],
+                    vec![pointer(last, false)],
+                ] {
+                    raster.render(&ctx, frame(&ctx, &mut editor, size, events).0);
+                }
+            }
+            assert_eq!(editor.selection(&ctx), Some([6, 9]));
+            let mut capture = |editor: &mut Editor, stage| {
+                let (mut output, _) = frame(&ctx, editor, size, vec![]);
+                output.shapes.retain(|entry| {
+                    // If all the glyphs are transparent, the widget can still put a
+                    // selection background in the mesh above the original raster.
+                    let raster_selection = matches!(&entry.shape, Shape::Text(text)
+                        if text.galley.job.sections.iter().all(|section| {
+                            section.format.color == Color32::TRANSPARENT
+                        }));
+                    !raster_selection && !super::super::is_selection_highlight(&entry.shape)
+                });
+                let image = raster.render(&ctx, output);
+                image.save(directory.join(format!("{extension}-effects-{stage}.png"))).unwrap();
+                image::imageops::crop_imm(&image, left, top, right - left, bottom - top).to_image()
+            };
+            let before = capture(&mut editor, "before");
+            assert!(press_control(&ctx, &mut editor, size, "글자 크기").is_none());
+            let command = press_control(&ctx, &mut editor, size, "72 pt");
+            let pending = capture(&mut editor, "pending");
+            let Some(Command::Page(params)) = command else {
+                panic!("{extension}: size redrew the styled paragraph before the document renderer");
+            };
+            assert_eq!(params["selection"], json!([6, 9]));
+            assert_eq!(params["operation"], "size");
+            assert!(pending == before, "{extension}: styled glyphs changed while the render was pending");
+            let resized = call("deck_page", params);
+            editor.update(&ctx, &resized).unwrap();
+            assert_eq!(editor.selection(&ctx), Some([6, 9]));
+            assert_eq!(editor.current_text_size(&ctx), 72);
+            let after = capture(&mut editor, "resized");
+            assert!(after != before, "{extension}: resized pixels did not change");
+            for (label, stage, expected) in [
+                ("↶ 실행 취소", "undo", &before),
+                ("↷ 다시 실행", "redo", &after),
+            ] {
+                let Some(Command::Page(params)) = press_control(&ctx, &mut editor, size, label) else {
+                    panic!("{extension}: missing {stage} request");
+                };
+                editor.update(&ctx, &call("deck_page", params)).unwrap();
+                assert!(capture(&mut editor, stage) == *expected, "{extension}: {stage} pixels");
+            }
+            let saved = call("deck_save", json!({"number":1, "reason":"Synthetic size effects QA"}));
+            let reopened = reopen_saved_canvas_file(&call, directory, extension, &doc, &saved["id"]);
+            editor.update(&ctx, &reopened).unwrap();
+            assert!(capture(&mut editor, "reopened") == after, "{extension}: reopened pixels");
+            call("deck_close", json!({}));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
     fn actual_hangul_font_picker_preserves_the_selection_and_font_through_enter() {
         let database =

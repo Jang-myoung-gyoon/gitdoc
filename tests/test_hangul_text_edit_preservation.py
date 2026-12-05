@@ -1,7 +1,10 @@
 """Check Hangul character ranges and protected glyphs through desktop rendering."""
 
+from bisect import bisect_right
 from contextlib import closing
+from copy import deepcopy
 import io
+from itertools import groupby
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,12 +13,15 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from lxml import etree
-from PIL import Image
+from PIL import Image, ImageChops
 
 from blank_documents import blank_hangul
 from desktop.bridge import CanvasSession, detail, register, save_file
 from desktop.exporting import convert_format
-from desktop.hangul_format import HANGUL, HEADER, HH, formatting_catalog, set_text_with_breaks, text_with_breaks
+from desktop.hangul_format import (
+    HANGUL, HEADER, HH, format_paragraph, formatting_catalog, property_signature,
+    set_text_with_breaks, text_with_breaks,
+)
 from desktop.paged_editor import PagedEditor, hangul_xml, hwp_id, hwp_paragraphs
 from editing import open_package, parse_part, rewrite_package
 from page_text import embedded_text
@@ -90,7 +96,194 @@ def rendered_sample(blank, body, *, page_height=None):
         return rewrite_package(package, {SECTION: root})
 
 
+def mixed_effects_sample():
+    body = "가B1   다E2 " + "한글 Ab12 " * 4 + "이동 C34\n보호 R78"
+    tail = body.index("이동")
+    data = rendered_sample(blank_hangul("hwpx"), body)
+    for operation, value, start, end in (
+        ("bold", True, 0, 2), ("italic", True, 1, 3), ("underline", True, 0, 3),
+        ("bold", True, 7, 10), ("italic", True, 6, 8), ("underline", True, 7, 8),
+        ("bold", True, tail, len(body)), ("italic", True, tail + 1, len(body) - 1),
+        ("underline", True, tail + 3, len(body) - 2),
+        ("color", "AF2030", tail, len(body) - 1), ("color", "3145A6", 0, 3),
+    ):
+        data = format_paragraph(data, 0, 1, operation, value, selection=(start, end), original=body)
+    return data, body
+
+
+def character_properties(path):
+    with open_package(hangul_xml(path)) as package:
+        header = parse_part(package, HEADER)
+        section = parse_part(package, SECTION)
+    styles = {style.get("id"): style for style in header.iter(HH + "charPr")}
+    for style in styles.values():
+        del style.attrib["id"]
+    result = []
+    for paragraph in section.findall(HANGUL + "p"):
+        chars = []
+        for run in paragraph.findall(HANGUL + "run"):
+            style = styles[run.get("charPrIDRef")]
+            chars.extend((letter, style) for node in run.findall(HANGUL + "t")
+                         for letter in text_with_breaks(node))
+        result.append(chars)
+    return result
+
+
+def native_pixels(response):
+    frame = response["native_frame"]
+    return Image.frombytes("RGBA", (frame["width"], frame["height"]),
+                           Path(frame["path"]).read_bytes()).convert("RGB")
+
+
 class HangulRangePreservationTests(unittest.TestCase):
+    def test_upper_line_size_preserves_each_saved_character_property(self):
+        try:
+            rhwp_command(require_current=True)
+        except PreviewError as error:
+            self.skipTest(str(error))
+        data, body = mixed_effects_sample()
+
+        def signatures(paragraphs):
+            return [[(letter, property_signature(style)) for letter, style in chars] for chars in paragraphs]
+
+        for extension in ("hwp", "hwpx"):
+            with self.subTest(format=extension), TemporaryDirectory() as directory, patch.object(
+                store, "DATABASE", Path(directory) / "synthetic.sqlite3"
+            ), closing(CanvasSession()) as canvas:
+                store.initialize()
+                store.set_desktop_review(False)
+                folder = Path(directory)
+                source = folder / f"mixed.{extension}"
+                original = data if extension == "hwpx" else convert_format("hwpx", "hwp", data)
+                source.write_bytes(original)
+                paragraphs = character_properties(source)
+                self.assertEqual("".join(letter for letter, _ in paragraphs[1]), body)
+                overlap = paragraphs[1][1][1]
+                self.assertIsNotNone(overlap.find(HH + "bold"))
+                self.assertIsNotNone(overlap.find(HH + "italic"))
+                self.assertEqual(overlap.find(HH + "underline").get("type"), "BOTTOM")
+                self.assertEqual(property_signature(paragraphs[1][8][1]), property_signature(paragraphs[1][9][1]))
+                before = signatures(paragraphs)
+                for index in range(6, 9):
+                    letter, style = paragraphs[1][index]
+                    resized = deepcopy(style)
+                    resized.set("height", "7200")
+                    paragraphs[1][index] = letter, resized
+                expected = signatures(paragraphs)
+                self.assertNotEqual(before, expected)
+
+                doc = register(str(source), f"Mixed character effects {extension}")
+                base = detail(doc, "main")["branch"]["head_id"]
+                opened = canvas.open(doc, "main", base, 1)
+                item = next(item for item in opened["objects"] if item["text"] == body)
+                target = {"id": item["id"]}
+                before_pixels = native_pixels(opened) if "native_frame" in opened else None
+
+                def verify(target_properties, stage):
+                    check = folder / f"{stage}.{extension}"
+                    check.write_bytes(canvas.working.data)
+                    self.assertEqual(signatures(character_properties(check)), target_properties)
+                    print(f"{extension}: {stage} matched all {sum(map(len, target_properties))} character properties")
+
+                result = canvas.page(number=1, operation="size", target=target, value=72, selection=[6, 9])
+                self.assertEqual(result["hangul_selection"], [6, 9])
+                verify(expected, "resized")
+                edited = next(edited for edited in result["objects"] if edited["id"] == item["id"])
+                if before_pixels:
+                    resized_pixels = native_pixels(result)
+                    self.check_moved_effect_pixels(extension, item, edited, before_pixels, resized_pixels)
+                    if artifacts := os.environ.get("DOCVERS_QA_ARTIFACTS"):
+                        before_pixels.save(Path(artifacts) / f"{extension}-effects-native-before.png")
+                        resized_pixels.save(Path(artifacts) / f"{extension}-effects-native-after.png")
+                elif not edited.get("glyph_boxes"):
+                    self.assertEqual(edited["hangul_character_sizes"], [[0, 10.0], [6, 72.0], [9, 10.0]])
+
+                undone = canvas.page(number=1, operation="undo")
+                verify(before, "undo")
+                if before_pixels:
+                    self.assertEqual(native_pixels(undone).tobytes(), before_pixels.tobytes())
+                redone = canvas.page(number=1, operation="redo")
+                verify(expected, "redo")
+                if before_pixels:
+                    self.assertEqual(native_pixels(redone).tobytes(), resized_pixels.tobytes())
+                version = canvas.save("Synthetic mixed character effects", 1)
+                exported = folder / f"saved.{extension}"
+                save_file(doc, version["id"], str(exported), extension, overwrite=False)
+                imported = register(str(exported), f"Reopened mixed effects {extension}")
+                head = detail(imported, "main")["branch"]["head_id"]
+                reopened = canvas.open(imported, "main", head, 1)
+                verify(expected, "reopened")
+                if before_pixels:
+                    self.assertEqual(native_pixels(reopened).tobytes(), resized_pixels.tobytes())
+                self.assertEqual(source.read_bytes(), original)
+
+    def check_moved_effect_pixels(self, extension, original, edited, before, after):
+        text = original["text"]
+        wrapped = text.index("이동") + 1
+        newline = text.index("\n")
+        old_boxes, new_boxes = (dict(item["glyph_boxes"]) for item in (original, edited))
+        old_lines, new_lines = (dict((start, y) for start, _, y in item["baselines"])
+                                for item in (original, edited))
+        self.assertEqual(list(old_lines), [0, newline + 1])
+        self.assertEqual(list(new_lines), [0, wrapped, newline + 1])
+        width, height = before.size
+        self.assertEqual(before.size, after.size)
+
+        for label, first, last, left_padding, max_rgb_error in (
+            ("same-line prefix", 0, 3, 4, .35),
+            ("wrapped suffix", wrapped, newline, 0, .20),
+            ("following line", newline + 1, len(text), 4, .20),
+        ):
+            with self.subTest(format=extension, region=label):
+                def baseline(lines):
+                    starts = list(lines)
+                    return lines[starts[bisect_right(starts, first) - 1]]
+
+                dx = (new_boxes[first][0] - old_boxes[first][0]) * width
+                dy = (baseline(new_lines) - baseline(old_lines)) * height
+                self.assertGreater(dy, 1)
+                boxes = [old_boxes[i] for i in range(first, last) if i in old_boxes]
+                for i in range(first, last):
+                    if i in old_boxes:
+                        for edge in (0, 2):
+                            self.assertAlmostEqual((new_boxes[i][edge] - old_boxes[i][edge]) * width,
+                                                   dx, delta=.2)
+                        if first:
+                            for edge in (1, 3):
+                                self.assertAlmostEqual((new_boxes[i][edge] - old_boxes[i][edge]) * height,
+                                                       dy, delta=.2)
+                roi = (round(boxes[0][0] * width) - left_padding,
+                       round(min(box[1] for box in boxes) * height) - 4,
+                       round(boxes[-1][2] * width) + 4,
+                       round(max(box[3] for box in boxes) * height) + 4)
+                moved = tuple(value + round(dx if edge % 2 == 0 else dy) for edge, value in enumerate(roi))
+                old_crop, new_crop = before.crop(roi), after.crop(moved)
+                old_ink = sum(765 - sum(rgb) for rgb in old_crop.get_flattened_data())
+                delta = ImageChops.difference(old_crop, new_crop)
+                rgb_error = sum(map(sum, delta.get_flattened_data())) / old_ink
+                # One whole-region translation, with edge coverage tolerance for subpixel rasterization.
+                print(f"{extension}: {label} translation=({dx:.2f},{dy:.2f}) RGB/ink difference={rgb_error:.3f}")
+                self.assertLess(rgb_error, max_rgb_error)
+                old_mask, new_mask = ([min(rgb) < 185 for rgb in crop.get_flattened_data()]
+                                      for crop in (old_crop, new_crop))
+                self.assertLess(sum(a != b for a, b in zip(old_mask, new_mask)) /
+                                sum(a or b for a, b in zip(old_mask, new_mask)), .12)
+                # The continuous underline must survive independently of the letter pixels.
+                def underline(crop):
+                    pixels = crop.load()
+                    return max(
+                        (sum(1 for _ in run), y)
+                        for y in range(crop.height)
+                        for ink, run in groupby(min(pixels[x, y]) < 160 for x in range(crop.width))
+                        if ink
+                    )
+
+                old_underline, old_row = underline(old_crop)
+                new_underline, new_row = underline(new_crop)
+                self.assertGreater(old_underline, 30)
+                self.assertAlmostEqual(old_underline, new_underline, delta=1)
+                self.assertAlmostEqual(old_row, new_row, delta=1)
+
     def test_rendered_later_line_size_and_reopened_version(self):
         try:
             rhwp_command()
