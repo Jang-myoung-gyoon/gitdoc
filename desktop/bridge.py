@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
 from time import perf_counter
 
@@ -32,6 +32,7 @@ from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENS
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
 from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
+import render_trace
 from store import (
     VERSION_FIELDS, branch_history, branch_list, create_document, database, desktop_review_enabled, find_branch,
     detached_branch_document, find_document, find_version, first_parent_ids, initialize, merge_state, new_branch,
@@ -435,6 +436,28 @@ def rewind(doc, branch, version, base):
     return reset_branch(doc, branch, version, base)
 
 
+def traced(operation):
+    """Give each canvas request one trace ID shared by its conversion and raster spans."""
+    def decorate(method):
+        @wraps(method)
+        def run(self, *args, **params):
+            # Saving an inline edit renders its frame through page() in the same request.
+            scope = render_trace.span if render_trace.current_request() else render_trace.request
+            with scope(operation, text_edit=bool(params.get("text_edit")),
+                       edit_operation=params.get("operation")) as trace:
+                result = method(self, *args, **params)
+                trace["extension"] = getattr(self, "extension", None)
+                if isinstance(result, dict):
+                    frame = result.get("committed_frame", result)
+                    trace.update(version=render_trace.version(frame.get("edit_digest")),
+                                 page=frame.get("page"), count=frame.get("count"))
+                    if os.environ.get(render_trace.ENVIRONMENT):
+                        result = dict(result, trace={"request": render_trace.current_request()})
+                return result
+        return run
+    return decorate
+
+
 class CanvasSession:
     working = None
     saved_preview = None
@@ -446,6 +469,7 @@ class CanvasSession:
                           if key in result}
         return result
 
+    @traced("deck_open")
     def open(self, doc, branch, base, number):
         self.close()
         with database(readonly=True) as db:
@@ -483,6 +507,7 @@ class CanvasSession:
             return {**single_face(source, Path(working.directory.name) / "fonts"), "family": family}
         return {"family": family}
 
+    @traced("deck_page")
     def page(self, **params):
         return self.remember_frame(self.active().page(**params))
 
@@ -491,6 +516,7 @@ class CanvasSession:
             raise ValueError("문서 편집을 다시 시작하세요.")
         return self.working
 
+    @traced("deck_save")
     def save(self, reason, number, text_edit=None, include_preview=False):
         working = self.active()
         if text_edit is not None:
