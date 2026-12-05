@@ -1,5 +1,6 @@
 """Seed an isolated datastore with one installed version and reopen it after replacement."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -12,13 +13,18 @@ from pypdfium2 import PdfDocument
 
 
 def main():
-    mode, engine, folder = sys.argv[1:]
-    engine, folder = Path(engine).resolve(), Path(folder).resolve()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("seed", "verify"))
+    parser.add_argument("engine", type=Path)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--previous-version", default="0.1.3")
+    args = parser.parse_args()
+    mode = args.mode
+    engine, folder = args.engine.resolve(), args.folder.resolve()
     assert engine.joinpath("PACKAGED").is_file()
     folder.mkdir(parents=True, exist_ok=True)
     db = folder / "documents.sqlite3"
     state = folder / "migration.json"
-    assert mode in ("seed", "verify")
     if mode == "seed" and (db.exists() or state.exists()):
         raise RuntimeError("Migration smoke requires a new test datastore")
     with subprocess.Popen([sys.executable, "-E", "-s", "-B", "-m", "desktop.bridge"], cwd=engine,
@@ -33,7 +39,7 @@ def main():
             return reply["result"]
 
         if mode == "seed":
-            assert (engine / "PACKAGED").read_text().strip() == "0.1.3"
+            assert (engine / "PACKAGED").read_text().strip() == args.previous_version
             source = folder / "migration.pdf"
             writer = PdfWriter()
             writer.add_blank_page(240, 360)
@@ -48,7 +54,7 @@ def main():
             state.write_text(json.dumps(expected))
         else:
             version = (engine / "PACKAGED").read_text().strip()
-            assert tuple(map(int, version.split("."))) > (0, 1, 3)
+            assert tuple(map(int, version.split("."))) >= tuple(map(int, args.previous_version.split(".")))
             document, original, updated, sha = json.loads(state.read_text())
             assert call("workspace")["desktop_review"] is True
             assert any(row["id"] == document for row in call("library"))
@@ -68,7 +74,7 @@ def main():
                     page.close()
         bridge.stdin.close()
         assert bridge.wait(timeout=30) == 0
-    print("Seeded v0.1.3 document history and settings" if mode == "seed" else
+    print(f"Seeded v{args.previous_version} document history and settings" if mode == "seed" else
           f"Preserved both document versions and review settings, and rendered after installing v{version}")
 
 
