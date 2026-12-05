@@ -9,6 +9,9 @@ pub(super) struct Destination {
     row: Option<[f32; 2]>,
     #[serde(default)]
     stops: Vec<(u32, f32)>,
+    /// Rendered whitespace between the two source blocks of a paragraph boundary.
+    #[serde(default)]
+    band: Option<[f32; 2]>,
 }
 
 #[derive(serde::Deserialize)]
@@ -168,12 +171,26 @@ impl PageMoves {
             if let Some(coords) = target.line {
                 let [left, right] = horizontal_line(canvas, coords);
                 if (left.x - 10.0..=right.x + 10.0).contains(&point.x) {
+                    // Anywhere in the white gap between two rendered blocks is
+                    // the same body boundary; outside it, measure to its edges.
+                    let distance = match target.band {
+                        Some([top, bottom]) => {
+                            let top = project_point(canvas, coords[0], top).y;
+                            let bottom = project_point(canvas, coords[0], bottom).y;
+                            if (top..=bottom).contains(&point.y) {
+                                0.0
+                            } else {
+                                (point.y - top).abs().min((point.y - bottom).abs())
+                            }
+                        }
+                        None => (point.y - left.y).abs(),
+                    };
                     consider(DropTarget {
                         address: &target.address,
                         edge: &target.edge,
                         offset: target.offset,
                         line: [left, right],
-                        distance: (point.y - left.y).abs(),
+                        distance,
                     });
                 }
             }
@@ -472,6 +489,41 @@ mod tests {
             let paragraph =
                 PageMoves::destination(object, canvas, project_point(canvas, 0.5, 0.28)).unwrap();
             assert_eq!((paragraph.edge, paragraph.offset), ("after", None));
+        }
+    }
+
+    #[test]
+    fn whole_gap_between_paragraphs_resolves_to_one_boundary() {
+        let objects = PageMoves::read(&json!({
+            "object_moves": [{
+                "kind": "table", "address": [0, 4, 0], "box": [0.1, 0.7, 0.6, 0.8],
+                "targets": [
+                    { "address": [0, 1], "edge": "before", "line": [0.1, 0.15, 0.8],
+                      "band": [0.12, 0.18] },
+                    { "address": [0, 2], "edge": "before", "line": [0.1, 0.3, 0.8],
+                      "band": [0.26, 0.34] },
+                    { "address": [0, 3], "edge": "after", "line": [0.1, 0.6, 0.8] }
+                ]
+            }]
+        }));
+        let object = &objects.objects[0];
+        for canvas in [
+            Rect::from_min_size(pos2(16.0, 60.0), vec2(800.0, 1000.0)),
+            // Zoomed and scrolled: the gap is far wider than the line tolerance.
+            Rect::from_min_size(pos2(-300.0, -900.0), vec2(3200.0, 4000.0)),
+        ] {
+            for y in [0.261, 0.3, 0.339] {
+                let target =
+                    PageMoves::destination(object, canvas, project_point(canvas, 0.5, y)).unwrap();
+                assert_eq!((target.address, target.edge), (&[0, 2][..], "before"), "y={y}");
+                assert_eq!(target.line[0].y, project_point(canvas, 0.5, 0.3).y);
+            }
+            let upper =
+                PageMoves::destination(object, canvas, project_point(canvas, 0.5, 0.13)).unwrap();
+            assert_eq!(upper.address, &[0, 1][..]);
+            let plain =
+                PageMoves::destination(object, canvas, project_point(canvas, 0.5, 0.6)).unwrap();
+            assert_eq!((plain.address, plain.edge), (&[0, 3][..], "after"));
         }
     }
 
