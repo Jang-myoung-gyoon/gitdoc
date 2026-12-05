@@ -253,6 +253,12 @@ struct Pane {
     table_start: usize,
 }
 
+struct CommittedCanvas {
+    version: i64,
+    page: usize,
+    texture: TextureHandle,
+}
+
 pub struct GitDoc {
     bridge: Bridge,
     updates: Updates,
@@ -276,6 +282,9 @@ pub struct GitDoc {
     pane: Pane,
     form: Option<Form>,
     deck: Option<presentation::Editor>,
+    opening_canvas: Option<presentation::Editor>,
+    canvas_generation: u64,
+    committed_canvas: Option<CommittedCanvas>,
     worksheet: Option<worksheet::Editor>,
     zoom: f32,
     show_diff: bool,
@@ -316,6 +325,9 @@ impl GitDoc {
             pane: Pane::default(),
             form: None,
             deck: None,
+            opening_canvas: None,
+            canvas_generation: 0,
+            committed_canvas: None,
             worksheet: None,
             zoom: 100.0,
             show_diff: false,
@@ -344,7 +356,7 @@ impl GitDoc {
     }
     fn request(&mut self, op: &'static str, scope: u64, params: Value) -> bool {
         if self.bridge.send.send(Message { op, scope, params }).is_ok() {
-            if !matches!(op, "page" | "changes" | "page_text") {
+            if !matches!(op, "page" | "changes" | "page_text" | "deck_open" | "deck_close") {
                 self.busy += 1;
             }
             true
@@ -374,6 +386,8 @@ impl GitDoc {
         id(&self.detail["branch"]["head_id"])
     }
     fn open_doc(&mut self, doc: i64, place: Destination) {
+        self.cancel_canvas_open();
+        self.committed_canvas = None;
         self.doc = doc;
         self.branch = place.branch.clone().unwrap_or_else(|| "main".into());
         self.selection = place;
@@ -397,6 +411,10 @@ impl GitDoc {
     }
 
     fn open_view(&mut self, ids: Vec<i64>, place: Destination) {
+        self.cancel_canvas_open();
+        if self.committed_canvas.as_ref().is_some_and(|preview| ids.last() != Some(&preview.version)) {
+            self.committed_canvas = None;
+        }
         self.epoch += 1;
         self.ids = ids;
         self.selection = place;
@@ -442,7 +460,7 @@ impl GitDoc {
             .iter()
             .rev()
             .find_map(|pair| pair.get(side).copied().flatten())
-            .unwrap_or(1)
+            .unwrap_or_else(|| self.committed_canvas.as_ref().map_or(1, |preview| preview.page))
     }
 
     fn select_version(&mut self, version: i64, pending: bool) {
@@ -494,6 +512,7 @@ impl GitDoc {
     }
 
     fn open_form(&mut self, action: Action, title: &'static str, values: Value) {
+        self.cancel_canvas_open();
         self.form = Some(Form::new(action, title, values));
     }
     fn edit_form(&mut self, edit_cell: bool) {
@@ -513,12 +532,12 @@ impl GitDoc {
 
     fn open_editor(&mut self) {
         let page = self.target_page();
-        if !self.open_canvas_editor(page) {
+        if !self.open_canvas_editor(page, true) {
             self.open_editor_form();
         }
     }
 
-    fn open_canvas_editor(&mut self, page: usize) -> bool {
+    fn open_canvas_editor(&mut self, page: usize, from_reader: bool) -> bool {
         let extension = self.record(self.head()).map(|row| text(&row["extension"])).unwrap_or("");
         let format = match extension {
             "pptx" => Some(presentation::Format::Slides),
@@ -526,21 +545,44 @@ impl GitDoc {
             "hwp" | "hwpx" => Some(presentation::Format::Hangul),
             _ => None,
         };
-        if let Some(format) = format {
-            let label = extension.to_ascii_uppercase();
-            self.epoch += 1;
-            let args = json!({"doc": self.doc, "branch": self.branch, "base": self.head(), "number": page});
-            if self.request("deck_open", self.epoch, args) {
-                self.deck = Some(presentation::Editor::new(
-                    page,
-                    Id::new(("canvas", self.epoch)),
-                    format,
-                    label,
-                ));
-            }
-            return self.deck.is_some();
+        let Some(format) = format else { return false };
+        if self.opening_canvas.is_some() || self.deck.is_some() {
+            return true;
         }
-        false
+        let keep_reader = from_reader && matches!(extension, "docx" | "hwpx");
+        let label = extension.to_ascii_uppercase();
+        self.canvas_generation += 1;
+        let args = json!({"doc": self.doc, "branch": self.branch, "base": self.head(), "number": page});
+        if !self.request("deck_open", self.canvas_generation, args) {
+            return keep_reader;
+        }
+        let editor = presentation::Editor::new(
+            page, Id::new(("canvas", self.canvas_generation)), format, label,
+        );
+        if keep_reader {
+            if self.error {
+                self.notify("", false);
+            }
+            self.opening_canvas = Some(editor);
+        } else {
+            self.deck = Some(editor);
+        }
+        true
+    }
+
+    fn cancel_canvas_open(&mut self) {
+        if self.opening_canvas.take().is_some() {
+            // The bridge handles requests in order. Close this session before a new open.
+            self.request("deck_close", 0, json!({}));
+        }
+    }
+
+    fn cancel_canvas_open_on_escape(&mut self, ctx: &Context) {
+        if self.opening_canvas.is_some()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.cancel_canvas_open();
+        }
     }
 
     fn open_pdf_text(&mut self) {
@@ -668,7 +710,7 @@ impl GitDoc {
             self.bug_report.receive(reply.op, reply.result);
             return;
         }
-        if !matches!(reply.op, "page" | "changes" | "page_text") {
+        if !matches!(reply.op, "page" | "changes" | "page_text" | "deck_open" | "deck_close") {
             self.busy = self.busy.saturating_sub(1);
         }
         if reply.op == "desktop_review" {
@@ -688,9 +730,12 @@ impl GitDoc {
             return;
         }
         let wanted = match reply.op {
+            "deck_open" | "deck_page" | "deck_save" | "deck_font_preview" => {
+                reply.scope == self.canvas_generation
+            }
+            "deck_close" => return,
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
             | "edit_contents" | "pdf_text_targets" | "docx_revision_targets"
-            | "deck_open" | "deck_page" | "deck_save" | "deck_font_preview"
             | "sheet_open" | "sheet_paste" | "sheet_save" => {
                 reply.scope == self.epoch
             }
@@ -744,6 +789,17 @@ impl GitDoc {
             }
             return;
         }
+        if reply.op == "deck_open" && let Some(mut editor) = self.opening_canvas.take() {
+            let image = reply.images.into_iter().next().flatten();
+            match reply.result.and_then(|value| editor.update_background(ctx, &value, image)) {
+                Ok(()) => self.deck = Some(editor),
+                Err(error) => {
+                    self.request("deck_close", 0, json!({}));
+                    self.notify(error, true);
+                }
+            }
+            return;
+        }
         if matches!(reply.op, "deck_open" | "deck_page" | "deck_save") {
             let head = self.head();
             let Some(deck) = &mut self.deck else { return };
@@ -751,16 +807,23 @@ impl GitDoc {
             if reply.op == "deck_save" {
                 match result {
                     Ok(version) => {
+                        let saved_id = id(&version["id"]);
+                        let page = version["preview_page"].as_u64().map_or(deck.page, |page| page as usize);
                         let place = Destination {
-                            ids: vec![head, id(&version["id"])],
+                            ids: vec![head, saved_id],
                             branch: Some(self.branch.clone()),
-                            page: deck.page,
+                            page,
                             ..Default::default()
                         };
                         deck.release_fonts(ctx);
                         self.deck = None;
                         self.refresh();
                         self.open_doc(self.doc, place);
+                        self.committed_canvas = reply.images.into_iter().next().flatten().map(|pixels| CommittedCanvas {
+                            version: saved_id,
+                            page,
+                            texture: ctx.load_texture("saved canvas", pixels, TextureOptions::LINEAR),
+                        });
                         self.notify(saved_message(&version), false);
                     }
                     Err(error) => deck.set_error(error),
@@ -881,7 +944,7 @@ impl GitDoc {
                     .find(|name| *name != self.branch)
                     .unwrap_or("")
                     .into();
-                if place.edit_new && self.open_canvas_editor(1) {
+                if place.edit_new && self.open_canvas_editor(1, false) {
                     self.ids = ids;
                     self.selection = Destination { edit_new: false, ..place };
                 } else {
@@ -924,7 +987,11 @@ impl GitDoc {
                         .unwrap_or_default();
                     self.pane.page_pairs =
                         serde_json::from_value(self.pane.data["pairs"].clone()).unwrap_or_default();
-                    self.go_to_page(self.selection.page.max(1), self.selection.change);
+                    let saved_page = self.committed_canvas.as_ref().and_then(|preview| {
+                        self.pane.page_pairs.iter().position(|pair| pair.last() == Some(&Some(preview.page)))
+                            .map(|index| index + 1)
+                    });
+                    self.go_to_page(saved_page.unwrap_or(self.selection.page.max(1)), self.selection.change);
                 } else if let Some(fault) = rows(&self.pane.data["faults"]).first() {
                     self.notify(text(fault).to_owned(), true);
                 }
@@ -1494,7 +1561,7 @@ impl GitDoc {
             };
             if let Some(label) = edit_label
                 && ui.add_enabled(
-                    selected > 0 && selected == self.head()
+                    selected > 0 && selected == self.head() && self.opening_canvas.is_none()
                         && (!cell_editable(&extension) || self.busy == 0)
                         && !(matches!(extension.as_str(), "csv" | "tsv") && self.pane.data["row_key"].is_string()),
                     Button::new(label)
@@ -1603,6 +1670,7 @@ impl GitDoc {
     fn pager(&mut self, ui: &mut Ui) {
         let pages = count(&self.pane.data["pages"]);
         if pages == 0 {
+            self.show_committed_canvas(ui);
             return;
         }
         let comparison =
@@ -1918,6 +1986,10 @@ impl GitDoc {
                         &mut self.pane.text_selection,
                     );
                 }
+            } else if let Some(saved) = self.committed_canvas.as_ref().filter(|saved| {
+                self.ids[side] == saved.version && pair[side] == Some(saved.page)
+            }) {
+                ui.put(rect, Image::new(&saved.texture).fit_to_exact_size(rect.size()));
             } else {
                 ui.painter()
                     .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
@@ -2301,9 +2373,22 @@ impl GitDoc {
             self.notify("더 이동할 변경이 없습니다.", false);
         }
     }
+    fn show_committed_canvas(&self, ui: &mut Ui) {
+        if let Some(preview) = &self.committed_canvas {
+            ScrollArea::both().id_salt("saved-canvas").show(ui, |ui| {
+                let width = ui.available_width().min(790.0);
+                ui.add(Image::new(&preview.texture).max_width(width));
+            });
+        }
+    }
+
     fn central(&mut self, ctx: &Context) {
         CentralPanel::default().show(ctx, |ui| {
             if self.doc == 0 || self.detail.is_null() {
+                if self.committed_canvas.is_some() {
+                    self.show_committed_canvas(ui);
+                    return;
+                }
                 ui.vertical_centered(|ui| {
                     ui.add_space(96.0);
                     ui.heading("문서를 선택하세요");
@@ -2372,12 +2457,16 @@ impl GitDoc {
                             presentation::Command::Save(args) => ("deck_save", args),
                             presentation::Command::Close | presentation::Command::ReviewDocx => unreachable!(),
                         };
+                        let mut args = args;
+                        if operation == "deck_save" && deck.keeps_committed_preview() {
+                            args["include_preview"] = json!(true);
+                        }
                         if operation == "deck_page" && args["operation"] == "font"
                             && let Some(family) = args["value"].as_str()
                         {
-                            self.request("deck_font_preview", self.epoch, json!({"family": family}));
+                            self.request("deck_font_preview", self.canvas_generation, json!({"family": family}));
                         }
-                        if !self.request(operation, self.epoch, args)
+                        if !self.request(operation, self.canvas_generation, args)
                             && let Some(deck) = &mut self.deck
                         {
                             deck.set_error(self.notice.clone());
@@ -2386,6 +2475,21 @@ impl GitDoc {
                     None => {}
                 }
                 return;
+            }
+            if self.opening_canvas.is_some() {
+                self.cancel_canvas_open_on_escape(ctx);
+                if self.opening_canvas.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("본문 편집을 준비하는 중…");
+                        if ui.button("취소").on_hover_text("Esc").clicked() {
+                            self.cancel_canvas_open();
+                        }
+                        if ui.button("편집 종료").clicked() {
+                            self.cancel_canvas_open();
+                        }
+                    });
+                }
             }
             self.right_header(ui);
             ui.horizontal(|ui| {
@@ -2986,12 +3090,14 @@ impl GitDoc {
 
 impl eframe::App for GitDoc {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.cancel_canvas_open_on_escape(ctx);
         while let Ok(reply) = self.bridge.read.try_recv() {
             self.receive(ctx, Some(frame), reply);
         }
         self.updates.tick(
             ctx,
-            self.form.is_none() && self.deck.is_none() && self.worksheet.is_none() && self.busy == 0,
+            self.form.is_none() && self.deck.is_none() && self.opening_canvas.is_none()
+                && self.worksheet.is_none() && self.busy == 0,
         );
         if self.updates.dialog(ctx) {
             status_bar(ctx, &self.notice, self.error);
@@ -3130,14 +3236,23 @@ mod tests {
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         let ctx = Context::default();
+        crate::configure(&ctx);
+        ctx.enable_accesskit();
+        let artifacts = std::env::var_os("GITDOC_REOPEN_QA_SCREENSHOTS").map(PathBuf::from);
+        #[cfg(target_os = "macos")]
+        let raster = std::cell::RefCell::new(artifacts.as_ref()
+            .map(|_| (presentation::pixel_qa::Offscreen::new([1480, 1150]), TexturesDelta::default())));
         let bridge = Bridge::start(root.clone(), python.clone(), shared, ctx.clone());
         let updates = Updates::new(&root, &python, &ctx);
         let icon = ctx.load_texture("QA icon", ColorImage::filled([8, 8], Color32::WHITE), TextureOptions::LINEAR);
         let mut app = GitDoc::new(bridge, Ok(Destination::default()), updates, icon);
+        let timeout = std::time::Duration::from_secs(90);
         let pump = |app: &mut GitDoc| {
             let mut opened = None;
-            while app.busy > 0 {
-                let reply = app.bridge.read.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            while app.busy > 0 || app.opening_canvas.is_some()
+                || app.deck.as_ref().is_some_and(presentation::Editor::awaiting_initial_frame)
+            {
+                let reply = app.bridge.read.recv_timeout(timeout).unwrap();
                 if reply.op == "deck_open" {
                     opened = Some(reply.result.as_ref().unwrap().clone());
                 }
@@ -3145,18 +3260,30 @@ mod tests {
             }
             opened
         };
-        let frame = |app: &mut GitDoc, events| {
-            ctx.run(RawInput {
+        let draw = |app: &mut GitDoc, events, screenshot: Option<&str>| {
+            let output = ctx.run(RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1480.0, 1150.0))),
                 events,
                 ..Default::default()
             }, |ctx| {
                 app.title(ctx);
+                status_bar(ctx, &app.notice, app.error);
                 app.sidebar(ctx);
                 app.central(ctx);
                 app.edit_dialog(ctx);
-            })
+            });
+            #[cfg(target_os = "macos")]
+            if let Some(((raster, textures), path)) = raster.borrow_mut().as_mut().zip(artifacts.as_ref()) {
+                textures.append(output.textures_delta.clone());
+                if let Some(name) = screenshot {
+                    let mut capture = output.clone();
+                    capture.textures_delta = std::mem::take(textures);
+                    raster.render(&ctx, capture).save(path.join(name)).unwrap();
+                }
+            }
+            output
         };
+        let frame = |app: &mut GitDoc, events| draw(app, events, None);
         let click = |app: &mut GitDoc, pos: Pos2| {
             for pressed in [true, false] {
                 frame(app, vec![Event::PointerMoved(pos), Event::PointerButton {
@@ -3171,8 +3298,33 @@ mod tests {
                 _ => None,
             }).unwrap_or_else(|| panic!("Missing button {label}"))
         };
+        let await_reply = |app: &mut GitDoc, operation: &str| {
+            loop {
+                let reply = app.bridge.read.recv_timeout(timeout).unwrap();
+                if reply.op == operation {
+                    break reply;
+                }
+                app.receive(&ctx, None, reply);
+            }
+        };
+        let escape = || Event::Key {
+            key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        };
+        let has_button = |output: &FullOutput, label: &str| {
+            output.platform_output.accesskit_update.as_ref().unwrap().nodes.iter().any(|(_, node)| {
+                node.role() == accesskit::Role::Button && node.label() == Some(label)
+                    && node.supports_action(accesskit::Action::Click) && !node.is_disabled()
+            })
+        };
         pump(&mut app);
-        for extension in ["hwp", "hwpx", "docx", "pptx"] {
+        let formats: &[&str] = match std::env::var("GITDOC_REOPEN_QA_FORMAT").as_deref() {
+            Ok("docx") => &["docx"],
+            Ok("hwpx") => &["hwpx"],
+            Ok(other) => panic!("Unsupported QA format: {other}"),
+            Err(_) if artifacts.is_some() => &["docx", "hwpx"],
+            Err(_) => &["hwp", "hwpx", "docx", "pptx"],
+        };
+        for &extension in formats {
             let create = button_pos(&mut app, "＋ 새 문서");
             click(&mut app, create);
             let form = app.form.as_mut().unwrap();
@@ -3195,15 +3347,163 @@ mod tests {
             click(&mut app, save);
             let confirm = button_pos(&mut app, "저장");
             click(&mut app, confirm);
-            pump(&mut app);
+            let saved = await_reply(&mut app, "deck_save");
+            assert!(saved.result.is_ok(), "{extension}: {:?}", saved.result);
+            app.receive(&ctx, None, saved);
+            let detail = await_reply(&mut app, "detail");
+            app.receive(&ctx, None, detail);
             assert!(app.deck.is_none(), "{extension}: {}", app.notice);
-            app.open_editor();
-            let reopened = pump(&mut app).unwrap();
-            assert!(rows(&reopened["objects"]).iter().any(|item| item["text"] == "첫 입력"), "{extension}");
+            if matches!(extension, "docx" | "hwpx") {
+                let texture = app.committed_canvas.as_ref().unwrap().texture.id();
+                let edit = button_pos(&mut app, "본문 편집");
+                let started = std::time::Instant::now();
+                click(&mut app, edit);
+                let pending = frame(&mut app, vec![]);
+                let loading_ui = started.elapsed();
+                assert!(app.opening_canvas.is_some() && app.deck.is_none());
+                let has_page = |output: &FullOutput| output.shapes.iter().any(|entry| {
+                    matches!(&entry.shape, Shape::Rect(rect) if rect.fill_texture_id() == texture
+                        && rect.rect.intersects(entry.clip_rect))
+                });
+                draw(&mut app, vec![], Some(&format!("{extension}-opening.png")));
+                assert!(has_page(&pending), "{extension} lost the committed page");
+                assert!(has_button(&pending, "편집 종료") && has_button(&pending, "취소"));
+                assert!(!has_button(&pending, "수정안 저장"));
+
+                let cancel_started = std::time::Instant::now();
+                let canceled = frame(&mut app, vec![escape()]);
+                let canceled_in = cancel_started.elapsed();
+                assert!(app.opening_canvas.is_none() && app.deck.is_none());
+                assert!(has_page(&canceled));
+                eprintln!("{extension} open -> loading UI {loading_ui:?}; Esc -> reader {canceled_in:?}");
+                draw(&mut app, vec![], Some(&format!("{extension}-canceled.png")));
+
+                let stale = await_reply(&mut app, "deck_open");
+                eprintln!("{extension} first click -> returned editor frame {:?}", started.elapsed());
+                assert!(stale.result.is_ok());
+
+                let edit = button_pos(&mut app, "본문 편집");
+                click(&mut app, edit);
+                let close = button_pos(&mut app, "편집 종료");
+                let close_started = std::time::Instant::now();
+                click(&mut app, close);
+                assert!(app.opening_canvas.is_none() && app.deck.is_none());
+                eprintln!("{extension} end editing -> reader {:?}", close_started.elapsed());
+                let closed = await_reply(&mut app, "deck_open");
+                app.receive(&ctx, None, closed);
+                assert!(app.deck.is_none());
+
+                let edit = button_pos(&mut app, "본문 편집");
+                click(&mut app, edit);
+                let mut failure = await_reply(&mut app, "deck_open");
+                failure.result = Err("Synthetic editor open failure".into());
+                app.receive(&ctx, None, failure);
+                assert!(app.opening_canvas.is_none() && app.deck.is_none());
+                assert_eq!(app.notice, "Synthetic editor open failure");
+                draw(&mut app, vec![], Some(&format!("{extension}-failed.png")));
+
+                let edit = button_pos(&mut app, "본문 편집");
+                click(&mut app, edit);
+                let cancel = button_pos(&mut app, "취소");
+                click(&mut app, cancel);
+                assert!(app.opening_canvas.is_none() && app.deck.is_none());
+                let canceled = await_reply(&mut app, "deck_open");
+                app.receive(&ctx, None, canceled);
+                assert!(app.deck.is_none());
+
+                let edit = button_pos(&mut app, "본문 편집");
+                let retry_started = std::time::Instant::now();
+                click(&mut app, edit);
+                let reopened = await_reply(&mut app, "deck_open");
+                let first_line = rows(&reopened.result.as_ref().unwrap()["objects"]).iter()
+                    .find(|item| item["text"] == "첫 입력").unwrap();
+                let [left, top, right, bottom]: [f32; 4] =
+                    serde_json::from_value(first_line.get("ink").filter(|bounds| bounds.is_array())
+                        .unwrap_or(&first_line["box"]).clone()).unwrap();
+                app.receive(&ctx, None, reopened);
+                let output = frame(&mut app, vec![]);
+                let paper = output.shapes.iter().filter_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) => Some(mesh.calc_bounds()), _ => None,
+                }).max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+                click(&mut app, paper.min + paper.size() * vec2((left + right) / 2.0, (top + bottom) / 2.0));
+                frame(&mut app, vec![]);
+                frame(&mut app, vec![Event::Text(" REOPEN".into())]);
+                eprintln!("{extension} retry click -> first input dispatched {:?}", retry_started.elapsed());
+                app.receive(&ctx, None, stale);
+                let save = button_pos(&mut app, "수정안 저장");
+                click(&mut app, save);
+                let confirm = button_pos(&mut app, "저장");
+                click(&mut app, confirm);
+                pump(&mut app);
+                assert!(app.deck.is_none(), "{extension} second save: {}", app.notice);
+                assert_eq!(app.record(app.head()).unwrap()["extension"], extension);
+                let edit = button_pos(&mut app, "본문 편집");
+                click(&mut app, edit);
+                let reopened = pump(&mut app).unwrap();
+                assert!(rows(&reopened["objects"]).iter().any(|item| text(&item["text"]).contains("REOPEN")));
+                draw(&mut app, vec![], Some(&format!("{extension}-reopened.png")));
+            } else {
+                app.open_editor();
+                let reopened = pump(&mut app).unwrap();
+                assert!(rows(&reopened["objects"]).iter().any(|item| item["text"] == "첫 입력"), "{extension}");
+            }
             app.deck.take().unwrap().release_fonts(&ctx);
             app.request("deck_close", 0, json!({}));
+            let closed = await_reply(&mut app, "deck_close");
+            assert!(closed.result.is_ok());
             pump(&mut app);
         }
+    }
+
+    #[test]
+    fn changing_versions_retires_pending_canvas_and_keeps_reader_requests_scoped() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
+                                    TextureOptions::LINEAR);
+        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        while requests.try_recv().is_ok() {}
+        app.detail = json!({"branch":{"head_id":82},"versions":[{"id":82,"extension":"hwpx"}]});
+        app.doc = 5;
+        app.ids = vec![82];
+        let view_epoch = app.epoch;
+
+        app.open_editor();
+        let first = requests.try_recv().unwrap();
+        assert_eq!(first.op, "deck_open");
+        assert_eq!(first.params["base"], 82);
+        assert_eq!(app.epoch, view_epoch);
+        assert!(app.opening_canvas.is_some());
+
+        app.display(81, None);
+        assert_eq!(requests.try_recv().unwrap().op, "deck_close");
+        assert_eq!(requests.try_recv().unwrap().op, "view");
+        assert_eq!(app.ids, vec![81]);
+        assert!(app.opening_canvas.is_none());
+
+        app.detail["branch"]["head_id"] = json!(83);
+        app.detail["versions"] = json!([{"id":83,"extension":"hwpx"}]);
+        app.display(83, None);
+        assert_eq!(requests.try_recv().unwrap().op, "view");
+        app.open_editor();
+        let second = requests.try_recv().unwrap();
+        assert_eq!(second.params["base"], 83);
+        assert_ne!(first.scope, second.scope);
+        let opened = |scope| Reply {
+            op: "deck_open",
+            scope,
+            result: Ok(json!({"page":1,"count":1,"objects":[]})),
+            images: vec![Some(ColorImage::filled([4, 4], Color32::WHITE).into())],
+            page: Some(1),
+            preview_font: None,
+        };
+        app.receive(&ctx, None, opened(first.scope));
+        assert!(app.opening_canvas.is_some() && app.deck.is_none());
+        app.receive(&ctx, None, opened(second.scope));
+        assert!(app.opening_canvas.is_none() && app.deck.is_some());
+        assert_eq!(app.ids, vec![83]);
     }
 
     #[test]
@@ -3507,7 +3807,7 @@ mod tests {
         app.doc = 5;
         app.branch = "draft".into();
         app.detail = json!({"branch":{"head_id":82},"versions":[{"id":82,"extension":"docm"}]});
-        assert!(app.open_canvas_editor(1));
+        assert!(app.open_canvas_editor(1, false));
         let request = requests.try_recv().unwrap();
         assert_eq!(request.op, "deck_open");
         assert_eq!(request.params, json!({"doc":5,"branch":"draft","base":82,"number":1}));
