@@ -535,6 +535,12 @@ class CanvasSession:
             raise ValueError("문서 편집을 다시 시작하세요.")
         return self.working
 
+    def hangul_page_preview(self, generation, number, revision):
+        working = self.active(generation)
+        if self.extension not in ("hwp", "hwpx"):
+            raise ValueError("한글 편집 세션이 필요합니다.")
+        return working.passive_hangul_page(number, revision)
+
     @traced("deck_previews")
     def previews(self, generation, requests):
         """Execute queued, speculative snapshots before the next canvas command."""
@@ -641,7 +647,7 @@ OPERATIONS = {
     "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_preview": preview_worksheet,
     "sheet_save": save_worksheet,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
-    "deck_previews": canvas_editor.previews,
+    "deck_previews": canvas_editor.previews, "hangul_page_preview": canvas_editor.hangul_page_preview,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,
 }
 

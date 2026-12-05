@@ -212,53 +212,26 @@ impl Editor {
                             .rect_filled(background, 0.0, self.format.surface());
                         ui.painter()
                             .rect_stroke(background, 0.0, line, StrokeKind::Inside);
-                        let mut paper = ScrollArea::both()
-                            .id_salt(("editor-paper", self.page))
+                        let hangul = self.format == Format::Hangul;
+                        let paper = if hangul {
+                            ScrollArea::both().id_salt((self.session, "hangul-document"))
+                        } else {
+                            ScrollArea::both().id_salt(("editor-paper", self.page))
+                        };
+                        let paper = paper
                             .scroll_source(
                                 scroll_area::ScrollSource::MOUSE_WHEEL
                                     | scroll_area::ScrollSource::SCROLL_BAR,
                             )
                             .auto_shrink([false; 2]);
-                        let entry = (!self.waiting).then(|| self.hangul_scroll_entry.take()).flatten();
-                        if entry == Some(false) {
-                            paper = paper.vertical_scroll_offset(0.0);
-                        }
-                        let paper = paper.show(ui, |ui| {
-                            ui.add_space(12.0);
-                            command = self.canvas(ui);
-                            ui.add_space(12.0);
-                            if entry == Some(true) {
-                                ui.scroll_to_cursor_animation(
-                                    Some(Align::BOTTOM), eframe::egui::style::ScrollAnimation::none(),
-                                );
-                            }
-                        });
-                        if self.format == Format::Hangul && !self.saving && !self.closing
-                            && ui.rect_contains_pointer(paper.inner_rect)
-                        {
-                            // The remainder of a wheel event can advance a page.
-                            // Egui's later smoothing frames must not skip pages
-                            // or hide the direction of a new physical gesture.
-                            let delta = ui.input(|input| {
-                                if input.smooth_scroll_delta.y == 0.0 {
-                                    0.0
-                                } else {
-                                    input.raw_scroll_delta.y
-                                }
+                        if hangul {
+                            command = self.hangul_strip(ui, paper);
+                        } else {
+                            paper.show(ui, |ui| {
+                                ui.add_space(12.0);
+                                command = self.canvas(ui);
+                                ui.add_space(12.0);
                             });
-                            let offset = paper.state.offset.y;
-                            let end = (paper.content_size.y - paper.inner_rect.height()).max(0.0);
-                            let next = if delta < -0.5 && offset >= end - 0.5 && self.page < self.count {
-                                Some(self.page + 1)
-                            } else if delta > 0.5 && offset <= 0.5 && self.page > 1 {
-                                Some(self.page - 1)
-                            } else {
-                                None
-                            };
-                            if let Some(next) = next {
-                                self.hangul_scroll_request = Some(next);
-                                ui.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
-                            }
                         }
                     },
                 );
@@ -284,11 +257,12 @@ impl Editor {
         let mut action = None;
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
+            let page = self.viewport_page();
             let ready = self.engine_ready() && self.count > 0;
-            button(ui, ready && self.page > 1, "‹ 이전", "Page Up", || {
-                action = Some(("page", json!(self.page - 1)));
+            button(ui, ready && page > 1, "‹ 이전", "Page Up", || {
+                action = Some(("page", json!(page - 1)));
             });
-            let mut position = self.page;
+            let mut position = page;
             if ui
                 .add_enabled(
                     ready,
@@ -296,18 +270,18 @@ impl Editor {
                 )
                 .on_hover_text("페이지 번호")
                 .changed()
-                && position != self.page
+                && position != page
             {
                 action = Some(("page", json!(position)));
             }
             ui.label(format!("/ {}", self.count.max(1)));
             button(
                 ui,
-                ready && self.page < self.count,
+                ready && page < self.count,
                 "다음 ›",
                 "Page Down",
                 || {
-                    action = Some(("page", json!(self.page + 1)));
+                    action = Some(("page", json!(page + 1)));
                 },
             );
             ui.separator();
@@ -359,11 +333,12 @@ impl Editor {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(
-                RichText::new(self.format.navigator())
-                    .strong()
-                    .color(accent),
-            );
+            let label = if self.format == Format::Hangul && self.count > 1 {
+                format!("{}쪽 본문 문단", self.page)
+            } else {
+                self.format.navigator().to_owned()
+            };
+            ui.label(RichText::new(label).strong().color(accent));
             if self.format == Format::Slides
                 && ui
                     .add_enabled(self.engine_ready() && self.count > 0, Button::new("+"))
@@ -6071,32 +6046,286 @@ for extension in sys.argv[2:]:
         }
     }
 
+    fn hangul_page_bounds(output: &FullOutput, texture: TextureId) -> (Rect, Rect) {
+        output.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some((mesh.calc_bounds(), entry.clip_rect)),
+            _ => None,
+        }).expect("visible Hangul page")
+    }
+
     #[test]
-    fn hangul_wheel_crosses_both_page_edges_and_keeps_known_count() {
+    fn hangul_scroll_keeps_adjacent_pages_and_the_composing_caret() {
         let ctx = Context::default();
+        let mut editor = fixture(Format::Hangul, &ctx);
+        let size = vec2(1100.0, 900.0);
+        let pixels = std::sync::Arc::new(ColorImage::filled([30, 40], Color32::WHITE));
+        let reply = |page| json!({
+            "page": page, "count": 100, "edit_digest": "synthetic", "width": 612, "height": 792,
+            "objects": [{"id": page, "box": [0.2, 0.2, 0.8, 0.24], "text": "Body"}],
+        });
+        editor.update_background(&ctx, &reply(1), Some(pixels.clone())).unwrap();
+        editor.zoom = 55.0;
+        let first = editor.objects[0].target;
+        editor.start_text(first, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        let preedit = vec![Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("한".into()))];
+        assert!(frame(&ctx, &mut editor, size, preedit).1.is_none());
+        assert!(editor.text.as_ref().unwrap().history.composing());
+        let draft = editor.text.as_ref().unwrap().value.clone();
+        let selection = editor.selection(&ctx);
+
+        let request = editor.hangul_preview_request().unwrap();
+        assert_eq!(request["number"], 2);
+        assert!(editor.hangul_preview_request().is_none(), "only one render may be in flight");
+        editor.hangul_preview_reply(&ctx, Ok(reply(2)), Some(pixels));
+        let (before, _) = frame(&ctx, &mut editor, size, vec![]);
+        let texture = editor.image.as_ref().unwrap().id();
+        let next_texture = editor.hangul_pages.preview_texture(2).unwrap();
+        let (paper, viewport) = hangul_page_bounds(&before, texture);
+        let (next, _) = hangul_page_bounds(&before, next_texture);
+        assert!(viewport.intersects(paper) && viewport.intersects(next));
+        assert!((next.top() - paper.bottom() - 12.0).abs() < 0.1);
+
+        let move_pointer = Event::PointerMoved(viewport.center());
+        let wheel = |unit, dy| Event::MouseWheel {
+            unit, delta: vec2(0.0, dy), modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![move_pointer]);
+        let before = editor.hangul_pages.offset();
+        assert!(frame(&ctx, &mut editor, size, vec![wheel(MouseWheelUnit::Point, -1.0)]).1.is_none());
+        assert!((editor.hangul_pages.offset() - before - 1.0).abs() < 0.1);
+        assert!(frame(&ctx, &mut editor, size, vec![wheel(MouseWheelUnit::Point, 1.0)]).1.is_none());
+        assert!((editor.hangul_pages.offset() - before).abs() < 0.1);
+        assert!(frame(&ctx, &mut editor, size, vec![wheel(MouseWheelUnit::Line, -80.0)]).1.is_none());
+        assert!(editor.hangul_pages.offset() > before);
+        assert_eq!(editor.page, 1);
+        assert_eq!(editor.text.as_ref().unwrap().value, draft);
+        assert_eq!(editor.selection(&ctx), selection);
+        assert!(editor.text.as_ref().unwrap().history.composing());
+
+        editor.scroll_to_hangul_page(&ctx, 100);
+        let (offscreen, command) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(offscreen.platform_output.ime.is_some(), "keep the OS input method enabled offscreen");
+        assert!(command.is_none());
+        assert_eq!(editor.viewport_page(), 100);
+        assert_eq!(editor.page, 1);
+        assert!(press_control(&ctx, &mut editor, size, "‹ 이전").is_none());
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.viewport_page(), 99);
+        assert!(editor.text.as_ref().unwrap().target == first);
+        assert!(editor.text.as_ref().unwrap().history.composing());
+    }
+
+    #[test]
+    fn hangul_scrollbar_drag_moves_without_switching_edit_pages() {
+        let ctx = Context::default();
+        ctx.style_mut(|style| {
+            style.animation_time = 0.0;
+            style.spacing.scroll = style::ScrollStyle::solid();
+        });
         let mut editor = fixture(Format::Hangul, &ctx);
         editor.count = 4;
         editor.zoom = 55.0;
         let size = vec2(1100.0, 900.0);
-        let pointer = Event::PointerMoved(pos2(690.0, 500.0));
-        let wheel = |dy| Event::MouseWheel {
-            unit: eframe::egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, dy), modifiers: Modifiers::NONE,
+        frame(&ctx, &mut editor, size, vec![]);
+        let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+        let (_, viewport) = hangul_page_bounds(&output, editor.image.as_ref().unwrap().id());
+        let handle = output.shapes.iter().filter_map(|entry| match &entry.shape {
+            Shape::Rect(shape) if shape.rect.width() < 25.0 && shape.rect.height() > 30.0
+                && shape.rect.left() > viewport.right() - 22.0
+                && shape.rect.center().y > viewport.top()
+                && shape.rect.bottom() <= viewport.bottom() => Some(shape.rect),
+            _ => None,
+        }).min_by(|a, b| a.height().total_cmp(&b.height())).expect("vertical scroll handle");
+        let start = handle.center();
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
         };
-        frame(&ctx, &mut editor, size, vec![pointer.clone()]);
-        let (_, forward) = frame(&ctx, &mut editor, size, vec![wheel(-100.0)]);
-        assert!(matches!(forward, Some(Command::Page(request))
-            if request["operation"] == "page" && request["number"] == 2));
-        editor.update_background(&ctx, &json!({
-            "page": 2, "edit_digest": "cached-page", "width": 612, "height": 792,
-            "objects": [],
-        }), Some(std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE)))).unwrap();
-        assert_eq!((editor.page, editor.count), (2, 4));
-        assert!(frame(&ctx, &mut editor, size, vec![pointer]).1.is_none(),
-                "scroll smoothing must not skip the newly visible page");
-        let (_, backward) = frame(&ctx, &mut editor, size, vec![wheel(100.0)]);
-        assert!(matches!(backward, Some(Command::Page(request))
-            if request["operation"] == "page" && request["number"] == 1));
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(start)]);
+        frame(&ctx, &mut editor, size, vec![pointer(start, true)]);
+        let before = editor.hangul_pages.offset();
+        assert!(frame(&ctx, &mut editor, size, vec![Event::PointerMoved(start + vec2(0.0, 1.0))]).1.is_none());
+        let first = editor.hangul_pages.offset();
+        assert!(first > before && first - before < 10.0);
+        assert!(frame(&ctx, &mut editor, size, vec![Event::PointerMoved(start + vec2(0.0, 2.0))]).1.is_none());
+        let second = editor.hangul_pages.offset();
+        assert!(second > first && (second - first - (first - before)).abs() < 0.15);
+        let far = start + vec2(0.0, viewport.height() * 0.55);
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(far)]);
+        assert!(frame(&ctx, &mut editor, size, vec![pointer(far, false)]).1.is_none());
+        assert!(editor.viewport_page() > 1);
+        assert_eq!(editor.page, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires macOS offscreen rendering, rhwp and a new synthetic DOCVERS_DB"]
+    fn hangul_continuous_widget_edits_later_text_and_cells_and_reopens() {
+        use std::{path::{Path, PathBuf}, process::Command as Process, time::Duration};
+        let db = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let directory = db.parent().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let python = crate::python(&root, None);
+        assert!(Process::new(&python).current_dir(&root).args(["-c", r#"
+import sys
+from pathlib import Path
+sys.path.insert(0, 'tests')
+from test_hangul_continuous_pages import continuous_hangul_sample
+continuous_hangul_sample(Path(sys.argv[1]))
+"#]).arg(directory).status().unwrap().success());
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let (bridge, worker) = crate::bridge::Bridge::start_worker(root, python, None, ctx.clone());
+        let call = |op, params| {
+            bridge.send.send(crate::bridge::Message { op, scope: 1, params }).unwrap();
+            let reply = bridge.read.recv_timeout(Duration::from_secs(45)).unwrap();
+            assert_eq!(reply.op, op);
+            (reply.result.unwrap_or_else(|error| panic!("{op}: {error}")), reply.images.into_iter().next().flatten())
+        };
+        call("desktop_review", json!({"enabled": false}));
+        let size = vec2(1200.0, 960.0);
+        let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+        println!("Offscreen renderer {}", raster.renderer());
+        for extension in qa_formats(&["hwp", "hwpx"]) {
+            let file = directory.join(format!("continuous-4.{extension}"));
+            let doc = call("register", json!({"file": file, "title": format!("Synthetic continuous {extension}")})).0;
+            let base = call("detail", json!({"doc": doc, "branch": "main"})).0["branch"]["head_id"].clone();
+            let open = |base, number| call("deck_open", json!({"doc": doc, "branch": "main", "base": base, "number": number}));
+            let (opened, image) = open(base, 1);
+            assert_eq!(opened["count"], 4);
+            let mut editor = Editor::new(1, Id::new((extension, "continuous")), Format::Hangul, extension.to_uppercase());
+            editor.update_background(&ctx, &opened, image).unwrap();
+            editor.zoom = 55.0;
+            let paint = |editor: &mut Editor, raster: &mut super::super::pixel_qa::Offscreen, events| {
+                let (output, command) = frame(&ctx, editor, size, events);
+                let visible = output.shapes.iter().filter_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() =>
+                        Some((mesh.texture_id, mesh.calc_bounds(), entry.clip_rect)),
+                    _ => None,
+                }).collect::<Vec<_>>();
+                (visible, raster.render(&ctx, output), command)
+            };
+            let fill = |editor: &mut Editor| {
+                let mut frames = Vec::new();
+                while let Some(args) = editor.hangul_preview_request() {
+                    let (frame, pixels) = call("hangul_page_preview", args);
+                    editor.hangul_preview_reply(&ctx, Ok(frame.clone()), pixels);
+                    frames.push(frame);
+                }
+                frames
+            };
+            let page_command = |editor: &mut Editor, command| {
+                let Some(Command::Page(params)) = command else { panic!("expected a page command") };
+                let args = editor.sequence_request(params);
+                let (reply, image) = call("deck_page", args);
+                editor.update_background(&ctx, &reply, image).unwrap();
+                reply
+            };
+            let pointer = |point, pressed| Event::PointerButton {
+                pos: point, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+
+            let (initial, _, _) = paint(&mut editor, &mut raster, vec![]);
+            let first_texture = editor.image.as_ref().unwrap().id();
+            let viewport = initial.iter().find(|(id, _, _)| *id == first_texture).unwrap().2;
+            let wheel = |unit, y| Event::MouseWheel { unit, delta: vec2(0.0, y), modifiers: Modifiers::NONE };
+            let (_, _, command) = paint(&mut editor, &mut raster, vec![
+                Event::PointerMoved(viewport.center()), wheel(MouseWheelUnit::Line, -1.0),
+            ]);
+            assert!(command.is_none());
+            let offset = editor.hangul_pages.offset();
+            paint(&mut editor, &mut raster, vec![wheel(MouseWheelUnit::Point, -1.0)]);
+            assert!(editor.hangul_pages.offset() > offset);
+            fill(&mut editor);
+            let (visible, boundary, _) = paint(&mut editor, &mut raster, vec![]);
+            let first = visible.iter().find(|(id, _, _)| *id == first_texture).unwrap();
+            let second_texture = editor.hangul_pages.preview_texture(2).unwrap();
+            let second = visible.iter().find(|(id, _, _)| *id == second_texture).unwrap();
+            assert!(first.1.intersects(first.2) && second.1.intersects(second.2));
+            assert!((second.1.top() - first.1.bottom() - 12.0).abs() < 0.1);
+            boundary.save(directory.join(format!("{extension}-boundary.png"))).unwrap();
+            println!("{extension} boundary page1 bottom {:.2}, page2 top {:.2}, viewport {:.2}..{:.2}",
+                     first.1.bottom(), second.1.top(), viewport.top(), viewport.bottom());
+
+            for number in [2, 3] {
+                editor.scroll_to_hangul_page(&ctx, number);
+                paint(&mut editor, &mut raster, vec![]);
+                let frames = fill(&mut editor);
+                // The bound frame may have arrived as a neighbor on the previous pass.
+                let preview = frames.into_iter().find(|frame| frame["page"] == number)
+                    .unwrap_or_else(|| call("hangul_page_preview",
+                        json!({"number": number, "revision": editor.edit_digest})).0);
+                let (visible, _, _) = paint(&mut editor, &mut raster, vec![]);
+                let texture = editor.hangul_pages.preview_texture(number).unwrap();
+                let canvas = visible.iter().find(|(id, _, _)| *id == texture).unwrap().1;
+                let item = preview["objects"].as_array().unwrap().iter()
+                    .filter_map(Object::read).find(|item| item.text.as_deref() == Some(&format!("본문 {number} 가나다"))).unwrap();
+                let rows = super::super::docx_selection::hangul_rows(&item);
+                let row = &rows[0];
+                let point = canvas.lerp_inside(vec2(row.2[0], row.1));
+                paint(&mut editor, &mut raster, vec![Event::PointerMoved(point), pointer(point, true)]);
+                let (_, _, command) = paint(&mut editor, &mut raster, vec![pointer(point, false)]);
+                assert!(matches!(&command, Some(Command::Page(args)) if args["number"] == number));
+                let (_, _, waiting) = paint(&mut editor, &mut raster, vec![Event::Text("새".into())]);
+                assert!(waiting.is_none());
+                page_command(&mut editor, command);
+                assert_eq!(editor.page, number);
+                let (_, _, command) = paint(&mut editor, &mut raster, vec![]);
+                assert!(command.is_none());
+                let draft = editor.text_edit().unwrap();
+                assert_eq!(draft["target"]["id"], item.target.id);
+                assert_eq!(draft["text"], format!("새본문 {number} 가나다"));
+                let apply = editor.request(&ctx, "page", json!(1));
+                page_command(&mut editor, Some(apply));
+
+                paint(&mut editor, &mut raster, vec![]);
+                let frames = fill(&mut editor);
+                let cell_page = frames.iter().find(|frame| frame["page"] == number).unwrap();
+                let (visible, _, _) = paint(&mut editor, &mut raster, vec![]);
+                let texture = editor.hangul_pages.preview_texture(number).unwrap();
+                let canvas = visible.iter().find(|(id, _, _)| *id == texture).unwrap().1;
+                let table = &cell_page["tables"][0];
+                let cell = &table["cells"][0];
+                let row: super::super::docx_selection::Row = serde_json::from_value(cell["inline"]["rows"][0].clone()).unwrap();
+                let point = canvas.lerp_inside(vec2((row.2[0] + row.2[1]) * 0.5, row.1));
+                let address = &table["address"];
+                paint(&mut editor, &mut raster, vec![Event::PointerMoved(point), pointer(point, true)]);
+                let (_, _, command) = paint(&mut editor, &mut raster, vec![pointer(point, false)]);
+                assert!(matches!(&command, Some(Command::Page(args)) if args["number"] == number));
+                page_command(&mut editor, command);
+                let (_, edited, command) = paint(&mut editor, &mut raster, vec![Event::Text("Q".into())]);
+                assert!(command.is_none());
+                edited.save(directory.join(format!("{extension}-page-{number}-edited.png"))).unwrap();
+                let (_, _, command) = paint(&mut editor, &mut raster, doc_key(Key::Enter, Modifiers::NONE));
+                assert!(matches!(&command, Some(Command::Page(args)) if args["number"] == number
+                    && args["value"]["address"] == *address && args["value"]["coordinate"] == json!([0,0])));
+                let committed = page_command(&mut editor, command);
+                assert_eq!(committed["tables"][0]["cells"][0]["inline"]["text"].as_str().unwrap().matches('Q').count(), 1);
+            }
+
+            editor.scroll_to_hangul_page(&ctx, 4);
+            paint(&mut editor, &mut raster, vec![]);
+            fill(&mut editor);
+            assert_eq!(editor.viewport_page(), 4);
+            assert_eq!(editor.page, 3);
+            let save = editor.sequence_request(json!({"number": 3, "reason": "Continuous Hangul QA"}));
+            let saved = call("deck_save", save).0;
+            let (first, _) = open(saved["id"].clone(), 1);
+            assert!(first["objects"].as_array().unwrap().iter().any(|item| item["text"] == "원본 첫 문단"));
+            for number in [2, 3] {
+                let (frame, _) = call("deck_page", json!({"number": number}));
+                assert!(frame["objects"].as_array().unwrap().iter()
+                    .any(|item| item["text"] == format!("새본문 {number} 가나다")));
+                let text = frame["tables"][0]["cells"][0]["inline"]["text"].as_str().unwrap();
+                assert_eq!(text.matches('Q').count(), 1);
+            }
+            call("deck_close", json!({}));
+            editor.release_fonts(&ctx);
+        }
+        bridge.shutdown();
+        drop(bridge);
+        worker.join().unwrap();
     }
 
     #[test]

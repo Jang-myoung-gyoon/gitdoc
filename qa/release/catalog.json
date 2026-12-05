@@ -2184,6 +2184,33 @@
       }
     },
     {
+      "id": "editor.hangul.continuous-pages",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["hwp", "hwpx"],
+      "entry_point": "본문 편집 → 연속 스크롤과 쪽 이동",
+      "fixture": "2·3쪽에 각각 본문과 표가 있는 합성 4쪽 HWP·HWPX, 높이가 다른 페이지와 합성 100쪽 문서",
+      "steps": [
+        "휠·트랙패드·스크롤바로 쪽 경계를 넘고 앞뒤 쪽이 동시에 보이는지 확인",
+        "2·3쪽 본문과 표 셀을 클릭해 각각 입력하고 원래 형식으로 저장·재열기",
+        "한글 조합과 선택을 유지한 채 스크롤하고 이전·다음 및 쪽 번호 이동 확인",
+        "확대와 페이지 추가·실행 취소 전후 위치 및 지연 렌더의 범위를 확인"
+      ],
+      "expected_target": "한 스크롤 영역에서 페이지가 순서대로 보이고 클릭 위치의 실제 문단이나 셀만 편집됨",
+      "expected_unchanged_neighbor": "첫 본문, 스크롤 중의 편집 캐럿과 한글 조합, 읽기 화면과 다른 편집 형식",
+      "evidence": ["쪽 경계 화면", "스크롤 오프셋", "문단과 셀 주소", "저장·재열기", "렌더 요청 및 캐시 점유량"],
+      "source_evidence": ["desktop/native/src/presentation/hangul_pages.rs", "desktop/paged_editor.py"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {"bridge": ["hangul_page_preview"]},
+      "regression_sources": ["desktop/native/src/presentation/hangul_pages.rs", "desktop/native/src/presentation/workspace.rs", "tests/test_hangul_continuous_pages.py"],
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "격리 설치본에서 실제 휠·트랙패드·스크롤바와 입력기를 조작해 두 페이지 동시 표시 및 저장·재열기를 확인한다."
+      }
+    },
+    {
       "id": "editor.hangul.native-font-canvas",
       "surface": ["desktop"],
       "platforms": ["macos"],
