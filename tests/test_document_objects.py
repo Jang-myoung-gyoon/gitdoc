@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from lxml import etree
 from PIL import Image, ImageChops
@@ -127,6 +128,99 @@ class ObjectBoundaryTests(unittest.TestCase):
             self.assertEqual((left.findtext(f"{tag}r/{tag}t"), right.findtext(f"{tag}r/{tag}t")), (first, second))
         with self.assertRaisesRegex(ValueError, object_move.SIZE):
             object_move.page_resize(moved, "table", [0], (-300, 0), 36)
+
+
+def hangul_boundary_package():
+    """Two tables and several paragraphs, one with an editor Enter stored as hp:lineBreak."""
+    section = etree.Element("{http://www.hancom.co.kr/hwpml/2011/section}sec")
+
+    def paragraph(index, *parts):
+        node = etree.SubElement(section, HANGUL + "p", id=str(index), paraPrIDRef="0")
+        text = etree.SubElement(etree.SubElement(node, HANGUL + "run", charPrIDRef="0"), HANGUL + "t")
+        text.text = parts[0]
+        for part in parts[1:]:
+            etree.SubElement(text, HANGUL + "lineBreak").tail = part
+        return node
+
+    def table(index, value):
+        node = etree.SubElement(section, HANGUL + "p", id=str(index), paraPrIDRef="0")
+        grid = etree.SubElement(etree.SubElement(node, HANGUL + "run", charPrIDRef="0"), HANGUL + "tbl",
+                                rowCnt="1", colCnt="1")
+        etree.SubElement(grid, HANGUL + "sz", width="8000", widthRelTo="ABSOLUTE",
+                         height="1000", heightRelTo="ABSOLUTE", protect="0")
+        etree.SubElement(grid, HANGUL + "pos", treatAsChar="1")
+        cell = etree.SubElement(etree.SubElement(grid, HANGUL + "tr"), HANGUL + "tc")
+        sublist = etree.SubElement(cell, HANGUL + "subList")
+        inner = etree.SubElement(etree.SubElement(etree.SubElement(sublist, HANGUL + "p", id="0"),
+                                                  HANGUL + "run", charPrIDRef="0"), HANGUL + "t")
+        inner.text = value
+        for name in ("cellAddr", "cellSpan", "cellSz"):
+            etree.SubElement(cell, HANGUL + name)
+
+    paragraph(0, "Intro")
+    table(1, "Other table")
+    paragraph(2, "Alpha")
+    paragraph(3, "Line one", "Line two")
+    paragraph(4, "Omega")
+    table(5, "Moving table")
+    paragraph(6, "Tail")
+    output = io.BytesIO()
+    with ZipFile(output, "w") as package:
+        package.writestr("mimetype", "application/hwp+zip")
+        package.writestr("Contents/content.hpf", "<package/>")
+        package.writestr(HEADER, etree.tostring(etree.Element(HH + "head")))
+        package.writestr("Contents/section0.xml", etree.tostring(section))
+    return output.getvalue()
+
+
+class HangulParagraphBoundaryTests(unittest.TestCase):
+    boxes = {
+        ("paragraph", (0, 0)): [.1, .10, .8, .12],
+        ("table", (0, 1, 0)): [.1, .14, .6, .18],
+        ("paragraph", (0, 2)): [.1, .21, .8, .23],
+        ("paragraph", (0, 3)): [.1, .26, .8, .31],
+        ("paragraph", (0, 4)): [.1, .34, .8, .36],
+        ("table", (0, 5, 0)): [.1, .39, .6, .45],
+        ("paragraph", (0, 6)): [.1, .48, .8, .50],
+    }
+
+    def test_line_break_paragraph_keeps_boundaries_and_each_gap_is_one_band(self):
+        data = hangul_boundary_package()
+        with open_package(data) as archive:
+            _, _, body = object_move.source_body(archive, 0)
+            self.assertTrue(body.allowed(body.blocks[3]))
+            moves = object_move.page_moves(body, self.boxes)
+        move = next(move for move in moves if move["address"] == [0, 5, 0])
+        lines = [target for target in move["targets"] if "line" in target and target["edge"] != "text"]
+        # The Enter-made line break no longer ends the walk toward earlier paragraphs.
+        self.assertIn(([0, 2], "before"), [(t["address"], t["edge"]) for t in lines])
+        # One target per source boundary; "after A" never duplicates "before B".
+        bands = [tuple(target["band"]) for target in lines if "band" in target]
+        self.assertEqual(len(bands), len(set(bands)))
+        self.assertEqual(len({target["line"][1] for target in lines}), len(lines))
+        expected = {(.31, .34), (.23, .26), (.18, .21)}
+        self.assertTrue(expected <= {tuple(round(v, 4) for v in band) for band in bands}, bands)
+        for target in lines:
+            if "band" in target:
+                self.assertAlmostEqual(target["line"][1], sum(target["band"]) / 2)
+        tail = next(target for target in lines if target["address"] == [0, 6])
+        self.assertNotIn("band", tail)
+
+    def test_drop_into_gap_reorders_only_the_moving_table(self):
+        data = hangul_boundary_package()
+        with open_package(data) as archive:
+            _, root, _ = object_move.source_body(archive, 0)
+            other = xml_signature(root[1])
+            moving = xml_signature(root[5])
+            broken = xml_signature(root[3])
+        moved, address, _, order = object_move.reorder(data, "table", [0, 5, 0], [0, 2], "before", section=0)
+        self.assertEqual(order, [0, 1, 5, 2, 3, 4, 6])
+        self.assertEqual(address, (0, 2, 0))
+        with open_package(moved) as archive:
+            root = parse_part(archive, "Contents/section0.xml")
+        self.assertEqual([xml_signature(root[i]) for i in (1, 2, 4)], [other, moving, broken])
+        self.assertEqual(root[4].find(f"{HANGUL}run/{HANGUL}t").text, "Line one")
+        self.assertEqual(root[4].find(f".//{HANGUL}lineBreak").tail, "Line two")
 
 
 class DocumentObjectChecks:
