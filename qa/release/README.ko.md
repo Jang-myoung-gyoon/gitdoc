@@ -32,7 +32,7 @@ python -B -m unittest discover -s qa/release -p 'test_*.py'
 | --- | --- | --- | --- |
 | 하단 시트 탭, 행·열 머리글, 이름 상자 | 구현. 셀·연속 주소 범위 이동, 행·열 전체 선택 | 동일. XLS는 A1~IV65536 | 동일한 조작. 데이터 시트 하나 |
 | 수식 입력줄, 더블클릭·F2, Enter·Tab·방향키·Shift 범위 | 구현. 텍스트·숫자·수식과 지우기 | 변환된 수식·값 사용 | 수식 입력줄에서 텍스트 필드 편집. 입력·붙여넣기의 등호도 텍스트 |
-| 선택에 따른 홈, 복사·붙여넣기·지우기·실행 취소 | 구현. 붙여넣기는 텍스트. 붙여넣기 또는 지우기를 한 번에 취소 | 동일 | 동일. 원본 인코딩과 행 순서 유지 |
+| 선택에 따른 홈, 복사·붙여넣기·지우기·실행 취소·다시 실행 | 붙여넣기는 텍스트. 붙여넣기 또는 지우기를 한 단계로 취소하거나 다시 실행 | 동일 | 동일. 원본 인코딩과 행 순서 유지 |
 | 같은 확장자로 수정안 저장 및 재열기 | 변경 셀만 반영. 인접 수식·시트 및 XLSM VBA ZIP 파트 유지 | LibreOffice 왕복 변환. XLS VBA 및 ODS 스크립트·서명이 감지되면 편집 제한. 고급 서식·변환 호환성 별도 검증 | CSV·TSV 구분자와 기존 필드의 텍스트를 보존. 편집 후 레코드 인용·개행은 다시 직렬화 |
 | 제한 및 후속 | 서식 편집, 정의된 이름, 수식 상대 참조 붙여넣기와 자체 수식 재계산은 후속. 보호 시트, 병합 내부, 공유·배열 수식 범위는 편집 제한 | 동일. 복합 수식 및 워크북 구조 변환 회귀 검증 추가 | 셀 수 제한 적용. 다른 시트 및 수식 형식은 해당 없음 |
 
@@ -41,6 +41,7 @@ python -B -m unittest discover -s qa/release -p 'test_*.py'
 - `tests/test_worksheet_desktop.py`는 격리 SQLite에서 데스크톱 브리지의 저장·내보내기·재열기 절차, 인접 수식과 추가 시트, XLSM의 합성 VBA 바이트, CSV·TSV 필드 및 행 순서를 확인한다.
 - `tests/test_additional_formats.py`는 DOCM·XLSM·PPTM의 원래 형식 저장·재등록과 VBA·서명 파트 보존을 대조한다. `macro_status`의 구조 상태와 남은 암호학 검증 범위는 [F373–F381 기능표](../../docs/qa/file-roundtrip-macros.ko.md)에 기록한다.
 - Rust의 `worksheet::tests`는 폭 500px의 egui 프레임에 키와 클립보드 이벤트를 보내 조작과 포커스 이동을 검증한다. 설치본의 OS 클립보드·보조 기술·실제 키 이벤트 경로는 별도 확인이 필요하다.
+- XLSX·XLSM의 숨김 시트, 보호 영역, VBA 보존과 경로별 판정은 [숨김 시트 및 XLSM 왕복](xlsx-hidden-sheet-roundtrip.ko.md)에 기록한다.
 - 이 환경에서 Excel 합성 파일의 새 인스턴스 실행은 macOS Launch Services 오류 `-10827`로 차단됐다. 격리 LibreOffice 변환도 중첩 `sandbox-exec`의 `sandbox_apply: Operation not permitted`로 차단됐다. 별도 번들 ID의 GitDoc QA 빌드는 GUI 도구에서 `Computer Use was not approved to use GitDoc Worksheet QA`로 거절됐다. 직접 실행한 시험 PID 종료를 확인했다. 설치형 앱에서 동작 관찰 및 XLS·ODS 실제 저장·재열기는 설치 QA로 남긴다.
 
 ## 후보 빌드와 격리 리허설
