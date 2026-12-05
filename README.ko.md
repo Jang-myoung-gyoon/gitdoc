@@ -88,7 +88,7 @@ macOS 서명 및 공증 단계는 원본 저장소의 버전 태그 푸시에서
 
 로컬에서는 Apple Silicon Mac에서 `sh packaging/macos.sh`, Inno Setup 6을 설치한 PowerShell 7에서 `./packaging/windows.ps1`을 실행합니다. 결과물은 `dist/`에 생깁니다. 로컬 macOS 번들은 ad-hoc 서명됩니다.
 
-macOS 한글 캔버스용 네이티브 워커는 [rhwp 빌드 지침](desktop/hangul-native/README.md)에 따라 빌드합니다. 로컬 패키지는 `GITDOC_HANGUL_NATIVE`로 빌드한 워커를 포함할 수 있습니다. 워커가 없는 패키지는 기존 한글 편집 경로를 사용합니다.
+macOS 한글 캔버스용 네이티브 워커는 [rhwp 빌드 지침](desktop/hangul-native/README.md)에 따라 빌드합니다. 로컬 패키지는 `GITDOC_HANGUL_NATIVE`로 빌드한 워커를 포함할 수 있습니다. 워커는 열린 HWP·HWPX 문서에서 지원하는 단일 문단 입력, 글자 크기 변경, 선택 영역의 글자색 변경을 처리합니다. 그 밖의 편집과 워커가 없는 패키지는 기존 한글 편집 경로를 사용합니다.
 
 웹 헤더와 파비콘, 데스크톱 앱과 설치 패키지는 [제품 아이콘 SVG](static/gitdoc.svg)를 공유합니다. PNG, ICO, ICNS를 다시 만들려면 macOS에 `resvg` 0.45.1을 설치하고 Pillow가 있는 프로젝트 환경에서 `python packaging/generate-icons.py`를 실행하세요.
 

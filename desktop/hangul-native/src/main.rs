@@ -16,6 +16,7 @@ use std::{
     error::Error,
     io::{self, BufRead, BufReader, BufWriter, Cursor, Read, Write},
     path::PathBuf,
+    time::Instant,
 };
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
@@ -131,7 +132,8 @@ impl Session {
         })
     }
 
-    fn font(&mut self, request: &Value, fonts: &mut FontCatalog) -> Outcome<Vec<u8>> {
+    /// Validates the next revision and a body paragraph whose text still matches the caller.
+    fn target(&self, request: &Value, empty: bool) -> Outcome<(u64, usize, usize, usize, usize)> {
         let next = integer(request, "next")?;
         if self.edits >= MAX_EDITS || self.revision.checked_add(1) != Some(next) {
             return Err("revision or edit limit".into());
@@ -140,10 +142,6 @@ impl Session {
         let paragraph = integer(request, "paragraph")? as usize;
         let first = integer(request, "first")? as usize;
         let last = integer(request, "last")? as usize;
-        let face = request["family"]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 256)
-            .ok_or("invalid font family")?;
         let original = self
             .doc
             .document()
@@ -151,39 +149,36 @@ impl Session {
             .get(section)
             .and_then(|s| s.paragraphs.get(paragraph))
             .ok_or("missing target paragraph")?;
+        let count = original.text.chars().count();
         if original.text != request["text"].as_str().ok_or("missing target text")?
-            || first >= last
-            || last > original.text.chars().count()
+            || first > last
+            || (first == last && !empty)
+            || last > count
         {
-            return Err("stale font selection".into());
+            return Err("stale selection".into());
         }
         self.doc
             .check_native_interaction_support(&NativeTextPosition {
                 section: section.try_into()?,
                 paragraph: paragraph.try_into()?,
-                scalar_offset: first.try_into()?,
+                // An insertion point after the last glyph belongs to the same paragraph.
+                scalar_offset: first.min(count.saturating_sub(1)).try_into()?,
                 cell_path: vec![],
             })?;
+        Ok((next, section, paragraph, first, last))
+    }
 
-        if !self.families.contains_key(face) {
-            let ids: Vec<_> = (0..7)
-                .map(|lang| self.doc.find_or_create_font_id_for_lang(lang, face))
-                .collect();
-            if ids.iter().any(|id| *id < 0) {
-                return Err("font registration failed".into());
-            }
-            let env = fonts.environment(&self.doc.document().doc_info)?;
-            self.doc.set_font_environment(env)?;
-            self.families.insert(face.into(), ids);
-        }
-        let props = json!({"fontIds": self.families[face]}).to_string();
-        self.doc
-            .apply_char_format_native(section, paragraph, first, last, &props)?;
+    /// Serializes the edited revision. HWP keeps every stream except the changed ones verbatim.
+    fn commit(&mut self, next: u64, section: usize, doc_info: bool) -> Outcome<Vec<u8>> {
         let bytes = if self.hwp {
             let mut updated = cfb::CompoundFile::open(Cursor::new(self.doc.export_hwp_native()?))?;
             let mut original =
                 cfb::CompoundFile::open(Cursor::new(std::mem::take(&mut self.checkpoint)))?;
-            for stream in ["/DocInfo".to_owned(), format!("/BodyText/Section{section}")] {
+            let mut streams = vec![format!("/BodyText/Section{section}")];
+            if doc_info {
+                streams.push("/DocInfo".to_owned());
+            }
+            for stream in streams {
                 io::copy(
                     &mut updated.open_stream(&stream)?,
                     &mut original.create_stream(&stream)?,
@@ -205,13 +200,183 @@ impl Session {
         Ok(bytes)
     }
 
-    fn render(&self, page: u32, catalog: bool) -> Outcome<(Value, Vec<u8>, Vec<u8>)> {
+    /// Character format on a body range: `font` (family), `size` (pt) or `color` (RRGGBB).
+    fn format(&mut self, request: &Value, fonts: &mut FontCatalog) -> Outcome<Vec<u8>> {
+        let (next, section, paragraph, first, last) = self.target(request, false)?;
+        let property = if request["op"] == "font" {
+            "font"
+        } else {
+            request["property"].as_str().ok_or("missing format property")?
+        };
+        let props = match property {
+            "font" => {
+                let face = request["family"]
+                    .as_str()
+                    .or_else(|| request["value"].as_str())
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                    .ok_or("invalid font family")?;
+                if !self.families.contains_key(face) {
+                    let ids: Vec<_> = (0..7)
+                        .map(|lang| self.doc.find_or_create_font_id_for_lang(lang, face))
+                        .collect();
+                    if ids.iter().any(|id| *id < 0) {
+                        return Err("font registration failed".into());
+                    }
+                    let env = fonts.environment(&self.doc.document().doc_info)?;
+                    self.doc.set_font_environment(env)?;
+                    self.families.insert(face.into(), ids);
+                }
+                json!({"fontIds": self.families[face]})
+            }
+            "size" => {
+                let size = request["value"]
+                    .as_u64()
+                    .filter(|size| (7..=72).contains(size))
+                    .ok_or("invalid font size")?;
+                json!({"fontSize": size * 100})
+            }
+            "color" => {
+                let color = request["value"]
+                    .as_str()
+                    .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or("invalid text color")?;
+                json!({"textColor": format!("#{}", color.to_ascii_uppercase())})
+            }
+            _ => return Err("unsupported format property".into()),
+        };
+        self.doc.apply_char_format_native(
+            section,
+            paragraph,
+            first,
+            last,
+            &props.to_string(),
+        )?;
+        self.commit(next, section, true)
+    }
+
+    /// Replaces scalar range `[first, last)` of one body paragraph with single-line text.
+    fn text(&mut self, request: &Value) -> Outcome<Vec<u8>> {
+        let (next, section, paragraph, first, last) = self.target(request, true)?;
+        let insert = request["insert"].as_str().ok_or("missing inserted text")?;
+        if insert.chars().count() > 20_000 || insert.chars().any(char::is_control) {
+            return Err("unsupported inserted text".into());
+        }
+        let original = request["text"].as_str().ok_or("missing target text")?;
+        let expected: String = original
+            .chars()
+            .take(first)
+            .chain(insert.chars())
+            .chain(original.chars().skip(last))
+            .collect();
+        if first == last && insert.is_empty() {
+            return Err("empty text edit".into());
+        }
+        if last > first {
+            self.doc
+                .delete_text_native(section, paragraph, first, last - first)?;
+        }
+        if !insert.is_empty() {
+            self.doc
+                .insert_text_native(section, paragraph, first, insert)?;
+        }
+        let changed = self
+            .doc
+            .document()
+            .sections
+            .get(section)
+            .and_then(|s| s.paragraphs.get(paragraph))
+            .is_some_and(|p| p.text == expected);
+        if !changed {
+            // The session no longer matches the caller; it is discarded by the error exit.
+            return Err("native text edit diverged".into());
+        }
+        if !(1..=128).contains(&self.doc.page_count()) {
+            return Err("page limit".into());
+        }
+        self.commit(next, section, false)
+    }
+
+    /// Caret or selection rectangles on `page`, measured from the same layout as the pixels.
+    fn caret(&self, page: u32, request: &Value) -> Outcome<Value> {
+        let section = integer(request, "section")? as u32;
+        let paragraph = integer(request, "paragraph")? as u32;
+        let first = integer(request, "first")? as u32;
+        let last = integer(request, "last")? as u32;
+        let count = self
+            .doc
+            .document()
+            .sections
+            .get(section as usize)
+            .and_then(|s| s.paragraphs.get(paragraph as usize))
+            .ok_or("missing caret paragraph")?
+            .text
+            .chars()
+            .count() as u32;
+        if first > last || last > count {
+            return Err("invalid caret range".into());
+        }
+        let at = |offset: u32| NativeTextPosition {
+            section,
+            paragraph,
+            scalar_offset: offset,
+            cell_path: vec![],
+        };
+        self.doc
+            .check_native_interaction_support(&at(first.min(count.saturating_sub(1))))?;
+        let rects = |start: u32, end: u32| {
+            self.doc.native_selection_rects(&NativeTextSelection {
+                anchor: at(start),
+                focus: at(end),
+            })
+        };
+        let mut output = Vec::new();
+        if first == last {
+            // A collapsed caret sits on the leading edge of the next glyph, else after the previous.
+            let edge = if first < count {
+                rects(first, first + 1)?.into_iter().next().map(|r| (r, false))
+            } else if first > 0 {
+                rects(first - 1, first)?.into_iter().last().map(|r| (r, true))
+            } else {
+                None
+            };
+            if let Some((rect, trailing)) = edge
+                && rect.page == page
+            {
+                let x = rect.bounds.x + if trailing { rect.bounds.width } else { 0.0 };
+                output.push(json!([x, rect.bounds.y, x, rect.bounds.y + rect.bounds.height]));
+            }
+        } else {
+            for rect in rects(first, last)? {
+                if rect.page == page {
+                    output.push(json!([
+                        rect.bounds.x,
+                        rect.bounds.y,
+                        rect.bounds.x + rect.bounds.width,
+                        rect.bounds.y + rect.bounds.height
+                    ]));
+                }
+            }
+        }
+        Ok(json!({
+            "section": section, "paragraph": paragraph, "first": first, "last": last,
+            "rects": output,
+        }))
+    }
+
+    fn render(
+        &self,
+        page: u32,
+        catalog: bool,
+        caret: &Value,
+    ) -> Outcome<(Value, Vec<u8>, Vec<u8>)> {
         let page = page.min(self.doc.page_count().saturating_sub(1));
         let before = rhwp::diagnostics::perf_counters::thread_page_tree_builds();
+        let started = Instant::now();
         let tree = self
             .doc
             .build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen)?;
         let geometry = self.doc.editor_page_geometry(page)?;
+        let layout_ms = started.elapsed().as_secs_f64() * 1000.0;
         let mut baselines = ParagraphBaselines::new();
         let placement = &geometry["placement"];
         body_baselines(
@@ -221,6 +386,14 @@ impl Session {
             &mut baselines,
         );
         let glyphs = self.glyphs(page, placement, &mut baselines)?;
+        // Caret geometry is advisory; an unsupported position must not end the session.
+        let caret = if caret.is_object() {
+            self.caret(page, caret).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let glyph_ms = started.elapsed().as_secs_f64() * 1000.0 - layout_ms;
+        let raster_started = Instant::now();
         let raster = self.renderer.render_pixels_at_width(
             &tree,
             1167,
@@ -236,6 +409,8 @@ impl Session {
         {
             return Err("unexpected raster stride".into());
         }
+        let raster_ms = raster_started.elapsed().as_secs_f64() * 1000.0;
+        let catalog_started = Instant::now();
         let xml = if self.hwp && catalog {
             self.doc.export_hwpx_native()?
         } else {
@@ -247,8 +422,13 @@ impl Session {
         let tables = catalog.then(|| extract_tables(self.doc.document()));
         let reply = json!({
             "geometry": geometry, "glyphs": glyphs, "tables": tables, "revision": self.revision,
-            "width": raster.width, "height": raster.height,
+            "width": raster.width, "height": raster.height, "caret": caret,
             "treeBuilds": rhwp::diagnostics::perf_counters::thread_page_tree_builds() - before,
+            "timings": {
+                "layoutMs": layout_ms, "glyphMs": glyph_ms, "rasterMs": raster_ms,
+                "catalogMs": catalog_started.elapsed().as_secs_f64() * 1000.0,
+                "catalogExports": u32::from(self.hwp && catalog),
+            },
         });
         Ok((reply, xml, raster.bytes))
     }
@@ -398,17 +578,28 @@ fn main() -> Outcome<()> {
             if current.revision != revision {
                 return Err("stale revision".into());
             }
-            match request["op"].as_str() {
-                Some("font") => {
-                    let data = current.font(&request, &mut fonts)?;
-                    Ok((json!({"revision":current.revision}), data, vec![]))
+            let started = Instant::now();
+            let edited = match request["op"].as_str() {
+                Some("font" | "format") => current.format(&request, &mut fonts)?,
+                Some("text") => current.text(&request)?,
+                Some("render") => {
+                    return current.render(
+                        integer(&request, "page")?.try_into()?,
+                        request["catalog"] == true,
+                        &request["caret"],
+                    );
                 }
-                Some("render") => current.render(
-                    integer(&request, "page")?.try_into()?,
-                    request["catalog"] == true,
-                ),
-                _ => Err("unsupported command".into()),
-            }
+                _ => return Err("unsupported command".into()),
+            };
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            Ok((
+                json!({
+                    "revision": current.revision, "pageCount": current.doc.page_count(),
+                    "timings": {"editMs": elapsed, "exports": 1},
+                }),
+                edited,
+                vec![],
+            ))
         })();
         let (header, data, pixels) = match result {
             Ok((value, data, pixels)) => (serde_json::to_vec(&value)?, data, pixels),
