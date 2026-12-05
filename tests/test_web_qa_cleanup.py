@@ -12,8 +12,9 @@ from qa.release.web import run
 
 
 class WindowsWebQaCleanupTests(unittest.TestCase):
-    BEFORE = {6820: (os.getpid(), 100), 3636: (6820, 200), 5548: (3636, 300),
-              7000: (os.getpid(), 400)}
+    RUNNER_PID = 6112
+    BEFORE = {6820: (RUNNER_PID, 100), 3636: (6820, 200), 5548: (3636, 300),
+              7000: (RUNNER_PID, 400)}
     SUCCESS = (b"SUCCESS: The process with PID 3636 (child process of PID 6820) has been terminated.\r\n"
                b"SUCCESS: The process with PID 6820 (child process of PID 6112) has been terminated.\r\n")
     RACE = (b"ERROR: The process with PID 5548 (child process of PID 3636) could not be terminated.\r\n"
@@ -50,7 +51,8 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
         events = Mock()
         events.attach_mock(native.parents, "snapshot")
         events.attach_mock(self.process.wait, "wait")
-        with patch.object(run, "WindowsProcesses", return_value=native), \
+        with patch.object(run.os, "getpid", return_value=self.RUNNER_PID), \
+             patch.object(run, "WindowsProcesses", return_value=native), \
              patch.object(run, "time", monotonic=lambda: self.elapsed, sleep=self.advance_clock), \
              patch.object(run.subprocess, "run",
                           return_value=subprocess.CompletedProcess("taskkill", status, stdout)) as taskkill:
@@ -68,7 +70,7 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
                 self.assertNotIn(call(7000), native.creation_time.call_args_list)
 
     def test_success_records_observed_termination(self):
-        self.terminate(0, self.SUCCESS, {7000: (6112, 400)})
+        self.terminate(0, self.SUCCESS, {7000: (self.RUNNER_PID, 400)})
         self.assertIn(b"6820: 100", self.log.getvalue())
         self.assertIn(b"exited=[3636, 5548, 6820]", self.log.getvalue())
 
@@ -91,7 +93,7 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
 
     def test_race_is_rejected_if_exit_cannot_be_verified(self):
         for after, message in (
-            ({6820: (os.getpid(), 100)}, b"alive=[6820]"),
+            ({6820: (self.RUNNER_PID, 100)}, b"alive=[6820]"),
             ({5548: (7654, 400)}, b"reused=[5548]"),
             ({5548: (3636, 0)}, b"unknown=[5548]"),
             ({7777: (3636, 400)}, b"new_children=[7777]"),
@@ -142,7 +144,8 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
         self.assertNotIn(b"exit check", self.log.getvalue())
 
     def test_taskkill_timeout_remains_a_failure_after_exit_check(self):
-        with patch.object(run, "WindowsProcesses", return_value=self.snapshots(self.BEFORE, {})), \
+        with patch.object(run.os, "getpid", return_value=self.RUNNER_PID), \
+             patch.object(run, "WindowsProcesses", return_value=self.snapshots(self.BEFORE, {})), \
              patch.object(run.subprocess, "run", side_effect=subprocess.TimeoutExpired("taskkill", 10)):
             with self.assertRaises(subprocess.TimeoutExpired):
                 run.terminate_windows_tree(self.process, self.env, self.log)
@@ -154,8 +157,9 @@ class WindowsWebQaCleanupTests(unittest.TestCase):
                 self.process.reset_mock()
                 self.process.poll.return_value = None
                 self.process.poll.side_effect = None
-                native = self.snapshots({6820: (os.getpid(), 100), 3636: (6820, created)}, {})
-                with patch.object(run, "WindowsProcesses", return_value=native), \
+                native = self.snapshots({6820: (self.RUNNER_PID, 100), 3636: (6820, created)}, {})
+                with patch.object(run.os, "getpid", return_value=self.RUNNER_PID), \
+                     patch.object(run, "WindowsProcesses", return_value=native), \
                      patch.object(run.subprocess, "run") as taskkill:
                     with self.assertRaisesRegex(ValueError, "ancestry"):
                         run.terminate_windows_tree(self.process, self.env, self.log)
