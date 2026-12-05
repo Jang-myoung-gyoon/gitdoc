@@ -117,6 +117,8 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 
 뷰어는 기본적으로 `127.0.0.1:8796`에서 실행됩니다. 같은 컴퓨터의 브라우저에서 주소를 여세요. 기본 포트를 다른 작업 공간이 사용 중이면 별도 포트를 찾습니다. `DOCVERS_PORT`로 포트를 고정하거나 `python app.py`로 직접 실행할 수 있습니다. 작업 공간 링크는 문서 ID를 열기 전에 저장소가 일치하는지 확인합니다.
 
+소스에서 axum 리스너를 시험하려면 `cargo build --release --manifest-path desktop/local_web/Cargo.toml`로 빌드하세요. `DOCVERS_AXUM_BIN`에 `desktop/local_web/target/release/gitdoc-local-web`의 절대 경로를 지정한 뒤 `python app.py`를 실행하면 기존 SQLite 엔진으로 시작합니다. Windows에서는 실행 파일 이름에 `.exe`를 붙입니다. 브라우저 링크는 해당 작업 공간에서 이미 실행 중인 뷰어를 재사용합니다.
+
 ## 버전 관리와 비교
 
 데스크톱 앱 왼쪽 버전 이력에서 커밋을 우클릭하면 해당 버전까지 되돌리거나 그 커밋부터 최신 커밋까지 현재 브랜치에서 제거할 수 있습니다. 확인 후 기존 확정본에 `recovery-…` 브랜치를 만들어 복구할 수 있게 합니다. 기존 버전 복원 기능은 이전 내용을 새 버전으로 기록합니다. MCP에서는 `reset_document_branch`를 사용합니다.
