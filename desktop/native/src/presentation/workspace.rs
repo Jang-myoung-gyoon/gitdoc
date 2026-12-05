@@ -5669,6 +5669,67 @@ for extension in sys.argv[2:]:
     }
 
     #[test]
+    fn hangul_pointer_uses_the_painted_draft_and_ignores_stale_page_replies() {
+        for extension in ["HWP", "HWPX"] {
+            let ctx = Context::default();
+            let size = vec2(1100.0, 900.0);
+            let mut editor = Editor::new(1, Id::new(extension), Format::Hangul, extension.into());
+            let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
+            let model = |revision, text, rows| json!({
+                "page": 1, "count": 2, "edit_digest": revision, "width": 612, "height": 792,
+                "objects": [{"id": 1, "box": [0.2, 0.3, 0.8, 0.4], "text": text,
+                    "ink": [0.2, 0.3, 0.4, 0.4], "hangul_rows": rows}],
+            });
+            editor.update_background(&ctx, &model("original", "가A B", json!([
+                [0, 0.32, [0.20, 0.24, 0.29], 0.02],
+                [2, 0.37, [0.20, 0.23, 0.28], 0.02]
+            ])), Some(page.clone())).unwrap();
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == editor.image.as_ref().unwrap().id() =>
+                    Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let point = |x, y| canvas.min + canvas.size() * vec2(x, y);
+            click(&ctx, &mut editor, size, point(0.29, 0.32));
+            frame(&ctx, &mut editor, size, vec![Event::Text("X".into())]);
+            assert_eq!(editor.text.as_ref().unwrap().value, "가AX B");
+
+            let draft = editor.hangul_draft_layout.as_ref().unwrap();
+            let row = &draft.rows[0];
+            let start = point(row.2[0], row.1);
+            let end = point(row.2[2], row.1);
+            let mouse = |pos, pressed| Event::PointerButton {
+                pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+            };
+            frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end), mouse(end, true)]);
+            frame(&ctx, &mut editor, size, vec![Event::PointerMoved(start), mouse(start, false)]);
+            assert_eq!(editor.selection(&ctx), Some([0, 2]));
+            frame(&ctx, &mut editor, size, vec![Event::Text("Y".into())]);
+            assert_eq!(editor.text.as_ref().unwrap().value, "YX B");
+
+            let request = editor.sequence_request(json!({"number": 1}));
+            let mut fresh = model("new", "YX B", json!([[0, 0.33, [0.2, 0.22, 0.25, 0.3, 0.4], 0.04]]));
+            fresh["request_sequence"] = request["sequence"].clone();
+            let mut stale = fresh.clone();
+            stale["request_sequence"] = json!(0);
+            editor.update_background(&ctx, &stale, Some(page.clone())).unwrap();
+            assert_eq!(editor.edit_digest, "original");
+            let mut wrong_page = fresh.clone();
+            wrong_page["page"] = json!(2);
+            assert!(editor.update_background(&ctx, &wrong_page, Some(page.clone())).is_err());
+            assert_eq!(editor.edit_digest, "original");
+            editor.update_background(&ctx, &fresh, Some(page)).unwrap();
+            assert!(editor.hangul_draft_layout.is_none());
+            assert_eq!(editor.edit_digest, "new");
+            frame(&ctx, &mut editor, size, vec![]);
+            click(&ctx, &mut editor, size, point(0.4, 0.33));
+            frame(&ctx, &mut editor, size, vec![Event::Text("Z".into())]);
+            assert_eq!(editor.text.as_ref().unwrap().value, "YX BZ");
+        }
+    }
+
+    #[test]
     fn hangul_whitespace_click_uses_the_rendered_row_and_keeps_the_caret() {
         check_whitespace_click(Format::Hangul, "HWPX");
     }
@@ -5714,7 +5775,7 @@ for extension in sys.argv[2:]:
             assert!(editor.text.is_none());
         }
         for (x, y, offset) in [
-            (0.255, 0.27, 1), // Even close to B, a gap places the caret after A.
+            (0.255, 0.27, if format == Format::Hangul { 3 } else { 1 }),
             (right, 0.31, 6), // Right margin and just above the second line.
             (0.11, 0.27, 0),  // Left margin before the first glyph.
             (right, 0.27, 4), // Right margin at the end of the first line.
@@ -5794,7 +5855,8 @@ for extension in sys.argv[2:]:
         }).expect("whitespace just before B in the active draft");
         assert!(click(&ctx, &mut editor, size, gap).is_none());
         frame(&ctx, &mut editor, size, vec![]);
-        assert_eq!(editor.selection(&ctx), Some([1, 1]));
+        let before_b = if format == Format::Hangul { 3 } else { 1 };
+        assert_eq!(editor.selection(&ctx), Some([before_b; 2]));
     }
 
     #[test]

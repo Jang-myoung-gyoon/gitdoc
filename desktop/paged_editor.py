@@ -55,7 +55,7 @@ from desktop.hangul_format import (
     format_paragraph, formatting_catalog, language_font_catalog, text_with_breaks, verify_partial_character_format,
 )
 from desktop import legacy_word_text
-from desktop.hangul_native import NativeHangul, native_fonts, native_glyph_lines, native_worker
+from desktop.hangul_native import NativeHangul, native_fonts, native_glyph_lines, native_visual_rows, native_worker
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
     HWP_UNITS_PER_MM, apply_shape, edit_legacy_shape_color, prepare_legacy_shapes, shape_catalog,
@@ -1364,6 +1364,10 @@ class PagedEditor:
                         except PreviewError:
                             pass
                 glyphs = embedded_text(pdf, number) if tables and not native_frame else []
+                native_cell_rows = {
+                    (tuple(item["address"]), tuple(item["coordinate"])): item
+                    for item in native.get("cell_rows", ())
+                } if native_frame else {}
                 for table in tables:
                     address = tuple(table["address"])
                     supported, grid, spans, layout, subdivision, repeat_header, page_mode, inline = (native_cells or {}).get(
@@ -1383,6 +1387,10 @@ class PagedEditor:
                             cell["split"] = True
                         origin, render_lines = cell_geometry.get((address, coordinate), (None, ()))
                         attach_cell_edit(cell, inline.get(coordinate), glyphs, width, height, origin, render_lines)
+                        exact = native_cell_rows.get((address, coordinate))
+                        if exact and cell.get("inline") and exact["text"] == cell["inline"]["text"]:
+                            cell["inline"]["rows"] = native_visual_rows(
+                                exact["rows"], render_bounds["w"], render_bounds["h"])
                         cells.append(cell)
                     table["cells"] = cells
                     table["editable_grid"] = grid and len(table["cells"]) == table["rows"] * table["columns"]
