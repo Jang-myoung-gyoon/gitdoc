@@ -212,18 +212,54 @@ impl Editor {
                             .rect_filled(background, 0.0, self.format.surface());
                         ui.painter()
                             .rect_stroke(background, 0.0, line, StrokeKind::Inside);
-                        ScrollArea::both()
+                        let mut paper = ScrollArea::both()
                             .id_salt(("editor-paper", self.page))
                             .scroll_source(
                                 scroll_area::ScrollSource::MOUSE_WHEEL
                                     | scroll_area::ScrollSource::SCROLL_BAR,
                             )
-                            .auto_shrink([false; 2])
-                            .show(ui, |ui| {
-                                ui.add_space(12.0);
-                                command = self.canvas(ui);
-                                ui.add_space(12.0);
+                            .auto_shrink([false; 2]);
+                        let entry = (!self.waiting).then(|| self.hangul_scroll_entry.take()).flatten();
+                        if entry == Some(false) {
+                            paper = paper.vertical_scroll_offset(0.0);
+                        }
+                        let paper = paper.show(ui, |ui| {
+                            ui.add_space(12.0);
+                            command = self.canvas(ui);
+                            ui.add_space(12.0);
+                            if entry == Some(true) {
+                                ui.scroll_to_cursor_animation(
+                                    Some(Align::BOTTOM), eframe::egui::style::ScrollAnimation::none(),
+                                );
+                            }
+                        });
+                        if self.format == Format::Hangul && !self.saving && !self.closing
+                            && ui.rect_contains_pointer(paper.inner_rect)
+                        {
+                            // The remainder of a wheel event can advance a page.
+                            // Egui's later smoothing frames must not skip pages
+                            // or hide the direction of a new physical gesture.
+                            let delta = ui.input(|input| {
+                                if input.smooth_scroll_delta.y == 0.0 {
+                                    0.0
+                                } else {
+                                    input.raw_scroll_delta.y
+                                }
                             });
+                            let offset = paper.state.offset.y;
+                            let end = (paper.content_size.y - paper.inner_rect.height()).max(0.0);
+                            let next = if delta < -0.5 && offset >= end - 0.5 && self.page < self.count {
+                                Some(self.page + 1)
+                            } else if delta > 0.5 && offset <= 0.5 && self.page > 1 {
+                                Some(self.page - 1)
+                            } else {
+                                None
+                            };
+                            if let Some(next) = next {
+                                self.hangul_scroll_request = Some(next);
+                                ui.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
+                            }
+                        }
                     },
                 );
             },
@@ -5841,7 +5877,8 @@ for extension in sys.argv[2:]:
         assert_eq!(editor.edit_digest, "original");
         assert_eq!(editor.count, 1);
         assert!(frame(&ctx, &mut editor, size, vec![enter]).1.is_none());
-        assert_eq!(editor.text_edit().unwrap()["text"], "\n\ngypsy");
+        assert_eq!(editor.text_edit().unwrap()["text"], "\ngypsy");
+        assert_eq!(editor.hangul_queued_input.len(), 1);
 
         let mut changed = (*page).clone();
         changed.pixels[16 * 6 + 3] = Color32::BLACK;
@@ -5850,7 +5887,7 @@ for extension in sys.argv[2:]:
             Some(std::sync::Arc::new(changed))).unwrap();
         assert_eq!(editor.image.as_ref().unwrap().id(), texture);
         assert_eq!(editor.count, 2);
-        assert_eq!(editor.selection(&ctx), Some([2, 2]));
+        assert_eq!(editor.selection(&ctx), Some([1, 1]));
         let (output, request) = frame(&ctx, &mut editor, size, vec![]);
         let (_, patch) = output.textures_delta.set.iter()
             .find(|(id, _)| *id == texture).expect("updated page texture");
@@ -5867,6 +5904,75 @@ for extension in sys.argv[2:]:
         assert_eq!(editor.selection(&ctx), Some([2, 2]));
         assert!(matches!(editor.step_history(&ctx, false), Some(Command::Page(request))
             if request["operation"] == "undo"));
+    }
+
+    #[test]
+    fn hangul_wrapping_follows_fragment_and_replays_ime_at_the_new_caret() {
+        let ctx = Context::default();
+        let size = vec2(1100.0, 900.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.count = 1;
+        editor.hangul_body_bottom = Some(0.88);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.8, 0.8, 0.84], "text": "시작", "size": 14,
+        })).unwrap();
+        editor.start_text(editor.objects[0].target, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        let paste = "가나다라마바사".repeat(80);
+        let (_, request) = frame(&ctx, &mut editor, size, vec![Event::Paste(paste.clone())]);
+        let Some(Command::Page(request)) = request else {
+            panic!("automatic wrapping must request pagination");
+        };
+        assert_eq!(request["text_edit"]["hangul_caret"], 562);
+        assert_eq!(request["text_edit"]["text"], format!("시작{paste}"));
+        let input = vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("한".into())),
+            Event::Ime(ImeEvent::Commit("한글".into())),
+            Event::Ime(ImeEvent::Disabled),
+            Event::Text("끝".into()),
+        ];
+        assert!(frame(&ctx, &mut editor, size, input).1.is_none());
+        let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
+        editor.update_background(&ctx, &json!({
+            "page": 2, "count": 2, "edit_digest": "wrapped",
+            "hangul_body_bottom": 0.88,
+            "objects": [{"id": 1, "text": "마바사", "size": 14, "box": [0.2, 0.2, 0.8, 0.24],
+                         "hangul_fragment": [559, 562]}],
+            "selected": {"id": 1}, "hangul_selection": [3, 3],
+        }), Some(page)).unwrap();
+        assert_eq!((editor.page, editor.count), (2, 2));
+        let (_, command) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(matches!(command, Some(Command::Page(request))
+            if request["text_edit"]["text"] == "마바사한글끝" && request["text_edit"]["hangul_caret"] == 6));
+    }
+
+    #[test]
+    fn hangul_wheel_crosses_both_page_edges_and_keeps_known_count() {
+        let ctx = Context::default();
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.count = 4;
+        editor.zoom = 55.0;
+        let size = vec2(1100.0, 900.0);
+        let pointer = Event::PointerMoved(pos2(690.0, 500.0));
+        let wheel = |dy| Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, dy), modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![pointer.clone()]);
+        let (_, forward) = frame(&ctx, &mut editor, size, vec![wheel(-100.0)]);
+        assert!(matches!(forward, Some(Command::Page(request))
+            if request["operation"] == "page" && request["number"] == 2));
+        editor.update_background(&ctx, &json!({
+            "page": 2, "edit_digest": "cached-page", "width": 612, "height": 792,
+            "objects": [],
+        }), Some(std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE)))).unwrap();
+        assert_eq!((editor.page, editor.count), (2, 4));
+        assert!(frame(&ctx, &mut editor, size, vec![pointer]).1.is_none(),
+                "scroll smoothing must not skip the newly visible page");
+        let (_, backward) = frame(&ctx, &mut editor, size, vec![wheel(100.0)]);
+        assert!(matches!(backward, Some(Command::Page(request))
+            if request["operation"] == "page" && request["number"] == 1));
     }
 
     #[test]
