@@ -99,12 +99,10 @@ fn body_baselines(
             ..
         } => match group_kind {
             GroupKind::TextLine(line) => {
-                if in_body
-                    && line.caption_owner.is_none()
-                    && line.section_index == Some(section)
-                    && let Some(paragraph) = line.para_index
-                    && let Some(mark) = first_body_run(node, section, paragraph)
-                {
+                let Some(paragraph) = line.para_index.filter(|_| {
+                    in_body && line.caption_owner.is_none() && line.section_index == Some(section)
+                }) else { return };
+                if let Some(mark) = first_body_run(node, section, paragraph) {
                     result.entry(paragraph).or_default().push(mark);
                 }
             }
@@ -131,6 +129,7 @@ struct Session {
     edits: u32,
     families: HashMap<String, Vec<i32>>,
     checkpoint: Vec<u8>,
+    active_page: u32,
 }
 
 fn integer(request: &Value, key: &str) -> Outcome<u64> {
@@ -161,6 +160,7 @@ impl Session {
             edits: 0,
             families: HashMap::new(),
             checkpoint: if hwp { bytes.to_vec() } else { vec![] },
+            active_page: 0,
         })
     }
 
@@ -371,9 +371,7 @@ impl Session {
             } else {
                 None
             };
-            if let Some((rect, trailing)) = edge
-                && rect.page == page
-            {
+            if let Some((rect, trailing)) = edge.filter(|(rect, _)| rect.page == page) {
                 let x = rect.bounds.x + if trailing { rect.bounds.width } else { 0.0 };
                 output.push(json!([x, rect.bounds.y, x, rect.bounds.y + rect.bounds.height]));
             }
@@ -396,12 +394,17 @@ impl Session {
     }
 
     fn render(
-        &self,
+        &mut self,
         page: u32,
         catalog: bool,
         caret: &Value,
+        passive: bool,
     ) -> Outcome<(Value, Vec<u8>, Vec<u8>)> {
         let page = page.min(self.doc.page_count().saturating_sub(1));
+        if !passive {
+            self.active_page = page;
+        }
+        self.doc.editor_retain_pages(&[self.active_page, page, page.saturating_sub(1), page + 1]);
         let before = rhwp::diagnostics::perf_counters::thread_page_tree_builds();
         let started = Instant::now();
         let tree = self
@@ -454,9 +457,19 @@ impl Session {
             return Err("catalog size limit".into());
         }
         let tables = catalog.then(|| extract_tables(self.doc.document()));
+        let page_sizes = if catalog {
+            (0..self.doc.page_count()).map(|index| {
+                let info: Value = serde_json::from_str(&self.doc.get_page_info_native(index)?)?;
+                Ok([info["width"].as_f64().ok_or("page width")? * 0.75,
+                    info["height"].as_f64().ok_or("page height")? * 0.75])
+            }).collect::<Outcome<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
         let reply = json!({
             "geometry": geometry, "glyphs": glyphs, "cell_rows": cell_rows,
             "tables": tables, "revision": self.revision,
+            "page_sizes": page_sizes,
             "width": raster.width, "height": raster.height, "caret": caret,
             "treeBuilds": rhwp::diagnostics::perf_counters::thread_page_tree_builds() - before,
             "timings": {
@@ -547,9 +560,8 @@ impl Session {
                         section: section as u32, paragraph: paragraph as u32, scalar_offset: 0,
                         cell_path: vec![NativeCellPathEntry { control: control as u32, cell: index as u32, paragraph: 0 }],
                     };
-                    if let Ok((rows, _)) = self.visual_text(page, position, &leaf.text)
-                        && !rows.is_empty()
-                    {
+                    let Ok((rows, _)) = self.visual_text(page, position, &leaf.text) else { continue };
+                    if !rows.is_empty() {
                         output.push(json!({"address":[section, paragraph, control],
                             "coordinate":[cell.row, cell.col], "text":leaf.text, "rows":rows}));
                     }
@@ -688,6 +700,7 @@ fn main() -> Outcome<()> {
                         integer(&request, "page")?.try_into()?,
                         request["catalog"] == true,
                         &request["caret"],
+                        request["passive"] == true,
                     );
                 }
                 _ => return Err("unsupported command".into()),

@@ -953,6 +953,8 @@ class PagedEditor:
         self.rendered_pages = OrderedDict()
         self.rasters = OrderedDict()
         self.current_page = None
+        self.hangul_page_sizes = None
+        self.hangul_pdf = None
         self.move_layout = None
         self.object_moves = []
         self.word_move_boxes = {}
@@ -1225,14 +1227,33 @@ class PagedEditor:
                 self.rendered_pages.popitem(last=False)
         return result
 
+    def passive_hangul_page(self, number, revision):
+        if (self.extension not in HANGUL_EXTENSIONS or not self.current_key or revision != self.current_key
+                or type(number) is not int or not 1 <= number <= self.page_count):
+            raise ValueError("한글 미리보기 쪽 또는 리비전이 변경되었습니다.")
+        return self.render_page(
+            self.data, number, revision, False, None, False, passive=True,
+            keep_inline_shape=None, table_layout=None, follow_word=None, follow_hangul=None,
+            moved_object=None, preserve_hangul_text=False,
+        )
+
     def render_page(self, data, number, key, changed, docx_preview, cached_pdf, *,
-                    keep_inline_shape, table_layout, follow_word, follow_hangul, moved_object, preserve_hangul_text):
+                    keep_inline_shape, table_layout, follow_word, follow_hangul, moved_object,
+                    preserve_hangul_text, passive=False):
         requested_page = number
         extension = self.source_extension
         direct_hangul_layout = True
         native_frame = None
+        sizes = None
         if extension in HANGUL_EXTENSIONS:
-            if self.native_executable:
+            if passive:
+                if self.hangul_pdf is not None:
+                    pdf, sizes, direct_hangul_layout = self.hangul_pdf
+                elif self.native is not None and self.native.digest == key:
+                    native_frame = self.native.render(number, False, passive=True)
+                else:
+                    raise ValueError("한글 미리보기 엔진의 리비전이 변경되었습니다.")
+            elif self.native_executable:
                 native_frame = self.native_frame(data, number, key)
             if native_frame:
                 native, native_xml, pixels = native_frame
@@ -1241,7 +1262,7 @@ class PagedEditor:
                 count = geometry["pageCount"]
                 number = geometry["page"] + 1
                 width, height = (render_bounds[axis] * .75 for axis in ("w", "h"))
-            else:
+            elif not passive:
                 try:
                     pdf = preview_path(extension, key, lambda: data, hangul_editor=True)
                 except PreviewError:
@@ -1250,7 +1271,8 @@ class PagedEditor:
         else:
             pdf = docx_preview or preview_path(extension, key, lambda: data)
         if not native_frame:
-            sizes = page_dimensions(pdf)
+            if sizes is None:
+                sizes = page_dimensions(pdf)
             count = len(sizes)
             number = max(1, min(count, number))
             width, height = sizes[number-1]
@@ -1360,7 +1382,7 @@ class PagedEditor:
                 objects, tables, page_cells, cell_geometry = hwp_locations(
                     source, number, placement, texts, rendered=rendered, fragments=fragments, blank=blank_texts)
                 render_bounds = rendered["bbox"]
-                if (self.hwp_shapes_allowed and direct_hangul_layout
+                if (not passive and self.hwp_shapes_allowed and direct_hangul_layout
                         and abs(render_bounds["w"] - width * 96 / 72) < 1
                         and abs(render_bounds["h"] - height * 96 / 72) < 1):
                     movement_xml = data if extension == "hwpx" else hwp_move_xml
@@ -1579,7 +1601,7 @@ class PagedEditor:
         if native_frame:
             fonts = native_fonts(objects, native["glyphs"], declared_fonts,
                                  render_bounds["w"], render_bounds["h"], font_directory)
-            raw = Path(self.directory.name) / "page.rgba"
+            raw = Path(self.directory.name) / ("passive.rgba" if passive else "page.rgba")
             raw.write_bytes(pixels)
             background = {"native_frame": {"path": str(raw), "width": native["width"], "height": native["height"],
                                            "revision": key, "page": number, "tree_builds": native["treeBuilds"],
@@ -1599,7 +1621,7 @@ class PagedEditor:
             if cached_pdf:
                 png = self.cached_preview_image(pdf, number)
             else:
-                png = Path(self.directory.name) / "document.png"
+                png = Path(self.directory.name) / ("passive.png" if passive else "document.png")
                 png.write_bytes(preview_png(pdf, number, prefer_pdfium=True))
             fonts = use_rendered_fonts(
                 objects, pdf, number, font_directory,
@@ -1615,6 +1637,17 @@ class PagedEditor:
                 background["immutable_image"] = True
             if self.native_fallback:
                 background["native_fallback"] = self.native_fallback
+        if passive:
+            if number != requested_page or count != self.page_count:
+                raise ValueError("한글 미리보기 쪽과 편집 조판이 일치하지 않습니다.")
+            return {"page": number, "edit_digest": key, "width": width, "height": height,
+                    "objects": objects, "tables": tables, **background}
+        hangul_sizes = {}
+        if extension in HANGUL_EXTENSIONS:
+            self.hangul_pdf = None if native_frame else (pdf, sizes, direct_hangul_layout)
+            if changed or not native_frame:
+                self.hangul_page_sizes = native_frame[0].get("page_sizes") if native_frame else sizes
+            hangul_sizes = {"hangul_page_sizes": self.hangul_page_sizes}
         if self.extension == "doc" and changed:
             self.word_styles, self.word_headings = legacy_word_text.presentation_catalog(data, locations)
         families = editor_font_families()
@@ -1658,7 +1691,7 @@ class PagedEditor:
                    / render_bounds["h"]} if extension in HANGUL_EXTENSIONS else {}),
                 "object_moves": moves, "move_layout": self.move_layout,
                 "word_neighbors": neighbors, "hangul_language_fonts": language_font_catalog(font_xml) if font_xml else {},
-                **background, **search, "fonts": fonts, "font_families": families,
+                **background, **search, **hangul_sizes, "fonts": fonts, "font_families": families,
                 "word_styles": self.word_styles, "word_headings": self.word_headings,
                 "hangul_font_families": hangul_families}
 

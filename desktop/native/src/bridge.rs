@@ -460,7 +460,7 @@ impl Bridge {
                     let _ = call("deck_previews", &params);
                     continue;
                 }
-                if matches!(request.op, "deck_open" | "deck_page" | "deck_save" | "deck_close") {
+                if matches!(request.op, "deck_open" | "deck_page" | "deck_save" | "deck_close" | "hangul_page_preview") {
                     request.params["generation"] = json!(request.scope);
                 }
                 let mut images = Vec::new();
@@ -513,6 +513,15 @@ impl Bridge {
                             let _ = call("deck_close", &json!({"generation": request.scope}));
                         }
                         value
+                    }),
+                    "hangul_page_preview" => call(request.op, &request.params).and_then(|value| {
+                        if value["page"] != request.params["number"]
+                            || value["edit_digest"] != request.params["revision"]
+                        {
+                            return Err("한글 미리보기 쪽 또는 리비전이 일치하지 않습니다.".into());
+                        }
+                        images.push(decode_canvas_preview(&value)?);
+                        Ok(value)
                     }),
                     _ => call(request.op, &request.params),
                 };
