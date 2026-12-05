@@ -23,7 +23,7 @@ from office_oxide import EditableDocument, OfficeOxideError, XlsxWriter
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
-from delimited import TABLE_NAME, address as cell_address, update_fields
+from delimited import CONTROL as DELIMITED_CONTROL, TABLE_NAME, address as cell_address, update_fields
 from desktop.exporting import convert_for_edit
 from desktop.legacy_word import (
     OPERATION as LEGACY_WORD_OPERATION, edit_doc, open_doc, preserve_review, tracking_enabled, verified_roundtrip,
@@ -1319,7 +1319,12 @@ def worksheet_edits(extension, fields):
             raise ValueError("시트, 셀 주소 및 입력값을 확인하세요.")
         address = address.strip().upper()
         row, col = cell_position(address)
-        value = valid_text(value, 10000, multiline=True)
+        if extension in DELIMITED_EXTENSIONS:
+            if len(value) > 10000 or DELIMITED_CONTROL.search(value) or any(
+                    char in value for char in ("\ufffe", "\uffff")):
+                raise ValueError("입력 길이 또는 사용할 수 없는 문자를 확인하세요.")
+        else:
+            value = valid_text(value, 10000, multiline=True)
         kind = edit.get("value_kind")
         verify_cell_value(kind, value)
         if extension == "xls" and (row > 65536 or col > 256):
