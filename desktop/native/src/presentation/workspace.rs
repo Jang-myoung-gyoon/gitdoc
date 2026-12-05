@@ -2868,11 +2868,12 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert_eq!(editor.selection(&ctx), Some([236, 236]));
 
         let left = target("Left 한글");
-        let right = target("Right 한글");
         set(&mut editor, left, 5);
         arrow(&mut editor, Key::ArrowDown, Modifiers::SHIFT);
-        assert!(editor.selected == Some(right));
-        assert_eq!(editor.docx_selection.span.unwrap()[0].cursor.index, 5);
+        assert!(editor.selected == Some(left));
+        assert_eq!(editor.selection(&ctx).unwrap()[0], 5);
+        assert!(editor.selection(&ctx).unwrap()[1] > "Left 한글 Alpha".chars().count());
+        assert!(editor.docx_selection.span.is_none());
         arrow(&mut editor, Key::ArrowUp, Modifiers::SHIFT);
         assert_eq!(editor.selection(&ctx), Some([5, 5]));
         frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("ㅎ".into()))]);
@@ -2960,6 +2961,179 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let reopened = call("deck_open", json!({"doc": reopened, "branch": "main", "base": head, "number": 1}));
         assert!(red_on_left(&reopened));
         call("deck_close", json!({}));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires offscreen CGL, LibreOffice and a fresh synthetic DOCVERS_DB"]
+    fn native_docx_enter_and_shift_enter_save_and_reopen() {
+        use std::{path::PathBuf, process::Command as Process};
+
+        let db = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        println!("Offscreen GitDoc PID: {} · DB: {}", std::process::id(), db.display());
+        let artifacts = db.parent().unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let fixture = artifacts.join("break-input.docx");
+        assert!(Process::new(&python).current_dir(&root).args([
+            "-c", "import sys; from pathlib import Path; sys.path.insert(0, 'tests'); from test_docx_commands import break_fixture; Path(sys.argv[1]).write_bytes(break_fixture())",
+        ]).arg(&fixture).status().unwrap().success());
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let bridge = crate::bridge::Bridge::start(root.clone(), python.clone(), shared, ctx.clone());
+        let call = |op, params| {
+            bridge.send.send(crate::bridge::Message { op, scope: 0, params }).unwrap();
+            // Headless LibreOffice can take longer than 45 s to re-render a split.
+            let reply = bridge.read.recv_timeout(std::time::Duration::from_secs(120)).unwrap();
+            assert_eq!(reply.op, op);
+            reply.result.unwrap_or_else(|error| panic!("{op}: {error}"))
+        };
+        call("desktop_review", json!({"enabled": false}));
+        let doc = call("register", json!({"file": fixture, "title": "Synthetic DOCX break QA"}));
+        let detail = || call("detail", json!({"doc": doc, "branch": "main"}));
+        let base = detail()["branch"]["head_id"].clone();
+        let open = |version| call("deck_open", json!({"doc":doc, "branch":"main", "base":version, "number":1}));
+        let mut page = open(base.clone());
+        let mut editor = Editor::new(1, Id::new("docx-breaks"), Format::Word, "DOCX".into());
+        editor.update(&ctx, &page).unwrap();
+        let size = vec2(1500.0, 1160.0);
+        let mut raster = super::super::pixel_qa::Offscreen::new([1500, 1160]);
+        let capture = |raster: &mut super::super::pixel_qa::Offscreen, editor: &mut Editor, stage: &str| {
+            let (output, _) = frame(&ctx, editor, size, vec![]);
+            raster.render(&ctx, output).save(artifacts.join(format!("{stage}.png"))).unwrap();
+        };
+        let click_text = |editor: &mut Editor, page: &Value, value, offset: usize| {
+            let (screen, _) = frame(&ctx, editor, size, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = screen.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let item = page["objects"].as_array().unwrap().iter().find(|item| item["text"] == value).unwrap();
+            let row = &item["word_rows"][0];
+            let point = canvas.min + canvas.size() * vec2(
+                row[2][offset].as_f64().unwrap() as f32, row[1].as_f64().unwrap() as f32,
+            );
+            if let Some(Command::Page(params)) = click(&ctx, editor, size, point) {
+                editor.update(&ctx, &call("deck_page", params)).unwrap();
+            }
+            frame(&ctx, editor, size, vec![]);
+            assert_eq!(editor.selection(&ctx), Some([offset, offset]), "click on {value}");
+        };
+        let request = |editor: &mut Editor, command: Option<Command>| {
+            let Some(Command::Page(params)) = command else { panic!("expected page command") };
+            println!("UI request: {}", params["operation"]);
+            let page = call("deck_page", params);
+            editor.update(&ctx, &page).unwrap();
+            frame(&ctx, editor, size, vec![]);
+            page
+        };
+        let key = |editor: &mut Editor, key, modifiers| {
+            let command = frame(&ctx, editor, size, doc_key(key, modifiers)).1;
+            request(editor, command)
+        };
+        let control = |editor: &mut Editor, label| {
+            let command = press_control(&ctx, editor, size, label);
+            request(editor, command)
+        };
+        let text = |editor: &Editor| editor.text.as_ref().unwrap().value.clone();
+        let primary = Modifiers::COMMAND;
+
+        click_text(&mut editor, &page, "AlphaBravo", 5);
+        capture(&mut raster, &mut editor, "body-before");
+        page = key(&mut editor, Key::Enter, Modifiers::NONE);
+        assert_eq!(text(&editor), "Bravo");
+        assert_eq!(editor.selection(&ctx), Some([0, 0]));
+        let split_digest = page["edit_digest"].clone();
+        key(&mut editor, Key::Z, primary);
+        assert_eq!(text(&editor), "AlphaBravo");
+        assert_eq!(editor.selection(&ctx), Some([5, 5]));
+        assert_eq!(key(&mut editor, Key::Z, primary | Modifiers::SHIFT)["edit_digest"], split_digest);
+        assert_eq!(editor.selection(&ctx), Some([0, 0]));
+        press_control(&ctx, &mut editor, size, "편집");
+        control(&mut editor, "오른쪽");
+        assert!(press_control(&ctx, &mut editor, size, "줄 간격").is_none());
+        page = control(&mut editor, "2줄");
+        capture(&mut raster, &mut editor, "body-split-formatted");
+
+        click_text(&mut editor, &page, "Break here", 5);
+        page = key(&mut editor, Key::Enter, Modifiers::SHIFT);
+        assert_eq!(text(&editor), "Break\n here");
+        assert_eq!(editor.selection(&ctx), Some([6, 6]));
+
+        click_text(&mut editor, &page, "", 0);
+        let split_blank = frame(&ctx, &mut editor, size, doc_key(Key::Enter, Modifiers::NONE)).1;
+        frame(&ctx, &mut editor, size, vec![Event::Text("New paragraph".into())]);
+        request(&mut editor, split_blank);
+        assert_eq!(text(&editor), "New paragraph");
+        click_text(&mut editor, &page, "CellAlphaBravo", 4);
+        assert!(editor.inline_cell.is_some());
+        page = key(&mut editor, Key::Enter, Modifiers::NONE);
+        assert_eq!(text(&editor), "AlphaBravo");
+        assert_eq!(editor.selection(&ctx), Some([0, 0]));
+        click_text(&mut editor, &page, "AlphaBravo", 5);
+        page = key(&mut editor, Key::Enter, Modifiers::SHIFT);
+        assert_eq!(text(&editor), "Alpha\nBravo");
+        assert_eq!(editor.selection(&ctx), Some([6, 6]));
+        let soft_digest = page["edit_digest"].clone();
+        key(&mut editor, Key::Z, primary);
+        assert_eq!(text(&editor), "AlphaBravo");
+        assert_eq!(editor.selection(&ctx), Some([5, 5]));
+        assert_eq!(key(&mut editor, Key::Z, primary | Modifiers::SHIFT)["edit_digest"], soft_digest);
+        capture(&mut raster, &mut editor, "cell-split-soft");
+
+        // Return delivered as newline text must still split the paragraph.
+        click_text(&mut editor, &page, "Note anchor", 4);
+        let newline = frame(&ctx, &mut editor, size, vec![Event::Text("\r".into())]).1;
+        request(&mut editor, newline);
+        assert_eq!(text(&editor), " anchor");
+        assert_eq!(editor.selection(&ctx), Some([0, 0]));
+
+        // An IME commit followed by Enter in the same frame keeps the
+        // committed text once and splits the paragraph once.
+        frame(&ctx, &mut editor, size, vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+        ]);
+        let mut events = vec![Event::Ime(ImeEvent::Commit("한".into()))];
+        events.extend(doc_key(Key::Enter, Modifiers::NONE));
+        assert!(frame(&ctx, &mut editor, size, events).1.is_none());
+        assert_eq!(text(&editor), "한 anchor");
+        let ime_break = frame(&ctx, &mut editor, size, vec![]).1;
+        request(&mut editor, ime_break);
+        assert_eq!(text(&editor), " anchor");
+        assert_eq!(editor.selection(&ctx), Some([0, 0]));
+
+        frame(&ctx, &mut editor, size, doc_key(Key::S, primary));
+        let Some(Command::Save(args)) = press_control(&ctx, &mut editor, size, "저장") else {
+            panic!("expected save confirmation");
+        };
+        let saved = call("deck_save", args);
+        assert_ne!(saved["id"], base);
+        let details = detail();
+        assert_eq!(details["branch"]["head_id"], saved["id"]);
+        assert!(details["versions"].as_array().unwrap().iter()
+            .any(|version| version["id"] == saved["id"] && version["extension"] == "docx"));
+        let path = artifacts.join("break-saved.docx");
+        call("save", json!({"doc":doc, "version":saved["id"], "path":path, "format":"docx", "overwrite":false}));
+        call("deck_close", json!({}));
+        page = open(saved["id"].clone());
+        assert!(page["objects"].as_array().unwrap().iter().any(|object| object["text"] == "Alpha\nBravo"));
+        editor.update(&ctx, &page).unwrap();
+        capture(&mut raster, &mut editor, "reopened");
+        editor.release_fonts(&ctx);
+        call("deck_close", json!({}));
+        assert!(Process::new(&python).current_dir(&root).args([
+            "-c", "import sys; sys.path.insert(0, 'tests'); from test_docx_commands import verify_saved_breaks; verify_saved_breaks(sys.argv[1])",
+        ]).arg(&path).status().unwrap().success());
+        let crate::bridge::Bridge { send, read } = bridge;
+        drop(send);
+        assert!(matches!(
+            read.recv_timeout(std::time::Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 
     #[test]
@@ -4146,11 +4320,20 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         check: crate::text_pixel_qa::Checkpoint<'_>,
         before: &image::RgbaImage,
         entered: &image::RgbaImage,
+        engine: Option<&dyn Fn(Value) -> Value>,
     ) -> bool {
         let mut passed = true;
         for (redo, stage, expected) in [(false, "undo", before), (true, "redo", entered)] {
             assert!(editor.can_step_history(redo));
-            assert!(editor.step_history(ctx, redo).is_none(), "Enter uses local history");
+            match (editor.step_history(ctx, redo), engine) {
+                (None, None) => {}
+                // DOCX breaks are document-engine edits, so their history
+                // also round-trips through the engine.
+                (Some(Command::Page(params)), Some(engine)) => {
+                    editor.update(ctx, &engine(params)).unwrap();
+                }
+                _ => panic!("{stage}: unexpected Enter history route"),
+            }
             let (output, _) = frame(ctx, editor, size, vec![]);
             passed &= crate::text_pixel_qa::Checkpoint { stage, ..check }
                 .check(expected, &raster.render(ctx, output), false);
@@ -4895,7 +5078,7 @@ for extension in sys.argv[2:]:
                 target: target_region,
             };
             let history_ok = check_enter_history(
-                &ctx, &mut editor, size, &mut raster, enter, &before, &after_enter,
+                &ctx, &mut editor, size, &mut raster, enter, &before, &after_enter, None,
             );
             let (typed, _) = frame_at(
                 &ctx,
@@ -5031,9 +5214,10 @@ for extension in sys.argv[2:]:
                     params,
                 })
                 .unwrap();
+            // DOCX line breaks re-render through headless LibreOffice.
             let reply = bridge
                 .read
-                .recv_timeout(std::time::Duration::from_secs(45))
+                .recv_timeout(std::time::Duration::from_secs(120))
                 .unwrap();
             assert_eq!(reply.op, op);
             reply.result.unwrap_or_else(|err| panic!("{op}: {err}"))
@@ -5123,7 +5307,33 @@ for extension in sys.argv[2:]:
                 repeat: false,
                 modifiers: Modifiers::NONE,
             };
-            let (initial, _) = frame_at(&ctx, &mut editor, size, vec![enter], Some(time + 0.5));
+            // DOCX newline text now splits the paragraph. Shift+Enter is the
+            // in-paragraph break (`w:br`) and is applied by the document engine.
+            let docx = extension == "docx";
+            let event = if docx {
+                Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                }
+            } else {
+                enter
+            };
+            let (initial, command) =
+                frame_at(&ctx, &mut editor, size, vec![event], Some(time + 0.5));
+            let initial = if docx {
+                let Some(Command::Page(params)) = command else {
+                    panic!("docx: Shift+Enter must request an engine line break");
+                };
+                assert_eq!(params["operation"], "docx_text_break");
+                assert_eq!(params["value"]["soft"], true);
+                editor.update(&ctx, &call("deck_page", params)).unwrap();
+                frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.5)).0
+            } else {
+                initial
+            };
             let visible = |output: &FullOutput, value: &str| {
                 let (text, clip) = output
                     .shapes
@@ -5176,8 +5386,10 @@ for extension in sys.argv[2:]:
                 protected: pixel_region(region),
                 target: pixel_region(new_row_ink),
             };
+            let engine = |params: Value| call("deck_page", params);
             let history_ok = check_enter_history(
                 &ctx, &mut editor, size, &mut raster, enter, &before, &after_enter,
+                docx.then_some(&engine as &dyn Fn(Value) -> Value),
             );
             let (typed, _) = frame_at(
                 &ctx,
@@ -5212,7 +5424,7 @@ for extension in sys.argv[2:]:
             let reopened =
                 reopen_saved_canvas_file(&call, db.parent().unwrap(), extension, &doc, &saved["id"]);
             let items = reopened["objects"].as_array().unwrap();
-            let (value, offset) = if format == Format::Slides {
+            let (value, offset) = if format == Format::Slides || extension == "docx" {
                 ("ABCD\nETEFGH", 7)
             } else {
                 assert!(items.iter().any(|item| item["text"] == "ABCD"));

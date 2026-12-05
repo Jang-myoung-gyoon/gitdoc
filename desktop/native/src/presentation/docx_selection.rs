@@ -11,7 +11,7 @@ impl Row {
         self.0 + self.2.len().saturating_sub(1)
     }
 
-    fn caret(&self, x: f32) -> Option<text::CCursor> {
+    pub(super) fn caret(&self, x: f32) -> Option<text::CCursor> {
         let (column, _) = self
             .2
             .iter()
@@ -22,6 +22,93 @@ impl Row {
             prefer_next_row: column + 1 != self.2.len(),
         })
     }
+
+    pub(super) fn empty_caret(&self, canvas: Rect, index: usize) -> Option<Pos2> {
+        (self.2.len() == 1).then(|| self.start_caret(canvas, index)).flatten()
+    }
+
+    pub(super) fn start_caret(&self, canvas: Rect, index: usize) -> Option<Pos2> {
+        let x = *self.2.first()?;
+        (self.0 == index).then(|| canvas.min + vec2(x, self.1) * canvas.size())
+    }
+
+    pub(super) fn empty_hit(&self, canvas: Rect, point: Pos2, tolerance: f32)
+        -> Option<([f32; 4], text::CCursor)>
+    {
+        let caret = self.empty_caret(canvas, self.0)?;
+        let dy = (point.y - caret.y).abs();
+        (dy <= tolerance).then_some(([0.0, dy, 0.0, (point.x - caret.x).abs()],
+                                    text::CCursor::new(self.0)))
+    }
+}
+
+pub(super) fn take_break_key(ctx: &Context) -> Option<bool> {
+    ctx.input_mut(|input| {
+        let index = input.events.iter().position(is_break_key)?;
+        let Event::Key { modifiers, .. } = input.events.remove(index) else { unreachable!() };
+        Some(modifiers.shift)
+    })
+}
+
+fn is_break_key(event: &Event) -> bool {
+    matches!(event, Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
+        if !(modifiers.alt || modifiers.command || modifiers.ctrl || modifiers.mac_cmd))
+}
+
+fn line_break_text(event: &Event) -> Option<usize> {
+    let (Event::Text(value) | Event::Paste(value) | Event::Ime(ImeEvent::Commit(value))) = event else {
+        return None;
+    };
+    (!value.is_empty() && value.chars().all(|c| c == '\n' || c == '\r'))
+        .then(|| value.replace("\r\n", "\n").chars().count())
+}
+
+fn enter_key() -> Event {
+    Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        modifiers: Modifiers::NONE,
+        pressed: true,
+        repeat: false,
+    }
+}
+
+/// Some platforms and input methods deliver Return as newline text instead of
+/// the Enter key. In a DOCX paragraph that text would be saved as `w:br`, so
+/// route it through the paragraph split path. Text that only echoes a pressed
+/// Enter or Shift+Enter key is dropped so a break is not applied twice.
+pub(super) fn normalize_break_text(events: &mut Vec<Event>) {
+    if !events.iter().any(|event| line_break_text(event).is_some()) {
+        return;
+    }
+    let mut normalized = Vec::with_capacity(events.len());
+    let mut after_enter = false;
+    for event in events.drain(..) {
+        if let Some(count) = line_break_text(&event) {
+            normalized.extend((0..count - usize::from(after_enter)).map(|_| enter_key()));
+            after_enter = false;
+            continue;
+        }
+        after_enter = is_break_key(&event);
+        normalized.push(event);
+    }
+    *events = normalized;
+}
+
+/// Index of an Enter key that follows IME input in the same frame. The input
+/// method commits its text before Enter, but the break request waits for the
+/// frame without composition events so the committed text stays in place.
+fn break_after_composition(events: &[Event]) -> Option<usize> {
+    let composition = events.iter().rposition(|event| matches!(event, Event::Ime(_)))?;
+    let offset = events[composition..].iter().position(is_break_key)?;
+    Some(composition + offset)
+}
+
+fn is_edit_input(event: &Event) -> bool {
+    matches!(event, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_))
+        || matches!(event, Event::Key { key: Key::Enter | Key::Backspace | Key::Delete
+            | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown, modifiers, ..
+        } if !(modifiers.alt || modifiers.command || modifiers.ctrl || modifiers.mac_cmd))
 }
 
 #[derive(Deserialize)]
@@ -47,6 +134,8 @@ pub(super) struct Selection {
     pub deferred_input: Vec<Event>,
     pub x: Option<f32>,
     pub reveal_y: Option<f32>,
+    pub break_pending: bool,
+    pub break_input: Vec<Event>,
 }
 
 impl Selection {
@@ -176,6 +265,106 @@ fn hangul_rows(object: &Object) -> Vec<Row> {
 impl Editor {
     pub(super) fn is_docx(&self) -> bool {
         self.extension == "DOCX"
+    }
+
+    pub(super) fn request_docx_break(&mut self, ctx: &Context, soft: bool, cell_edit: Option<Value>) -> Option<Command> {
+        let editable = self.selected.is_some_and(|target| self.objects.iter().any(|object| {
+            object.target == target && object.docx_breaks
+                && (!object.in_word_cell || object.word_cell_box.is_some())
+        }));
+        if !editable || self.track_changes {
+            self.error = Some("줄바꿈을 적용하려면 변경 추적을 끄고 편집 가능한 DOCX 본문 또는 표 셀 문단을 선택하세요.".into());
+            return None;
+        }
+        let mut value = json!({"soft": soft, "digest": self.edit_digest});
+        if let Some(draft) = cell_edit {
+            value["cell_edit"] = draft;
+        }
+        self.docx_selection.break_pending = true;
+        Some(self.request(ctx, "docx_text_break", value))
+    }
+
+    pub(super) fn docx_body_break(&mut self, ctx: &Context) -> Option<Command> {
+        if !self.is_docx() || !self.engine_ready() || !self.doc_keys_available(ctx)
+            || self.pending_insertion.is_some() || self.text_drag.is_some()
+        {
+            return None;
+        }
+        let edit = self.text.as_ref()?;
+        let id = text_id(self.session, self.history_page, edit.target);
+        if ctx.memory(|memory| memory.has_focus(id)) {
+            self.selection(ctx)?;
+            let soft = take_break_key(ctx)?;
+            return self.request_docx_break(ctx, soft, None);
+        }
+        None
+    }
+
+    pub(super) fn handle_docx_break_input(&mut self, ctx: &Context) {
+        let editing = self.is_docx() && (self.inline_cell.is_some() || self.text.as_ref().is_some_and(|edit| {
+            edit.focus || ctx.memory(|memory| memory.has_focus(text_id(self.session, self.history_page, edit.target)))
+        }));
+        if editing {
+            ctx.input_mut(|input| normalize_break_text(&mut input.events));
+        }
+        if self.docx_selection.break_pending {
+            ctx.input_mut(|input| input.events.retain(|event| {
+                let defer = is_edit_input(event);
+                if defer {
+                    self.docx_selection.break_input.push(event.clone());
+                }
+                !defer
+            }));
+            return;
+        }
+        if !self.docx_selection.break_input.is_empty() {
+            let mut events = std::mem::take(&mut self.docx_selection.break_input);
+            if self.text.is_some() || self.inline_cell.is_some() {
+                ctx.input_mut(|input| {
+                    events.append(&mut input.events);
+                    input.events = events;
+                });
+            }
+        }
+        if editing && self.engine_ready() {
+            let deferred = ctx.input_mut(|input| {
+                let start = break_after_composition(&input.events)?;
+                let mut index = 0;
+                input.events.retain(|event| {
+                    let defer = index >= start && is_edit_input(event);
+                    index += 1;
+                    if defer {
+                        self.docx_selection.break_input.push(event.clone());
+                    }
+                    !defer
+                });
+                Some(())
+            });
+            if deferred.is_some() {
+                ctx.request_repaint();
+                return;
+            }
+        }
+        if self.is_docx() && self.engine_ready() && self.doc_keys_available(ctx)
+            && self.docx_selection.span.is_none() && self.pending_insertion.is_none()
+            && (self.inline_cell.is_some() || self.text.as_ref().is_some_and(|edit| {
+                edit.focus || ctx.memory(|memory| memory.has_focus(text_id(self.session, self.history_page, edit.target)))
+            }))
+        {
+            // egui can deliver several keystrokes in one frame. Keep edits
+            // after Enter for the caret returned by the document engine.
+            ctx.input_mut(|input| {
+                let mut break_seen = false;
+                input.events.retain(|event| {
+                    if break_seen && is_edit_input(event) {
+                        self.docx_selection.break_input.push(event.clone());
+                        return false;
+                    }
+                    break_seen |= is_break_key(event);
+                    true
+                });
+            });
+        }
     }
 
     pub(super) fn docx_point(&self, target: Target, cursor: text::CCursor) -> Option<Point> {
@@ -338,6 +527,7 @@ impl Editor {
             target: dest.target,
             range: Some(selection),
             font_changed: false,
+            docx_order: None,
         });
         self.pending_target = Some(dest.target);
         Some(command)
@@ -565,5 +755,63 @@ impl Editor {
             self.error =
                 Some("여러 문단을 선택한 상태에서는 글자색을 적용하거나 선택을 해제하세요.".into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(modifiers: Modifiers) -> Event {
+        Event::Key { key: Key::Enter, physical_key: None, modifiers, pressed: true, repeat: false }
+    }
+
+    fn breaks(events: &[Event]) -> Vec<bool> {
+        events.iter().filter_map(|event| match event {
+            Event::Key { key: Key::Enter, pressed: true, modifiers, .. } => Some(modifiers.shift),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn newline_text_becomes_paragraph_enter() {
+        for text in ["\r", "\n", "\r\n"] {
+            for event in [Event::Text(text.into()), Event::Paste(text.into()),
+                          Event::Ime(ImeEvent::Commit(text.into()))] {
+                let mut events = vec![Event::Text("a".into()), event, Event::Text("b".into())];
+                normalize_break_text(&mut events);
+                assert_eq!(breaks(&events), [false], "{text:?}");
+                assert!(matches!(&events[0], Event::Text(value) if value == "a"));
+                assert!(matches!(&events[2], Event::Text(value) if value == "b"));
+            }
+        }
+        let mut events = vec![Event::Text("\n\r\n".into())];
+        normalize_break_text(&mut events);
+        assert_eq!(breaks(&events), [false, false]);
+    }
+
+    #[test]
+    fn newline_echo_of_enter_keeps_one_break_kind() {
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut events = vec![key(modifiers), Event::Text("\r".into())];
+            normalize_break_text(&mut events);
+            assert_eq!(breaks(&events), [modifiers.shift]);
+            assert_eq!(events.len(), 1);
+        }
+    }
+
+    #[test]
+    fn mixed_text_keeps_its_line_breaks() {
+        let mut events = vec![Event::Paste("a\nb".into())];
+        normalize_break_text(&mut events);
+        assert!(matches!(&events[..], [Event::Paste(value)] if value == "a\nb"));
+    }
+
+    #[test]
+    fn enter_after_ime_commit_waits_for_the_committed_text() {
+        let events = [Event::Ime(ImeEvent::Commit("한".into())), key(Modifiers::NONE), Event::Text("x".into())];
+        assert_eq!(break_after_composition(&events), Some(1));
+        assert_eq!(break_after_composition(&[key(Modifiers::NONE), Event::Ime(ImeEvent::Preedit("ㄱ".into()))]), None);
+        assert_eq!(break_after_composition(&[key(Modifiers::NONE)]), None);
     }
 }

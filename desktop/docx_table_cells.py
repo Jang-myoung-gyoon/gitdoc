@@ -9,7 +9,7 @@ from pypdfium2 import PdfDocument, raw
 
 from desktop.document_objects import WORD_TAG as W, word_body_tables
 from editing import (
-    WORD_PART, XML_SPACE, docm_has_edit_barrier, office_blocks, office_parts,
+    WORD_PART, XML_SPACE, docm_has_edit_barrier, docx_paragraph_runs, office_blocks, office_parts, office_run_text,
     open_package, parse_part, rewrite_package,
 )
 from preview import PDFIUM_LOCK, convert, page_dimensions
@@ -17,13 +17,20 @@ from preview import PDFIUM_LOCK, convert, page_dimensions
 UNSAFE_CELL = "병합·보호·중첩되었거나 화면에서 위치를 확인할 수 없는 셀입니다."
 
 
-def cell_runs(cell):
+def editable_paragraphs(cell):
     paragraphs = cell.findall(W + "p")
-    if (len(paragraphs) != 1 or any(node.tag not in (W + "tcPr", W + "p") for node in cell)
+    if (not paragraphs or any(node.tag not in (W + "tcPr", W + "p") for node in cell)
             or docm_has_edit_barrier(cell)
             or any(node.tag in {W + name for name in ("gridSpan", "vMerge", "hMerge", "textDirection",
                                                      "numPr", "bidi", "rtl", "framePr")}
                    for node in cell.iter())):
+        return None
+    return paragraphs
+
+
+def cell_runs(cell):
+    paragraphs = editable_paragraphs(cell)
+    if paragraphs is None or len(paragraphs) != 1:
         return None
     paragraph = paragraphs[0]
     runs = paragraph.findall(W + "r")
@@ -49,7 +56,7 @@ def cells(root):
                                    and not docm_has_edit_barrier(child) for child in row) for row in rows))
         for r, row in enumerate(rows):
             for c, cell in enumerate(row.findall(W + "tc")):
-                yield index, (r, c), cell, cell_runs(cell) if regular else None
+                yield index, (r, c), cell, regular
 
 
 def writable(archive):
@@ -83,23 +90,29 @@ def probe_boxes(data, folder: Path, rendered):
         root = parse_part(archive, WORD_PART)
         try:
             writable(archive)
-            paragraph_ids = {part.getroottree().getpath(part): identity
-                             for identity, _, path, _, _, part, _ in office_blocks(
-                                 archive, "docx", include_empty="stable") if path == WORD_PART}
+            paragraph_ids = {
+                part.getroottree().getpath(part): (identity, "".join(map(office_run_text, runs)), order)
+                for order, (identity, _, path, _, _, part, runs) in enumerate(
+                    office_blocks(archive, "docx", include_empty="stable"))
+                if path == WORD_PART and docx_paragraph_runs(part) is not None
+            }
         except ValueError:
             paragraph_ids = {}
         markers = {}
-        for ordinal, (table, coordinate, cell, runs) in enumerate(cells(root)):
+        for ordinal, (table, coordinate, cell, regular) in enumerate(cells(root)):
             if ordinal == 4096:
                 return {}
             color = next(unused_colors, None)
             if color is None:
                 return {}
-            word_id = paragraph_ids.get(root.getroottree().getpath(runs[0])) if runs is not None else None
-            value = None if word_id is None else "".join(n.text or "" for n in runs[1])
+            paragraphs = (editable_paragraphs(cell) or ()) if regular else ()
+            targets = [paragraph_ids.get(root.getroottree().getpath(p)) for p in paragraphs]
+            if None in targets:
+                targets = []
+            word_id, value = targets[0][:2] if len(targets) == 1 and cell_runs(cell) is not None else (None, None)
             if value and (len(value) > 20000 or any(ord(char) < 32 for char in value)):
                 value = None
-            markers[color] = table, coordinate, value, word_id
+            markers[color] = table, coordinate, value, word_id, targets
             props = cell.find(W + "tcPr")
             if props is None:
                 props = etree.Element(W + "tcPr")
@@ -137,11 +150,12 @@ def probe_boxes(data, folder: Path, rendered):
                     hits[key].add((i + 1, tuple(value.value / 10000 for value in (x1, y1, x2, y2))))
     result = defaultdict(list)
     for color, positions in hits.items():
-        table, coordinate, value, word_id = markers[color]
+        table, coordinate, value, word_id, targets = markers[color]
         for page, box in sorted(positions):
             result[page].append((table, {"coordinate": list(coordinate), "box": box,
                                          "text": value if len(positions) == 1 else None,
-                                         "word_id": word_id}))
+                                         "word_id": word_id,
+                                         "paragraphs": targets if len(positions) == 1 else []}))
     return result
 
 
@@ -151,9 +165,10 @@ def replace(data, table, coordinate, original, edits):
     with open_package(data) as archive:
         writable(archive)
         root = parse_part(archive, WORD_PART)
-        for index, key, _, target in cells(root):
+        for index, key, cell, regular in cells(root):
             if (index, key) != (table, coordinate):
                 continue
+            target = cell_runs(cell) if regular else None
             if target is None:
                 break
             paragraph, runs = target
