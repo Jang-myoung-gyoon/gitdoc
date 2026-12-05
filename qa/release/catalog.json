@@ -219,6 +219,33 @@
       ]
     },
     {
+      "id": "web.local-adapter.contract",
+      "surface": ["web"],
+      "platforms": ["macos", "windows", "linux"],
+      "formats": ["csv", "pdf"],
+      "entry_point": "python app.py 및 CLI 브라우저 뷰어의 로컬 HTTP 진입점",
+      "fixture": "작업 공간 하나의 두 CSV·PDF 버전과 암호화 PDF",
+      "steps": [
+        "같은 합성 DB에서 기존 리스너와 axum 리스너를 차례대로 기동",
+        "대표 요청의 상태·헤더·본문을 로컬 웹 계약과 비교",
+        "공통 읽기 경계와 기존 엔진 어댑터의 호출 기록 확인",
+        "접두 경로 없는 URL, 미이관 읽기, 쓰기 요청의 기존 처리 확인"
+      ],
+      "expected_target": "두 리스너가 동일한 계약을 충족하고 axum의 이관 요청이 공통 읽기 경계를 통과함",
+      "expected_unchanged_neighbor": "기존 URL, 미이관 요청과 원본 SQLite 데이터 형식",
+      "evidence": ["합성 DB의 계약 재실행 결과 및 axum 호출 기록"],
+      "source_evidence": ["app.py", "desktop/local_web/src/main.rs", "qa/release/web/check_axum_contract.py"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "backlog": {
+        "owner": "web",
+        "automation_task": "합성 DB로 기존 리스너와 axum 리스너의 로컬 웹 계약을 재실행하고 공통 읽기 경계와 기존 엔진 호출 로그를 확인한다."
+      },
+      "pass_evidence_suffixes": [[".log", ".txt"]]
+    },
+    {
       "id": "mcp.stdio.edit-reopen",
       "surface": [
         "mcp"

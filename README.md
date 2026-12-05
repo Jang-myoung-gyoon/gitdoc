@@ -117,6 +117,8 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 
 The viewer listens on loopback, normally `127.0.0.1:8796`. Open its URL in a browser on the same computer. If the default port serves another workspace, GitDoc finds a separate port. Set `DOCVERS_PORT` to use a fixed port, or run `python app.py` in the foreground. A workspace link verifies the store before resolving the document ID.
 
+To try the axum listener from source, build it with `cargo build --release --manifest-path desktop/local_web/Cargo.toml` and set `DOCVERS_AXUM_BIN` to the absolute path of `desktop/local_web/target/release/gitdoc-local-web` (add `.exe` on Windows). Run `python app.py` to start it with the existing SQLite engine. Browser links reuse an already running viewer for the workspace.
+
 ## Version history and comparison
 
 Use the browser's pinned toolbar to switch branches or inspect version history without losing your place. Use the desktop sidebar to submit a file proposal. In a current workbook, select a cell or Shift-select a range, then choose **셀 범위 편집**. Arrow keys move the selection and Shift with arrow keys extends it. Copy and paste tab-separated values with standard shortcuts. **선택 범위 비우기** stages a clear, and **저장** writes one revision in the original format. When review is required, **검토용으로 저장** opens the pending draft for comparison. Pasted nonempty values are stored as text and empty fields clear existing cells. Paste up to 1,000 cells at a time. This works with XLS, XLSX, XLSM, ODS, CSV and TSV. MCP also accepts `paste_cells` through `edit_revision`, with `sheet`, starting `cell` and `clipboard` fields.
