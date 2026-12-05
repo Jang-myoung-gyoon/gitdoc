@@ -22,6 +22,20 @@ cargo test --release --locked --manifest-path desktop/native/Cargo.toml --bin gi
 
 The test sends only egui input events and renders with the macOS desktop Glow painter to an offscreen CGL framebuffer. It uses scalar offsets `[3, 14)` in all four fixtures, including Latin letters that distinguish the selected font families. Each iteration records submission time, readback time, renderer name, and pixel checks in `frames.jsonl`. The PNG evidence comes from the same framebuffer after submission.
 
+## Resident edits
+
+The worker keeps one document in memory per session. Each edit advances the revision by exactly one; a request with any other revision ends the session, and the editor then continues with the legacy converters on its last committed bytes.
+
+| Operation | Scope | Changed parts |
+| --- | --- | --- |
+| `font` / `format` (`font`, `size` 7–72 pt, `color` `RRGGBB`) | Scalar range in one body paragraph | HWP `DocInfo` and the target `BodyText/Section{n}`; HWPX `header.xml` and the target section |
+| `text` | Replace `[first, last)` of one body paragraph with single-line text (insert, delete, selection replacement) | HWP target `BodyText/Section{n}` only; HWPX target section only |
+| `render` | One page, with an optional `caret` range | None |
+
+Edits still return a serialized checkpoint for history and saving. After an edit, the editor marks the checkpoint digest as already loaded, so the next frame renders from memory without reopening the document. The editor rejects a checkpoint that changes any other part or body text. In that case it closes the worker and repeats the request on the legacy path. Multi-line text, character size runs typed into a draft, cells, and protected documents stay on the legacy path.
+
+`render` returns caret or selection rectangles from the same layout as the pixels with the frame's revision. It also reports `timings` (`layoutMs`, `glyphMs`, `rasterMs`, `catalogMs`, `catalogExports`). Edit replies report `editMs` and `exports`. The editor adds the round-trip time and per-session request counts (`open`, `render`, and each edit op) to `native_frame`, along with `format_backend`, `font_backend`, or `text_backend`. GPU upload and submission are measured only by the desktop offscreen test. For an HWP catalog frame, the worker still exports one HWPX copy for the editor's paragraph and shape catalogs. Undo and redo to a different digest reopen the document.
+
 ## Candidate validation
 
 The offscreen run from base `6e2700e0f981a1d9804e75d4af246baf1b9e190b` used the Apple Software Renderer. All 36 edits changed the selected pixels and passed the per-frame revision, formatting, and structure checks. Every frame exceeded 500 ms. The median paint time for the changed frame alone was 412–478 ms. Requesting an accelerated CGL pixel format returned error 10002 with zero formats. The measured build used release optimization, retained font resources, and partial texture uploads.
