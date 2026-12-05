@@ -6,16 +6,19 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from lxml import etree
 from office_oxide import XlsxWriter
 
 import store
+from app import app
 from blank_documents import blank_bytes
 from delimited import TABLE_NAME
-from desktop.bridge import open_worksheet, preview_worksheet, register, save_file, save_worksheet
+from desktop.bridge import open_worksheet, preview_worksheet, register, save_file, save_worksheet, view
 from desktop.exporting import convert_for_edit
-from editing import PLAIN_SHEET, XLSX_RUST_ENV, modify_document, rust_worksheet_result
+from editing import OPC_REL, OPC_TYPE, PLAIN_SHEET, XLSX_RUST_ENV, modify_document, rust_worksheet_result
 from extract import matches_format
-from preview import BUNDLED_BIN, PreviewError, executable
+from formats import MACRO_CONTENT_TYPES
+from preview import BUNDLED_BIN, PreviewError, convert_once, executable
 from uploads import MAX_FILE
 from workbook import read_workbook
 
@@ -30,6 +33,70 @@ def plain_workbook():
     for col, value in enumerate((3, "old", "keep")):
         writer.set_cell(index, 0, col, value)
     return writer
+
+
+WORKBOOK = "xl/workbook.xml"
+WORKBOOK_RELS = "xl/_rels/workbook.xml.rels"
+VISIBLE_SHEET = "xl/worksheets/sheet1.xml"
+MANIFEST = "[Content_Types].xml"
+VBA_PART = "xl/vbaProject.bin"
+VBA_REL = "http://schemas.microsoft.com/office/2006/relationships/vbaProject"
+VBA_DATA = b"synthetic opaque VBA project\x00\xff"
+OFFICE_REGISTRY = "{http://openoffice.org/2001/registry}"
+
+
+def package_parts(data):
+    with ZipFile(io.BytesIO(data)) as package:
+        if package.testzip() is not None:
+            raise AssertionError("Invalid workbook ZIP CRC")
+        parts = {name: package.read(name) for name in package.namelist()}
+        if len(parts) != len(package.namelist()):
+            raise AssertionError("Duplicate workbook ZIP member")
+        return parts
+
+
+def preservation_fixture(extension):
+    writer = XlsxWriter()
+    visible = writer.add_sheet("Inputs")
+    hidden = writer.add_sheet("Hidden")
+    very_hidden = writer.add_sheet("VeryHidden")
+    protected = writer.add_sheet("Protected")
+    writer.set_cell(visible, 0, 0, 3)
+    writer.set_formula(visible, 0, 1, "Hidden!A1+VeryHidden!A1+Protected!A1")
+    writer.set_cell(hidden, 0, 0, 6)
+    writer.set_cell(very_hidden, 0, 0, 11)
+    writer.set_cell(protected, 0, 0, 20)
+    parts = package_parts(writer.to_bytes())
+
+    workbook = etree.fromstring(parts[WORKBOOK])
+    sheets = workbook.findall("./{*}sheets/{*}sheet")
+    sheets[1].set("state", "hidden")
+    sheets[2].set("state", "veryHidden")
+    parts[WORKBOOK] = etree.tostring(workbook)
+    protected_path = "xl/worksheets/sheet4.xml"
+    sheet = etree.fromstring(parts[protected_path])
+    protection = etree.Element(f"{{{etree.QName(sheet).namespace}}}sheetProtection", sheet="1")
+    sheet.find("{*}sheetData").addnext(protection)
+    parts[protected_path] = etree.tostring(sheet)
+
+    if extension == "xlsm":
+        types = etree.fromstring(parts[MANIFEST])
+        main = types.find(f"./{{*}}Override[@PartName='/{WORKBOOK}']")
+        main.set("ContentType", MACRO_CONTENT_TYPES[extension])
+        etree.SubElement(types, OPC_TYPE + "Default", Extension="bin",
+                         ContentType="application/vnd.ms-office.vbaProject")
+        parts[MANIFEST] = etree.tostring(types)
+        relationships = etree.fromstring(parts[WORKBOOK_RELS])
+        etree.SubElement(relationships, OPC_REL + "Relationship",
+                         Id="rIdGitDocSyntheticVba", Type=VBA_REL, Target="vbaProject.bin")
+        parts[WORKBOOK_RELS] = etree.tostring(relationships)
+        parts[VBA_PART] = VBA_DATA
+
+    output = io.BytesIO()
+    with ZipFile(output, "w") as package:
+        for name, data in parts.items():
+            package.writestr(name, data)
+    return output.getvalue()
 
 
 class WorksheetDesktopTests(unittest.TestCase):
@@ -155,21 +222,91 @@ class WorksheetDesktopTests(unittest.TestCase):
         self.assertEqual(notes["cells"]["C1"][0], "Updated")
         self.assertNotIn("B1", open_worksheet(doc, base)[0]["cells"])
 
-    def test_xlsm_save_copies_vba_and_preserves_adjacent_formula(self):
-        source = io.BytesIO(blank_bytes("xlsm"))
-        with ZipFile(source, "a") as package:
-            package.writestr("xl/vbaProject.bin", b"synthetic opaque VBA data")
-        source = modify_document("xlsm", source.getvalue(), cell("Sheet1", "A1", "formula", "=3*2"), MAX_FILE)
-        doc, base = self.register("xlsm", source)
-        version = save_worksheet(doc, "main", base, [cell("Sheet1", "A2", "text", "literal")])["id"]
-        saved, (sheet,) = self.reopen(doc, version, "xlsm")
-        self.assertEqual(sheet["cells"]["A1"][1], "3*2")
-        self.assertEqual(sheet["cells"]["A2"][0], "literal")
-        with ZipFile(io.BytesIO(source)) as before, ZipFile(io.BytesIO(saved)) as after:
-            self.assertEqual(before.namelist(), after.namelist())
-            for path in before.namelist():
-                if not path.startswith("xl/worksheets/") and path != "xl/workbook.xml":
-                    self.assertEqual(before.read(path), after.read(path))
+    def test_ooxml_roundtrip_preserves_hidden_and_protected_sheets(self):
+        for extension in ("xlsx", "xlsm"):
+            with self.subTest(extension=extension):
+                source = preservation_fixture(extension)
+                doc, base = self.register(extension, source)
+                original = {sheet["name"]: sheet for sheet in open_worksheet(doc, base)}
+                self.assertEqual(list(original), ["Inputs", "Protected"])
+                self.assert_visible_sheets(doc, base)
+                self.assertEqual(original["Inputs"]["cells"]["A1"][:2], ["3", None])
+                self.assertEqual(original["Inputs"]["cells"]["B1"][1],
+                                 "Hidden!A1+VeryHidden!A1+Protected!A1")
+                self.assertTrue(original["Protected"]["protected"])
+                self.assertEqual(original["Protected"]["cells"]["A1"][:2], ["20", None])
+
+                change = cell("Inputs", "A1", "number", "7")
+                blocked = cell("Protected", "A1", "number", "8")
+                with self.assertRaisesRegex(ValueError, "보호된 시트"):
+                    save_worksheet(doc, "main", base, [change, blocked])
+                self.assertEqual({sheet["name"]: sheet for sheet in open_worksheet(doc, base)}, original)
+                version = save_worksheet(doc, "main", base, [change])["id"]
+                self.assertEqual(version, base + 1)
+
+                path = self.folder / f"saved.{extension}"
+                self.assertEqual(save_file(doc, version, path, extension), extension)
+                reopened = register(str(path), "Reopened synthetic workbook")
+                with store.database(readonly=True) as db:
+                    reopened_version = store.find_document(db, reopened)["current_id"]
+                edited = {sheet["name"]: sheet for sheet in open_worksheet(reopened, reopened_version)}
+                self.assert_visible_sheets(reopened, reopened_version)
+                self.assertEqual(edited["Inputs"]["cells"]["A1"][:2], ["7", None])
+                original["Inputs"]["cells"]["A1"][0] = "7"
+                self.assertEqual(edited, original)
+                self.assertEqual((self.folder / f"source.{extension}").read_bytes(), source)
+
+                before, after = package_parts(source), package_parts(path.read_bytes())
+                self.assertEqual(before.keys(), after.keys())
+                for name in before.keys() - {VISIBLE_SHEET}:
+                    with self.subTest(part=name):
+                        self.assertEqual(after[name], before[name])
+                expected_sheet = etree.fromstring(before[VISIBLE_SHEET])
+                expected_sheet.find(".//{*}c[@r='A1']/{*}v").text = "7"
+                self.assertEqual(etree.tostring(etree.fromstring(after[VISIBLE_SHEET])),
+                                 etree.tostring(expected_sheet))
+
+    def assert_visible_sheets(self, doc, version):
+        desktop_book, = view(doc, [version])["books"]
+        response = app.test_client().get(f"/documents/{doc}/versions/{version}/workbook")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["sheets"], app.json.loads(app.json.dumps(desktop_book)))
+        self.assertEqual([sheet["name"] for sheet in desktop_book], ["Inputs", "Protected"])
+
+    def test_xlsm_roundtrip_preserves_vba_bytes_relationship_and_content_types(self):
+        source = preservation_fixture("xlsm")
+        with (patch("preview.run_office_converter") as preview_converter,
+              patch("desktop.exporting.run_office_converter") as export_converter):
+            doc, base = self.register("xlsm", source)
+            self.assert_visible_sheets(doc, base)
+            self.assertEqual(open_worksheet(doc, base)[0]["cells"]["A1"][0], "3")
+            version = save_worksheet(doc, "main", base, [cell("Inputs", "A1", "text", "literal")])["id"]
+            saved, sheets = self.reopen(doc, version, "xlsm")
+        preview_converter.assert_not_called()
+        export_converter.assert_not_called()
+        self.assertEqual(sheets[0]["cells"]["A1"][:2], ["literal", None])
+        original, result = package_parts(source), package_parts(saved)
+        self.assertEqual(result[VBA_PART], VBA_DATA)
+        self.assertEqual(result[WORKBOOK_RELS], original[WORKBOOK_RELS])
+        self.assertEqual(result[MANIFEST], original[MANIFEST])
+
+    def test_xlsm_preview_disables_active_content_in_isolated_converter_profile(self):
+        source = self.folder / "source.xlsm"
+        source.write_bytes(preservation_fixture("xlsm"))
+        with (patch("preview.executable", return_value="soffice"),
+              patch("preview.office_replacements", return_value={}),
+              patch("preview.font_environment", return_value={}),
+              patch("preview.run_office_converter") as convert):
+            convert_once(source, source.with_suffix(".pdf"), "xlsm")
+        convert.assert_called_once()
+        _, args, profile, *_ = convert.call_args.args
+        self.assertIn("--headless", args)
+        self.assertEqual(Path(args[-1]), source)
+        settings = etree.parse(profile / "user/registrymodifications.xcu")
+        scripting = settings.find(f"./item[@{OFFICE_REGISTRY}path='/org.openoffice.Office.Common/Security/Scripting']")
+        self.assertEqual({prop.get(OFFICE_REGISTRY + "name"): prop.findtext("value") for prop in scripting}, {
+            "MacroSecurityLevel": "3", "DisableMacrosExecution": "true", "DisableActiveContent": "true",
+        })
 
     def test_csv_and_tsv_save_with_literal_fields_and_same_row_order(self):
         for extension, sep in (("csv", ","), ("tsv", "\t")):
