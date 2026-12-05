@@ -8,7 +8,7 @@ import re
 import sys
 import tempfile
 import unicodedata
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from pathlib import Path
 from uuid import uuid4
 from zipfile import BadZipFile
@@ -30,6 +30,7 @@ from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
 from desktop.find_replace import find_next, replace_all
+from desktop.paged_preview import page_raster_key
 from desktop.legacy_word import (
     OPERATION as LEGACY_WORD_OPERATION, apply_edits, open_doc, preserve_review, set_tracking, tracking_enabled,
     verified_roundtrip,
@@ -66,11 +67,13 @@ from editing import (
 )
 from page_text import embedded_text, spread
 from preview import (
-    MAX_PREVIEW, WORKERS, PreviewError, convert, page_dimensions, preview_path, preview_png, rhwp_command, run_converter,
+    MAX_PREVIEW, WORKERS, PreviewError, convert, page_dimensions, preview_path, preview_png,
+    preview_raster, preview_with_cache_state, rhwp_command, run_converter,
 )
 from uploads import MAX_FILE
 
 HANGUL_EXTENSIONS = ("hwp", "hwpx")
+PAGE_CACHE_SIZE = 6
 SHAPE_EDITS = ("delete_shape", "shape_up", "shape_down", "shape_size")
 # HWP 5 FileHeader properties: password, distribution, DRM and certificate flags.
 HWP_READ_ONLY = sum(1 << bit for bit in (1, 2, 4, 7, 8, 9, 10))
@@ -696,7 +699,11 @@ class PagedEditor:
         self.position = 0
         self.track_changes = extension == "doc" and tracking_enabled(self.data)
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-document-")
+        self.current_source = None
         self.current_key = None
+        self.current_preview = None
+        self.rendered_pages = OrderedDict()
+        self.rasters = OrderedDict()
         self.current_page = None
         self.move_layout = None
         self.object_moves = []
@@ -801,10 +808,75 @@ class PagedEditor:
         self.native.digest = hashlib.sha256(data).hexdigest()
         return data
 
+    def cached_preview_image(self, pdf, number):
+        revision_key = pdf, number
+        if cached := self.rasters.get(revision_key):
+            self.rasters.move_to_end(revision_key)
+            return cached
+        visual = page_raster_key(pdf, number)
+        if visual is not None and (cached := self.rasters.get(visual)):
+            self.rasters.move_to_end(visual)
+            return cached
+        image, pdfium = preview_raster(pdf, number, prefer_pdfium=True)
+        # The fallback renderer may depend on inputs outside the PDF.
+        key = visual if pdfium and visual is not None else revision_key
+        with tempfile.NamedTemporaryFile(dir=self.directory.name, suffix=".png", delete=False) as output:
+            output.write(image)
+            png = Path(output.name)
+        self.rasters[key] = png
+        if len(self.rasters) > 2 * PAGE_CACHE_SIZE:
+            _, evicted = self.rasters.popitem(last=False)
+            self.rendered_pages = OrderedDict(
+                (page, snapshot) for page, snapshot in self.rendered_pages.items()
+                if snapshot["image"] != str(evicted)
+            )
+            evicted.unlink(missing_ok=True)
+        return png
+
     def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None,
                moved_object=None, preserve_hangul_text=False):
+        key = self.current_key if data is self.current_source else hashlib.sha256(data).hexdigest()
+        changed = key != self.current_key
+        # Only reuse frames when the conversion PDF predates this request.
+        # Its name incorporates the font policy as well as the source digest.
+        docx_preview, warm_preview = (None, False)
+        if self.extension == "docx":
+            docx_preview, warm_preview = preview_with_cache_state("docx", key, lambda: data)
+        changed = changed or docx_preview != self.current_preview
+        if warm_preview and not changed:
+            page = max(1, min(self.page_count, number))
+            cached = self.rendered_pages.get(page)
+            if (cached is not None and keep_inline_shape is None and table_layout is None
+                    and follow_word is None and moved_object is None and not preserve_hangul_text):
+                self.rendered_pages.move_to_end(page)
+                self.current_source = data
+                self.current_page = page
+                self.current_page_size = cached["width"], cached["height"]
+                self.page_objects, self.tables, self.page_shapes = (
+                    cached["objects"], cached["tables"], cached["shapes"]
+                )
+                self.object_moves = cached["object_moves"]
+                self.move_layout = uuid4().hex
+                return dict(cached, move_layout=self.move_layout)
+        result = self.render_page(
+            data, number, key, changed, docx_preview, warm_preview, keep_inline_shape=keep_inline_shape,
+            table_layout=table_layout, follow_word=follow_word, moved_object=moved_object,
+            preserve_hangul_text=preserve_hangul_text,
+        )
+        if warm_preview:
+            snapshot = dict(result)
+            # The full search index is sent only when the layout changes.
+            snapshot.pop("word_search_pages", None)
+            page = result["page"]
+            self.rendered_pages[page] = snapshot
+            self.rendered_pages.move_to_end(page)
+            if len(self.rendered_pages) > PAGE_CACHE_SIZE:
+                self.rendered_pages.popitem(last=False)
+        return result
+
+    def render_page(self, data, number, key, changed, docx_preview, warm_preview, *,
+                    keep_inline_shape, table_layout, follow_word, moved_object, preserve_hangul_text):
         extension = self.source_extension
-        key = hashlib.sha256(data).hexdigest()
         direct_hangul_layout = True
         native_frame = None
         if extension in HANGUL_EXTENSIONS:
@@ -824,7 +896,7 @@ class PagedEditor:
                     direct_hangul_layout = False
                     pdf = preview_path(extension, key, lambda: data)
         else:
-            pdf = preview_path(extension, key, lambda: data)
+            pdf = docx_preview or preview_path(extension, key, lambda: data)
         if not native_frame:
             sizes = page_dimensions(pdf)
             count = len(sizes)
@@ -834,7 +906,6 @@ class PagedEditor:
         shapes, shape_xml = self.shapes, self.shape_xml
         formatting = self.hangul_formatting
         paragraph_formats, hangul_fonts = self.hangul_paragraph_formatting, self.hangul_fonts
-        changed = key != self.current_key
         moves = []
         movement_boxes = {}
         word_move_boxes = self.word_move_boxes
@@ -1067,8 +1138,11 @@ class PagedEditor:
             background = {"native_frame": {"path": str(raw), "width": native["width"], "height": native["height"],
                                            "revision": key, "page": number, "tree_builds": native["treeBuilds"]}}
         else:
-            png = Path(self.directory.name) / "document.png"
-            png.write_bytes(preview_png(pdf, number, prefer_pdfium=True))
+            if warm_preview:
+                png = self.cached_preview_image(pdf, number)
+            else:
+                png = Path(self.directory.name) / "document.png"
+                png.write_bytes(preview_png(pdf, number, prefer_pdfium=True))
             fonts = use_rendered_fonts(
                 objects, pdf, number, font_directory,
                 declared_fonts=declared_fonts,
@@ -1079,13 +1153,19 @@ class PagedEditor:
                     if item.get("hangul_character_effects") and not item.get("glyph_boxes"):
                         item["hangul_character_sizes"] = declared_sizes(item["id"], item["text"])
             background = {"image": str(png)}
+            if warm_preview:
+                background["immutable_image"] = True
             if self.native_fallback:
                 background["native_fallback"] = self.native_fallback
         if self.extension == "doc" and changed:
             self.word_styles, self.word_headings = legacy_word_text.presentation_catalog(data, locations)
         families = editor_font_families()
         hangul_families = editor_hangul_font_families(hangul_fonts) if extension in HANGUL_EXTENSIONS else []
+        if changed:
+            self.rendered_pages.clear()
+        self.current_source = data if docx_preview is not None else None
         self.current_key = key
+        self.current_preview = docx_preview
         self.current_page = number
         self.current_page_size = width, height
         self.move_layout = uuid4().hex

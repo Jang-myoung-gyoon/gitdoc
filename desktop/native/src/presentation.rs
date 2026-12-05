@@ -542,12 +542,15 @@ impl Editor {
         self.patched.clear();
         self.typefaces.update(ctx, &result["fonts"], result["native_frame"].is_object());
         if let (true, Some(texture), Some(previous)) = (
-            result["native_frame"].is_object() || self.format == Format::Hangul && self.page == page,
+            result["native_frame"].is_object()
+                || self.page == page && (self.format == Format::Hangul || result["immutable_image"] == true),
             self.image.as_mut(),
             self.pixels.as_ref(),
         ) && previous.size == pixels.size
         {
-            if let Some((origin, patch)) = changed_page_pixels(previous, &pixels) {
+            if !std::sync::Arc::ptr_eq(previous, &pixels)
+                && let Some((origin, patch)) = changed_page_pixels(previous, &pixels)
+            {
                 texture.set_partial(origin, patch, TextureOptions::LINEAR);
             }
         } else {
