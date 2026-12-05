@@ -233,6 +233,10 @@
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
+      "backlog": {
+        "owner": "web",
+        "automation_task": "합성 DB로 기존 리스너와 axum 리스너의 로컬 웹 계약을 재실행하고 공통 읽기 경계와 기존 엔진 호출 로그를 확인한다."
+      },
       "pass_evidence_suffixes": [[".log", ".txt"]]
     },
     {
