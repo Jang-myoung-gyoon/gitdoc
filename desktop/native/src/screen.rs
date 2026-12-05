@@ -3032,6 +3032,12 @@ impl eframe::App for GitDoc {
             self.request_bug_report(request);
         }
     }
+
+    /// eframe calls this only after the close was confirmed (an update approval can still
+    /// cancel it), so this window's engine work is cancelled and its processes are reaped here.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.bridge.shutdown();
+    }
 }
 
 fn document_file() -> Option<PathBuf> {
@@ -3292,7 +3298,7 @@ mod tests {
         let ctx = Context::default();
         let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
         let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR);
-        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        let mut app = GitDoc::new(Bridge::from_channels(send, read),Ok(Destination::default()), updates, icon);
         while requests.try_recv().is_ok() {}
         app.open_form(Action::CreateBlank, "새 문서", json!({}));
         let template = PathBuf::from("Example.dotx");
@@ -3410,7 +3416,7 @@ mod tests {
             ColorImage::filled([1, 1], Color32::WHITE),
             TextureOptions::LINEAR,
         );
-        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        let mut app = GitDoc::new(Bridge::from_channels(send, read),Ok(Destination::default()), updates, icon);
         while requests.try_recv().is_ok() {}
         app.doc = 5;
         app.branch = "draft".into();
@@ -3502,7 +3508,7 @@ mod tests {
         let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
         let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
                                     TextureOptions::LINEAR);
-        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        let mut app = GitDoc::new(Bridge::from_channels(send, read),Ok(Destination::default()), updates, icon);
         while requests.try_recv().is_ok() {}
         app.doc = 5;
         app.branch = "draft".into();
@@ -3610,7 +3616,7 @@ mod tests {
         let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
         let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
                                     TextureOptions::LINEAR);
-        let mut app = GitDoc::new(Bridge { send, read }, Ok(Destination::default()), updates, icon);
+        let mut app = GitDoc::new(Bridge::from_channels(send, read),Ok(Destination::default()), updates, icon);
         while requests.try_recv().is_ok() {}
         app.doc = 5;
         app.ids = vec![81, 82];
