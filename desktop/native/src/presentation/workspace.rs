@@ -1576,7 +1576,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                 "{os:?}: paragraph and cell navigation, selection, clipboard, undo, alignment, reverse search, scoped font size and binary DOC reopen passed"
             );
         }
-        let crate::bridge::Bridge { send, read } = bridge;
+        let crate::bridge::Bridge { send, read, .. } = bridge;
         drop(send);
         assert!(matches!(
             read.recv_timeout(std::time::Duration::from_secs(5)),
