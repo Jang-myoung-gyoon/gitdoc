@@ -3241,6 +3241,10 @@ fn sheet_changes(books: &[Value], names: &[String]) -> Vec<(String, String)> {
     output
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "worksheet_roundtrip_qa.rs"]
+mod worksheet_roundtrip_qa;
+
 #[cfg(test)]
 mod tests {
     use super::*;
