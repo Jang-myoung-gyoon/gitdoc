@@ -1139,6 +1139,9 @@ impl Editor {
                 widget.show(ui)
             }
         }).inner;
+        if hangul && ready && !mapped_pointer {
+            super::hangul_pages::keep_ime_on_clipped_page(ui, &output);
+        }
         if hangul && output.cursor_range.is_some_and(|range| !range.is_empty()) {
             let clean = layouter(ui, &edit.value, layout_width.get());
             super::restore_galley_paint(&ctx, layer, first_shape, &output.galley, clean);
