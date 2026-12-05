@@ -4,7 +4,7 @@ pub(crate) mod find_replace;
 mod hangul_ribbon;
 mod object_move;
 #[cfg(all(test, target_os = "macos"))]
-mod pixel_qa;
+pub(crate) mod pixel_qa;
 mod shape_tools;
 mod table_cells;
 mod text_history;
@@ -721,6 +721,15 @@ impl Editor {
             ));
             ctx.request_repaint();
         }
+    }
+
+    #[cfg(test)]
+    pub fn awaiting_initial_frame(&self) -> bool {
+        self.waiting && self.count == 0
+    }
+
+    pub fn keeps_committed_preview(&self) -> bool {
+        matches!(self.extension.as_str(), "DOCX" | "HWPX")
     }
 
     pub fn release_fonts(&mut self, ctx: &Context) {
