@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unicodedata
 from collections import OrderedDict, defaultdict
 from pathlib import Path
@@ -24,7 +25,8 @@ from desktop.document_objects import (
     insertion_value, word_tables,
 )
 from desktop.docx_commands import (
-    SHAPE as DOCX_SHAPE_COMMANDS, TABLE as DOCX_TABLE_COMMANDS, apply_docx_command, require_docx_formatting,
+    BREAK_TARGET, SHAPE as DOCX_SHAPE_COMMANDS, TABLE as DOCX_TABLE_COMMANDS, apply_docx_command,
+    break_ordinal, break_target, insert_text_break, require_docx_formatting,
 )
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
@@ -60,11 +62,13 @@ from desktop.shape_editor import (
     verify_inline_hwp, verify_word_shapes,
 )
 from editing import (
-    DOCM_STRUCTURE, WORD, WORD_HIGHLIGHTS, docm_editable_paragraph, docm_field_paragraphs, editable_office_blocks,
-    format_block, multiline_insertions, office_blocks, office_parts, open_package, parse_part,
+    DOCM_STRUCTURE, WORD, WORD_HIGHLIGHTS, docm_editable_paragraph, docm_field_paragraphs, docx_paragraph_runs,
+    editable_office_blocks,
+    format_block, multiline_insertions, office_blocks, office_parts, office_run_text, open_package, parse_part,
     record_docx_block_edit, replace_office_blocks, rewrite_package, split_selected_word_runs,
     valid_text, word_mark_active,
 )
+import render_trace
 from page_text import embedded_text, spread
 from preview import (
     MAX_PREVIEW, WORKERS, PreviewError, convert, page_dimensions, preview_path, preview_png,
@@ -130,23 +134,76 @@ def doc_navigation_blocks(data):
 
 def docx_navigation_blocks(data):
     blocks = []
+    plain_body = None
     with open_package(data) as archive:
         for order, (identity, section, path, _, tag, paragraph, runs) in enumerate(
             office_blocks(archive, "docx", include_empty="stable")
         ):
-            item = {"id": identity, "section": section, "text": "".join(run.text for run in runs)}
+            item = {"id": identity, "section": section, "text": "".join(map(office_run_text, runs))}
             if next(paragraph.iterancestors(tag + "tc"), None) is not None:
                 item["in_word_cell"] = True
             if path == "word/document.xml" and docm_editable_paragraph(paragraph):
                 parent = paragraph.getparent()
                 # Use the same scope for estimating empty rows within this body or cell.
                 item.update(word_order=order, scope=parent.getroottree().getpath(parent))
+                item["docx_breaks"] = docx_paragraph_runs(paragraph) is not None
+                if not normalized(item["text"]):
+                    props = paragraph.find(f"{tag}r/{tag}rPr")
+                    if props is None:
+                        props = paragraph.find(f"{tag}pPr/{tag}rPr")
+                    if props is not None:
+                        size = props.find(tag + "sz")
+                        points = size.get(tag + "val", "") if size is not None else ""
+                        item["size"] = float(points) / 2 if points.isascii() and points.isdigit() and len(points) <= 4 else 11
+                        face = props.find(tag + "rFonts")
+                        if face is not None and (name := face.get(tag + "eastAsia") or face.get(tag + "ascii")):
+                            item.update(fonts=[[0, name, item["size"], None]], font_names=[[0, name]])
+                if parent.tag == tag + "body" and not normalized(item["text"]):
+                    if plain_body is None:
+                        plain_body = all(node.tag == tag + "sectPr" or
+                                         node.tag == tag + "p" and docx_paragraph_runs(node) is not None
+                                         for node in parent)
+                    if plain_body:
+                        margins = parent.find(f"{tag}sectPr/{tag}pgMar")
+                        item["body_margins"] = [
+                            int(value) if value.lstrip("-").isdigit() else 1440
+                            for side in ("left", "top")
+                            for value in [margins.get(tag + side, "") if margins is not None else ""]
+                        ]
             blocks.append(item)
     return blocks
 
 
 def docx_visual_rows(text, glyphs):
     """Map the PDF rows to source character offsets, including spaces between glyphs."""
+    if "\n" not in text:
+        return word_glyph_rows(text, glyphs)
+    lines = []
+    offset = first_glyph = 0
+    for line in text.split("\n"):
+        last_glyph = first_glyph + len(normalized(line))
+        rows = word_glyph_rows(line, glyphs[first_glyph:last_glyph])
+        lines.extend([[start + offset, y, xs] for start, y, xs in rows] or [[offset, None, []]])
+        offset += len(line) + 1
+        first_glyph = last_glyph
+    anchors = iter([(index, row) for index, row in enumerate(lines) if row[1] is not None])
+    before, after = None, next(anchors, None)
+    for index, (start, y, _) in enumerate(lines):
+        if y is not None:
+            before, after = after, next(anchors, None)
+            continue
+        if before and after:
+            step = (after[1][1] - before[1][1]) / (after[0] - before[0])
+        else:
+            box = glyphs[0 if after else -1][1]
+            step = (box[3] - box[1]) * 1.25
+        anchor, (_, center, xs) = before or after
+        end = lines[index + 1][0] - 1 if index + 1 < len(lines) else len(text)
+        lines[index] = [start, center + (index - anchor) * step, [xs[0]] * (end - start + 1)]
+    return lines
+
+
+def word_glyph_rows(text, glyphs):
     rows = []
     offset = 0
     for index, char in enumerate(text):
@@ -177,7 +234,7 @@ def docx_visual_rows(text, glyphs):
     return result
 
 
-def docx_empty_rows(blocks, locations):
+def docx_empty_rows(blocks, locations, page_sizes):
     by_scope = defaultdict(list)
     mapped = {item["id"]: (page, item) for page, items in enumerate(locations) for item in items}
     for item in blocks:
@@ -186,14 +243,15 @@ def docx_empty_rows(blocks, locations):
     for items in by_scope.values():
         start = 0
         while start < len(items):
-            if items[start]["text"]:
+            if normalized(items[start]["text"]):
                 start += 1
                 continue
             end = start + 1
-            while end < len(items) and not items[end]["text"]:
+            while end < len(items) and not normalized(items[end]["text"]):
                 end += 1
             before = mapped.get(items[start - 1]["id"]) if start else None
             after = mapped.get(items[end]["id"]) if end < len(items) else None
+            empty_line_count = sum(item["text"].count("\n") + 1 for item in items[start:end])
             if (before or after) and not (before and after and before[0] != after[0]):
                 page, anchor = before or after
                 left, top, _, bottom = anchor["ink"]
@@ -202,16 +260,38 @@ def docx_empty_rows(blocks, locations):
                 following = after[1]["word_rows"][0][1] if after else None
                 step = height * 1.25
                 if before and after:
-                    step = (following - previous) / (end - start + 1)
-                if step > 0:
-                    for index in range(start, end):
-                        center = (previous + step * (index - start + 1) if before
-                                  else following - step * (end - index))
-                        if 0 < center < 1:
-                            bounds = [left, center - height / 2, max(left + .02, .9), center + height / 2]
-                            locations[page].append(dict(items[index], box=bounds, size=11, blank_caret=True,
-                                                        name="빈 문단", word_rows=[[0, center, [left]]]))
+                    step = (following - previous) / (empty_line_count + 1)
+            elif not (before or after) and "body_margins" in items[start] and len(page_sizes) == 1:
+                page = 0
+                width, page_height = page_sizes[0]
+                left, top = [margin / (20 * dimension)
+                             for margin, dimension in zip(items[start]["body_margins"], (width, page_height))]
+                height, step = 11 / page_height, 14 / page_height
+                previous, following = top + height / 2 - step, None
+            else:
+                start = end
+                continue
+            if step > 0:
+                center = (previous + step if previous is not None else
+                          following - step * empty_line_count)
+                for item in items[start:end]:
+                    rows = docx_whitespace_rows(item["text"], center, left, step)
+                    bottom = rows[-1][1] + height / 2
+                    if 0 < center < bottom < 1:
+                        bounds = [left, center - height / 2, max(left + .02, .9), bottom]
+                        locations[page].append(dict(item, box=bounds, size=item.get("size", 11), blank_caret=True,
+                                                    name="빈 문단", word_rows=rows))
+                    center = rows[-1][1] + step
             start = end
+
+
+def docx_whitespace_rows(text, center, left, step):
+    rows = []
+    offset = 0
+    for index, line in enumerate(text.split("\n")):
+        rows.append([offset, center + index * step, [left] * (len(line) + 1)])
+        offset += len(line) + 1
+    return rows
 
 
 DOCX_COLOR_RANGE = "글자색을 적용할 글자를 먼저 선택하세요."
@@ -249,7 +329,7 @@ def format_docx_span(data, locations, endpoints, style, range_error):
             active |= identity == first
             if not active:
                 continue
-            length = sum(len(node.text) for node in runs)
+            length = sum(len(office_run_text(node)) for node in runs)
             low, high = start if identity == first else 0, end if identity == last else length
             if low < high:
                 if identity not in visible or path != "word/document.xml":
@@ -269,16 +349,21 @@ def format_docx_span(data, locations, endpoints, style, range_error):
     raise ValueError(range_error)
 
 
-def word_locations(data, pdf, count, extension="docx", *, binary_word=False):
+def word_locations(data, pdf, count, extension="docx", *, binary_word=False, cell_probes=None):
     groups = defaultdict(list)
     docx = extension == "docx" and not binary_word
     blocks = (doc_navigation_blocks(data) if binary_word else docx_navigation_blocks(data) if docx
               else editable_office_blocks(extension, data))
+    scoped = {
+        identity: (page - 1, tuple(cell["box"]))
+        for page, probes in (cell_probes or {}).items()
+        for _, cell in probes for identity, _, _ in cell.get("paragraphs", ())
+    }
     for block in blocks:
         if needle := normalized(block["text"]):
-            groups[needle].append(block)
+            groups[(scoped.get(block["id"]), needle)].append(block)
     locations = [[] for _ in range(count)]
-    if not groups and count == 1:
+    if not docx and not groups and count == 1:
         with open_package(data) as archive:
             blank = blank_word_block(archive, extension)
         if blank:
@@ -292,35 +377,46 @@ def word_locations(data, pdf, count, extension="docx", *, binary_word=False):
             bounds = [left, top, .85, min(1, top + 14 / height)]
             item = {"id": identity, "text": "", "name": "빈 문단", "box": bounds,
                     "size": 11, "blank_caret": True}
-            if docx:
-                item.update(word_order=0, word_rows=[[0, (bounds[1] + bounds[3]) / 2, [left]]])
             face = paragraph.find(f"{tag}r/{tag}rPr/{tag}rFonts")
             if face is not None and (name := face.get(tag + "eastAsia") or face.get(tag + "ascii")):
                 item.update(fonts=[[0, name, item["size"], None]], font_names=[[0, name]])
             locations[0].append(item)
             return locations
     glyphs = []
+    page_glyphs = []
     for number in range(1, count+1):
+        first = len(glyphs)
         glyphs.extend((char, box, number-1, row) for row, line in enumerate(embedded_text(pdf, number))
                       for value, box in line for char in normalized(value))
+        page_glyphs.append(range(first, len(glyphs)))
         glyphs.append(("\x00", None, number-1, -1))
     haystack = "".join(item[0] for item in glyphs)
     occupied = bytearray(len(haystack))
-    for needle in sorted(groups, key=len, reverse=True):
+    searches = {None: (range(len(glyphs)), haystack)}
+    for scope in set(scoped.values()):
+        page, bounds = scope
+        indices = [index for index in page_glyphs[page] if cell_contains_glyph(bounds, glyphs[index][1])]
+        searches[scope] = indices, "".join(glyphs[index][0] for index in indices)
+    # Reserve text mapped to a cell before matching body paragraphs. A
+    # paragraph split can leave the same adjacent text in the body and a cell.
+    for scope, needle in sorted(groups, key=lambda key: (key[0] is None, -len(key[1]))):
+        indices, search = searches[scope]
         positions = []
-        start = haystack.find(needle)
+        start = search.find(needle)
         while start >= 0:
             end = start + len(needle)
-            if not any(occupied[start:end]):
-                positions.append((start, end))
-            start = haystack.find(needle, end)
-        matches = groups[needle]
+            offsets = indices[start:end]
+            if not any(occupied[index] for index in offsets):
+                positions.append(offsets)
+            start = search.find(needle, end)
+        matches = groups[(scope, needle)]
         if not positions or len(positions) != len(matches):
             continue
-        for (start, end), block in zip(positions, matches):
-            occupied[start:end] = b"\x01"*len(needle)
-            index = glyphs[start][2]
-            matched = glyphs[start:end]
+        for offsets, block in zip(positions, matches):
+            for index in offsets:
+                occupied[index] = 1
+            matched = [glyphs[index] for index in offsets]
+            index = matched[0][2]
             boxes = [item[1] for item in matched]
             ink = hit_box(boxes)
             bounds = [ink[0], ink[1], max(ink[2], .9), ink[3]]
@@ -329,11 +425,17 @@ def word_locations(data, pdf, count, extension="docx", *, binary_word=False):
             if docx and "word_order" in block:
                 locations[index][-1]["word_rows"] = docx_visual_rows(block["text"], matched)
     if docx:
-        docx_empty_rows(blocks, locations)
+        docx_empty_rows(blocks, locations, page_dimensions(pdf))
         for items in locations:
             for item in items:
                 item.pop("scope", None)
+                item.pop("body_margins", None)
     return locations
+
+
+def cell_contains_glyph(bounds, box):
+    left, top, right, bottom = bounds
+    return left <= (box[0] + box[2]) / 2 <= right and top <= (box[1] + box[3]) / 2 <= bottom
 
 
 def attach_cell_edit(cell, value, glyphs, width, height, empty_origin=None, render_lines=()):
@@ -384,9 +486,52 @@ def separate_cell_hits(tables):
                         for other in tables)
         cells = table["cells"]
         for cell in cells:
-            if "inline" in cell and (conflicts or any(
-                    other is not cell and overlaps(cell["box"], other["box"]) for other in cells)):
-                cell.pop("inline")
+            if conflicts or any(other is not cell and overlaps(cell["box"], other["box"]) for other in cells):
+                cell.pop("inline", None)
+                cell.pop("paragraphs", None)
+
+
+def attach_docx_cell_paragraphs(cells, objects, width, height):
+    by_id = {item["id"]: item for item in objects}
+    for cell in cells:
+        paragraphs = cell.get("paragraphs", ())
+        if not paragraphs or any(identity not in by_id and normalized(text) for identity, text, _ in paragraphs):
+            continue
+        left, top, right, bottom = cell["box"]
+        if any((item := by_id.get(identity)) and item.get("ink") and
+               not left - .001 <= item["ink"][0] <= item["ink"][2] <= right + .001
+               for identity, _, _ in paragraphs):
+            continue
+        step = 14 / height
+        center = top + 8 / height
+        for identity, text, order in paragraphs:
+            item = by_id.get(identity)
+            if item is None or not normalized(text):
+                x = left + 6 / width
+                rows = docx_whitespace_rows(text, center, x, step)
+                bounds = [x, center - step / 2, right, rows[-1][1] + step / 2]
+                if bounds[3] > bottom + .002:
+                    continue
+                if item is None:
+                    item = dict(id=identity, text=text, word_order=order, in_word_cell=True)
+                    objects.append(item)
+                item.update(box=bounds, word_rows=rows, name="빈 문단", size=item.get("size", 11), blank_caret=True)
+            else:
+                item["box"] = [item["box"][0], item["box"][1], right, item["box"][3]]
+            item.update(word_cell_box=cell["box"], docx_breaks=True)
+            center = item["word_rows"][-1][1] + step
+
+
+def safe_word_cell_probes(probes):
+    result = {}
+    for page, hits in probes.items():
+        grouped = defaultdict(list)
+        for index, cell in hits:
+            grouped[index].append(cell)
+        tables = [{"cells": cells, "box": hit_box([cell["box"] for cell in cells])} for cells in grouped.values()]
+        separate_cell_hits(tables)
+        result[page] = hits
+    return result
 
 
 def hwp_paragraphs(data):
@@ -727,6 +872,7 @@ class PagedEditor:
         self.word_format_copied = None
         self.word_text_copied = None
         self.word_selection_history = {}
+        self.docx_break_history = {}
         self.word_styles = []
         self.word_headings = []
         self.hwp_shapes_allowed = True
@@ -1027,7 +1173,6 @@ class PagedEditor:
                     item["hangul_paragraph_format"] = address in paragraph_formats
             else:
                 if changed:
-                    locations = word_locations(data, pdf, count, extension, binary_word=self.extension == "doc")
                     word_tables_base = word_tables(data)
                     if self.extension == "doc":
                         word_tables_base = legacy_word_tables.catalog(data, word_tables_base)
@@ -1035,11 +1180,18 @@ class PagedEditor:
                         cell_probe = folder / "cells"
                         cell_probe.mkdir()
                         try:
-                            word_cell_boxes = docx_table_cells.probe_boxes(data, cell_probe, pdf)
+                            word_cell_boxes = safe_word_cell_probes(docx_table_cells.probe_boxes(data, cell_probe, pdf))
                         except PreviewError:
                             word_cell_boxes = {}
+                    locations = word_locations(data, pdf, count, extension,
+                                               binary_word=self.extension == "doc", cell_probes=word_cell_boxes)
                     shapes = shape_catalog(data, hangul=False, binary_word=self.extension == "doc")
                 tables = word_tables_base
+                if changed and word_cell_boxes:
+                    for page, probes in word_cell_boxes.items():
+                        page_width, page_height = sizes[page - 1]
+                        attach_docx_cell_paragraphs([cell for _, cell in probes], locations[page - 1],
+                                                    page_width, page_height)
                 if follow_word is not None:
                     number = next((page for page, items in enumerate(locations, 1)
                                    if any(item["id"] == follow_word for item in items)), number)
@@ -1050,6 +1202,7 @@ class PagedEditor:
                     grouped = defaultdict(list)
                     for index, probe in word_cell_boxes.get(number, ()):
                         cell = dict(probe)
+                        cell.pop("paragraphs", None)
                         attach_cell_edit(cell, cell["text"], glyphs, width, height)
                         if "inline" in cell and any(item["id"] == cell["word_id"] for item in objects):
                             cell["inline"]["word_id"] = cell["word_id"]
@@ -1208,6 +1361,7 @@ class PagedEditor:
         if (operation == "font" and self.extension in HANGUL_EXTENSIONS and font_revision is not None
                 and (font_revision != self.current_key or number != self.current_page)):
             raise ValueError("문서가 변경되었습니다. 글꼴을 바꿀 범위를 다시 선택하세요.")
+        started = time.perf_counter()
         index = self.position
         source = self.data
         insertion_anchor = None
@@ -1216,6 +1370,8 @@ class PagedEditor:
         expected = None
         moved_object = None
         selection_change = None
+        break_selection = None
+        break_base = None
         copied = self.word_format_copied
         copied_text = self.word_text_copied
         text_anchor = None
@@ -1256,6 +1412,34 @@ class PagedEditor:
                 if operation == "size" and (type(value) is not int or not 6 <= value <= 120):
                     raise ValueError("글자 크기를 확인하세요.")
                 updated = format_docx_span(source, self.locations, text_span, {operation: value}, DOCX_FONT_RANGE)
+        elif operation == "docx_text_break":
+            identity = (target or {}).get("id")
+            item = next((item for item in self.page_objects if item["id"] == identity), None)
+            if (self.extension != "docx" or track_changes or self.current_page != number
+                    or not isinstance(value, dict) or value.get("digest") != self.current_key
+                    or type(value.get("soft")) is not bool or not item or not item.get("docx_breaks")
+                    or item.get("in_word_cell") and not item.get("word_cell_box")
+                    or text_edit and text_edit.get("target") != target):
+                raise ValueError(BREAK_TARGET)
+            ordinal = break_ordinal(source, identity)
+            cell_edit = value.get("cell_edit")
+            if cell_edit is not None:
+                if not isinstance(cell_edit, dict) or text_edit:
+                    raise ValueError(BREAK_TARGET)
+                cell = next((cell for table in self.tables if table["address"] == cell_edit.get("address")
+                             for cell in table.get("cells", ()) if cell["coordinate"] == cell_edit.get("coordinate")), {})
+                if (cell.get("inline") or {}).get("word_id") != identity:
+                    raise ValueError(BREAK_TARGET)
+                pending = self.edit_inline_cell(source, cell_edit)
+            else:
+                pending = self.apply(source, None, text_edit, target, None) if text_edit else source
+            break_base = pending
+            updated = insert_text_break(pending, ordinal, selection, soft=value["soft"])
+            old_id = break_target(pending, ordinal)
+            next_ordinal = ordinal if value["soft"] else ordinal + 1
+            next_id = break_target(updated, next_ordinal)
+            caret = selection[0] + 1 if value["soft"] else 0
+            break_selection = ((old_id, selection), (next_id, [caret, caret]))
         elif operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
@@ -1353,6 +1537,16 @@ class PagedEditor:
         if len(updated) > MAX_FILE:
             raise ValueError("문서가 최대 파일 크기를 초과했습니다.")
         history_selection = None
+        docx_selection = break_selection[1] if break_selection else None
+        if self.extension == "docx" and operation in ("undo", "redo") and index != self.position:
+            change = self.docx_break_history.get(id(self.states[max(index, self.position)]))
+            if change is not None:
+                docx_selection = change[operation == "redo"]
+        if docx_selection is not None:
+            follow_word, span = docx_selection
+            found = {"selected": {"id": follow_word}, "text_selection": span, "text_selection_focus": True}
+            if break_selection is not None:
+                found["docx_text_break"] = True
         if self.extension == "doc" and operation in ("undo", "redo") and index != self.position:
             history_selection = self.word_selection_history.get(id(self.states[max(index, self.position)]))
         if history_selection is not None:
@@ -1385,16 +1579,27 @@ class PagedEditor:
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
         render_options = dict(keep_inline_shape=selected_shape, table_layout=layout,
                               follow_word=follow_word, moved_object=moved_object)
-        try:
-            result = self.render(updated, number, preserve_hangul_text=native_font_applied, **render_options)
-        except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
-            if not self.native_executable:
-                raise
-            self.disable_native("render", error)
-            if native_font_applied:
-                updated = self.apply(source, operation, text_edit, target, value, selection)
-                native_font_applied = False
-            result = self.render(updated, number, **render_options)
+        render_trace.record("edit_apply", (time.perf_counter() - started) * 1000, extension=self.extension,
+                            operation=operation, text_edit=bool(text_edit))
+        # PDF, layout analysis and raster for the exact layout of this edit version;
+        # the PNG is ready on disk when this span ends, before the shell decodes it.
+        previous_key = self.current_key
+        with render_trace.span("frame_ready", extension=self.extension) as trace:
+            try:
+                result = self.render(updated, number, preserve_hangul_text=native_font_applied, **render_options)
+            except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
+                if not self.native_executable:
+                    raise
+                self.disable_native("render", error)
+                trace["native_fallback"] = True
+                if native_font_applied:
+                    updated = self.apply(source, operation, text_edit, target, value, selection)
+                    native_font_applied = False
+                result = self.render(updated, number, **render_options)
+            digest = result.get("edit_digest")
+            trace.update(version=render_trace.version(digest), changed_layout=digest != previous_key,
+                         page=result.get("page"), count=result.get("count"),
+                         backend="native" if result.get("native_frame") else "pdf")
         if operation == "font" and self.extension in HANGUL_EXTENSIONS:
             result["font_backend"] = "native-rhwp" if native_font_applied else "legacy"
             if not native_font_applied and "native_fallback" not in result:
@@ -1403,12 +1608,28 @@ class PagedEditor:
         if expected is not None and found and not any(
                 item["id"] == follow_word and item["text"] == expected for item in result["objects"]):
             found = {}
+        if docx_selection is not None:
+            caret = next((item for item in result["objects"] if item["id"] == follow_word), None)
+            if caret is None:
+                found = {"caret_unavailable": True}
+            elif cell_box := caret.get("word_cell_box"):
+                for table in result["tables"]:
+                    cell = next((cell for cell in table.get("cells", ()) if cell["box"] == cell_box), None)
+                    if cell:
+                        found["table_selection"] = {"address": table["address"], "coordinate": cell["coordinate"]}
+                        break
         result.update(found)
         changed = index == self.position and updated != source
         if changed:
             history_input = None if self.track_changes else text_edit
             index = append_edit(self.states, index, source, updated, history_input, anchor=text_anchor,
-                                separate_operation=operation not in (None, "page", "find"))
+                                separate_operation=operation not in (None, "page", "find"),
+                                operation_base=break_base)
+            if break_selection is not None:
+                self.docx_break_history[id(updated)] = break_selection
+            if self.docx_break_history:
+                retained = {id(state) for state in self.states}
+                self.docx_break_history = {key: val for key, val in self.docx_break_history.items() if key in retained}
             if structured_export is not None:
                 digest = hashlib.sha256(updated).digest()
                 self.structured_word_export = digest, structured_export
@@ -1921,7 +2142,7 @@ class PagedEditor:
             if command in DOCX_TABLE_COMMANDS and not any(
                     table["address"] == value.get("address") for table in self.tables):
                 raise ValueError("편집할 DOCX 표를 다시 선택하세요.")
-            return apply_docx_command(source, value, identity, selection, blank_word_block)
+            return apply_docx_command(source, value, identity, selection, blank_word_block, desktop=True)
         if self.extension in HANGUL_EXTENSIONS and operation in HANGUL_FORMATS:
             identity = (target or {}).get("id")
             selected = next((item for item in self.page_objects if item["id"] == identity), None)
@@ -2182,12 +2403,9 @@ class PagedEditor:
                     source = self.apply(source, None, text_edit, target, None)
             return legacy_word_text.apply_format(source, identity, operation, value, selection, self.word_format_copied)
         with open_package(source) as archive:
-            include_empty = self.source_extension == "docm"
-            blocks = office_blocks(archive, self.source_extension,
-                                   include_empty="stable" if self.extension == "docx" else include_empty)
+            include_empty = "stable" if self.extension == "docx" else self.source_extension == "docm"
+            blocks = office_blocks(archive, self.source_extension, include_empty=include_empty)
             block = next((item for item in blocks if item[0] == identity), None)
-            if block is not None and not block[-1] and self.extension == "docx":
-                include_empty = "stable"
             if block is None and not include_empty:
                 include_empty = True
                 block = blank_word_block(archive, self.source_extension)
@@ -2196,7 +2414,7 @@ class PagedEditor:
             if block is None:
                 raise ValueError("편집할 Word 문단을 확인하세요.")
             runs = block[-1]
-            original = "".join(run.text for run in runs)
+            original = "".join(map(office_run_text, runs))
             if self.track_changes and edited is not None and edited != original:
                 if operation not in (None, "page") or valid_size_runs(text_edit.get("sizes", ()), edited):
                     raise ValueError("서식을 바꾸기 전에 추적할 텍스트 입력을 먼저 반영하세요.")
