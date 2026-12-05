@@ -1,0 +1,9 @@
+GitDoc for Windows includes unmodified Microsoft Visual C++ Redistributable
+runtime DLLs alongside rhwp. The DLLs are Microsoft software and are
+redistributed under the applicable Microsoft Visual Studio license terms.
+
+Visual Studio 2022 Distributable Code
+https://learn.microsoft.com/visualstudio/releases/2022/redistribution
+
+Visual Studio 2026 Distributable Code
+https://learn.microsoft.com/visualstudio/releases/2026/redistribution

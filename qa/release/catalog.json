@@ -335,23 +335,28 @@
         "pptm"
       ],
       "entry_point": "새 문서 / create_blank_document",
-      "fixture": "빈 문서 제목과 rhwp 0.9+ 및 LibreOffice",
+      "fixture": "빈 문서 제목, 설치본에 포함된 rhwp 0.9.0, 기타 형식용 LibreOffice",
       "steps": [
         "각 빈 형식 생성",
         "HWP·HWPX·DOCX·PPTX 첫 입력",
-        "DOC 생성 미제공 확인"
+        "DOC 생성 미제공 확인",
+        "macOS arm64 및 Windows x64 설치본에서 오프라인으로 HWP/HWPX 첫 입력, 같은 형식 저장, 재시작·재열기",
+        "설치본의 MCP stdio에서 HWP/HWPX 생성 후 새 연결에서 재열기"
       ],
       "expected_target": "각 형식이 v1.0.0으로 열리고 네 형식은 편집기로 이동",
       "expected_unchanged_neighbor": "기존 문서와 생성 직후 기준본",
       "evidence": [
         "조작 전후 로그 또는 화면",
-        "원본 및 인접 대조 결과"
+        "원본 및 인접 대조 결과",
+        "설치본에서 선택된 rhwp 절대 경로와 버전, PDF/PNG 렌더 및 동일 확장자 기록"
       ],
       "source_evidence": [
         "blank_documents.py",
         "desktop/native/src/screen.rs",
         "desktop/bridge.py#OPERATIONS:create_blank",
-        "mcp_server.py#create_blank_document"
+        "mcp_server.py#create_blank_document",
+        "packaging/bundle-rhwp.py",
+        "packaging/smoke-hangul.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -3571,6 +3576,10 @@
         "hwp",
         "pdf",
         "hwpx"
+      ],
+      "bundled_converter_targets": [
+        "macos",
+        "windows"
       ]
     },
     "hwpx": {
@@ -3583,6 +3592,10 @@
         "hwpx",
         "pdf",
         "hwp"
+      ],
+      "bundled_converter_targets": [
+        "macos",
+        "windows"
       ]
     },
     "doc": {

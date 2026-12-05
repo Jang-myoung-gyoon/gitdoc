@@ -19,7 +19,7 @@ from pypdfium2 import PdfDocument, PdfiumError, raw
 from delimited import SEPARATORS, normalized_table
 from font_policy import font_directories, font_environment, generic_fallback, office_replacements, policy_key
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
-from store import DATA, DATABASE, PACKAGED, user_data
+from store import DATA, DATABASE, PACKAGED, packaged_tool, user_data
 
 CACHE = DATABASE.parent / "previews-v2"
 BUNDLED_BIN = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override"
@@ -147,6 +147,20 @@ def rhwp_command(*, require_current=False):
             return override
         candidates = [override]
     else:
+        # Resolve from the installed engine, independent of the launcher, cwd, and PATH.
+        bundled = packaged_tool("rhwp")
+        if bundled and not require_current:
+            return str(bundled)
+        if bundled:
+            # Installed apps trust only their own engine; DOCVERS_RHWP stays the explicit escape hatch.
+            try:
+                stat = bundled.stat()
+                version = rhwp_version(str(bundled), (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+            except OSError as error:
+                raise PreviewError("설치본에 포함된 rhwp를 실행할 수 없습니다.") from error
+            if version < RHWP_CURRENT:
+                raise PreviewError("설치본에 포함된 rhwp가 지원 버전보다 오래되었습니다.")
+            return str(bundled)
         candidates = []
         try:
             candidates.append(executable("rhwp", "DOCVERS_RHWP", DATA / "tools/rhwp/rhwp"))
