@@ -196,6 +196,8 @@ Web and desktop edits advance the selected branch by default. Choose **검토 �
 
 PPTX opens with slide navigation and slide and object tools. DOC, DOCX, and DOCM open with page navigation, a ruler in centimeters, and text formatting tools. HWP and HWPX open with a list of editable paragraphs on the current page. Page and zoom controls stay along the bottom. The current page's thumbnail uses the existing render.
 
+In HWP and HWPX, scroll past the bottom or top of the canvas to reach the next or previous page. Typing across a page boundary updates the page count and keeps the caret in the paragraph.
+
 Use the fixed upper row to undo, redo, find and replace, or save a draft. **편집** groups clipboard and formatting controls. **입력** (HWP/HWPX) or **삽입** opens insertion tools. PPTX adds **슬라이드** for slide operations and DOCX adds **검토** for tracked changes. Table and object controls become available with the relevant content. In narrow windows, open **더보기** to show the additional controls for the active tab. Under **보기**, change zoom, toggle the navigator, page outline or paragraph marks, and enter full screen. **도구 접기** hides the current tab’s tools while keeping the quick actions available. Switching tabs and dismissing toolbar menus returns input to the current caret or selection. Change the point size with text selected to resize that range. With only a caret, the size applies to subsequent typing, including after Enter.
 
 In the DOC canvas, use Command on macOS and Ctrl on Windows for formatting and saving. See [DOC keyboard shortcuts](docs/doc-keyboard-shortcuts.md) for search, paragraph movement, and table-cell navigation.

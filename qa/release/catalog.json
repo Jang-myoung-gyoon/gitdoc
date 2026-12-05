@@ -2126,22 +2126,22 @@
       "surface": ["desktop"],
       "platforms": ["macos", "windows"],
       "formats": ["hwp", "hwpx"],
-      "entry_point": "한글 본문에서 Enter",
-      "fixture": "크기와 줄간격을 섞은 합성 문단 및 페이지 끝의 식별 문구",
+      "entry_point": "한글 본문 입력과 연속 쪽 스크롤",
+      "fixture": "저장된 합성 4쪽 문서와 크기·줄간격·끝 표식이 있는 합성 1쪽 문서",
       "steps": [
-        "상단 문단에서 Enter를 한 번 누른 뒤 렌더링 완료 전 한 번 더 누른다.",
-        "스크롤과 확대를 사용해 같은 쪽에서 밀린 글자와 다음 쪽의 글리프를 확인한다.",
-        "실행 취소와 다시 실행 후 원래 확장자로 저장하고 다시 연다."
+        "4쪽 문서를 열어 쪽 수와 쪽 번호를 확인하고 휠 또는 트랙패드로 마지막 쪽까지 내렸다가 처음으로 돌아온다.",
+        "한글 자동 줄바꿈, 타이핑, 붙여넣기, Enter, IME 확정으로 1쪽에서 4쪽까지 늘리며 매 쪽에 표식을 입력한다.",
+        "재배치 중 입력을 계속하고 확대·탭 전환·실행 취소·다시 실행 후 원래 확장자로 저장하고 다시 연다."
       ],
-      "expected_target": "페이지 배치와 미리보기 갱신 후 이동한 글자 전체를 표시",
-      "expected_unchanged_neighbor": "기존 본문, 글자 서식과 편집 범위 밖의 그리기 영역",
-      "evidence": ["Enter 전후 및 다음 쪽의 이미지", "저장과 재열기 비교"],
+      "expected_target": "엔진의 현재 쪽 수, 입력 커서의 쪽과 표식, 휠로 탐색한 쪽이 갱신됨",
+      "expected_unchanged_neighbor": "기존 본문, 글자 서식, 개체와 최초 원본 버전",
+      "evidence": ["앱 PID와 후보 SHA", "입력·스크롤 전후 이미지와 쪽 수", "저장과 재열기 비교"],
       "source_evidence": ["desktop/native/src/presentation.rs", "desktop/paged_editor.py"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["desktop/native/src/presentation/workspace.rs"],
+      "regression_sources": ["desktop/native/src/presentation/workspace.rs", "tests/test_paged_editor_rendering.py"],
       "backlog": {
         "owner": "logic",
         "automation_task": "격리된 데스크톱에서 HWP와 HWPX의 렌더링 전후, 페이지 이동, 저장·재열기를 확인한다."
