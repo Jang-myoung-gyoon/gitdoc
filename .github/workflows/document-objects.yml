@@ -46,8 +46,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       engine: ${{ steps.scope.outputs.engine }}
-      suites: ${{ steps.scope.outputs.suites }}
-      office_groups: ${{ steps.scope.outputs.office_groups }}
+      document_matrix: ${{ steps.scope.outputs.document_matrix }}
       desktop: ${{ steps.scope.outputs.desktop }}
       native_pdf: ${{ steps.scope.outputs.native_pdf }}
       browser: ${{ steps.scope.outputs.browser }}
@@ -66,8 +65,8 @@ jobs:
     if: needs.scope.outputs.engine == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        suite: ${{ fromJSON(needs.scope.outputs.suites) }}
+      matrix: ${{ fromJSON(needs.scope.outputs.document_matrix) }}
+    name: document-objects (${{ matrix.group || matrix.suite }})
     runs-on: ubuntu-24.04
     steps:
       - name: Prepare document pixel evidence
@@ -117,13 +116,13 @@ jobs:
         if: ${{ failure() && (steps.office-lists.outcome == 'failure' || steps.office-install.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
-          name: converter-install-office
+          name: converter-install-office-${{ matrix.group }}
           path: ${{ runner.temp }}/gitdoc-converters/*.log
           if-no-files-found: error
       - name: Run selected Office regressions and record group durations
         if: matrix.suite == 'office'
         env:
-          OFFICE_GROUPS: ${{ needs.scope.outputs.office_groups }}
+          OFFICE_GROUPS: ${{ matrix.group }}
         run: |
           test -n "$OFFICE_GROUPS"
           read -ra suites <<< "$OFFICE_GROUPS"
@@ -139,12 +138,12 @@ jobs:
             if (( code != 0 )); then exit "$code"; fi
           done
       - name: Serialize the validated Office image
-        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: matrix.suite == 'office' && matrix.cache_writer && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           set -o pipefail
           docker save gitdoc-office-ci:ci | zstd -T0 -3 -o "$RUNNER_TEMP/gitdoc-office-image.tar.zst"
       - name: Cache the validated Office image on main
-        if: matrix.suite == 'office' && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: matrix.suite == 'office' && matrix.cache_writer && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/gitdoc-office-image.tar.zst
@@ -208,7 +207,7 @@ jobs:
       - name: Check text preservation for the selected Office groups
         if: matrix.suite == 'office'
         env:
-          OFFICE_GROUPS: ${{ needs.scope.outputs.office_groups }}
+          OFFICE_GROUPS: ${{ matrix.group }}
         run: |
           run_text_qa() {
             docker run --rm --network none --user "$(id -u):$(id -g)" \
@@ -244,7 +243,7 @@ jobs:
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: document-text-pixels-${{ matrix.suite || 'combined' }}-${{ github.sha }}
+          name: document-text-pixels-${{ matrix.group || matrix.suite }}-${{ github.sha }}
           path: ${{ env.DOCVERS_QA_ARTIFACTS }}
           if-no-files-found: error
 
