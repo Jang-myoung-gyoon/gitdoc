@@ -318,18 +318,25 @@ class BlankDocumentTests(unittest.TestCase):
                     rhwp_command(require_current=True)
 
     def test_hwp_extraction_fallback_uses_selected_tool_offline(self):
+        bundled_python = str(store.DATABASE.parent / "python" / Path(sys.executable).name)
+
         def convert(args, _folder, *, env):
             self.assertEqual(args[:2], ["bundled-rhwp", "export-hwpx"])
             self.assertEqual(env["RHWP_WEBFONT_OFFLINE"], "1")
             self.assertEqual(Path(args[2]).read_bytes(), b"test HWP")
             Path(args[3]).write_bytes(b"converted HWPX")
 
-        with patch("extract.subprocess.run", side_effect=FileNotFoundError), \
+        with patch("extract.sys.executable", bundled_python), \
+                patch("extract.subprocess.run", side_effect=FileNotFoundError) as pyhwp, \
                 patch("preview.rhwp_command", return_value="bundled-rhwp"), \
                 patch("preview.run_converter", side_effect=convert) as converter, \
                 patch("extract.office_lines", return_value=["한글"]) as lines, \
                 patch.dict(os.environ, {"RHWP_WEBFONT_OFFLINE": "0"}):
             self.assertEqual(list(extract("hwp", b"test HWP")), ["한글"])
+        pyhwp.assert_called_once()
+        self.assertEqual(pyhwp.call_args.args[0][:-1], [
+            bundled_python, "-B", "-c", "from hwp5.hwp5txt import main; main()",
+        ])
         converter.assert_called_once()
         lines.assert_called_once_with("hwpx", b"converted HWPX")
 

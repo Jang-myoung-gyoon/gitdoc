@@ -107,7 +107,8 @@ jobs:
           cp -R "$RUNNER_TEMP/gitdoc-image/GitDoc.app" "$RUNNER_TEMP/Applications/"
           hdiutil detach -quiet "$RUNNER_TEMP/gitdoc-image"
           bundle="$RUNNER_TEMP/Applications/GitDoc.app"
-          codesign --verify --deep --strict "$bundle"
+          echo 'Verifying the installed signature before smoke tests'
+          codesign --verify --deep --strict --verbose=2 "$bundle"
           codesign --verify --strict --verbose=2 "$bundle/Contents/MacOS/rhwp"
           cmp dist/macos/GitDoc.app/Contents/MacOS/rhwp "$bundle/Contents/MacOS/rhwp"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$bundle/Contents/Info.plist")" = GitDoc.icns
@@ -115,9 +116,15 @@ jobs:
           for name in GitDoc gitdoc-desktop gitdoc-pdf gitdoc-ocr rhwp; do
             test "$(lipo -archs "$bundle/Contents/MacOS/$name")" = arm64
           done
-          "$bundle/Contents/Resources/python/bin/python3" -B packaging/smoke.py "$bundle/Contents/Resources/app" "$bundle"
-          "$bundle/Contents/Resources/python/bin/python3" -B packaging/smoke-hangul.py "$bundle/Contents/Resources/app" "$bundle"
-          codesign --verify --deep --strict "$bundle"
+          python="$bundle/Contents/Resources/python/bin/python3"
+          engine="$bundle/Contents/Resources/app"
+          for smoke in smoke.py smoke-hangul.py; do
+            status=0
+            "$python" -B "packaging/$smoke" "$engine" "$bundle" || status=$?
+            echo "Verifying the installed signature after $smoke"
+            codesign --verify --deep --strict --verbose=2 "$bundle"
+            test "$status" -eq 0 || exit "$status"
+          done
           if [ "$GITDOC_DISTRIBUTION" = true ]; then
             spctl --assess --type execute --verbose=2 "$bundle"
           fi
