@@ -116,7 +116,8 @@ class Body:
             return False
         if block.kind == "paragraph":
             return (movable_neighbor(node, node, self.hangul) or
-                    self.section_start(block) and bool(text_nodes(node, True, section_start=True)))
+                    self.section_start(block) and bool(text_nodes(node, True, section_start=True))
+                    or self.hangul and soft_break_paragraph(node))
         if self.hangul and block.kind == "shape":
             return block.control.find(HANGUL + "pos").get("holdAnchorAndSO", "0") == "0"
         return True
@@ -170,6 +171,28 @@ class Body:
 
 
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+SOFT_BREAKS = (HANGUL + "lineBreak", HANGUL + "tab")
+
+
+def soft_break_paragraph(paragraph):
+    """Accept plain Hangul text whose only inline controls are line breaks or tabs.
+
+    HWP/HWPX Enter in the editor is stored as ``hp:lineBreak`` inside one
+    paragraph. Such a paragraph is left intact by an object placed before or
+    after it, so it must not end the search for neighboring paragraph boundaries.
+    """
+    if any(paragraph.get(flag, "0") != "0" for flag in FLAGS):
+        return False
+    for run in paragraph:
+        if run.tag == HANGUL + "linesegarray":
+            continue
+        if run.tag != HANGUL + "run":
+            return False
+        for node in run:
+            if node.tag != HANGUL + "t" or any(
+                    child.tag not in SOFT_BREAKS or len(child) for child in node):
+                return False
+    return True
 
 
 def text_nodes(paragraph, hangul, *, skip=None, section_start=False):
@@ -672,8 +695,31 @@ def page_resize(data, kind, address, deltas, old_height, *, section=None):
         return rewrite_package(archive, {part: root}), order
 
 
+def boundary_pair(body, positions, target, edge):
+    """Return the adjacent source blocks separated by a before/after target."""
+    index = positions[target.node]
+    other = index - 1 if edge == "before" else index + 1
+    neighbor = body.blocks[other].node if 0 <= other < len(body.blocks) else None
+    return (neighbor, target.node) if edge == "before" else (target.node, neighbor)
+
+
+def boundary_band(body, boxes, positions, target, edge):
+    """Return the rendered whitespace between a target block and its source neighbor."""
+    rect = boxes.get((target.kind, target.address))
+    other = positions[target.node] + (-1 if edge == "before" else 1)
+    if rect is None or not 0 <= other < len(body.blocks):
+        return None
+    neighbor = body.blocks[other]
+    near = boxes.get((neighbor.kind, neighbor.address))
+    if near is None or near[2] <= rect[0] or rect[2] <= near[0]:
+        return None
+    top, bottom = (near[3], rect[1]) if edge == "before" else (rect[3], near[1])
+    return [top, bottom] if top < bottom else None
+
+
 def page_moves(body, boxes, text_rows=None):
     moves = []
+    order = {block.node: index for index, block in enumerate(body.blocks)}
     for block in body.blocks + body.inline:
         if block.kind not in ("shape", "table"):
             continue
@@ -686,6 +732,7 @@ def page_moves(body, boxes, text_rows=None):
                 move["resize"] = can_resize(resizable_shape(body, block))
             elif not body.hangul:
                 move["resize"] = word_grid(block.node) is not None
+            boundaries = set()
             for target, edge in body.targets(block):
                 if edge == "text":
                     nodes = text_nodes(target.node, body.hangul,
@@ -714,10 +761,21 @@ def page_moves(body, boxes, text_rows=None):
                                                 "offset": offset,
                                                 "line": [min(xs), (bottom + top) / 2, max(xs)]})
                     continue
+                # "After A" and "before B" are the same place in the body flow.
+                # Offer it once so a drop in the gap between them is not ambiguous.
+                pair = boundary_pair(body, order, target, edge)
+                if pair in boundaries:
+                    continue
                 if (rect := boxes.get((target.kind, target.address))) is not None:
-                    targets.append({"address": list(target.address), "edge": edge,
-                                    "line": [min(rect[0], box[0]), rect[1 if edge == "before" else 3],
-                                             max(rect[2], box[2])]})
+                    boundaries.add(pair)
+                    band = boundary_band(body, boxes, order, target, edge)
+                    y = (band[0] + band[1]) / 2 if band else rect[1 if edge == "before" else 3]
+                    destination = {"address": list(target.address), "edge": edge,
+                                   "line": [min(rect[0], box[0]), y, max(rect[2], box[2])]}
+                    if band:
+                        # The whole rendered gap between both source blocks resolves here.
+                        destination["band"] = band
+                    targets.append(destination)
         else:
             move["reason"] = UNSAFE
         # Keep existing paragraph targets ahead of the extra section-start and text targets.
