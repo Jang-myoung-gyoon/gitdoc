@@ -576,7 +576,7 @@ impl GitDoc {
     fn cancel_canvas_open(&mut self) {
         if self.opening_canvas.take().is_some() {
             // The bridge handles requests in order. Close this session before a new open.
-            self.request("deck_close", 0, json!({}));
+            self.request("deck_close", self.canvas_generation, json!({}));
         }
     }
 
@@ -803,7 +803,7 @@ impl GitDoc {
             match reply.result.and_then(|value| editor.update_background(ctx, &value, image)) {
                 Ok(()) => self.deck = Some(editor),
                 Err(error) => {
-                    self.request("deck_close", 0, json!({}));
+                    self.request("deck_close", self.canvas_generation, json!({}));
                     self.notify(error, true);
                 }
             }
@@ -1106,7 +1106,7 @@ impl GitDoc {
                     && let Some(mut deck) = self.deck.take()
                 {
                     deck.release_fonts(ctx);
-                    self.request("deck_close", 0, json!({}));
+                    self.request("deck_close", self.canvas_generation, json!({}));
                 }
                 if reply.op != "submit" {
                     self.form = None;
@@ -2461,7 +2461,7 @@ impl GitDoc {
                         let page = deck.page;
                         deck.release_fonts(ctx);
                         self.deck = None;
-                        self.request("deck_close", 0, json!({}));
+                        self.request("deck_close", self.canvas_generation, json!({}));
                         let place = Destination {
                             page,
                             ..self.selection.clone()
@@ -2479,6 +2479,7 @@ impl GitDoc {
                         if operation == "deck_save" && deck.keeps_committed_preview() {
                             args["include_preview"] = json!(true);
                         }
+                        let args = deck.sequence_request(args);
                         if operation == "deck_page" && args["operation"] == "font"
                             && let Some(family) = args["value"].as_str()
                         {
@@ -2490,7 +2491,13 @@ impl GitDoc {
                             deck.set_error(self.notice.clone());
                         }
                     }
-                    None => {}
+                    None => {
+                        if let Some(params) = deck.preview_request() {
+                            let _ = self.bridge.send.send(Message {
+                                op: "deck_previews", scope: self.canvas_generation, params,
+                            });
+                        }
+                    }
                 }
                 return;
             }
@@ -3472,7 +3479,7 @@ mod tests {
                 assert!(rows(&reopened["objects"]).iter().any(|item| item["text"] == "첫 입력"), "{extension}");
             }
             app.deck.take().unwrap().release_fonts(&ctx);
-            app.request("deck_close", 0, json!({}));
+            app.request("deck_close", app.canvas_generation, json!({}));
             let closed = await_reply(&mut app, "deck_close");
             assert!(closed.result.is_ok());
             pump(&mut app);
@@ -3527,6 +3534,13 @@ mod tests {
         assert!(app.opening_canvas.is_some() && app.deck.is_none());
         app.receive(&ctx, None, opened(second.scope));
         assert!(app.opening_canvas.is_none() && app.deck.is_some());
+        // A delayed frame can arrive after the new session is already visible.
+        let mut stale = opened(first.scope);
+        stale.op = "deck_page";
+        stale.result.as_mut().unwrap()["page"] = json!(2);
+        stale.result.as_mut().unwrap()["count"] = json!(2);
+        app.receive(&ctx, None, stale);
+        assert_eq!(app.deck.as_ref().unwrap().page, 1);
         assert_eq!(app.ids, vec![83]);
     }
 

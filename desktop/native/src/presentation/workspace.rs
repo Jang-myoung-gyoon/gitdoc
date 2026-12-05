@@ -3005,7 +3005,9 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             raster.render(&ctx, output).save(artifacts.join(format!("{stage}.png"))).unwrap();
         };
         let click_text = |editor: &mut Editor, page: &Value, value, offset: usize| {
-            let (screen, _) = frame(&ctx, editor, size, vec![]);
+            // Distinct caret placements must not become a double-click in synthetic time.
+            let after_double_click = ctx.input(|input| input.time) + 0.6;
+            let (screen, _) = frame_at(&ctx, editor, size, vec![], Some(after_double_click));
             let texture = editor.image.as_ref().unwrap().id();
             let canvas = screen.shapes.iter().find_map(|entry| match &entry.shape {
                 Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
@@ -3066,7 +3068,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         click_text(&mut editor, &page, "", 0);
         let split_blank = frame(&ctx, &mut editor, size, doc_key(Key::Enter, Modifiers::NONE)).1;
         frame(&ctx, &mut editor, size, vec![Event::Text("New paragraph".into())]);
-        request(&mut editor, split_blank);
+        page = request(&mut editor, split_blank);
         assert_eq!(text(&editor), "New paragraph");
         click_text(&mut editor, &page, "CellAlphaBravo", 4);
         assert!(editor.inline_cell.is_some());
@@ -3106,7 +3108,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert_eq!(text(&editor), " anchor");
         assert_eq!(editor.selection(&ctx), Some([0, 0]));
 
-        frame(&ctx, &mut editor, size, doc_key(Key::S, primary));
+        assert!(press_control(&ctx, &mut editor, size, "수정안 저장").is_none());
         let Some(Command::Save(args)) = press_control(&ctx, &mut editor, size, "저장") else {
             panic!("expected save confirmation");
         };
