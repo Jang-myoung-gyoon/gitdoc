@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unicodedata
 from collections import OrderedDict, defaultdict
 from pathlib import Path
@@ -65,6 +66,7 @@ from editing import (
     record_docx_block_edit, replace_office_blocks, rewrite_package, split_selected_word_runs,
     valid_text, word_mark_active,
 )
+import render_trace
 from page_text import embedded_text, spread
 from preview import (
     MAX_PREVIEW, WORKERS, PreviewError, convert, page_dimensions, preview_path, preview_png,
@@ -1208,6 +1210,7 @@ class PagedEditor:
         if (operation == "font" and self.extension in HANGUL_EXTENSIONS and font_revision is not None
                 and (font_revision != self.current_key or number != self.current_page)):
             raise ValueError("문서가 변경되었습니다. 글꼴을 바꿀 범위를 다시 선택하세요.")
+        started = time.perf_counter()
         index = self.position
         source = self.data
         insertion_anchor = None
@@ -1385,16 +1388,27 @@ class PagedEditor:
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
         render_options = dict(keep_inline_shape=selected_shape, table_layout=layout,
                               follow_word=follow_word, moved_object=moved_object)
-        try:
-            result = self.render(updated, number, preserve_hangul_text=native_font_applied, **render_options)
-        except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
-            if not self.native_executable:
-                raise
-            self.disable_native("render", error)
-            if native_font_applied:
-                updated = self.apply(source, operation, text_edit, target, value, selection)
-                native_font_applied = False
-            result = self.render(updated, number, **render_options)
+        render_trace.record("edit_apply", (time.perf_counter() - started) * 1000, extension=self.extension,
+                            operation=operation, text_edit=bool(text_edit))
+        # PDF, layout analysis and raster for the exact layout of this edit version;
+        # the PNG is ready on disk when this span ends, before the shell decodes it.
+        previous_key = self.current_key
+        with render_trace.span("frame_ready", extension=self.extension) as trace:
+            try:
+                result = self.render(updated, number, preserve_hangul_text=native_font_applied, **render_options)
+            except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
+                if not self.native_executable:
+                    raise
+                self.disable_native("render", error)
+                trace["native_fallback"] = True
+                if native_font_applied:
+                    updated = self.apply(source, operation, text_edit, target, value, selection)
+                    native_font_applied = False
+                result = self.render(updated, number, **render_options)
+            digest = result.get("edit_digest")
+            trace.update(version=render_trace.version(digest), changed_layout=digest != previous_key,
+                         page=result.get("page"), count=result.get("count"),
+                         backend="native" if result.get("native_frame") else "pdf")
         if operation == "font" and self.extension in HANGUL_EXTENSIONS:
             result["font_backend"] = "native-rhwp" if native_font_applied else "legacy"
             if not native_font_applied and "native_fallback" not in result:
