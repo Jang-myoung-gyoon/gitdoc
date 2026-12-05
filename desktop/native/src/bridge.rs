@@ -280,11 +280,20 @@ impl Bridge {
         shared_checkout: Option<PathBuf>,
         ui: egui::Context,
     ) -> Self {
+        Self::start_worker(root, executable, shared_checkout, ui).0
+    }
+
+    pub(crate) fn start_worker(
+        root: PathBuf,
+        executable: OsString,
+        shared_checkout: Option<PathBuf>,
+        ui: egui::Context,
+    ) -> (Self, std::thread::JoinHandle<()>) {
         let (requests, input) = mpsc::channel::<Message>();
         let (output, replies) = mpsc::channel();
         let owner = Owner::default();
         let owned = owner.0.clone();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let mut command = Command::new(executable);
             // A release package ignores the user's own Python settings and packages, and writes no bytecode.
             if root.join("PACKAGED").is_file() {
@@ -353,9 +362,13 @@ impl Bridge {
             drop(slot);
             let mut line = String::new();
             let mut renderer = None;
+            let mut editor_image: Option<(String, PageImage)> = None;
             for request in input {
                 if owned.closing() {
                     break;
+                }
+                if matches!(request.op, "deck_open" | "deck_close" | "deck_save") {
+                    editor_image = None;
                 }
                 let mut call = |op: &str, params: &Value| {
                     writeln!(stdin, "{}", json!({"op":op,"params":params}))
@@ -395,12 +408,32 @@ impl Bridge {
                         // Copy the bounded frame before the next request can reuse the canvas file.
                         if value["native_frame"].is_null() {
                             if let Some(path) = value["image"].as_str() {
-                                images.push(decode_preview(path).ok());
+                                let immutable = value["immutable_image"] == true;
+                                let cached = editor_image
+                                    .as_ref()
+                                    .filter(|(previous, _)| immutable && previous == path)
+                                    .map(|(_, image)| image.clone());
+                                let image = cached.or_else(|| decode_preview(path).ok());
+                                editor_image = image
+                                    .as_ref()
+                                    .filter(|_| immutable)
+                                    .map(|image| (path.to_owned(), image.clone()));
+                                images.push(image);
                             }
                         } else {
+                            editor_image = None;
                             images.push(decode_canvas_preview(&value)?);
                         }
                         Ok(value)
+                    }),
+                    "deck_save" => call(request.op, &request.params).map(|mut value| {
+                        if let Some(frame) = value.as_object_mut().and_then(|v| v.remove("committed_frame")) {
+                            images.push(decode_canvas_preview(&frame).ok().flatten());
+                            value["preview_page"] = frame["page"].clone();
+                            // A committed version must still be reported when its preview cannot be read.
+                            let _ = call("deck_close", &json!({}));
+                        }
+                        value
                     }),
                     _ => call(request.op, &request.params),
                 };
@@ -428,11 +461,14 @@ impl Bridge {
             drop(stdin);
             owned.stop();
         });
-        Self {
-            send: requests,
-            read: replies,
-            owner,
-        }
+        (
+            Self {
+                send: requests,
+                read: replies,
+                owner,
+            },
+            worker,
+        )
     }
 }
 
