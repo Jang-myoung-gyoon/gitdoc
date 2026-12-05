@@ -76,7 +76,10 @@ class BrowserWorkspaceTests(unittest.TestCase):
                     self.assertEqual(store.find_version(db, doc, automatic)["status"], "approved")
                 self.assertEqual(client.post(endpoint, json=payload, headers=headers).status_code, 409)
                 self.assertEqual(client.post(setting, data={"enabled": "on", "token": token}).status_code, 400)
-                self.assertEqual(client.post(setting, data={"enabled": "on", "token": token}, headers=headers).status_code, 303)
+                enabled = client.post(setting + "?return=reader&x=a%2Bb", data={"enabled": "on", "token": token},
+                                      headers=headers)
+                self.assertEqual(enabled.status_code, 303)
+                self.assertEqual(enabled.headers["Location"], f"{WORKSPACE_PREFIX}/")
                 self.assertTrue(desktop_workspace()["desktop_review"])
                 endpoint = f"{detail}/versions/{automatic}/workbook/paste"
                 payload.update(token=workbook_token(doc, automatic, "main"), cell="B2", clipboard="review")
@@ -124,7 +127,11 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 stale_token = token(compare(stale))
                 self.assertEqual(client.post(endpoint, data={"base": base, "token": "0" * 64}).status_code, 400)
                 self.assertEqual(client.post(endpoint, data=payload, headers={"Origin": "https://other.example"}).status_code, 400)
-                self.assertEqual(client.post(endpoint, data=payload, headers={"Origin": "http://localhost"}).status_code, 303)
+                approved = client.post(endpoint + "?x=a%2Bb&branch=discard",
+                                       data=payload, headers={"Origin": "http://localhost"})
+                self.assertEqual(approved.status_code, 303)
+                self.assertEqual(approved.headers["Location"],
+                                 f"{WORKSPACE_PREFIX}/documents/{doc}/compare?branch=main&base={base}&target={draft}")
                 self.assertEqual(client.post(f"{WORKSPACE_PREFIX}/documents/{doc}/versions/{stale}/approve",
                                              data={"base": base, "token": stale_token}).status_code, 409)
             with store.database(readonly=True) as db:
