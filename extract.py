@@ -226,7 +226,8 @@ def extract(extension, data):
                     from preview import rhwp_command, run_converter
 
                     output = folder / "document.hwpx"
-                    run_converter([rhwp_command(), "export-hwpx", str(source), str(output)], folder)
+                    run_converter([rhwp_command(), "export-hwpx", str(source), str(output)], folder,
+                                  env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
                     yield from office_lines("hwpx", output.read_bytes())
                 else:
                     yield from result.stdout.decode("utf-8").splitlines()
