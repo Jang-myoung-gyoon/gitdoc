@@ -1479,7 +1479,9 @@
       "source_evidence": [
         "store.py",
         "versioning.py",
-        "docvers.py#optimize-storage"
+        "docvers.py#optimize-storage",
+        "version_reader.py",
+        "desktop/version_reader/src/main.rs"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -1490,7 +1492,8 @@
         ]
       },
       "regression_sources": [
-        "tests/test_version_storage.py"
+        "tests/test_version_storage.py",
+        "tests/test_version_reader.py"
       ],
       "backlog": {
         "owner": "logic",
