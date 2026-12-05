@@ -7,6 +7,7 @@ import re
 from collections import Counter
 
 SEPARATORS = {"csv": ",", "tsv": "\t"}
+DEFAULT_RECORD_ENDING = "\r\n"
 TABLE_NAME = "데이터"
 MAX_TABLE_FIELDS = 25_000
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -23,11 +24,13 @@ def decode(data):
         return data.decode("cp949"), "cp949", b""
 
 
-def records(extension, data):
-    decoded, _, _ = decode(data)
+def record_source(decoded):
     if CONTROL.search(decoded):
         raise ValueError("표 파일에 지원하지 않는 제어 문자가 있습니다.")
-    source = io.StringIO(decoded, newline="")
+    return io.StringIO(decoded, newline="")
+
+
+def read_records(extension, source):
     try:
         for index, record in enumerate(csv.reader(source, delimiter=SEPARATORS[extension], strict=True), 1):
             if len(record) > 16_384 or index > 1_048_576:
@@ -37,15 +40,22 @@ def records(extension, data):
         raise ValueError("표 파일의 따옴표 또는 필드 경계를 확인하세요.") from error
 
 
-def table_rows(extension, data):
-    result = []
+def records(extension, data):
+    decoded, _, _ = decode(data)
+    yield from read_records(extension, record_source(decoded))
+
+
+def bounded_rows(rows):
     fields = 0
-    for row in records(extension, data):
+    for row in rows:
         fields += max(1, len(row))
         if fields > MAX_TABLE_FIELDS:
             raise ValueError("표 미리보기의 셀 한도를 초과했습니다.")
-        result.append(row)
-    return result
+        yield row
+
+
+def table_rows(extension, data):
+    return list(bounded_rows(records(extension, data)))
 
 
 def address(row, column):
@@ -71,10 +81,38 @@ def normalized_table(extension, data):
     return output.getvalue().encode("utf-8")
 
 
+def record_ending(record):
+    if record.endswith("\r\n"):
+        return "\r\n"
+    if record.endswith(("\r", "\n")):
+        return record[-1]
+    return ""
+
+
+def write_record(output, delimiter, record, ending, *, quote_all=False):
+    # The writer must quote both CR and LF even when the source uses only one.
+    start = output.tell()
+    quoting = csv.QUOTE_ALL if quote_all else csv.QUOTE_MINIMAL
+    writer = csv.writer(output, delimiter=delimiter, quoting=quoting, lineterminator=DEFAULT_RECORD_ENDING)
+    length = writer.writerow(record)
+    output.seek(start + length - len(DEFAULT_RECORD_ENDING))
+    output.truncate()
+    output.write(ending)
+
+
 def update_fields(extension, data, changes):
-    table = table_rows(extension, data)
+    decoded, encoding, bom = decode(data)
+    source = record_source(decoded)
+    table, spans = [], []
+    start = 0
+    for record in bounded_rows(read_records(extension, source)):
+        end = source.tell()
+        spans.append((start, end, record_ending(decoded[max(start, end - 2):end])))
+        table.append(record)
+        start = end
+
     count = sum(max(1, len(record)) for record in table)
-    edited = False
+    edited = set()
     for row, column, value in changes:
         current = table[row][column] if row < len(table) and column < len(table[row]) else ""
         if current == value:
@@ -88,16 +126,40 @@ def update_fields(extension, data, changes):
         record = table[row]
         record.extend([""] * max(0, column + 1 - len(record)))
         record[column] = value
-        edited = True
+        edited.add(row)
     if not edited:
         raise ValueError("셀 값이 바뀌지 않았습니다.")
-    _, encoding, bom = decode(data)
+    default_ending = next((ending for _, _, ending in spans if ending), DEFAULT_RECORD_ENDING)
+    final_ending = spans[-1][2] if spans else default_ending
     output = io.StringIO(newline="")
-    csv.writer(output, delimiter=SEPARATORS[extension]).writerows(table)
+    for row, record in enumerate(table):
+        if row < len(spans):
+            start, end, ending = spans[row]
+            if row not in edited:
+                output.write(decoded[start:end])
+                if not ending and row < len(table) - 1:
+                    output.write(default_ending)
+                continue
+        else:
+            ending = final_ending if row == len(table) - 1 else default_ending
+        if not ending and row < len(table) - 1:
+            ending = default_ending
+        # A literal U+FEFF must not become an encoding marker at byte zero.
+        quote_all = row == 0 and not bom and bool(record) and record[0].startswith("\ufeff")
+        write_record(output, SEPARATORS[extension], record, ending, quote_all=quote_all)
+    updated = output.getvalue()
     try:
-        return bom + output.getvalue().encode(encoding)
+        encoded = bom + updated.encode(encoding)
     except UnicodeEncodeError as error:
         raise ValueError("원본 인코딩으로 저장할 수 없는 글자입니다.") from error
+    if encoding == "cp949":
+        try:
+            reopened, _, _ = decode(encoded)
+        except UnicodeDecodeError:
+            reopened = None
+        if reopened != updated:
+            raise ValueError("원본 인코딩으로 저장하면 다시 열 때 텍스트가 손실됩니다.")
+    return encoded
 
 
 def keyed_rows(table, column):

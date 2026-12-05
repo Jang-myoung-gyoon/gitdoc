@@ -6,3 +6,4 @@ data/
 dist/
 desktop/native/target/
 desktop/local_web/target/
+desktop/version_reader/target/
