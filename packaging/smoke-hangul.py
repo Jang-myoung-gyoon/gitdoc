@@ -98,6 +98,9 @@ def edit_and_reopen(app, env, home):
                 call("deck_page", number=1, text_edit={"target": {"id": target["id"]}, "text": text})
                 saved = call("deck_save", number=1, reason="설치본 한글 검증")
                 version = saved["id"]
+                if expected and expected[-1][1] == doc:
+                    # Saving an imported document advances the branch head used on reopen.
+                    expected[-1] = (extension, doc, version, text)
                 output = home / f"같은 형식 {saved['id']}.{extension}"
                 call("save", doc=doc, version=version, path=str(output), format=extension)
                 signature = b"\xd0\xcf\x11\xe0" if extension == "hwp" else b"PK\x03\x04"
