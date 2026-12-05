@@ -69,6 +69,12 @@ canvas() {
     mkdir "$qa/$format"
     DOCVERS_DB="$qa/$format/synthetic.sqlite3" DOCVERS_QA_FORMAT="$format" \
         run "$format" native "$test_name" -- --ignored --nocapture
+    case "$format" in
+        hwp|hwpx)
+            mkdir "$qa/$format-effects"
+            DOCVERS_DB="$qa/$format-effects/synthetic.sqlite3" DOCVERS_QA_FORMAT="$format" \
+                run "$format-effects" native actual_hangul_size_preserves_mixed_effects -- --ignored --nocapture ;;
+    esac
 }
 
 case "$suite" in

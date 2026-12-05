@@ -2059,15 +2059,16 @@
         "hwpx"
       ],
       "entry_point": "편집 → 글자 크기 / 서식 → 장평·자간·첨자·음영",
-      "fixture": "자동 줄바꿈과 명시적 줄바꿈이 있는 복수 run 합성 HWP/HWPX",
+      "fixture": "한글·영문·숫자, 인접한 혼합 서식과 겹친 밑줄·굵게·기울임, 자동·명시적 줄바꿈이 있는 합성 HWP/HWPX",
       "steps": [
         "부분 범위 선택",
         "둘째 시각 줄의 한글·영문·숫자 범위를 확대·축소한 뒤 실행 취소·다시 실행",
+        "첫 시각 줄의 선택 범위를 확대해 뒷글자를 다음 줄로 보내고 같은 줄 앞글자와 뒤쪽 보호 줄의 효과 비교",
         "장평·자간·음영·첨자와 문단 간격 적용",
         "저장·재열기"
       ],
       "expected_target": "선택 속성 또는 대상 문단만 업데이트",
-      "expected_unchanged_neighbor": "인접 범위와 원본. 글자 크기 변경 직후, 렌더 완료, 저장·재열기에서 앞선 줄의 페이지 좌표·기준선과 RGB 픽셀 유지",
+      "expected_unchanged_neighbor": "인접 범위와 원본. 적용 전후와 실행 취소·다시 실행·재열기에서 선택 범위의 크기 외 속성 보존. 앞선 보호 줄은 페이지 좌표·기준선과 RGB 픽셀 유지. 이동한 보호 줄은 줄 전체의 이동을 보정해 색, 효과, 글자 사이 상대 위치 비교",
       "evidence": [
         "조작 전후 로그 또는 화면",
         "원본 및 인접 대조 결과"
@@ -2075,7 +2076,9 @@
       "source_evidence": [
         "desktop/native/src/presentation/hangul_ribbon.rs",
         "desktop/native/src/presentation.rs",
-        "desktop/paged_editor.py"
+        "desktop/paged_editor.py",
+        "desktop/native/src/presentation/workspace.rs",
+        "tests/test_hangul_text_edit_preservation.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",
