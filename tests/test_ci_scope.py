@@ -38,6 +38,17 @@ class CIScopeTests(unittest.TestCase):
             with self.subTest(paths=paths):
                 self.assertEqual({key for key, enabled in scope.select(paths).items() if enabled}, checks)
 
+    def test_office_matrix_runs_each_selected_family_in_a_separate_job(self):
+        self.assertEqual(scope.document_matrix(["core", "office"], ["word", "slides", "spreadsheet"]), {
+            "include": [
+                {"suite": "core", "group": "", "cache_writer": False},
+                {"suite": "office", "group": "word", "cache_writer": True},
+                {"suite": "office", "group": "slides", "cache_writer": False},
+                {"suite": "office", "group": "spreadsheet", "cache_writer": False},
+            ],
+        })
+        self.assertEqual(scope.document_matrix([], []), {"include": []})
+
     def test_office_groups_preserve_shared_consumers(self):
         for paths, expected in (
             ({"desktop/presentation.py"}, ("slides",)),

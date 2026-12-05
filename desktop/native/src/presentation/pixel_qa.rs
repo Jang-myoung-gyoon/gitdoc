@@ -28,7 +28,7 @@ unsafe extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
 }
 
-pub(super) struct Offscreen {
+pub(crate) struct Offscreen {
     context: *mut c_void,
     gl: Arc<glow::Context>,
     painter: egui_glow::Painter,
@@ -37,7 +37,7 @@ pub(super) struct Offscreen {
     size: [u32; 2],
 }
 
-pub(super) struct Submission {
+pub(crate) struct Submission {
     pub tessellated: std::time::Instant,
     pub painted: std::time::Instant,
     pub flushed: std::time::Instant,

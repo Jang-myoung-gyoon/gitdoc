@@ -5,8 +5,9 @@ import os
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
+from time import perf_counter
 
 import pypdfium2_raw
 from pypdf.errors import PyPdfError
@@ -22,18 +23,22 @@ from desktop.bug_report import reporter
 from desktop.exporting import convert_format, export_formats, write_export
 from desktop.legacy_word import open_doc, read_structure
 from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
-from editing import docx_tracked_changes, editable_office_blocks, odt_edit_targets, open_package, paste_cells, read_pdf_notes
+from editing import (
+    docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, open_package,
+    paste_cells, read_pdf_notes, rust_sheet_scope,
+)
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
 from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
+import render_trace
 from store import (
     VERSION_FIELDS, branch_history, branch_list, create_document, database, desktop_review_enabled, find_branch,
     detached_branch_document, find_document, find_version, first_parent_ids, initialize, merge_state, new_branch,
     search_documents, set_desktop_review, split_origin, text_diff, view_branch,
 )
-from uploads import load_local_file, prepare_upload
+from uploads import MAX_FILE, load_local_file, prepare_upload
 from workbook import read_workbook
 from pdf_edit import extract_pdf_pages, extract_separate_pdf_pages
 from pdf_text_edit import pdf_text_targets
@@ -319,7 +324,7 @@ def edit(doc, branch, base, fields, reason, file=None):
     return saved_version(doc, version)
 
 
-def open_worksheet(doc, version):
+def open_worksheet(doc, version, pilot=False):
     with database(readonly=True) as db:
         record = item(db, doc, version, "extension, content")
     extension, data = record["extension"], record["content"]
@@ -329,13 +334,33 @@ def open_worksheet(doc, version):
         # Check the package guard before offering edits to a signed workbook.
         with open_package(data):
             pass
-    return read_workbook(extension, data, for_edit=True)
+    sheets = read_workbook(extension, data, for_edit=True)
+    if not pilot:
+        return sheets
+    scope = rust_sheet_scope(extension, data)
+    return {"sheets": sheets, "pilot_cells": sorted(scope[1]) if scope else []}
+
+
+def preview_worksheet(doc, base, changes, generation):
+    started = perf_counter()
+    with database(readonly=True) as db:
+        record = item(db, doc, base, "extension, content")
+    extension = record["extension"]
+    metrics = {"backend": "fallback"}
+    updated = modify_document(extension, record["content"],
+                             {"operation": "edit_worksheet_cells", "changes": changes}, MAX_FILE,
+                             worksheet_pilot=True, metrics=metrics)
+    written = perf_counter()
+    sheets = {sheet["name"]: sheet["cells"] for sheet in read_workbook(extension, updated, for_edit=True)}
+    values = {edit["cell"]: sheets[edit["sheet"]].get(edit["cell"], [None])[0] for edit in changes}
+    return {"generation": generation, "values": values, **metrics,
+            "write_ms": (written - started) * 1000, "read_ms": (perf_counter() - written) * 1000}
 
 
 def save_worksheet(doc, branch, base, changes):
     fields = {"operation": "edit_worksheet_cells", "changes": changes}
     version = save_document_edit(doc, branch, base, fields, "셀 편집",
-                                 expected_mode="cell", use_workspace_policy=True)
+                                 expected_mode="cell", use_workspace_policy=True, worksheet_pilot=True)
     return saved_version(doc, version)
 
 
@@ -411,9 +436,40 @@ def rewind(doc, branch, version, base):
     return reset_branch(doc, branch, version, base)
 
 
+def traced(operation):
+    """Give each canvas request one trace ID shared by its conversion and raster spans."""
+    def decorate(method):
+        @wraps(method)
+        def run(self, *args, **params):
+            # Saving an inline edit renders its frame through page() in the same request.
+            scope = render_trace.span if render_trace.current_request() else render_trace.request
+            with scope(operation, text_edit=bool(params.get("text_edit")),
+                       edit_operation=params.get("operation")) as trace:
+                result = method(self, *args, **params)
+                trace["extension"] = getattr(self, "extension", None)
+                if isinstance(result, dict):
+                    frame = result.get("committed_frame", result)
+                    trace.update(version=render_trace.version(frame.get("edit_digest")),
+                                 page=frame.get("page"), count=frame.get("count"))
+                    if os.environ.get(render_trace.ENVIRONMENT):
+                        result = dict(result, trace={"request": render_trace.current_request()})
+                return result
+        return run
+    return decorate
+
+
 class CanvasSession:
     working = None
+    saved_preview = None
+    frame = None
 
+    def remember_frame(self, result):
+        if self.extension in ("docx", "hwpx") and ("image" in result or "native_frame" in result):
+            self.frame = {key: result[key] for key in ("image", "native_frame", "page", "edit_digest")
+                          if key in result}
+        return result
+
+    @traced("deck_open")
     def open(self, doc, branch, base, number):
         self.close()
         with database(readonly=True) as db:
@@ -439,7 +495,7 @@ class CanvasSession:
         self.destination = doc, branch, base
         self.filename = original["filename"]
         self.extension = extension
-        return result
+        return self.remember_frame(result)
 
     def font_preview(self, family):
         from desktop.editor_fonts import single_face
@@ -451,18 +507,20 @@ class CanvasSession:
             return {**single_face(source, Path(working.directory.name) / "fonts"), "family": family}
         return {"family": family}
 
+    @traced("deck_page")
     def page(self, **params):
-        return self.active().page(**params)
+        return self.remember_frame(self.active().page(**params))
 
     def active(self):
         if self.working is None:
             raise ValueError("문서 편집을 다시 시작하세요.")
         return self.working
 
-    def save(self, reason, number, text_edit=None):
+    @traced("deck_save")
+    def save(self, reason, number, text_edit=None, include_preview=False):
         working = self.active()
         if text_edit is not None:
-            working.page(number, text_edit=text_edit)
+            self.page(number=number, text_edit=text_edit)
         if working.position == 0:
             raise ValueError("저장할 변경이 없습니다.")
         slide = self.extension == "pptx"
@@ -479,10 +537,19 @@ class CanvasSession:
         label = "슬라이드 편집" if slide else "본문 편집"
         version = save_proposal(*self.destination, upload, reason.strip() or label, use_workspace_policy=True)
         result = saved_version(self.destination[0], version)
-        self.close()
+        if include_preview and self.frame is not None and self.frame["edit_digest"] == upload[3]:
+            # Keep the frame file alive until the desktop bridge copies it.
+            result["committed_frame"] = self.frame
+            self.saved_preview, self.working = working, None
+        else:
+            self.close()
         return result
 
     def close(self):
+        if self.saved_preview is not None:
+            self.saved_preview.close()
+            self.saved_preview = None
+        self.frame = None
         if self.working is not None:
             self.working.close()
             self.working = None
@@ -508,7 +575,8 @@ OPERATIONS = {
     "odt_targets": odt_targets,
     "legacy_word_structure": legacy_word_structure,
     "browser": open_browser_view, "font_raster": font_raster,
-    "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_save": save_worksheet,
+    "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_preview": preview_worksheet,
+    "sheet_save": save_worksheet,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,
 }

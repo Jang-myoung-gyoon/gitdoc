@@ -238,7 +238,7 @@ impl Fonts {
 }
 
 // Map a character in a draft back to the style it inherits in the previous text.
-fn style_offsets(reference: &str, input: &str) -> impl Fn(usize) -> usize + use<> {
+pub(crate) fn style_offsets(reference: &str, input: &str) -> impl Fn(usize) -> usize + use<> {
     let (prefix, old_suffix, new_suffix) = change_bounds(reference, input);
     let inserted = multiline_insertion_offsets(reference, input);
     move |i| {

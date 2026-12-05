@@ -2,6 +2,7 @@
 
 import io
 import re
+from copy import deepcopy
 from pathlib import Path
 
 from lxml import etree
@@ -10,12 +11,14 @@ from PIL import Image, UnidentifiedImageError
 from desktop.document_objects import DRAWING, DRAWING_WORD, word, word_body_tables
 from desktop.shape_editor import A, WPS, shapes_in
 from editing import (
-    WORD, XML_SPACE, office_blocks, office_parts, open_package, parse_part, rewrite_package, split_selected_word_runs,
+    WORD, XML_SPACE, docx_paragraph_runs, office_blocks, office_parts, office_run_text, open_package,
+    parse_part, rewrite_package, split_selected_word_runs,
     tracked_docx_body, valid_text,
 )
 
 W = f"{{{WORD}}}"
 PART = "word/document.xml"
+BREAK_TARGET = "줄바꿈을 적용할 편집 가능한 DOCX 본문 또는 표 셀의 일반 텍스트 문단을 선택하세요."
 PACKAGE_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
@@ -73,8 +76,9 @@ def property_node(parent, name, order=""):
     return item
 
 
-def choose_block(archive, identity, blank):
-    block = next((item for item in office_blocks(archive, "docx") if item[0] == identity), None)
+def choose_block(archive, identity, blank, *, desktop=False):
+    block = next((item for item in office_blocks(archive, "docx", include_empty="stable" if desktop else False)
+                  if item[0] == identity), None)
     if block is None and blank:
         block = blank(archive)
     if block is None or block[0] != identity or block[2] != PART:
@@ -88,6 +92,92 @@ def choose_block(archive, identity, blank):
     if props is not None and props.find(W + "pPrChange") is not None:
         raise ValueError("변경 추적이 있는 문단 서식을 먼저 검토하세요.")
     return block[3], paragraph
+
+
+def paragraph_ordinal(root, paragraph):
+    return next(index for index, node in enumerate(root.iter(W + "p")) if node is paragraph)
+
+
+def break_target(data, ordinal):
+    with open_package(data) as archive:
+        target = None
+        for identity, _, path, root, _, paragraph, _ in office_blocks(archive, "docx", include_empty="stable"):
+            if path != PART:
+                break
+            if target is None:
+                target = next(node for index, node in enumerate(root.iter(W + "p")) if index == ordinal)
+            if paragraph is target:
+                return identity
+    raise ValueError(BREAK_TARGET)
+
+
+def break_ordinal(data, identity):
+    with open_package(data) as archive:
+        require_docx_formatting(archive, writing=True)
+        root, paragraph = choose_block(archive, identity, None, desktop=True)
+        if docx_paragraph_runs(paragraph) is None:
+            raise ValueError(BREAK_TARGET)
+        return paragraph_ordinal(root, paragraph)
+
+
+def insert_text_break(data, ordinal, selection, *, soft):
+    with open_package(data) as archive:
+        root, _ = tracked_docx_body(archive)
+        paragraph = next(node for index, node in enumerate(root.iter(W + "p")) if index == ordinal)
+        nodes = docx_paragraph_runs(paragraph)
+        if nodes is None:
+            raise ValueError(BREAK_TARGET)
+        runs = [node for node in nodes if office_run_text(node)]
+        start, end = range_at(selection, runs)
+        length = sum(len(office_run_text(node)) for node in runs)
+        inherited = paragraph.find(W + "r")
+        offset = 0
+        for node in runs:
+            inherited = node.getparent()
+            offset += len(office_run_text(node))
+            if offset >= start:
+                break
+        formatting = inherited.find(W + "rPr") if inherited is not None else None
+
+        if end < length:
+            runs, following = split_selected_word_runs(W, runs, (end, length))
+            right_run = following[0].getparent()
+        else:
+            right_run = None
+        if start < end:
+            _, removed = split_selected_word_runs(W, runs, (start, end))
+            for content in removed:
+                run = content.getparent()
+                run.remove(content)
+                if all(child.tag == W + "rPr" for child in run):
+                    paragraph.remove(run)
+        if soft:
+            line = etree.Element(W + "r")
+            if formatting is not None:
+                line.append(deepcopy(formatting))
+            word(line, "br")
+            if right_run is None:
+                paragraph.append(line)
+            else:
+                right_run.addprevious(line)
+        else:
+            trailing = etree.Element(W + "p")
+            paragraph.addnext(trailing)
+            if (props := paragraph.find(W + "pPr")) is not None:
+                copied = deepcopy(props)
+                trailing.append(copied)
+                if (section := props.find(W + "sectPr")) is not None:
+                    props.remove(section)
+                if (page_break := copied.find(W + "pageBreakBefore")) is not None:
+                    copied.remove(page_break)
+            if right_run is not None:
+                trailing.extend(list(paragraph[paragraph.index(right_run):]))
+            for part in (paragraph, trailing):
+                if formatting is not None and not part.findall(W + "r"):
+                    run = word(part, "r")
+                    run.append(deepcopy(formatting))
+                    word(run, "t")
+        return rewrite_package(archive, {PART: root})
 
 
 def related_part(archive, relation):
@@ -162,7 +252,7 @@ def plain_runs(paragraph):
 def range_at(selection, runs):
     if (not isinstance(selection, list) or len(selection) != 2
             or any(type(offset) is not int for offset in selection)
-            or not 0 <= selection[0] <= selection[1] <= sum(len(node.text) for node in runs)):
+                or not 0 <= selection[0] <= selection[1] <= sum(len(office_run_text(node)) for node in runs)):
         raise ValueError("DOCX 문단의 글자 범위 또는 커서를 다시 선택하세요.")
     return selection
 
@@ -561,12 +651,14 @@ def insert_inline(archive, paragraph, selection, command, value):
     return parts
 
 
-def require_docx_formatting(archive):
+def require_docx_formatting(archive, *, writing=False):
     settings_paths = ("word/settings.xml", related_part(archive, "settings"))
     for settings_path in dict.fromkeys(settings_paths):
         if settings_path not in archive.namelist():
             continue
         settings = parse_part(archive, settings_path)
+        if writing and settings.find(W + "writeProtection") is not None:
+            raise ValueError("쓰기 보호가 설정된 Word 문서입니다.")
         if any(node.get(W + "enforcement") in ("1", "true", "on")
                for node in settings.iter(W + "documentProtection")):
             raise ValueError("편집이 제한된 Word 문서입니다.")
@@ -575,7 +667,7 @@ def require_docx_formatting(archive):
             raise ValueError("문서의 변경 추적 설정을 해제한 뒤 명령을 실행하세요.")
 
 
-def apply_docx_command(data, request, identity, selection, blank):
+def apply_docx_command(data, request, identity, selection, blank, *, desktop=False):
     if not isinstance(request, dict) or not isinstance(command := request.get("command"), str):
         raise ValueError("DOCX 편집 명령을 확인하세요.")
     with open_package(data) as archive:
@@ -584,7 +676,7 @@ def apply_docx_command(data, request, identity, selection, blank):
             root, _ = tracked_docx_body(archive)
             paragraph = None
         else:
-            root, paragraph = choose_block(archive, identity, blank)
+            root, paragraph = choose_block(archive, identity, blank, desktop=desktop)
         parts = {PART: root}
         before = etree.tostring(root)
         if command in CHARACTER:

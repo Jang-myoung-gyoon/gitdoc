@@ -46,6 +46,33 @@ fn decode_preview(path: &str) -> Result<PageImage, String> {
     .into())
 }
 
+/// Whether `GITDOC_RENDER_TRACE` asks for content-free frame timing events.
+pub(crate) fn tracing() -> bool {
+    std::env::var_os("GITDOC_RENDER_TRACE").is_some_and(|path| !path.is_empty())
+}
+
+/// Append one event to the trace file shared with `render_trace.py`. Only the
+/// request ID, a 12-character edit version, the page and timings are written.
+pub(crate) fn trace_frame(name: &str, value: &Value, ms: f64) {
+    let Some(path) = std::env::var_os("GITDOC_RENDER_TRACE").filter(|path| !path.is_empty()) else {
+        return;
+    };
+    let end_wall_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0);
+    let version: Option<String> = value["edit_digest"]
+        .as_str()
+        .map(|digest| digest.chars().take(12).collect());
+    let event = json!({
+        "request": value["trace"]["request"], "name": name, "ms": ms, "end_wall_ms": end_wall_ms,
+        "version": version, "page": value["page"], "process": "shell",
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let line = format!("{event}\n");
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 pub(crate) fn decode_canvas_preview(value: &Value) -> Result<Option<PageImage>, String> {
     let frame = &value["native_frame"];
     if frame.is_null() {
@@ -404,28 +431,38 @@ impl Bridge {
                         images.push(Some(decode_preview(path)?));
                         Ok(value)
                     }),
-                    "deck_open" | "deck_page" => call(request.op, &request.params).and_then(|value| {
-                        // Copy the bounded frame before the next request can reuse the canvas file.
-                        if value["native_frame"].is_null() {
-                            if let Some(path) = value["image"].as_str() {
-                                let immutable = value["immutable_image"] == true;
-                                let cached = editor_image
-                                    .as_ref()
-                                    .filter(|(previous, _)| immutable && previous == path)
-                                    .map(|(_, image)| image.clone());
-                                let image = cached.or_else(|| decode_preview(path).ok());
-                                editor_image = image
-                                    .as_ref()
-                                    .filter(|_| immutable)
-                                    .map(|image| (path.to_owned(), image.clone()));
-                                images.push(image);
+                    "deck_open" | "deck_page" => {
+                        let started = std::time::Instant::now();
+                        call(request.op, &request.params).and_then(|value| {
+                            if tracing() {
+                                trace_frame("shell_reply", &value, started.elapsed().as_secs_f64() * 1000.0);
                             }
-                        } else {
-                            editor_image = None;
-                            images.push(decode_canvas_preview(&value)?);
-                        }
-                        Ok(value)
-                    }),
+                            let decoding = std::time::Instant::now();
+                            // Copy the bounded frame before the next request can reuse the canvas file.
+                            if value["native_frame"].is_null() {
+                                if let Some(path) = value["image"].as_str() {
+                                    let immutable = value["immutable_image"] == true;
+                                    let cached = editor_image
+                                        .as_ref()
+                                        .filter(|(previous, _)| immutable && previous == path)
+                                        .map(|(_, image)| image.clone());
+                                    let image = cached.or_else(|| decode_preview(path).ok());
+                                    editor_image = image
+                                        .as_ref()
+                                        .filter(|_| immutable)
+                                        .map(|image| (path.to_owned(), image.clone()));
+                                    images.push(image);
+                                }
+                            } else {
+                                editor_image = None;
+                                images.push(decode_canvas_preview(&value)?);
+                            }
+                            if tracing() {
+                                trace_frame("shell_decode", &value, decoding.elapsed().as_secs_f64() * 1000.0);
+                            }
+                            Ok(value)
+                        })
+                    }
                     "deck_save" => call(request.op, &request.params).map(|mut value| {
                         if let Some(frame) = value.as_object_mut().and_then(|v| v.remove("committed_frame")) {
                             images.push(decode_canvas_preview(&frame).ok().flatten());

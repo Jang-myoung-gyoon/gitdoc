@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,9 +11,9 @@ from office_oxide import XlsxWriter
 import store
 from blank_documents import blank_bytes
 from delimited import TABLE_NAME
-from desktop.bridge import open_worksheet, register, save_file, save_worksheet
+from desktop.bridge import open_worksheet, preview_worksheet, register, save_file, save_worksheet
 from desktop.exporting import convert_for_edit
-from editing import modify_document
+from editing import PLAIN_SHEET, XLSX_RUST_ENV, modify_document, rust_worksheet_result
 from extract import matches_format
 from preview import BUNDLED_BIN, PreviewError, executable
 from uploads import MAX_FILE
@@ -21,6 +22,14 @@ from workbook import read_workbook
 
 def cell(sheet, address, kind, value):
     return {"sheet": sheet, "cell": address, "value_kind": kind, "value": value}
+
+
+def plain_workbook():
+    writer = XlsxWriter()
+    index = writer.add_sheet("Inputs")
+    for col, value in enumerate((3, "old", "keep")):
+        writer.set_cell(index, 0, col, value)
+    return writer
 
 
 class WorksheetDesktopTests(unittest.TestCase):
@@ -46,6 +55,87 @@ class WorksheetDesktopTests(unittest.TestCase):
         data = path.read_bytes()
         self.assertTrue(matches_format(extension, data))
         return data, read_workbook(extension, data, for_edit=True)
+
+    @patch.dict(os.environ, {XLSX_RUST_ENV: "1"})
+    def test_pilot_preview_save_and_reopen_keep_package_parts_and_neighbor(self):
+        original = plain_workbook().to_bytes()
+        doc, base = self.register("xlsx", original)
+        before = open_worksheet(doc, base, pilot=True)
+        self.assertEqual(before["pilot_cells"], ["A1", "B1", "C1"])
+        changes = [cell("Inputs", "A1", "number", "7"), cell("Inputs", "B1", "text", "=LITERAL")]
+        preview = preview_worksheet(doc, base, changes, 7)
+        self.assertEqual((preview["generation"], preview["backend"]), (7, "office_oxide"))
+        self.assertEqual(preview["values"], {"A1": "7", "B1": "=LITERAL"})
+        self.assertEqual(open_worksheet(doc, base)[0]["cells"]["A1"][0], "3")
+        with patch("editing.rust_worksheet_result", wraps=rust_worksheet_result) as writer:
+            version = save_worksheet(doc, "main", base, changes)["id"]
+            writer.assert_called_once()
+        updated, (sheet,) = self.reopen(doc, version, "xlsx")
+        self.assertEqual(sheet["cells"]["A1"][:2], ["7", None])
+        self.assertEqual(sheet["cells"]["B1"][:2], ["=LITERAL", None])
+        self.assertEqual(sheet["cells"]["C1"], before["sheets"][0]["cells"]["C1"])
+        with ZipFile(io.BytesIO(original)) as first, ZipFile(io.BytesIO(updated)) as second:
+            self.assertEqual(first.namelist(), second.namelist())
+            self.assertEqual([part for part in first.namelist() if first.read(part) != second.read(part)],
+                             [PLAIN_SHEET])
+        doc, base = self.register("xlsx", updated)
+        self.assertEqual(open_worksheet(doc, base), [sheet])
+
+    @patch.dict(os.environ, {XLSX_RUST_ENV: "1"})
+    def test_pilot_routes_unsupported_inputs_to_existing_writer_before_opening_oxide(self):
+        formula = plain_workbook()
+        formula.set_formula(0, 0, 3, "A1*2")
+        multiple = plain_workbook()
+        multiple.add_sheet("Notes")
+        styled = io.BytesIO()
+        with ZipFile(io.BytesIO(plain_workbook().to_bytes())) as before, ZipFile(styled, "w") as after:
+            for name in before.namelist():
+                data = before.read(name)
+                if name == "xl/styles.xml":
+                    data = data.replace(b'<sz val="11"/>', b'<sz val="14"/>')
+                after.writestr(name, data)
+        for name, extension, data in [
+            ("formula", "xlsx", formula.to_bytes()),
+            ("multiple", "xlsx", multiple.to_bytes()),
+            ("style", "xlsx", styled.getvalue()),
+            ("macro", "xlsm", blank_bytes("xlsm")),
+        ]:
+            with self.subTest(name=name), patch("editing.EditableDocument") as engine:
+                path = self.folder / f"{name}.{extension}"
+                path.write_bytes(data)
+                doc = register(str(path), name)
+                with store.database(readonly=True) as db:
+                    base = store.find_document(db, doc)["current_id"]
+                opened = open_worksheet(doc, base, pilot=True)
+                self.assertEqual(opened["pilot_cells"], [])
+                sheet = opened["sheets"][0]["name"]
+                version = save_worksheet(doc, "main", base, [cell(sheet, "A1", "number", "7")])["id"]
+                self.assertEqual(open_worksheet(doc, version)[0]["cells"]["A1"][0], "7")
+                engine.from_bytes.assert_not_called()
+
+    @patch.dict(os.environ, {XLSX_RUST_ENV: "1"})
+    def test_pilot_rejects_inexact_round_trip_and_preserves_number_literal(self):
+        doc, base = self.register("xlsx", plain_workbook().to_bytes())
+        changes = [cell("Inputs", "A1", "number", "7.00")]
+        preview = preview_worksheet(doc, base, changes, 1)
+        self.assertEqual(preview["backend"], "fallback")
+        self.assertEqual(preview["fallback"], "result-mismatch")
+        self.assertEqual(preview["values"], {"A1": "7.00"})
+        version = save_worksheet(doc, "main", base, changes)["id"]
+        self.assertEqual(open_worksheet(doc, version)[0]["cells"]["A1"][0], "7.00")
+
+    @patch.dict(os.environ, {XLSX_RUST_ENV: "1"})
+    def test_plain_sheet_uses_existing_writer_for_formula_new_cell_and_disjoint_edits(self):
+        doc, base = self.register("xlsx", plain_workbook().to_bytes())
+        with patch("editing.EditableDocument") as engine:
+            for edits in (
+                [cell("Inputs", "B1", "formula", "=A1*2")],
+                [cell("Inputs", "D1", "text", "new cell")],
+                [cell("Inputs", "A1", "number", "4"), cell("Inputs", "C1", "text", "changed")],
+            ):
+                with self.subTest(edits=edits):
+                    self.assertEqual(preview_worksheet(doc, base, edits, 1)["fallback"], "out-of-scope")
+            engine.from_bytes.assert_not_called()
 
     def test_native_batch_saves_across_sheets_and_keeps_neighbors(self):
         writer = XlsxWriter()

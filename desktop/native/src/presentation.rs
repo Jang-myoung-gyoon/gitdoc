@@ -1,10 +1,11 @@
+mod caret_format;
 mod doc_keys;
 mod docx_selection;
 pub(crate) mod find_replace;
 mod hangul_ribbon;
 mod object_move;
 #[cfg(all(test, target_os = "macos"))]
-mod pixel_qa;
+pub(crate) mod pixel_qa;
 mod shape_tools;
 mod table_cells;
 mod text_history;
@@ -62,10 +63,14 @@ struct Object {
     word_paragraph: Option<usize>,
     word_cell: Option<[usize; 2]>,
     in_word_cell: bool,
+    docx_breaks: bool,
+    word_cell_box: Option<[f32; 4]>,
     word_order: Option<usize>,
     word_rows: Vec<docx_selection::Row>,
     hangul_format: bool,
     hangul_paragraph_format: bool,
+    hangul_character_effects: bool,
+    hangul_character_sizes: Vec<(usize, f32)>,
     fonts: Vec<Span>,
     font_names: Vec<(usize, String)>,
     baselines: Vec<(usize, f32, f32)>,
@@ -90,10 +95,14 @@ impl Object {
             word_paragraph: value["word_paragraph"].as_u64().and_then(|n| usize::try_from(n).ok()),
             word_cell: serde_json::from_value(value["word_cell"].clone()).ok(),
             in_word_cell: value["in_word_cell"] == true,
+            docx_breaks: value["docx_breaks"] == true,
+            word_cell_box: serde_json::from_value(value["word_cell_box"].clone()).ok(),
             word_order: value["word_order"].as_u64().map(|order| order as usize),
             word_rows: serde_json::from_value(value["word_rows"].clone()).unwrap_or_default(),
             hangul_format: value["hangul_format"] == true,
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
+            hangul_character_effects: value["hangul_character_effects"] == true,
+            hangul_character_sizes: serde_json::from_value(value["hangul_character_sizes"].clone()).unwrap_or_default(),
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
             fonts: serde_json::from_value(value["fonts"].clone()).unwrap_or_default(),
             font_names: serde_json::from_value(value["font_names"].clone()).unwrap_or_default(),
@@ -177,6 +186,7 @@ struct TextResume {
     target: Target,
     range: Option<text::CCursorRange>,
     font_changed: bool,
+    docx_order: Option<usize>,
 }
 
 struct FontPreview {
@@ -273,6 +283,7 @@ pub struct Editor {
     pending_event: Option<Event>,
     pending_insertion: Option<(&'static str, Value)>,
     find_replace: find_replace::FindReplace,
+    word_find: find_replace::WordFind,
     doc_clipboard_keys: doc_keys::ClipboardKeys,
     docx_selection: docx_selection::Selection,
     word_styles: Vec<WordStyle>,
@@ -335,6 +346,9 @@ pub struct Editor {
     saving: bool,
     focus_reason: bool,
     closing: bool,
+    /// Trace event to write when the next frame starts, after the traced frame was painted.
+    frame_trace: Option<(u64, Value)>,
+    draft_trace: Option<(u64, Value)>,
 }
 
 impl Editor {
@@ -365,6 +379,7 @@ impl Editor {
             pending_event: None,
             pending_insertion: None,
             find_replace: find_replace::FindReplace::default(),
+            word_find: find_replace::WordFind::default(),
             doc_clipboard_keys: doc_keys::ClipboardKeys::default(),
             docx_selection: docx_selection::Selection::default(),
             word_styles: Vec::new(),
@@ -427,6 +442,8 @@ impl Editor {
             saving: false,
             focus_reason: false,
             closing: false,
+            frame_trace: None,
+            draft_trace: None,
         }
     }
 
@@ -442,6 +459,12 @@ impl Editor {
         result: &Value,
         preview: Option<PageImage>,
     ) -> Result<(), String> {
+        let trace_frame = crate::bridge::tracing().then(|| ctx.cumulative_frame_nr());
+        if let Some(current) = trace_frame {
+            self.trace_drawn_frames(current);
+        }
+        self.word_find.load_pages(&result["word_search_pages"]);
+        self.docx_selection.break_pending = false;
         self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
         self.find_replace.applied = result["replace_applied"] == true;
         self.word_styles = serde_json::from_value(result["word_styles"].clone()).unwrap_or_default();
@@ -534,12 +557,15 @@ impl Editor {
         self.patched.clear();
         self.typefaces.update(ctx, &result["fonts"], result["native_frame"].is_object());
         if let (true, Some(texture), Some(previous)) = (
-            result["native_frame"].is_object() || self.format == Format::Hangul && self.page == page,
+            result["native_frame"].is_object()
+                || self.page == page && (self.format == Format::Hangul || result["immutable_image"] == true),
             self.image.as_mut(),
             self.pixels.as_ref(),
         ) && previous.size == pixels.size
         {
-            if let Some((origin, patch)) = changed_page_pixels(previous, &pixels) {
+            if !std::sync::Arc::ptr_eq(previous, &pixels)
+                && let Some((origin, patch)) = changed_page_pixels(previous, &pixels)
+            {
                 texture.set_partial(origin, patch, TextureOptions::LINEAR);
             }
         } else {
@@ -550,6 +576,14 @@ impl Editor {
             ));
         }
         self.pixels = Some(pixels);
+        if let Some(current) = trace_frame {
+            // egui uploads the queued texture while painting this frame; the next
+            // frame start is the first observable point after it reached the screen.
+            let frame = json!({"edit_digest": result["edit_digest"], "page": result["page"], "trace": result["trace"]});
+            crate::bridge::trace_frame("shell_texture_queued", &frame, 0.0);
+            self.frame_trace = Some((current, frame));
+            ctx.request_repaint();
+        }
         if self.page != page {
             self.multiple.clear();
             self.pending_insertion = None;
@@ -613,6 +647,11 @@ impl Editor {
         self.selected = Target::read(&result["selected"])
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
+        let break_size = if result["docx_text_break"] == true {
+            self.text.as_ref().and_then(|edit| edit.typing_size)
+        } else {
+            None
+        };
         self.text = None;
         let find_selection = result["text_selection"].is_array();
         let next_text = self.next_text.take().or_else(|| {
@@ -622,6 +661,7 @@ impl Editor {
                     target,
                     range: None,
                     font_changed: false,
+                    docx_order: None,
                 })
             } else {
                 None
@@ -646,11 +686,19 @@ impl Editor {
             target,
             range,
             font_changed,
+            docx_order,
         }) = next_text
         {
-            self.start_text(target, None);
+            let target = match docx_order {
+                Some(order) => self.objects.iter()
+                    .find(|item| item.word_order == Some(order)).map(|item| item.target),
+                None => Some(target),
+            };
+            if let Some(target) = target {
+                self.start_text(target, None);
+            }
             if find_selection {
-                self.reveal = Some(target);
+                self.reveal = target;
             }
             let range = range.or_else(|| {
                 let key = if find_selection {
@@ -667,6 +715,7 @@ impl Editor {
             if let Some(edit) = &mut self.text
                 && let Some(range) = range
             {
+                edit.typing_size = break_size;
                 let limit = edit.value.chars().count();
                 let range = text::CCursorRange {
                     primary: text::CCursor {
@@ -679,7 +728,7 @@ impl Editor {
                     },
                     ..range
                 };
-                let id = text_id(self.session, self.history_page, target);
+                let id = text_id(self.session, self.history_page, edit.target);
                 let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
                 state.cursor.set_char_range(Some(range));
                 state.store(ctx, id);
@@ -694,7 +743,14 @@ impl Editor {
             }
         }
         self.waiting = false;
-        self.error = None;
+        self.error = (result["caret_unavailable"] == true)
+            .then(|| "줄바꿈은 적용됐지만 새 커서 위치를 화면에서 확인할 수 없습니다.".into());
+        if std::mem::take(&mut self.word_find.navigating) && result["word_search_pages"].is_array() {
+            // Navigation can commit a draft and repaginate. Search the new
+            // index rather than using offsets from the previous layout.
+            self.word_find.clear();
+            self.search_docx();
+        }
         if let Some(cell) = self.next_cell.take() {
             self.focus_inline(cell);
             self.reveal_table = true;
@@ -719,12 +775,25 @@ impl Editor {
         }
     }
 
+    #[cfg(test)]
+    pub fn awaiting_initial_frame(&self) -> bool {
+        self.waiting && self.count == 0
+    }
+
+    pub fn keeps_committed_preview(&self) -> bool {
+        matches!(self.extension.as_str(), "DOCX" | "HWPX")
+    }
+
     pub fn release_fonts(&mut self, ctx: &Context) {
         self.typefaces.reset(ctx);
     }
 
     pub fn set_error(&mut self, error: String) {
+        if self.word_find.navigating {
+            self.word_find.clear();
+        }
         self.waiting = false;
+        self.docx_selection.break_pending = false;
         self.next_cell = None;
         if let Some(cell) = &mut self.inline_cell {
             self.saving = false;
@@ -1116,6 +1185,7 @@ impl Editor {
             && !matches!(
                 operation,
                 "page"
+                    | "docx_text_break"
                     | "find"
                     | "replace_all"
                     | "replace_current"
@@ -1153,6 +1223,7 @@ impl Editor {
                 target: edit.target,
                 range: self.text_range(ctx),
                 font_changed: operation == "font",
+                docx_order: None,
             });
         }
         if operation == "page" {
@@ -1356,6 +1427,7 @@ impl Editor {
                 && self.objects.iter().any(|object| object.target == target && object.text.is_some())
                 && self.text.as_ref().is_some_and(|edit| {
                     !edit.history.composing() && (self.format != Format::Word || edit.keeps_word_blocks())
+                        && (!self.is_docx() || !edit.original.is_empty())
                 })
             {
                 let previous = self.text.take().unwrap();
@@ -1367,6 +1439,9 @@ impl Editor {
                 target,
                 range: cursor.map(|index| text::CCursorRange::one(text::CCursor::new(index))),
                 font_changed: false,
+                docx_order: self.is_docx().then(|| {
+                    self.objects.iter().find(|object| object.target == target && object.docx_breaks)?.word_order
+                }).flatten(),
             });
             self.waiting = true;
             return Some(Command::Page(
@@ -1438,17 +1513,17 @@ impl Editor {
         if opening {
             self.font_query.clear();
         }
-        let current_font = self
+        let caret_font = self
+            .caret_format(ui.ctx())
+            .filter(|format| format.basis != caret_format::Basis::Range)
+            .and_then(|format| format.font);
+        let current_font = if let Some(font) = caret_font {
+            font.unwrap_or_else(|| "기본 글꼴".to_owned())
+        } else { self
             .selected
             .and_then(|target| self.objects.iter().find(|item| item.target == target))
             .and_then(|item| {
-                let index = self.selection(ui.ctx()).map_or(0, |[first, last]| {
-                    if first == last {
-                        first.saturating_sub(1)
-                    } else {
-                        first
-                    }
-                });
+                let index = self.selection(ui.ctx()).map_or(0, |[first, _]| first);
                 item.font_names
                     .iter()
                     .rev()
@@ -1464,7 +1539,7 @@ impl Editor {
                     })
             })
             .unwrap_or(&self.font)
-            .to_owned();
+            .to_owned() };
         Popup::menu(&button).show(|ui| {
             ui.set_min_width(210.0);
             ui.label(format!("현재 글꼴 · {current_font}"));
@@ -1509,7 +1584,66 @@ impl Editor {
         self.waiting = waiting;
     }
 
+    fn trace_drawn_frames(&mut self, current: u64) {
+        for (name, pending) in [
+            ("shell_next_frame", &mut self.frame_trace),
+            ("draft_next_frame", &mut self.draft_trace),
+        ] {
+            if pending.as_ref().is_some_and(|(queued, _)| *queued != current)
+                && let Some((_, frame)) = pending.take()
+            {
+                crate::bridge::trace_frame(name, &frame, 0.0);
+            }
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        if crate::bridge::tracing() {
+            let ctx = ui.ctx();
+            let current = ctx.cumulative_frame_nr();
+            self.trace_drawn_frames(current);
+            // The local draft is painted in the frame that handles the input.
+            let typed = ctx.input(|input| input.events.iter().any(|event| {
+                matches!(event, Event::Text(_) | Event::Key { pressed: true, .. })
+            }));
+            if typed && self.text.is_some() {
+                let draft = json!({"edit_digest": self.edit_digest, "page": self.page});
+                crate::bridge::trace_frame("draft_input", &draft, 0.0);
+                self.draft_trace = Some((current, draft));
+                ctx.request_repaint();
+            }
+        }
+        let command = self.show_editor(ui, title, version);
+        if !self.is_docx() {
+            return command;
+        }
+        if !self.word_find.navigating && self.word_find.draft_changed(self.text.as_ref()) {
+            self.word_find.clear();
+            ui.ctx().request_repaint();
+        } else if command.is_some() || self.saving || self.closing {
+            self.word_find.clear();
+        }
+        if let Some(hit) = self.word_find.advance(ui.ctx()) {
+            self.word_find.visible = hit;
+            self.word_find.missed = hit.is_none();
+            self.word_find.reveal = hit.is_some();
+            ui.ctx().request_repaint();
+            if let Some((hit, _)) = hit && hit.page != self.page {
+                self.word_find.navigating = true;
+                return Some(self.request(ui.ctx(), "page", json!(hit.page)));
+            }
+        }
+        command
+    }
+
+    fn search_docx(&mut self) {
+        let draft = self.text.as_ref().filter(|edit| edit.value != edit.original)
+            .map(|edit| (edit.target, edit.value.clone()));
+        self.word_find.submit(self.page, self.find_replace.query().to_owned(), draft);
+    }
+
+    fn show_editor(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        self.handle_docx_break_input(ui.ctx());
         self.page_moves.cancel_on_escape(ui.ctx());
         if self.pending_input.is_none() {
             self.typefaces.clear_preview(ui.ctx());
@@ -1521,10 +1655,14 @@ impl Editor {
         let doc_keys = doc && self.doc_keys_available(ui.ctx());
         let mut doc_find = None;
         let mut doc_nav = None;
+        if self.is_docx() && self.word_find.navigating && self.find_replace.close_on_escape(ui.ctx()) {
+            self.word_find.clear();
+        }
         if self.engine_ready() && !self.saving && !self.closing
             && self.cell_draft.is_none() && self.grid_removal.is_none() && (!doc || doc_keys)
         {
             if self.find_replace.close_on_escape(ui.ctx()) {
+                self.word_find.clear();
                 self.focus_text(ui.ctx());
                 self.error = None;
             }
@@ -1553,7 +1691,8 @@ impl Editor {
                 && self.doc_canvas_has_focus(ui.ctx());
             self.doc_clipboard_keys.filter(ui.ctx(), focused);
         }
-        if self.inline_cell.is_none() && let Some(command) = self.docx_vertical_key(ui.ctx()) {
+        self.prepare_vertical_input(ui.ctx());
+        if self.inline_cell.is_none() && let Some(command) = self.vertical_key(ui.ctx()) {
             return Some(command);
         }
         self.docx_guard_span_input(ui.ctx());
@@ -1561,6 +1700,12 @@ impl Editor {
         let doc_action = (doc_keys && self.engine_ready() && self.doc_canvas_has_focus(ui.ctx()))
             .then(|| self.shortcuts(ui.ctx())).flatten();
         let (mut action, command) = self.workspace(ui, title, version);
+        self.refresh_caret_format(ui.ctx());
+        if command.is_none() && action.is_none()
+            && let Some(command) = self.docx_body_break(ui.ctx())
+        {
+            return Some(command);
+        }
         if self.saving {
             if self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::composing) {
                 return None;
@@ -1704,6 +1849,9 @@ impl Editor {
             Some(("size", value)) if self.is_docx() && self.docx_selection.span.is_some() => {
                 Some(self.request(ui.ctx(), "size", value))
             }
+            Some(("size", value)) if self.hangul_size_needs_document_render(ui.ctx()) => {
+                Some(self.request(ui.ctx(), "size", value))
+            }
             Some(("size", value)) if value.as_u64().is_some() => {
                 self.apply_text_size(ui.ctx(), value.as_u64().unwrap() as u16);
                 None
@@ -1720,6 +1868,11 @@ impl Editor {
                 self.focus_text(ui.ctx());
                 None
             }
+            Some(("find", _)) if self.is_docx() => {
+                self.pending_insertion = None;
+                self.search_docx();
+                None
+            }
             Some((name, value)) => {
                 self.pending_insertion = None;
                 Some(self.request(ui.ctx(), name, value))
@@ -1728,10 +1881,28 @@ impl Editor {
         }
     }
 
+    fn hangul_size_needs_document_render(&self, ctx: &Context) -> bool {
+        // The inline size preview only has font, size and color. Reflow styled
+        // runs through the document renderer, keeping its last frame until then.
+        self.format == Format::Hangul
+            && self.text.as_ref().is_some_and(|edit| {
+                !edit.history.composing() && self.objects.iter().any(|item| {
+                    item.target == edit.target && item.hangul_character_effects
+                })
+            })
+            && self.text_range(ctx).is_some_and(|range| !range.is_empty())
+    }
+
     fn current_text_size(&self, ctx: &Context) -> i32 {
-        let Some(edit) = &self.text else { return self.font_size };
         let selection = self.selection(ctx).unwrap_or([0, 0]);
         let at_caret = selection[0] == selection[1];
+        // A collapsed caret shows the character before it in the same unit.
+        if at_caret
+            && let Some(size) = self.caret_format(ctx).and_then(|format| format.size)
+        {
+            return size;
+        }
+        let Some(edit) = &self.text else { return self.font_size };
         if at_caret && let Some(size) = edit.typing_size {
             return i32::from(size);
         }
@@ -1750,9 +1921,11 @@ impl Editor {
                         crate::editor_fonts::change_bounds(&edit.original, &edit.value);
                     if index >= new_end { old_end + index - new_end } else { index.min(prefix) }
                 };
-                item.fonts.iter().rev().find(|span| span.0 <= index)
+                item.hangul_character_sizes.iter().rev().find(|span| span.0 <= index)
+                    .map(|span| span.1)
+                    .or_else(|| item.fonts.iter().rev().find(|span| span.0 <= index).map(|span| span.2))
             })
-            .map_or(self.font_size, |span| span.2.round() as i32)
+            .map_or(self.font_size, |size| size.round() as i32)
     }
 
     fn apply_text_size(&mut self, ctx: &Context, size: u16) {
@@ -2028,6 +2201,14 @@ impl Editor {
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        let find_hit = self.word_find.visible.map(|(hit, _)| hit)
+            .filter(|hit| hit.page == self.page && !self.word_find.navigating);
+        if let Some(hit) = find_hit
+            && let Some(object) = self.objects.iter().find(|object| object.target.id == hit.id)
+            && !self.text.as_ref().is_some_and(|edit| edit.target == object.target && edit.changed())
+        {
+            self.word_find.paint_match(ui, canvas, object.rendered_selection_rects(canvas, hit.start, hit.end));
+        }
         if self.show_paragraph_marks {
             let painter = ui.painter().with_clip_rect(canvas.intersect(ui.clip_rect()));
             for object in &self.objects {
@@ -2442,7 +2623,9 @@ impl Editor {
             let first_shape = flow_bottom.and_then(|_| ctx.graphics(|layers| {
                 layers.get(layer).map(|list| list.next_idx().0)
             }));
-            let rendered = TextEdit::multiline(&mut edit.value)
+            let widget = TextEdit::multiline(&mut edit.value);
+            let widget = if docx { widget.return_key(None) } else { widget };
+            let rendered = widget
                 .id(id)
                 .font(FontId::proportional(font_size))
                 .margin(0)
@@ -2455,8 +2638,16 @@ impl Editor {
                 .interactive(can_type && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
-            if docx && edit.changed() {
+            if (docx && edit.changed()) || self.format == Format::Hangul {
                 self.docx_selection.remember_draft(&rendered.galley, rendered.galley_pos, canvas);
+            }
+            if let Some(hit) = find_hit
+                && hit.id == edit.target.id && edit.changed() && !rendered.response.changed()
+            {
+                self.word_find.paint_match(
+                    ui, editor_visible,
+                    find_replace::galley_match_rects(&rendered.galley, rendered.galley_pos, hit),
+                );
             }
             if mapped_pointer && self.text_drag.is_none() {
                 // The hover-only widget can lose focus while the canvas owns the click.
@@ -2740,7 +2931,8 @@ impl Editor {
                     return command;
                 }
                 if self.is_docx() && !self.track_changes && self.objects.iter().any(|item| {
-                    item.in_word_cell && project(canvas, item.ink.unwrap_or(item.bounds)).contains(point)
+                    item.in_word_cell && item.word_cell_box.is_none()
+                        && project(canvas, item.ink.unwrap_or(item.bounds)).contains(point)
                 }) {
                     self.error = Some("이 화면에서 편집할 셀의 위치를 확인할 수 없습니다.".into());
                     return None;
@@ -2821,19 +3013,26 @@ impl Editor {
         }
         // Slide whitespace belongs to the clicked shape, not another shape on the same line.
         let slide_target = if self.format == Format::Slides { Some(self.hit(canvas, point)?) } else { None };
+        let word_cell = self.objects.iter().filter_map(|item| item.word_cell_box)
+            .find(|bounds| project(canvas, *bounds).contains(point));
         self.objects.iter()
             .filter(|object| slide_target.is_none_or(|target| object.target == target))
-            .filter(|object| self.track_changes || !object.in_word_cell)
+            .filter(|object| {
+                self.track_changes || match word_cell {
+                    Some(bounds) => object.word_cell_box == Some(bounds),
+                    None => !object.in_word_cell,
+                }
+            })
             .filter(|object| !self.patched.contains(&object.target))
             .filter_map(|object| {
-                let (score, cursor) = if self.is_docx() && object.blank_caret
-                    && project(canvas, object.bounds).contains(point)
-                {
-                    let area = project(canvas, object.bounds);
-                    ([0.0, (area.center().y - point.y).abs(), 0.0, (area.left() - point.x).abs()],
-                     text::CCursor::new(0))
-                } else {
-                    object.rendered_hit(canvas, point, true)?
+                let hit = object.rendered_hit(canvas, point, true);
+                let empty = object.word_rows.iter()
+                    .filter_map(|row| row.empty_hit(canvas, point, 8.0))
+                    .min_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]));
+                let (score, cursor) = match (hit, empty) {
+                    (Some(glyph), Some(blank)) if blank.0[1] < glyph.0[1] => blank,
+                    (Some(glyph), _) => glyph,
+                    (None, blank) => blank?,
                 };
                 Some((score, object.target, cursor))
             })
@@ -3044,6 +3243,20 @@ impl Object {
             }
         } else if let Some(elapsed) = caret_elapsed {
             let cursor = range.primary;
+            let starts_soft_line = cursor.index > 0 && self.text.as_ref()
+                .is_some_and(|text| text.chars().nth(cursor.index - 1) == Some('\n'));
+            let point = self.word_rows.iter().find_map(|row| if starts_soft_line {
+                row.start_caret(canvas, cursor.index)
+            } else {
+                row.empty_caret(canvas, cursor.index)
+            });
+            if let Some(point) = point {
+                let height = (self.bounds[3] - self.bounds[1]) * canvas.height();
+                let half = (height * 0.5).clamp(4.0, 10.0);
+                text_selection::visuals::paint_text_cursor(ui, &painter,
+                    Rect::from_min_max(point - vec2(0.0, half), point + vec2(0.0, half)), elapsed);
+                return;
+            }
             let next = self
                 .glyph_boxes
                 .iter()
@@ -3299,4 +3512,19 @@ fn backdrop(image: &ColorImage, canvas: Rect, target: Rect) -> Color32 {
     let y = ((point.y - canvas.top()) / canvas.height() * image.size[1] as f32)
         .clamp(0.0, (image.size[1] - 1) as f32) as usize;
     image[(x, y)]
+}
+
+#[cfg(test)]
+#[test]
+fn frame_trace_waits_for_a_new_egui_frame() {
+    let mut editor = Editor::new(1, Id::new("trace-test"), Format::Word, "DOCX".into());
+    editor.frame_trace = Some((8, json!({"page": 1})));
+    editor.draft_trace = Some((9, json!({"page": 1})));
+
+    editor.trace_drawn_frames(9);
+    assert!(editor.frame_trace.is_none());
+    assert!(editor.draft_trace.is_some());
+
+    editor.trace_drawn_frames(10);
+    assert!(editor.draft_trace.is_none());
 }

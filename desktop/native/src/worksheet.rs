@@ -1,7 +1,7 @@
 use super::{cell_position, column_name, rows, text};
 use eframe::egui::*;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Cell = (usize, usize);
 const LIMIT: usize = 1000;
@@ -165,11 +165,12 @@ struct Draft {
 
 type ChangeKey = (usize, Cell);
 type Changes = BTreeMap<ChangeKey, Input>;
-type Undo = Vec<(ChangeKey, Option<Input>)>;
+type Delta = Vec<(ChangeKey, Option<Input>)>;
 
 pub(super) enum Command {
     Close,
     Paste { cell: String, clipboard: String },
+    Preview { changes: Value, generation: u64 },
     Save(Value),
 }
 
@@ -187,7 +188,12 @@ pub(super) struct Editor {
     focus_grid: bool,
     focused_cell: Option<Id>,
     changes: Changes,
-    undo: Vec<Undo>,
+    undo: Vec<Delta>,
+    redo: Vec<Delta>,
+    pilot_cells: BTreeSet<Cell>,
+    generation: u64,
+    preview_needed: bool,
+    confirmed: Value,
     waiting: bool,
     discard: bool,
     error: String,
@@ -217,6 +223,11 @@ impl Editor {
             focused_cell: None,
             changes: Changes::new(),
             undo: Vec::new(),
+            redo: Vec::new(),
+            pilot_cells: BTreeSet::new(),
+            generation: 0,
+            preview_needed: false,
+            confirmed: Value::Null,
             waiting: true,
             discard: false,
             error: String::new(),
@@ -227,7 +238,16 @@ impl Editor {
 
     pub(super) fn load(&mut self, data: Value) {
         self.waiting = false;
-        self.sheets = rows(&data).iter().cloned().map(Sheet::new).collect();
+        let sheets = if data.is_array() {
+            &data
+        } else {
+            &data["sheets"]
+        };
+        self.sheets = rows(sheets).iter().cloned().map(Sheet::new).collect();
+        self.pilot_cells = rows(&data["pilot_cells"])
+            .iter()
+            .filter_map(|cell| cell_position(text(cell)))
+            .collect();
         if self.sheets.is_empty() {
             self.error = "표시할 시트가 없습니다.".into();
             return;
@@ -381,6 +401,8 @@ impl Editor {
                 undo.push((key, previous));
             }
             self.undo.push(undo);
+            self.redo.clear();
+            self.invalidate_preview();
         }
         self.error.clear();
         true
@@ -394,12 +416,60 @@ impl Editor {
         }
     }
 
-    fn undo(&mut self) {
-        if let Some(delta) = self.undo.pop() {
+    fn history(&mut self, redo: bool) {
+        let (source, target) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(delta) = source.pop() {
+            target.push(
+                delta
+                    .iter()
+                    .map(|(key, _)| (*key, self.changes.get(key).cloned()))
+                    .collect(),
+            );
             for (key, value) in delta {
                 self.set_change(key, value);
             }
+            self.invalidate_preview();
             self.error.clear();
+        }
+    }
+
+    fn invalidate_preview(&mut self) {
+        self.generation += 1;
+        self.confirmed = Value::Null;
+        self.preview_needed = !self.pilot_cells.is_empty();
+    }
+
+    fn preview(&mut self) -> Option<Command> {
+        if !std::mem::take(&mut self.preview_needed) || !(1..=128).contains(&self.changes.len()) {
+            return None;
+        }
+        let mut top_left = (usize::MAX, usize::MAX);
+        let mut bottom_right = (0, 0);
+        for (&(tab, cell), input) in &self.changes {
+            if tab != 0
+                || !self.pilot_cells.contains(&cell)
+                || !matches!(input.kind, "text" | "number")
+            {
+                return None;
+            }
+            top_left = (top_left.0.min(cell.0), top_left.1.min(cell.1));
+            bottom_right = (bottom_right.0.max(cell.0), bottom_right.1.max(cell.1));
+        }
+        (Range::new(top_left, bottom_right).size() == self.changes.len()).then(|| {
+            Command::Preview {
+                changes: self.worksheet_changes(),
+                generation: self.generation,
+            }
+        })
+    }
+
+    pub(super) fn previewed(&mut self, data: Value) {
+        if !self.waiting && data["generation"].as_u64() == Some(self.generation) {
+            self.confirmed = data["values"].clone();
         }
     }
 
@@ -488,10 +558,13 @@ impl Editor {
             return None;
         }
         self.waiting = true;
-        let changes = self.changes.iter().map(|(&(tab, cell), input)| {
+        Some(Command::Save(self.worksheet_changes()))
+    }
+
+    fn worksheet_changes(&self) -> Value {
+        Value::Array(self.changes.iter().map(|(&(tab, cell), input)| {
             json!({"sheet": self.sheets[tab].name(), "cell": address(cell), "value_kind": input.kind, "value": input.value})
-        }).collect::<Vec<_>>();
-        Some(Command::Save(json!(changes)))
+        }).collect())
     }
 
     fn clear(&mut self) {
@@ -547,8 +620,12 @@ impl Editor {
         }
         if key(Modifiers::NONE, Key::Escape) {
             ui.memory_mut(|mem| mem.request_focus(name_id));
+        } else if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+            || key(Modifiers::COMMAND, Key::Y)
+        {
+            self.history(true);
         } else if key(Modifiers::COMMAND, Key::Z) {
-            self.undo();
+            self.history(false);
         } else if key(Modifiers::NONE, Key::F2) {
             self.begin_edit(EditLocation::Cell, None);
         } else if key(Modifiers::NONE, Key::Delete) || key(Modifiers::NONE, Key::Backspace) {
@@ -688,7 +765,14 @@ impl Editor {
                     .add_enabled(!editing && !self.undo.is_empty(), Button::new("실행 취소"))
                     .clicked()
                 {
-                    self.undo();
+                    self.history(false);
+                    self.focus_grid = true;
+                }
+                if ui
+                    .add_enabled(!editing && !self.redo.is_empty(), Button::new("다시 실행"))
+                    .clicked()
+                {
+                    self.history(true);
                     self.focus_grid = true;
                 }
                 let save_label = if review {
@@ -795,7 +879,7 @@ impl Editor {
                     });
                 });
         });
-        command
+        command.or_else(|| self.preview())
     }
 
     fn lock_keys(&self, ui: &Ui, id: Id) {
@@ -902,7 +986,12 @@ impl Editor {
                                                 .map(str::to_owned)
                                                 .unwrap_or_else(|| Input::original(raw).value)
                                         },
-                                        |input| input.value.clone(),
+                                        |input| {
+                                            self.confirmed[&addr]
+                                                .as_str()
+                                                .unwrap_or(&input.value)
+                                                .to_owned()
+                                        },
                                     );
                                     let full = format!("{addr} {shown}");
                                     let mut label = RichText::new(if shown.is_empty() {
@@ -1032,8 +1121,16 @@ mod tests {
     }
 
     fn frame(editor: &mut Editor, ctx: &Context, events: Vec<Event>) -> Option<Command> {
+        rendered_frame(editor, ctx, events).0
+    }
+
+    fn rendered_frame(
+        editor: &mut Editor,
+        ctx: &Context,
+        events: Vec<Event>,
+    ) -> (Option<Command>, FullOutput) {
         let mut command = None;
-        let _ = ctx.run(
+        let output = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 520.0))),
                 events,
@@ -1045,7 +1142,66 @@ mod tests {
                 });
             },
         );
-        command
+        (command, output)
+    }
+
+    fn text_rect(output: &FullOutput, label: &str) -> Rect {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                epaint::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text {label:?}"))
+    }
+
+    #[test]
+    fn pilot_draft_confirmation_and_history_use_the_same_grid_layout() {
+        let ctx = Context::default();
+        let mut editor = Editor::new("xlsx".into(), None, None, false);
+        editor.load(json!({
+            "pilot_cells": ["A1", "B1", "C1"],
+            "sheets": [{"name":"Inputs", "cells":{
+                "A1":["3",null,{},"number"], "B1":["old",null,{},"text"], "C1":["keep",null,{},"text"]
+            }, "merges":[]}]
+        }));
+        frame(&mut editor, &ctx, vec![]);
+        let (_, baseline) = rendered_frame(&mut editor, &ctx, vec![]);
+        let neighbor = text_rect(&baseline, "keep");
+        frame(&mut editor, &ctx, vec![Event::Text("7".into())]);
+        let (
+            Some(Command::Preview {
+                changes,
+                generation,
+            }),
+            draft,
+        ) = rendered_frame(&mut editor, &ctx, vec![press(Key::Enter, Modifiers::NONE)])
+        else {
+            panic!("expected a preview request on commit");
+        };
+        assert_eq!(changes[0]["value"], "7");
+        assert_eq!(text_rect(&draft, "keep").min.x, neighbor.min.x);
+        editor.previewed(json!({"generation":generation,"values":{"A1":"7"}}));
+        let (_, confirmed) = rendered_frame(&mut editor, &ctx, vec![]);
+        assert_eq!(text_rect(&draft, "7"), text_rect(&confirmed, "7"));
+        assert_eq!(text_rect(&draft, "keep"), text_rect(&confirmed, "keep"));
+        frame(&mut editor, &ctx, vec![press(Key::Z, Modifiers::COMMAND)]);
+        editor.previewed(json!({"generation":generation,"values":{"A1":"wrong"}}));
+        assert!(editor.confirmed.is_null());
+        assert_eq!(editor.input((0, 0)).value, "3");
+        let redo = frame(
+            &mut editor,
+            &ctx,
+            vec![press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)],
+        );
+        assert!(
+            matches!(redo, Some(Command::Preview { changes: new, generation: id })
+            if id > generation && new == changes)
+        );
+        assert!(matches!(editor.save(), Some(Command::Save(batch)) if batch == changes));
     }
 
     #[test]
