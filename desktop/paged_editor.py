@@ -71,8 +71,8 @@ from editing import (
 import render_trace
 from page_text import embedded_text, spread
 from preview import (
-    MAX_PREVIEW, WORKERS, PreviewError, convert, page_dimensions, preview_path, preview_png,
-    preview_raster, preview_with_cache_state, rhwp_command, run_converter,
+    MAX_PREVIEW, WORKERS, PreviewError, WriterPreviewSession, convert, page_dimensions, preview_cache_path,
+    preview_path, preview_png, preview_raster, preview_with_cache_state, publish_preview, rhwp_command, run_converter,
 )
 from uploads import MAX_FILE
 
@@ -847,6 +847,10 @@ class PagedEditor:
         self.track_changes = extension == "doc" and tracking_enabled(self.data)
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-document-")
         self.current_source = None
+        self.writer = (WriterPreviewSession(Path(self.directory.name))
+                       if extension == "docx" and os.name == "posix"
+                       and os.environ.get("GITDOC_DOCX_REUSE_WRITER") == "1" else None)
+        self.warmed_preview = None
         self.current_key = None
         self.current_preview = None
         self.rendered_pages = OrderedDict()
@@ -914,9 +918,45 @@ class PagedEditor:
         return verified_roundtrip(self.data, structure=False)[0]
 
     def close(self):
+        self.close_writer()
         if self.native:
             self.native.close()
         self.directory.cleanup()
+
+    def close_writer(self):
+        if self.writer is not None:
+            self.writer.close()
+            self.writer = None
+
+    def warm_preview(self, number, text_edit):
+        """Prepare the draft's PDF and raster using the exact confirmation inputs."""
+        started = time.perf_counter()
+        data = self.apply(self.data, None, text_edit, None, None)
+        render_trace.record("edit_apply", (time.perf_counter() - started) * 1000,
+                            extension="docx", text_edit=True)
+        key = hashlib.sha256(data).hexdigest()
+        pdf = preview_path("docx", key, lambda: data, writer=self.writer, cache=Path(self.directory.name))
+        previous = self.warmed_preview
+        try:
+            number = max(1, min(len(page_dimensions(pdf)), number))
+            preview_png(pdf, number, prefer_pdfium=True)
+        except Exception:
+            if previous is None or previous[1] != pdf:
+                pdf.unlink(missing_ok=True)
+            raise
+        if previous is not None and previous[1] != pdf:
+            previous[1].unlink(missing_ok=True)
+        self.warmed_preview = key, pdf
+        return key
+
+    def publish_warmed_preview(self, digest):
+        warmed = self.warmed_preview
+        if warmed is not None and warmed[0] == digest and warmed[1].name == preview_cache_path("docx", digest).name:
+            try:
+                publish_preview("docx", digest, warmed[1])
+            except (OSError, PreviewError):
+                # A saved revision can render through the normal cache on reopen.
+                pass
 
     def disable_native(self, phase, error):
         self.native_fallback = f"{phase}: {type(error).__name__}"
@@ -1044,11 +1084,15 @@ class PagedEditor:
         changed = key != self.current_key
         # Only reuse frames when the conversion PDF predates this request.
         # Its name incorporates the font policy as well as the source digest.
-        docx_preview, warm_preview = (None, False)
+        docx_preview, cached_pdf = (None, False)
         if self.extension == "docx":
-            docx_preview, warm_preview = preview_with_cache_state("docx", key, lambda: data)
+            warmed = self.warmed_preview
+            draft_cache = warmed[1].parent if warmed is not None and warmed[0] == key else None
+            docx_preview, cached_pdf = preview_with_cache_state(
+                "docx", key, lambda: data, writer=self.writer, cache=draft_cache,
+            )
         changed = changed or docx_preview != self.current_preview
-        if warm_preview and not changed:
+        if cached_pdf and not changed:
             page = max(1, min(self.page_count, number))
             cached = self.rendered_pages.get(page)
             if (cached is not None and keep_inline_shape is None and table_layout is None
@@ -1064,11 +1108,11 @@ class PagedEditor:
                 self.move_layout = uuid4().hex
                 return dict(cached, move_layout=self.move_layout)
         result = self.render_page(
-            data, number, key, changed, docx_preview, warm_preview, keep_inline_shape=keep_inline_shape,
+            data, number, key, changed, docx_preview, cached_pdf, keep_inline_shape=keep_inline_shape,
             table_layout=table_layout, follow_word=follow_word, moved_object=moved_object,
             preserve_hangul_text=preserve_hangul_text,
         )
-        if warm_preview:
+        if cached_pdf:
             snapshot = dict(result)
             # The full search index is sent only when the layout changes.
             snapshot.pop("word_search_pages", None)
@@ -1079,7 +1123,7 @@ class PagedEditor:
                 self.rendered_pages.popitem(last=False)
         return result
 
-    def render_page(self, data, number, key, changed, docx_preview, warm_preview, *,
+    def render_page(self, data, number, key, changed, docx_preview, cached_pdf, *,
                     keep_inline_shape, table_layout, follow_word, moved_object, preserve_hangul_text):
         extension = self.source_extension
         direct_hangul_layout = True
@@ -1365,7 +1409,7 @@ class PagedEditor:
                             right / render_bounds["w"], bottom / render_bounds["h"]]
                            for left, top, right, bottom in caret["rects"]])
         else:
-            if warm_preview:
+            if cached_pdf:
                 png = self.cached_preview_image(pdf, number)
             else:
                 png = Path(self.directory.name) / "document.png"
@@ -1380,7 +1424,7 @@ class PagedEditor:
                     if item.get("hangul_character_effects") and not item.get("glyph_boxes"):
                         item["hangul_character_sizes"] = declared_sizes(item["id"], item["text"])
             background = {"image": str(png)}
-            if warm_preview:
+            if cached_pdf:
                 background["immutable_image"] = True
             if self.native_fallback:
                 background["native_fallback"] = self.native_fallback

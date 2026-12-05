@@ -300,11 +300,8 @@ class DocxCommandTests(unittest.TestCase):
         command = [sys.executable, "-m", "desktop.bridge"]
         if direct:
             command = [sys.executable, "-c", """
-import subprocess
 import preview
-def render(args, cwd, env=None, *, timeout=45, macos_socket=None):
-    return subprocess.run(args, cwd=cwd, env=env, check=True, capture_output=True, timeout=timeout).stdout
-preview.run_converter = render
+preview.converter_args = lambda args, macos_socket=None: args
 from desktop.bridge import main
 main()
 """]
@@ -318,7 +315,8 @@ main()
             Image.new("RGB", (60, 30), "#165ca4").save(image)
 
             env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TMPDIR", "DOCVERS_SOFFICE",
-                                                    "DOCVERS_FONT_DIRS", "SYSTEMROOT") if key in os.environ}
+                                                    "DOCVERS_FONT_DIRS", "SAL_USE_VCLPLUGIN", "SYSTEMROOT")
+                   if key in os.environ}
             env["HOME"] = str(folder)
             env["DOCVERS_DB"] = str(folder / "synthetic.sqlite3")
             self.assertEqual(env.get("HOME"), directory, "Bridge startup needs HOME for unmapped UIDs")
