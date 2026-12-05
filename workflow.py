@@ -41,7 +41,8 @@ def save_proposal(document_id, name, base, upload, reason, *, page_edit=None, us
         return append_version(db, active, upload, reason, status, page_edit=page_edit)
 
 
-def save_document_edit(document_id, name, base, fields, reason, expected_mode=None, *, source=None, use_workspace_policy=False):
+def save_document_edit(document_id, name, base, fields, reason, expected_mode=None, *,
+                       source=None, use_workspace_policy=False, worksheet_pilot=False):
     reason = reason_for(reason.strip() or "문서 편집")
     with database() as db:
         active = require(find_branch(db, document_id, name), "브랜치")
@@ -56,7 +57,8 @@ def save_document_edit(document_id, name, base, fields, reason, expected_mode=No
     if item["extension"] == "pdf":
         updated, page_edit = edit_pdf(item["content"], fields, source[-1] if source else None)
     else:
-        updated = modify_document(item["extension"], item["content"], fields, MAX_FILE)
+        updated = modify_document(item["extension"], item["content"], fields, MAX_FILE,
+                                  worksheet_pilot=worksheet_pilot)
     return save_proposal(document_id, name, base, prepare_upload(item["filename"], updated), reason,
                          page_edit=page_edit, use_workspace_policy=use_workspace_policy)
 
