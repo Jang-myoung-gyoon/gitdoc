@@ -2168,6 +2168,32 @@
       }
     },
     {
+      "id": "editor.hangul.native-resident-edits",
+      "surface": ["desktop"],
+      "platforms": ["macos"],
+      "formats": ["hwp", "hwpx"],
+      "entry_point": "한글 캔버스 → 본문 입력, 글자 크기, 글자 색",
+      "fixture": "합성 단일 페이지와 다중 페이지 HWP/HWPX",
+      "steps": [
+        "본문 문단에 연속 입력·삭제·선택 교체 후 같은 범위에 글자 크기와 색 적용",
+        "확정 프레임의 워커 리비전, 캐럿·선택 좌표와 픽셀이 같은 레이아웃에서 나왔는지 확인",
+        "Undo/Redo, 같은 형식 저장 후 새 세션 재열기, 여러 줄 입력의 기존 경로 폴백 확인"
+      ],
+      "expected_target": "대상 글자·크기·색 변경과 text_backend/format_backend = native-rhwp",
+      "expected_unchanged_neighbor": "앞뒤 줄 서식, 다른 문단 본문과 대상 외 패키지 파트·HWP 스트림",
+      "evidence": ["tests/test_hangul_native_edits.py 결과", "native_hangul_resident_edits_to_submitted_canvas 화면", "native_frame timings·calls", "저장·재열기 결과"],
+      "source_evidence": ["desktop/hangul-native/src/main.rs", "desktop/hangul_native.py", "desktop/paged_editor.py"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_hangul_native_edits.py", "desktop/native/src/presentation/workspace.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "빌드한 워커로 합성 4파일의 입력·크기·색 편집, 초안·확정 프레임과 저장·재열기를 계측하고 p50/p95/최대와 호출 수를 기록한다."
+      }
+    },
+    {
       "id": "editor.hangul.typography",
       "surface": [
         "desktop"

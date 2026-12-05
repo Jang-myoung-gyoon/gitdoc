@@ -78,6 +78,8 @@ from uploads import MAX_FILE
 
 HANGUL_EXTENSIONS = ("hwp", "hwpx")
 PAGE_CACHE_SIZE = 6
+# Character formats applied to the resident macOS rhwp document before the legacy converters.
+NATIVE_FORMATS = ("font", "size", "color")
 SHAPE_EDITS = ("delete_shape", "shape_up", "shape_down", "shape_size")
 # HWP 5 FileHeader properties: password, distribution, DRM and certificate flags.
 HWP_READ_ONLY = sum(1 << bit for bit in (1, 2, 4, 7, 8, 9, 10))
@@ -879,6 +881,10 @@ class PagedEditor:
         self.native = None
         self.native_executable = native_worker() if extension in HANGUL_EXTENSIONS else None
         self.native_fallback = None
+        # Body texts expected after a resident-worker edit, keyed by the checkpoint digest.
+        self.native_expected = {}
+        self.native_caret = None
+        self.native_text_applied = False
         if extension == "hwp":
             with olefile.OleFileIO(io.BytesIO(data)) as document:
                 header = document.openstream("FileHeader").read(40)
@@ -926,32 +932,85 @@ class PagedEditor:
         if self.native is None:
             self.native = NativeHangul(self.native_executable)
         self.native.load(self.extension, data, key)
-        return self.native.render(max(1, number), key != self.current_key)
+        caret, self.native_caret = self.native_caret, None
+        return self.native.render(max(1, number), key != self.current_key, caret)
 
-    def native_font(self, number, source, target, value, selection):
+    def native_selected(self, target, source):
+        """The visible body paragraph that the resident worker may edit, or None."""
         identity = (target or {}).get("id")
-        selected = next((item for item in self.page_objects if item["id"] == identity), None)
         if (self.native is None or self.native.digest != self.current_key
-                or number != self.current_page or type(identity) is not int or not isinstance(value, str)
-                or not selected or not selected.get("hangul_format") or not selected.get("glyph_boxes")):
+                or hashlib.sha256(source).hexdigest() != self.current_key
+                or type(identity) is not int):
+            return None
+        selected = next((item for item in self.page_objects if item["id"] == identity), None)
+        if not selected or not selected.get("hangul_format") or not selected.get("glyph_boxes"):
+            return None
+        return selected
+
+    def native_checkpoint(self, source, data, section, *, doc_info):
+        if self.extension == "hwp":
+            verify_hwp_streams(source, io.BytesIO(data), section, doc_info=doc_info)
+        else:
+            mutable = {f"Contents/section{section}.xml"} | ({"Contents/header.xml"} if doc_info else set())
+            with open_package(source) as before, open_package(data) as after:
+                entries = set(before.namelist())
+                if entries != set(after.namelist()) or any(
+                        before.read(name) != after.read(name) for name in entries - mutable):
+                    raise ValueError("native HWPX checkpoint changed unrelated parts")
+        key = hashlib.sha256(data).hexdigest()
+        self.native.digest = key
+        return key
+
+    def native_format(self, number, source, target, operation, value, selection):
+        selected = self.native_selected(target, source)
+        if (selected is None or number != self.current_page
+                or not (operation == "font" and isinstance(value, str)
+                        or operation == "size" and type(value) is int and 7 <= value <= 72
+                        or operation == "color" and isinstance(value, str)
+                        and re.fullmatch("[0-9A-Fa-f]{6}", value))):
             return None
         span = selection or [0, len(selected["text"])]
         if (not isinstance(span, list) or len(span) != 2 or any(type(i) is not int for i in span)
                 or not 0 <= span[0] <= span[1] <= len(selected["text"])):
             return None
         if span[0] == span[1]:
+            if operation == "color":
+                # The legacy path asks for a range first; keep that behavior.
+                return None
             span = [0, len(selected["text"])]
-        data = self.native.font(identity, selected["text"], value, span)
-        if self.extension == "hwp":
-            verify_hwp_streams(source, io.BytesIO(data), identity >> 32, doc_info=True)
-        else:
-            mutable = {"Contents/header.xml", f"Contents/section{identity >> 32}.xml"}
-            with open_package(source) as before, open_package(data) as after:
-                entries = set(before.namelist())
-                if entries != set(after.namelist()) or any(
-                        before.read(name) != after.read(name) for name in entries - mutable):
-                    raise ValueError("native HWPX checkpoint changed unrelated parts")
-        self.native.digest = hashlib.sha256(data).hexdigest()
+        identity = selected["id"]
+        data = self.native.format(identity, selected["text"], operation, value, span)
+        key = self.native_checkpoint(source, data, identity >> 32, doc_info=True)
+        self.native_expected = {key: dict(self.texts)}
+        self.native_caret = {"section": identity >> 32, "paragraph": (identity & 0xffffffff) - 1,
+                             "first": span[0], "last": span[1]}
+        return data
+
+    def native_text(self, source, identity, original, edited):
+        """Single-paragraph insert, delete or selection replacement on the resident document."""
+        selected = self.native_selected({"id": identity}, source)
+        if (selected is None or selected["text"] != original or original == edited
+                or any(char in text for text in (original, edited) for char in "\n\r\t")):
+            return None
+        first = 0
+        limit = min(len(original), len(edited))
+        while first < limit and original[first] == edited[first]:
+            first += 1
+        suffix = 0
+        while suffix < limit - first and original[-1 - suffix] == edited[-1 - suffix]:
+            suffix += 1
+        last, inserted = len(original) - suffix, edited[first:len(edited) - suffix]
+        try:
+            data = self.native.text(identity, original, first, last, inserted)
+            section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+            key = self.native_checkpoint(source, data, section, doc_info=False)
+        except (OSError, ValueError, KeyError, BadZipFile) as error:
+            self.disable_native("text", error)
+            return None
+        self.native_expected = {key: {**self.texts, (section, paragraph): edited}}
+        caret = first + len(inserted)
+        self.native_caret = {"section": section, "paragraph": paragraph, "first": caret, "last": caret}
+        self.native_text_applied = True
         return data
 
     def cached_preview_image(self, pdf, number):
@@ -1068,8 +1127,11 @@ class PagedEditor:
                 if changed:
                     content = (native_xml if extension == "hwp" else data) if native_frame else hangul_xml(source)
                     texts = dict(hwp_paragraphs(content))
-                    if preserve_hangul_text and texts != self.texts:
-                        raise ValueError("native font checkpoint changed body text")
+                    expected_texts = self.native_expected.pop(key, None) if native_frame else None
+                    if expected_texts is None and preserve_hangul_text:
+                        expected_texts = self.texts
+                    if expected_texts is not None and texts != expected_texts:
+                        raise ValueError("native checkpoint changed unrelated body text")
                     shapes = shape_catalog(content, hangul=True) if self.hwp_shapes_allowed else []
                     formatting, paragraph_formats, hangul_fonts = (
                         formatting_catalog(content) if self.hwp_shapes_allowed else (set(), set(), [])
@@ -1289,7 +1351,19 @@ class PagedEditor:
             raw = Path(self.directory.name) / "page.rgba"
             raw.write_bytes(pixels)
             background = {"native_frame": {"path": str(raw), "width": native["width"], "height": native["height"],
-                                           "revision": key, "page": number, "tree_builds": native["treeBuilds"]}}
+                                           "revision": key, "page": number, "tree_builds": native["treeBuilds"],
+                                           "worker_revision": native["revision"],
+                                           "timings": native.get("timings", {}),
+                                           "edit": self.native.last_edit if self.native else None,
+                                           "calls": dict(self.native.calls) if self.native else {}}}
+            caret = native.get("caret")
+            if caret and caret.get("rects"):
+                # Caret and selection come from the same layout revision as these pixels.
+                background["native_frame"]["caret"] = dict(
+                    caret, id=hwp_id(caret["section"], caret["paragraph"]),
+                    rects=[[left / render_bounds["w"], top / render_bounds["h"],
+                            right / render_bounds["w"], bottom / render_bounds["h"]]
+                           for left, top, right, bottom in caret["rects"]])
         else:
             if warm_preview:
                 png = self.cached_preview_image(pdf, number)
@@ -1375,7 +1449,9 @@ class PagedEditor:
         copied = self.word_format_copied
         copied_text = self.word_text_copied
         text_anchor = None
-        native_font_applied = False
+        native_format_applied = False
+        self.native_text_applied = False
+        self.native_caret = None
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             identity = (text_edit.get("target") or target or {}).get("id")
             if type(identity) is int:
@@ -1498,12 +1574,13 @@ class PagedEditor:
             found = {"replace_applied": True}
         elif (text_edit or operation) and not (operation == "page" and not text_edit):
             updated = None
-            if operation == "font" and not text_edit and self.native:
+            if (operation in NATIVE_FORMATS and self.extension in HANGUL_EXTENSIONS
+                    and not text_edit and self.native):
                 try:
-                    updated = self.native_font(number, source, target, value, selection)
-                    native_font_applied = updated is not None
+                    updated = self.native_format(number, source, target, operation, value, selection)
+                    native_format_applied = updated is not None
                 except (OSError, ValueError, KeyError, BadZipFile) as error:
-                    self.disable_native("font", error)
+                    self.disable_native(operation, error)
             if updated is None:
                 updated = self.apply(source, operation, text_edit, target, value, selection)
             if self.extension == "doc" and operation in (
@@ -1586,24 +1663,33 @@ class PagedEditor:
         previous_key = self.current_key
         with render_trace.span("frame_ready", extension=self.extension) as trace:
             try:
-                result = self.render(updated, number, preserve_hangul_text=native_font_applied, **render_options)
+                result = self.render(updated, number, preserve_hangul_text=native_format_applied, **render_options)
             except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
                 if not self.native_executable:
                     raise
                 self.disable_native("render", error)
                 trace["native_fallback"] = True
-                if native_font_applied:
+                if self.native_text_applied and self.extension in HANGUL_EXTENSIONS:
+                    # The edit has not entered history yet. Replay it with the legacy converter.
+                    trace["replayed"] = True
+                    return self.page(number, operation, text_edit, target, value, selection, text_span, font_revision)
+                if native_format_applied:
                     updated = self.apply(source, operation, text_edit, target, value, selection)
-                    native_font_applied = False
+                    native_format_applied = False
                 result = self.render(updated, number, **render_options)
             digest = result.get("edit_digest")
             trace.update(version=render_trace.version(digest), changed_layout=digest != previous_key,
                          page=result.get("page"), count=result.get("count"),
                          backend="native" if result.get("native_frame") else "pdf")
-        if operation == "font" and self.extension in HANGUL_EXTENSIONS:
-            result["font_backend"] = "native-rhwp" if native_font_applied else "legacy"
-            if not native_font_applied and "native_fallback" not in result:
-                result["native_fallback"] = "font: unsupported selection or native worker unavailable"
+        if operation in NATIVE_FORMATS and self.extension in HANGUL_EXTENSIONS:
+            backend = "native-rhwp" if native_format_applied else "legacy"
+            result["format_backend"] = backend
+            if operation == "font":
+                result["font_backend"] = backend
+            if not native_format_applied and "native_fallback" not in result:
+                result["native_fallback"] = f"{operation}: unsupported selection or native worker unavailable"
+        if text_edit and self.extension in HANGUL_EXTENSIONS:
+            result["text_backend"] = "native-rhwp" if self.native_text_applied else "legacy"
         # A deletion can remove a block and renumber following blocks. Never select its successor.
         if expected is not None and found and not any(
                 item["id"] == follow_word and item["text"] == expected for item in result["objects"]):
@@ -1828,6 +1914,8 @@ class PagedEditor:
         sizes = valid_size_runs(ranges, edited, 7, 72)
         if sizes and not self.hwp_shapes_allowed:
             raise ValueError("보호된 한글 문서의 글자 크기를 바꿀 수 없습니다.")
+        if not sizes and self.native and (native := self.native_text(source, identity, original, edited)):
+            return native
         section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
         with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
             folder = Path(work)
