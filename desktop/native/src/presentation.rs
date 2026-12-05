@@ -1557,7 +1557,8 @@ impl Editor {
                 && self.doc_canvas_has_focus(ui.ctx());
             self.doc_clipboard_keys.filter(ui.ctx(), focused);
         }
-        if self.inline_cell.is_none() && let Some(command) = self.docx_vertical_key(ui.ctx()) {
+        self.prepare_vertical_input(ui.ctx());
+        if self.inline_cell.is_none() && let Some(command) = self.vertical_key(ui.ctx()) {
             return Some(command);
         }
         self.docx_guard_span_input(ui.ctx());
@@ -2476,7 +2477,7 @@ impl Editor {
                 .interactive(can_type && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
-            if docx && edit.changed() {
+            if (docx && edit.changed()) || self.format == Format::Hangul {
                 self.docx_selection.remember_draft(&rendered.galley, rendered.galley_pos, canvas);
             }
             if mapped_pointer && self.text_drag.is_none() {
