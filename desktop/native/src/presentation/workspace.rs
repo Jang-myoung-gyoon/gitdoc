@@ -2426,6 +2426,78 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn selected_hangul_table_owns_one_clipboard_command_per_keystroke() {
+        let ctx = Context::default();
+        let size = vec2(1000.0, 1000.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.zoom = 125.0;
+        editor.edit_digest = "original".into();
+        editor.page_moves.replace_layout(&json!({
+            "move_layout": "clip-layout",
+            "object_moves": [{
+                "kind": "table", "address": [0, 5, 0], "box": [0.3, 0.15, 0.5, 0.21],
+                "targets": [{"address": [0, 2], "edge": "after", "line": [0.15, 0.45, 0.8]}]
+            }]
+        }));
+        let marker = "A\tB\n[GitDoc 표 조각 0123456789abcdef]";
+        let table_command = |command: Option<Command>| match command {
+            Some(Command::Page(params)) if params["operation"] == "table_clipboard" => Some(params["value"].clone()),
+            _ => None,
+        };
+        // Without an object selection the shortcuts are not table commands.
+        assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Copy, Event::Cut]).1).is_none());
+        let texture = editor.image.as_ref().unwrap().id();
+        let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+        let canvas = output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).expect("page canvas");
+        let border = pos2(canvas.left() + canvas.width() * 0.3 - 2.0, canvas.top() + canvas.height() * 0.18);
+        assert!(click(&ctx, &mut editor, size, border).is_none());
+
+        // Duplicate platform events for one keystroke produce a single copy request.
+        let copy = table_command(frame(&ctx, &mut editor, size, vec![Event::Copy, Event::Copy]).1)
+            .expect("table copy");
+        assert_eq!(copy["action"], "copy");
+        assert_eq!(copy["address"], json!([0, 5, 0]));
+        assert_eq!((copy["layout"].as_str(), copy["digest"].as_str()), (Some("clip-layout"), Some("original")));
+        // A repeated cut while the copy is pending is held, not sent or given to the text.
+        assert!(frame(&ctx, &mut editor, size, vec![Event::Cut]).1.is_none());
+        editor.waiting = false;
+        let cut = table_command(frame(&ctx, &mut editor, size, vec![Event::Cut]).1).expect("table cut");
+        assert_eq!(cut["action"], "cut");
+        editor.waiting = false;
+        // External clipboard text is never a table paste.
+        assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Paste("external".into())]).1).is_none());
+        let paste = table_command(frame(&ctx, &mut editor, size, vec![Event::Paste(marker.into())]).1)
+            .expect("paste after the selected table");
+        assert_eq!(paste["destination"], json!({"table": [0, 5, 0]}));
+        assert_eq!(paste["clipboard"], marker);
+        editor.waiting = false;
+
+        // The engine's fragment text reaches the system clipboard unchanged.
+        let output = ctx.run(RawInput::default(), |ctx| {
+            editor.copy_table_fragment(ctx, &json!({"table_clipboard": {"text": marker}}));
+        });
+        assert!(output.platform_output.commands.iter().any(|command| matches!(command,
+            OutputCommand::CopyText(value) if value == marker)));
+
+        // A body caret receives the table; ordinary text keeps the text paste.
+        editor.page_moves.clear_selection();
+        let body = Target { id: 1, cell: None };
+        editor.start_text(body, Some(4));
+        frame(&ctx, &mut editor, size, vec![]);
+        let paste = table_command(frame(&ctx, &mut editor, size, vec![Event::Paste(marker.into())]).1)
+            .expect("paste at the caret");
+        assert_eq!(paste["destination"], json!({"id": 1, "offset": 4}));
+        editor.waiting = false;
+        assert!(frame(&ctx, &mut editor, size, vec![Event::Paste(" plain".into())]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Body plain");
+        // Copy and cut of body text never become table commands without an object selection.
+        assert!(table_command(frame(&ctx, &mut editor, size, vec![Event::Copy]).1).is_none());
+    }
+
+    #[test]
     fn shape_toolbar_selects_the_second_duplicate_and_respects_the_contextual_order() {
         for (format, size, title, second_shape) in [
             (

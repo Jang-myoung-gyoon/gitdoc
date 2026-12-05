@@ -8,6 +8,7 @@ mod object_move;
 pub(crate) mod pixel_qa;
 mod shape_tools;
 mod table_cells;
+mod table_clipboard;
 mod text_history;
 mod text_sizes;
 mod toolbar;
@@ -516,6 +517,7 @@ impl Editor {
         if let Some(copied) = result["word_text_copied"].as_bool() {
             self.word_text_copied = copied;
         }
+        self.copy_table_fragment(ctx, result);
         self.undo = result["undo"] == true;
         self.redo = result["redo"] == true;
         self.dirty = result["dirty"] == true;
@@ -666,6 +668,7 @@ impl Editor {
             .sort_by_cached_key(|name| (!hangul_font_families.contains(name), name.to_lowercase()));
         self.font_families.dedup();
         self.page_moves.replace_layout(result);
+        self.show_table_clipboard(result);
         self.hangul_language_fonts =
             serde_json::from_value(result["hangul_language_fonts"].clone()).unwrap_or_default();
         self.page_tables = serde_json::from_value(result["tables"].clone()).unwrap_or_default();
@@ -1284,6 +1287,7 @@ impl Editor {
                     | "delete_object"
                     | "delete_table"
                     | "move_page_object"
+                    | "table_clipboard"
                     | "doc_shape_color"
                     | "doc_picture"
                     | "doc_table"
@@ -1940,6 +1944,11 @@ impl Editor {
             return self.move_doc_caret(ui.ctx(), target, range);
         }
         action = action.or(doc_action).or_else(|| (!doc).then(|| self.shortcuts(ui.ctx())).flatten());
+        if let Some((operation @ ("copy" | "cut"), _)) = &action
+            && let Some(handled) = self.toolbar_table_clipboard(ui.ctx(), operation)
+        {
+            return handled;
+        }
         match action {
             Some(("select", value)) => {
                 self.selected_shape = None;
@@ -2434,6 +2443,10 @@ impl Editor {
         );
         if let Some(value) = drop {
             return Some(self.request(ui.ctx(), "move_page_object", value));
+        }
+        // Before the body and cell editors read this frame's clipboard events.
+        if let Some(command) = self.route_table_clipboard(ui.ctx()) {
+            return Some(command);
         }
         let mapped_cell = !handling_move && !picking && self.track_hangul_cell_pointer(ui, canvas);
         let mapped_pointer = handling_move || mapped_cell || (!picking

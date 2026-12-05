@@ -18,7 +18,7 @@ import olefile
 from lxml import etree
 from pypdfium2 import PdfiumError
 
-from desktop import docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move
+from desktop import docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move, table_clipboard
 from desktop.cell_text import UNSAFE_CELL, validate_edits
 from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
@@ -1782,6 +1782,8 @@ class PagedEditor:
                     selection_change = ((item["text"], selection), (expected, span))
         elif operation == "move_page_object":
             updated, moved_object = self.move_page_object(source, number, text_edit, value)
+        elif operation == "table_clipboard":
+            updated, found = self.table_clipboard(source, number, text_edit, value)
         elif operation == "replace_all":
             if self.track_changes:
                 raise ValueError("모두 바꾸려면 먼저 변경 추적을 끄세요.")
@@ -2037,6 +2039,82 @@ class PagedEditor:
             document.write_bytes(binary)
             object_move.verify_hwp_order(updated, hangul_xml(document), section)
         return binary
+
+    def table_clipboard(self, source, number, text_edit, value):
+        """Copy, cut or paste a selected body table as a native fragment of this format."""
+        clip = table_clipboard
+        if self.extension not in HANGUL_EXTENSIONS:
+            raise ValueError(clip.SCOPE)
+        if not self.hwp_shapes_allowed:
+            raise ValueError(clip.PROTECTED)
+        action = value.get("action") if isinstance(value, dict) else None
+        if (action not in ("copy", "cut", "paste") or text_edit or type(number) is not int
+                or number != self.current_page or value.get("digest") != self.current_key
+                or hashlib.sha256(source).hexdigest() != self.current_key):
+            raise ValueError(object_move.STALE)
+        xml = self.hwp_move_xml if self.extension == "hwp" else source
+        if xml is None:
+            raise ValueError(clip.PROTECTED)
+        label = self.extension.upper()
+        if action in ("copy", "cut"):
+            address = value.get("address")
+            if (self.move_layout is None or value.get("layout") != self.move_layout
+                    or value.get("kind") != "table"):
+                raise ValueError(object_move.STALE)
+            move = next((move for move in self.object_moves
+                         if move["kind"] == "table" and move["address"] == address), None)
+            if move is None:
+                raise ValueError(clip.SELECT)
+            if move.get("reason"):
+                raise ValueError(clip.UNSUPPORTED)
+            if action == "copy":
+                fragment, updated = clip.copy_table(self.extension, source, xml, address), source
+            else:
+                fragment, updated = clip.cut_table(self.extension, source, xml, address, self.hangul_package)
+            # The source is removed only by returning `updated` after the fragment is kept.
+            clip.CLIPBOARD.keep(fragment)
+            verb = "복사했" if action == "copy" else "잘라냈"
+            message = (f"표를 {verb}습니다. GitDoc 안에서 서식 정의가 같은 {label} 문서의 "
+                       "본문 문단 처음·끝이나 선택한 표 뒤에 붙여 넣을 수 있습니다.")
+            return updated, {"table_clipboard": {"action": action, "text": fragment.text,
+                                                 "address": address, "message": message}}
+        fragment = clip.CLIPBOARD.resolve(value.get("clipboard"))
+        section, paragraph, edge = self.table_destination(value.get("destination"))
+        updated = clip.paste_table(self.extension, source, xml, fragment, section, paragraph, edge,
+                                   self.hangul_package)
+        return updated, {"table_clipboard": {"action": "paste", "message": "표를 붙여 넣었습니다."}}
+
+    def table_destination(self, destination):
+        clip = table_clipboard
+        if not isinstance(destination, dict):
+            raise ValueError(clip.BOUNDARY)
+        if "table" in destination:
+            address = destination["table"]
+            if not any(move["kind"] == "table" and move["address"] == address and not move.get("reason")
+                       for move in self.object_moves) or len(address) != 3:
+                raise ValueError(clip.SELECT)
+            return address[0], address[1], "after"
+        identity, offset = destination.get("id"), destination.get("offset")
+        if type(identity) is not int or type(offset) is not int:
+            raise ValueError(clip.BOUNDARY)
+        item = next((item for item in self.page_objects if item["id"] == identity), None)
+        address = identity >> 32, (identity & 0xffffffff) - 1
+        text = self.texts.get(address)
+        if item is None or text is None:
+            raise ValueError(clip.BOUNDARY)
+        fragment = item.get("hangul_fragment")
+        offset += fragment[0] if fragment else 0
+        if offset == len(text):
+            return address[0], address[1], "after"
+        if offset == 0:
+            return address[0], address[1], "before"
+        raise ValueError(clip.BOUNDARY)
+
+    def hangul_package(self, binary):
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+            document = Path(work) / f"table.{self.extension}"
+            document.write_bytes(binary)
+            return hangul_xml(document)
 
     def resize_page_object(self, source, move, delta):
         if not move.get("resize"):
