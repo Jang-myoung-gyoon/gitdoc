@@ -271,6 +271,7 @@ pub struct Editor {
     pending_event: Option<Event>,
     pending_insertion: Option<(&'static str, Value)>,
     find_replace: find_replace::FindReplace,
+    word_find: find_replace::WordFind,
     doc_clipboard_keys: doc_keys::ClipboardKeys,
     docx_selection: docx_selection::Selection,
     word_styles: Vec<WordStyle>,
@@ -362,6 +363,7 @@ impl Editor {
             pending_event: None,
             pending_insertion: None,
             find_replace: find_replace::FindReplace::default(),
+            word_find: find_replace::WordFind::default(),
             doc_clipboard_keys: doc_keys::ClipboardKeys::default(),
             docx_selection: docx_selection::Selection::default(),
             word_styles: Vec::new(),
@@ -439,6 +441,7 @@ impl Editor {
         result: &Value,
         preview: Option<PageImage>,
     ) -> Result<(), String> {
+        self.word_find.load_pages(&result["word_search_pages"]);
         self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
         self.find_replace.applied = result["replace_applied"] == true;
         self.word_styles = serde_json::from_value(result["word_styles"].clone()).unwrap_or_default();
@@ -681,6 +684,12 @@ impl Editor {
         }
         self.waiting = false;
         self.error = None;
+        if std::mem::take(&mut self.word_find.navigating) && result["word_search_pages"].is_array() {
+            // Navigation can commit a draft and repaginate. Search the new
+            // index rather than using offsets from the previous layout.
+            self.word_find.clear();
+            self.search_docx();
+        }
         if let Some(cell) = self.next_cell.take() {
             self.focus_inline(cell);
             self.reveal_table = true;
@@ -710,6 +719,9 @@ impl Editor {
     }
 
     pub fn set_error(&mut self, error: String) {
+        if self.word_find.navigating {
+            self.word_find.clear();
+        }
         self.waiting = false;
         self.next_cell = None;
         if let Some(cell) = &mut self.inline_cell {
@@ -1495,6 +1507,36 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        let command = self.show_editor(ui, title, version);
+        if !self.is_docx() {
+            return command;
+        }
+        if !self.word_find.navigating && self.word_find.draft_changed(self.text.as_ref()) {
+            self.word_find.clear();
+            ui.ctx().request_repaint();
+        } else if command.is_some() || self.saving || self.closing {
+            self.word_find.clear();
+        }
+        if let Some(hit) = self.word_find.advance(ui.ctx()) {
+            self.word_find.visible = hit;
+            self.word_find.missed = hit.is_none();
+            self.word_find.reveal = hit.is_some();
+            ui.ctx().request_repaint();
+            if let Some((hit, _)) = hit && hit.page != self.page {
+                self.word_find.navigating = true;
+                return Some(self.request(ui.ctx(), "page", json!(hit.page)));
+            }
+        }
+        command
+    }
+
+    fn search_docx(&mut self) {
+        let draft = self.text.as_ref().filter(|edit| edit.value != edit.original)
+            .map(|edit| (edit.target, edit.value.clone()));
+        self.word_find.submit(self.page, self.find_replace.query().to_owned(), draft);
+    }
+
+    fn show_editor(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
         self.page_moves.cancel_on_escape(ui.ctx());
         if self.pending_input.is_none() {
             self.typefaces.clear_preview(ui.ctx());
@@ -1506,10 +1548,14 @@ impl Editor {
         let doc_keys = doc && self.doc_keys_available(ui.ctx());
         let mut doc_find = None;
         let mut doc_nav = None;
+        if self.is_docx() && self.word_find.navigating && self.find_replace.close_on_escape(ui.ctx()) {
+            self.word_find.clear();
+        }
         if self.engine_ready() && !self.saving && !self.closing
             && self.cell_draft.is_none() && self.grid_removal.is_none() && (!doc || doc_keys)
         {
             if self.find_replace.close_on_escape(ui.ctx()) {
+                self.word_find.clear();
                 self.focus_text(ui.ctx());
                 self.error = None;
             }
@@ -1703,6 +1749,11 @@ impl Editor {
             {
                 self.error = Some("선택한 새 글자는 입력 내용을 반영한 뒤 글꼴을 바꿀 수 있습니다.".into());
                 self.focus_text(ui.ctx());
+                None
+            }
+            Some(("find", _)) if self.is_docx() => {
+                self.pending_insertion = None;
+                self.search_docx();
                 None
             }
             Some((name, value)) => {
@@ -2013,6 +2064,14 @@ impl Editor {
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        let find_hit = self.word_find.visible.map(|(hit, _)| hit)
+            .filter(|hit| hit.page == self.page && !self.word_find.navigating);
+        if let Some(hit) = find_hit
+            && let Some(object) = self.objects.iter().find(|object| object.target.id == hit.id)
+            && !self.text.as_ref().is_some_and(|edit| edit.target == object.target && edit.changed())
+        {
+            self.word_find.paint_match(ui, canvas, object.rendered_selection_rects(canvas, hit.start, hit.end));
+        }
         if self.show_paragraph_marks {
             let painter = ui.painter().with_clip_rect(canvas.intersect(ui.clip_rect()));
             for object in &self.objects {
@@ -2436,6 +2495,14 @@ impl Editor {
                 .show(&mut child);
             if docx && edit.changed() {
                 self.docx_selection.remember_draft(&rendered.galley, rendered.galley_pos, canvas);
+            }
+            if let Some(hit) = find_hit
+                && hit.id == edit.target.id && edit.changed() && !rendered.response.changed()
+            {
+                self.word_find.paint_match(
+                    ui, editor_visible,
+                    find_replace::galley_match_rects(&rendered.galley, rendered.galley_pos, hit),
+                );
             }
             if mapped_pointer && self.text_drag.is_none() {
                 // The hover-only widget can lose focus while the canvas owns the click.
