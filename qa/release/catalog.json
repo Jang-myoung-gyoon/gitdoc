@@ -1480,7 +1480,9 @@
       "source_evidence": [
         "store.py",
         "versioning.py",
-        "docvers.py#optimize-storage"
+        "docvers.py#optimize-storage",
+        "version_reader.py",
+        "desktop/version_reader/src/main.rs"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -1491,7 +1493,8 @@
         ]
       },
       "regression_sources": [
-        "tests/test_version_storage.py"
+        "tests/test_version_storage.py",
+        "tests/test_version_reader.py"
       ],
       "backlog": {
         "owner": "logic",
@@ -3338,28 +3341,35 @@
         "tsv"
       ],
       "entry_point": "최신본 → 셀 수정 → 홈·이름 상자·수식 입력줄 / 웹 셀 범위 편집 / edit_revision",
-      "fixture": "인접 수식·병합 셀·인용 필드가 있는 표",
+      "fixture": "인접 수식·병합 셀이 있는 통합 문서와 한글·앞자리 0·후행 빈 필드·이스케이프된 따옴표·필드 내부 개행이 있는 CSV·TSV",
       "steps": [
         "좁은 창에서 시트 탭과 행·열 머리글을 선택하고 이름 상자로 셀과 범위 이동",
         "더블클릭 또는 F2로 편집한 뒤 Enter·Tab·Shift+Tab으로 확정하고 이동",
         "방향키로 이동하고 Shift+방향키로 범위 선택",
         "홈에서 복사·붙여넣기·비우기를 실행하고 실행 취소·다시 실행으로 수식과 값을 대조",
-        "수정안 저장 후 같은 확장자로 내보내고 다시 열기"
+        "수정안 저장 후 같은 확장자로 내보내고 다시 열기",
+        "CSV·TSV 저장 메뉴의 형식 제한을 확인하고 내보낸 파일을 등록해 BOM·인코딩·CRLF/LF·마지막 줄 끝과 필드 대조"
       ],
       "expected_target": "선택과 편집 중의 키 동작이 구분되고 붙여넣기·비우기를 각각 한 단위로 실행 취소·다시 실행함. 붙여넣기는 텍스트",
-      "expected_unchanged_neighbor": "인접 셀·시트·VBA, CSV·TSV 원래 행 순서",
+      "expected_unchanged_neighbor": "인접 셀·시트·VBA, CSV·TSV 원본 버전과 행 순서 및 수정하지 않은 레코드의 바이트",
       "evidence": [
         "조작 전후 로그 또는 화면",
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
         "editing.py",
+        "delimited.py",
+        "desktop/native/src/screen.rs",
         "desktop/native/src/worksheet.rs",
         "desktop/bridge.py",
         "static/workbook.js",
         "app.py#POST /documents/<int:document_id>/versions/<int:version_id>/workbook/paste"
       ],
-      "regression_sources": ["tests/test_worksheet_desktop.py", "desktop/native/src/worksheet.rs"],
+      "regression_sources": [
+        "tests/test_worksheet_desktop.py",
+        "tests/test_office_text_edit_data_preservation.py#DelimitedTextPreservationTests",
+        "desktop/native/src/worksheet.rs"
+      ],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],

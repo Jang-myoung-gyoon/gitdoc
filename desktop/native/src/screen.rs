@@ -1529,6 +1529,12 @@ impl GitDoc {
             ui.label(format!("{}  ·  {}",self.branch,rows(&self.pane.data["versions"]).iter().map(text).collect::<Vec<_>>().join(" → ")));
             if !formats.is_empty() {
                 ui.menu_button("저장", |ui| {
+                    if matches!(extension.as_str(), "csv" | "tsv") {
+                        ui.label(concat!(
+                            "CSV·TSV는 데이터 시트의 필드 텍스트를 저장합니다. ",
+                            "수식, 서식, 차트, 매크로와 다른 시트는 저장할 수 없습니다."
+                        ));
+                    }
                     for (index, format) in formats.iter().map(text).enumerate() {
                         let label = if index == 0 {
                             format!("원본 ({})", format.to_uppercase())
