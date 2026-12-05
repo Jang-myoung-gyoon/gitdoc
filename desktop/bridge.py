@@ -413,6 +413,14 @@ def rewind(doc, branch, version, base):
 
 class CanvasSession:
     working = None
+    saved_preview = None
+    frame = None
+
+    def remember_frame(self, result):
+        if self.extension in ("docx", "hwpx") and ("image" in result or "native_frame" in result):
+            self.frame = {key: result[key] for key in ("image", "native_frame", "page", "edit_digest")
+                          if key in result}
+        return result
 
     def open(self, doc, branch, base, number):
         self.close()
@@ -439,7 +447,7 @@ class CanvasSession:
         self.destination = doc, branch, base
         self.filename = original["filename"]
         self.extension = extension
-        return result
+        return self.remember_frame(result)
 
     def font_preview(self, family):
         from desktop.editor_fonts import single_face
@@ -452,17 +460,17 @@ class CanvasSession:
         return {"family": family}
 
     def page(self, **params):
-        return self.active().page(**params)
+        return self.remember_frame(self.active().page(**params))
 
     def active(self):
         if self.working is None:
             raise ValueError("문서 편집을 다시 시작하세요.")
         return self.working
 
-    def save(self, reason, number, text_edit=None):
+    def save(self, reason, number, text_edit=None, include_preview=False):
         working = self.active()
         if text_edit is not None:
-            working.page(number, text_edit=text_edit)
+            self.page(number=number, text_edit=text_edit)
         if working.position == 0:
             raise ValueError("저장할 변경이 없습니다.")
         slide = self.extension == "pptx"
@@ -479,10 +487,19 @@ class CanvasSession:
         label = "슬라이드 편집" if slide else "본문 편집"
         version = save_proposal(*self.destination, upload, reason.strip() or label, use_workspace_policy=True)
         result = saved_version(self.destination[0], version)
-        self.close()
+        if include_preview and self.frame is not None and self.frame["edit_digest"] == upload[3]:
+            # Keep the frame file alive until the desktop bridge copies it.
+            result["committed_frame"] = self.frame
+            self.saved_preview, self.working = working, None
+        else:
+            self.close()
         return result
 
     def close(self):
+        if self.saved_preview is not None:
+            self.saved_preview.close()
+            self.saved_preview = None
+        self.frame = None
         if self.working is not None:
             self.working.close()
             self.working = None
