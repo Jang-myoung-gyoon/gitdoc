@@ -2644,6 +2644,38 @@
       }
     },
     {
+      "id": "editor.hangul.table-object-clipboard",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["hwp", "hwpx"],
+      "entry_point": "본문 편집 캔버스 → 표 이동 핸들 또는 테두리로 표 선택 → ⌘C/⌘X(Windows Ctrl+C/X) 또는 도구막대 복사·잘라내기 → 본문 문단 처음·끝 캐럿 또는 선택한 표에서 ⌘V/Ctrl+V",
+      "fixture": "크기·셀 글자·셀 테두리 서식이 다른 독립 본문 표 두 개와 그 사이·뒤의 본문 문단, 보호 셀 표 변형",
+      "steps": [
+        "표 개체를 선택하고 복사한 뒤 마지막 문단 끝에 붙여 넣고, 다른 표를 잘라내 가운데 문단 앞에 붙여 넣기",
+        "셀 내부 글자를 편집하다가 표 테두리나 이동 핸들을 클릭하면 단축키 대상이 표 개체로 바뀌는지 확인하고, 셀·본문 글자를 선택하면 문자열 명령이 동작하는지 대조",
+        "본문 캐럿에서 표 붙여넣기가 실패한 뒤 같은 위치에서 문자열 붙여넣기와 표 붙여넣기 재시도를 확인",
+        "다른 앱에서 글자를 복사한 뒤 붙여 넣어 이전 표가 붙지 않는지, 문단 가운데 캐럿·보호 셀 표·다른 확장자 문서는 거부되는지 확인",
+        "조각 보관 실패와 같은 요청 재시도, 실행 취소·다시 실행 후 같은 확장자로 저장하고 재열기"
+      ],
+      "expected_target": "붙여 넣은 위치에 같은 행·열, 셀 글자, 표·셀 서식을 가진 실제 표 개체가 생기고 잘라낸 표는 한 번만 제거됨. 클립보드에는 셀 글자와 GitDoc 표 조각 표시 줄이 남고, 표 개체 붙여넣기는 앱 안의 서식 정의가 같은 같은 확장자 문서 사이에서만 지원함",
+      "expected_unchanged_neighbor": "원본 버전, 다른 표와 본문 문단, 실패한 요청 전후의 문서와 실행 취소 위치",
+      "evidence": ["HWP·HWPX 구역 구조의 표 개수·위치·셀·서식 대조", "실패·재시도·실행 취소 전후 digest와 저장 후 재열기 결과"],
+      "source_evidence": [
+        "desktop/native/src/presentation/table_clipboard.rs",
+        "desktop/native/src/presentation/workspace.rs",
+        "desktop/table_clipboard.py",
+        "tests/test_hangul_table_clipboard.py"
+      ],
+      "automation": "manual",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "격리한 macOS와 Windows의 테스트 앱에서 실제 단축키와 도구막대로 표 개체를 복사·잘라내기·붙여넣기하고 외부 복사 후 붙여넣기 거부와 저장·재열기 구조를 기록한다."
+      }
+    },
+    {
       "id": "editor.hangul.inline-shape",
       "surface": [
         "desktop"
