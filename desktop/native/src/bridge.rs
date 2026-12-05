@@ -288,6 +288,37 @@ pub struct Bridge {
     owner: Owner,
 }
 
+fn queued_previews(first: Message, input: &Receiver<Message>) -> (Value, Option<Message>) {
+    let mut requests = vec![first.params];
+    while requests.len() < 32 {
+        let Ok(next) = input.try_recv() else { break };
+        if next.op != "deck_previews" || next.scope != first.scope {
+            return (json!({"generation": first.scope, "requests": requests}), Some(next));
+        }
+        requests.push(next.params);
+    }
+    (json!({"generation": first.scope, "requests": requests}), None)
+}
+
+#[cfg(test)]
+#[test]
+fn writer_preview_batches_stop_at_the_next_command_or_session() {
+    let (send, input) = mpsc::channel();
+    let preview = |scope, sequence| Message {
+        op: "deck_previews", scope, params: json!({"sequence": sequence}),
+    };
+    send.send(preview(2, 2)).unwrap();
+    send.send(Message { op: "deck_page", scope: 2, params: json!({"number": 1}) }).unwrap();
+    send.send(preview(2, 3)).unwrap();
+    send.send(preview(3, 1)).unwrap();
+    let (batch, barrier) = queued_previews(preview(2, 1), &input);
+    assert_eq!(batch, json!({"generation": 2, "requests": [{"sequence":1}, {"sequence":2}]}));
+    assert_eq!(barrier.unwrap().op, "deck_page");
+    let (batch, next) = queued_previews(input.try_recv().unwrap(), &input);
+    assert_eq!(batch["requests"], json!([{"sequence":3}]));
+    assert_eq!(next.unwrap().scope, 3);
+}
+
 impl Bridge {
     /// A bridge backed by plain channels, for tests that answer requests themselves.
     #[cfg(test)]
@@ -390,7 +421,8 @@ impl Bridge {
             let mut line = String::new();
             let mut renderer = None;
             let mut editor_image: Option<(String, PageImage)> = None;
-            for request in input {
+            let mut pending: Option<Message> = None;
+            while let Some(mut request) = pending.take().or_else(|| input.recv().ok()) {
                 if owned.closing() {
                     break;
                 }
@@ -421,6 +453,16 @@ impl Bridge {
                         .and_then(|object| object.remove("result"))
                         .ok_or_else(|| "문서 처리 엔진 응답을 읽을 수 없습니다.".into())
                 };
+                if request.op == "deck_previews" {
+                    let params;
+                    (params, pending) = queued_previews(request, &input);
+                    // Speculative replies only warm the cache. They never publish a frame.
+                    let _ = call("deck_previews", &params);
+                    continue;
+                }
+                if matches!(request.op, "deck_open" | "deck_page" | "deck_save" | "deck_close") {
+                    request.params["generation"] = json!(request.scope);
+                }
                 let mut images = Vec::new();
                 let result = match request.op {
                     "page" | "changes" => render(&request, &mut renderer, &mut images, call),
@@ -468,7 +510,7 @@ impl Bridge {
                             images.push(decode_canvas_preview(&frame).ok().flatten());
                             value["preview_page"] = frame["page"].clone();
                             // A committed version must still be reported when its preview cannot be read.
-                            let _ = call("deck_close", &json!({}));
+                            let _ = call("deck_close", &json!({"generation": request.scope}));
                         }
                         value
                     }),

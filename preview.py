@@ -1,12 +1,14 @@
 import json
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from collections import deque
+from contextlib import suppress
 from functools import lru_cache
 from hashlib import md5
 from io import BytesIO
@@ -34,6 +36,7 @@ OFFICE_FILTERS = {
 WORKERS = BoundedSemaphore(2)
 PDFIUM_LOCK = Lock()
 MAX_PREVIEW = 100 * 1024 * 1024
+CONVERTER_TIMEOUT = 45
 RHWP_CURRENT = (0, 9, 0)
 MACOS_CONVERTER_SANDBOX = "(version 1) (allow default) (deny network*)"
 MACOS_OFFICE_BIND = ' (allow network-bind (local unix-socket (path-literal (param "OFFICE_SOCKET"))))'
@@ -78,7 +81,7 @@ def executable(name, env_name, alternative):
     return path
 
 
-def run_converter(args, cwd, env=None, *, timeout=45, macos_socket=None):
+def converter_args(args, macos_socket=None):
     if sys.platform == "darwin":
         sandbox = MACOS_CONVERTER_SANDBOX
         parameters = []
@@ -86,6 +89,11 @@ def run_converter(args, cwd, env=None, *, timeout=45, macos_socket=None):
             sandbox += MACOS_OFFICE_BIND
             parameters = ["-D", f"OFFICE_SOCKET={macos_socket}"]
         args = ["/usr/bin/sandbox-exec", *parameters, "-p", sandbox, *args]
+    return args
+
+
+def run_converter(args, cwd, env=None, *, timeout=CONVERTER_TIMEOUT, macos_socket=None):
+    args = converter_args(args, macos_socket)
     try:
         return subprocess.run(args, cwd=cwd, env=env, timeout=timeout, check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
@@ -103,7 +111,7 @@ def macos_office_socket(profile_url):
     return f"/private/tmp/OSL_PIPE_{os.getuid()}_SingleOfficeIPC_{pipe_id}"
 
 
-def run_office_converter(command, args, profile, cwd, env=None, *, timeout=45):
+def run_office_converter(command, args, profile, cwd, env=None, *, timeout=CONVERTER_TIMEOUT):
     if sys.platform == "darwin":
         profile_url = profile.resolve().as_uri()
         macos_socket = macos_office_socket(profile_url)
@@ -146,6 +154,100 @@ def office_profile(folder, replacements=None, *, recalculate_xlsx=False):
             prop(pair, "OnScreenOnly", "false")
     ET.ElementTree(items).write(user / "registrymodifications.xcu", encoding="utf-8")
     return profile
+
+
+class WriterPreviewSession:
+    """One headless LibreOffice process and private profile per DOCX editor."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.process = None
+        self.session_directory = None
+        self.font_config = None
+        self.disabled = False
+
+    def close(self):
+        process, self.process = self.process, None
+        try:
+            if process is not None:
+                try:
+                    with suppress(BrokenPipeError):
+                        process.stdin.close()
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                finally:
+                    process.stdout.close()
+        finally:
+            if self.session_directory is not None:
+                self.session_directory.cleanup()
+                self.session_directory = None
+
+    def convert(self, source, output):
+        if self.disabled:
+            return False
+        try:
+            self.export(source, output)
+            return True
+        except (OSError, PreviewError) as error:
+            self.disabled = True
+            self.close()
+            output.unlink(missing_ok=True)
+            render_trace.record("office_session_fallback", 0, extension="docx", error=type(error).__name__)
+            return False
+
+    def receive(self, timeout):
+        stdout = self.process.stdout
+        with selectors.DefaultSelector() as ready:
+            ready.register(stdout, selectors.EVENT_READ)
+            if not ready.select(timeout) or stdout.read(1) != b"1":
+                raise PreviewError("LibreOffice 편집 세션이 응답하지 않았습니다.")
+
+    def export(self, source, output):
+        replacements = office_replacements(source)
+        font_config = policy_key(), replacements
+        if self.process is None:
+            command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+            install = Path(shutil.which(command) or command).resolve().parent
+            libraries = (install / "libmergedlo.so", install / "libsofficeapp.so",
+                         install.parent / "Frameworks/libmergedlo.dylib",
+                         install.parent / "Frameworks/libsofficeapp.dylib")
+            library = next((item for item in libraries if item.is_file()), None)
+            if library is None:
+                raise PreviewError("LibreOfficeKit을 찾을 수 없습니다.")
+            if sys.platform == "darwin":
+                install = install.parent / "Resources"
+            self.session_directory = tempfile.TemporaryDirectory(prefix="writer-", dir=self.folder)
+            profile = office_profile(Path(self.session_directory.name), replacements)
+            profile_url = profile.resolve().as_uri()
+            socket = macos_office_socket(profile_url) if sys.platform == "darwin" else None
+            self.font_config = font_config
+            worker = Path(__file__).resolve().parent / "desktop/writer_preview_worker.py"
+            args = [sys.executable, "-I", str(worker), str(library), str(install), profile_url]
+            # LibreOfficeKit may leave native scratch files after a forced exit.
+            env = dict(font_environment(CACHE), TMPDIR=self.session_directory.name)
+            with render_trace.span("office_session_start", extension="docx"):
+                self.process = subprocess.Popen(converter_args(args, socket), cwd=self.folder, env=env,
+                                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                stderr=subprocess.DEVNULL, bufsize=0)
+                self.receive(CONVERTER_TIMEOUT)
+        if font_config != self.font_config or self.process.poll() is not None:
+            raise PreviewError("LibreOffice 편집 세션을 재사용할 수 없습니다.")
+        # Every request loads a fresh, complete DOCX and disposes its document
+        # handle before replying. Only the engine and the private profile persist.
+        started = time.perf_counter()
+        ok = False
+        try:
+            request = json.dumps([source.as_uri(), output.as_uri()]).encode() + b"\n"
+            self.process.stdin.write(request)
+            self.receive(15)
+            if not 0 < output.stat().st_size <= MAX_PREVIEW:
+                raise PreviewError("LibreOffice 편집 세션이 유효한 PDF를 생성하지 못했습니다.")
+            read_page_dimensions(output)
+            ok = True
+        finally:
+            record_conversion("docx", None, started, ok, reused=True)
 
 
 @lru_cache(maxsize=16)
@@ -220,16 +322,19 @@ def convert(source, destination, extension, *, page_range=None, hidden_slides=Fa
                      hidden_slides=hidden_slides, hangul_editor=hangul_editor)
         ok = True
     finally:
-        seconds = time.perf_counter() - started
-        with CONVERSIONS_LOCK:
-            CONVERSIONS.append({"extension": extension, "page_range": page_range, "ok": ok,
-                                "seconds": seconds})
-        # One converter run is a single process: start, load, layout and PDF
-        # export cannot be told apart from outside, so the span covers them all.
-        office = extension not in ("hwp", "hwpx")
-        render_trace.record("convert", seconds * 1000, ok=ok, extension=extension,
-                            converter="soffice" if office else "rhwp", page_range=bool(page_range),
-                            covers="process_start+document_load+layout+pdf_export")
+        record_conversion(extension, page_range, started, ok)
+
+
+def record_conversion(extension, page_range, started, ok, *, reused=False):
+    seconds = time.perf_counter() - started
+    with CONVERSIONS_LOCK:
+        CONVERSIONS.append({"extension": extension, "page_range": page_range, "ok": ok,
+                            "seconds": seconds})
+    office = extension not in ("hwp", "hwpx")
+    render_trace.record("convert", seconds * 1000, ok=ok, extension=extension,
+                        converter="soffice" if office else "rhwp", page_range=bool(page_range),
+                        reused=reused, covers="document_load+layout+pdf_export" if reused
+                        else "process_start+document_load+layout+pdf_export")
 
 
 def convert_once(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
@@ -295,8 +400,8 @@ def page_sizes(path):
     return tuple(width for width, _ in page_dimensions(path))
 
 
-def preview_cache_path(extension, digest):
-    return CACHE / f"{extension}-{digest}-{policy_key()}.pdf"
+def preview_cache_path(extension, digest, *, cache=None):
+    return (CACHE if cache is None else cache) / f"{extension}-{digest}-{policy_key()}.pdf"
 
 
 def publish_preview(extension, digest, staged):
@@ -308,28 +413,30 @@ def publish_preview(extension, digest, staged):
     return False
 
 
-def preview_path(extension, digest, load_content, *, hangul_editor=False):
-    return preview_with_cache_state(extension, digest, load_content, hangul_editor=hangul_editor)[0]
+def preview_path(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):
+    return preview_with_cache_state(extension, digest, load_content, hangul_editor=hangul_editor,
+                                    writer=writer, cache=cache)[0]
 
 
-def preview_with_cache_state(extension, digest, load_content, *, hangul_editor=False):
+def preview_with_cache_state(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):
     """Return the preview path and whether it existed before the request."""
     with render_trace.span("pdf_ready", extension=extension, version=render_trace.version(digest)) as trace:
-        path, cache_hit = _cached_preview_path(extension, digest, load_content, hangul_editor=hangul_editor)
-        trace["cache_hit"] = cache_hit
-        return path, cache_hit
+        path, hit = _cached_preview_path(extension, digest, load_content, hangul_editor=hangul_editor,
+                                        writer=writer, cache=cache)
+        trace["cache_hit"] = hit
+        return path, hit
 
 
-def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False):
+def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):
     cache_digest = f"{digest}-hangul-editor" if hangul_editor else digest
-    path = preview_cache_path(extension, cache_digest)
+    path = preview_cache_path(extension, cache_digest, cache=cache)
     if path.is_file():
         return path, True
     with WORKERS:
         if path.is_file():
             return path, False
-        CACHE.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
             folder = Path(directory)
             output = folder / "document.pdf"
             data = load_content()
@@ -340,7 +447,8 @@ def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False
                 if extension in DELIMITED_EXTENSIONS:
                     data = normalized_table(extension, data)
                 source.write_bytes(data)
-                convert(source, output, extension, hangul_editor=hangul_editor)
+                if writer is None or not writer.convert(source, output):
+                    convert(source, output, extension, hangul_editor=hangul_editor)
             if not output.is_file() or not 0 < output.stat().st_size <= MAX_PREVIEW:
                 raise PreviewError("미리보기를 생성할 수 없거나 변환 결과가 너무 큽니다.")
             read_page_dimensions(output)

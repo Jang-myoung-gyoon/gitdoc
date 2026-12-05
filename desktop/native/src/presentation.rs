@@ -349,6 +349,9 @@ pub struct Editor {
     /// Trace event to write when the next frame starts, after the traced frame was painted.
     frame_trace: Option<(u64, Value)>,
     draft_trace: Option<(u64, Value)>,
+    preview_enabled: bool,
+    edit_sequence: u64,
+    preview_snapshot: Option<Value>,
 }
 
 impl Editor {
@@ -444,6 +447,9 @@ impl Editor {
             closing: false,
             frame_trace: None,
             draft_trace: None,
+            preview_enabled: matches!(std::env::var("GITDOC_DOCX_PREVIEWS").as_deref(), Ok("all" | "merge")),
+            edit_sequence: 0,
+            preview_snapshot: None,
         }
     }
 
@@ -821,6 +827,29 @@ impl Editor {
             .as_ref()
             .filter(|edit| edit.changed())
             .map(Text::request)
+    }
+
+    pub(crate) fn preview_request(&mut self) -> Option<Value> {
+        let snapshot = self.text.as_ref().filter(|edit| {
+            self.preview_enabled && self.is_docx() && !self.waiting && !self.saving
+                && !self.closing && !self.track_changes && edit.changed() && !edit.history.composing()
+        }).map(|edit| {
+            let text_edit = edit.request();
+            json!({"number": self.page, "revision": self.edit_digest, "text_edit": text_edit})
+        });
+        if snapshot == self.preview_snapshot {
+            return None;
+        }
+        self.preview_snapshot = snapshot.clone();
+        snapshot.map(|request| self.sequence_request(request))
+    }
+
+    pub(crate) fn sequence_request(&mut self, mut request: Value) -> Value {
+        if self.is_docx() {
+            self.edit_sequence += 1;
+            request["sequence"] = json!(self.edit_sequence);
+        }
+        request
     }
 
     fn changed(&self) -> bool {
