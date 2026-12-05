@@ -2053,6 +2053,45 @@
       }
     },
     {
+      "id": "editor.hangul.paragraph-break",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["hwp", "hwpx"],
+      "entry_point": "본문 편집 → 한글 문단에서 Enter·Shift+Enter → 수정안 저장",
+      "fixture": "혼합 글자 서식 문단, 빈 문단, 표·도형 앞뒤 문단과 쪽 끝 문단이 있는 합성 HWP/HWPX",
+      "steps": [
+        "문단 시작·중간·끝과 빈 문단에서 Enter를 누르고 새 문단 첫 위치에 바로 입력",
+        "한글 IME 확정 직후 Enter와 빠른 연속 Enter·입력에서 문단이 한 번씩만 나뉘는지 확인",
+        "Shift+Enter는 같은 문단의 줄바꿈이고 자동 줄바꿈은 원본 줄바꿈을 만들지 않는지 확인",
+        "표·도형 앞뒤 문단과 쪽 끝 문단에서 Enter를 눌러 쪽 증가와 새 문단 커서 확인",
+        "문단 나누기를 실행 취소·다시 실행하고 커서 위치 확인",
+        "원래 형식으로 저장하고 다시 열어 화면과 원본 구조 확인"
+      ],
+      "expected_target": "Enter 한 번마다 hp:p가 하나 늘고 hp:lineBreak는 생기지 않음. 두 문단은 같은 쪽에서 서로 다른 문단 주소로 표시되고 다음 입력은 새 문단 첫 위치에 들어감. HWP는 파서에서 본문 문단 둘로 구분됨",
+      "expected_unchanged_neighbor": "글자별 서식, 문단 서식, 주변 문단과 표·도형 위치, 기준본",
+      "evidence": [
+        "후보 SHA, 플랫폼, 포맷과 조작 로그",
+        "저장·재열기한 HWPX XML과 HWP 변환 결과의 문단·줄바꿈 수",
+        "Enter 전후와 재열기 화면"
+      ],
+      "source_evidence": [
+        "desktop/hangul_paragraphs.py",
+        "desktop/paged_editor.py",
+        "desktop/native/src/presentation.rs",
+        "desktop/native/src/presentation/docx_selection.rs",
+        "tests/test_hangul_paragraph_break.py"
+      ],
+      "automation": "manual",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["desktop/native/src/presentation/workspace.rs", "tests/test_hangul_paragraph_break.py"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "격리 합성 HWP·HWPX에서 Enter·Shift+Enter 입력, 실행 취소·다시 실행과 저장·재열기를 구동하고 문단 구조와 서식을 단언한다."
+      }
+    },
+    {
       "id": "editor.body.render-invalidation",
       "surface": ["desktop"],
       "platforms": ["macos", "windows"],

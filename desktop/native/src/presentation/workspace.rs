@@ -1068,8 +1068,9 @@ mod tests {
             choose_size(&ctx, &mut editor, area, 32);
             assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[2, 3, 28]]));
             frame(&ctx, &mut editor, area, vec![Event::Text("한".into())]);
+            // Shift+Enter is the in-paragraph line break. Hangul Enter splits the paragraph.
             let enter = Event::Key {
-                key: Key::Enter, physical_key: None, modifiers: Modifiers::NONE,
+                key: Key::Enter, physical_key: None, modifiers: Modifiers::SHIFT,
                 pressed: true, repeat: false,
             };
             frame(&ctx, &mut editor, area, vec![enter]);
@@ -2144,7 +2145,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert!(frame(&ctx, &mut editor, size, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]).1.is_none());
         assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 ");
 
-        frame(&ctx, &mut editor, size, vec![key(Key::Enter, Modifiers::NONE)]);
+        frame(&ctx, &mut editor, size, vec![key(Key::Enter, Modifiers::SHIFT)]);
         frame(&ctx, &mut editor, size, vec![Event::Paste("여러 단어".into())]);
         assert_eq!(editor.text.as_ref().unwrap().value, "Body 첫째 \n여러 단어");
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
@@ -2163,12 +2164,13 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let typed = format!("{entered}다음 B12");
         let end = original.chars().count();
         let size = vec2(1200.0, 960.0);
+        // The local line break. Hangul Enter requests a source paragraph split instead.
         let enter = Event::Key {
             key: Key::Enter,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers: Modifiers::SHIFT,
         };
         for format in [Format::Hangul, Format::Word, Format::Slides] {
             let ctx = Context::default();
@@ -4026,9 +4028,10 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             assert_eq!(editor.selection(&ctx), Some([end, end]));
             let protected = row_region(&output, original, 0);
             let before = raster.render(&ctx, output);
+            // Shift+Enter keeps the line inside the same paragraph in every format.
             let (output, _) = frame(&ctx, &mut editor, size, vec![Event::Key {
                 key: Key::Enter, physical_key: None, pressed: true, repeat: false,
-                modifiers: Modifiers::NONE,
+                modifiers: Modifiers::SHIFT,
             }]);
             assert_eq!(editor.text_edit().unwrap()["text"], entered);
             assert_eq!(editor.selection(&ctx), Some([end + 1, end + 1]));
@@ -5201,12 +5204,13 @@ for extension in sys.argv[2:]:
             assert!(clip.contains_rect(ink), "{extension}: resized inline ink {ink:?}, clip {clip:?}");
             capture(&mut raster, resized, "inline-size-before-enter");
             assert!(editor.step_history(&ctx, false).is_none());
+            // The in-paragraph line break; Hangul Enter splits the source paragraph.
             let enter = Event::Key {
                 key: Key::Enter,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: Modifiers::NONE,
+                modifiers: Modifiers::SHIFT,
             };
             let (break_frame, _) = frame_at(&ctx, &mut editor, size, vec![enter], Some(time + 0.5));
             let (break_text, break_clip) = break_frame
@@ -5461,26 +5465,15 @@ for extension in sys.argv[2:]:
                 image
             };
             let before = capture(&mut raster, initial, "before-enter");
-            let enter = Event::Key {
+            // DOCX and Hangul Enter split the paragraph. Shift+Enter is the
+            // in-paragraph break: DOCX `w:br` from the engine, Hangul `hp:lineBreak` in the draft.
+            let docx = extension == "docx";
+            let event = Event::Key {
                 key: Key::Enter,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: Modifiers::NONE,
-            };
-            // DOCX newline text now splits the paragraph. Shift+Enter is the
-            // in-paragraph break (`w:br`) and is applied by the document engine.
-            let docx = extension == "docx";
-            let event = if docx {
-                Event::Key {
-                    key: Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::SHIFT,
-                }
-            } else {
-                enter
+                modifiers: Modifiers::SHIFT,
             };
             let (initial, command) =
                 frame_at(&ctx, &mut editor, size, vec![event], Some(time + 0.5));
@@ -5877,7 +5870,7 @@ for extension in sys.argv[2:]:
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers: Modifiers::SHIFT,
         };
         frame(&ctx, &mut editor, size, vec![key]);
         frame(&ctx, &mut editor, size, vec![Event::Text("Second".into())]);
@@ -5926,7 +5919,7 @@ for extension in sys.argv[2:]:
         frame(&ctx, &mut editor, size, vec![]);
         let enter = Event::Key {
             key: Key::Enter, physical_key: None, pressed: true, repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers: Modifiers::SHIFT,
         };
         let (output, request) = frame(&ctx, &mut editor, size, vec![enter.clone()]);
         let Some(Command::Page(request)) = request else {
@@ -6133,7 +6126,7 @@ for extension in sys.argv[2:]:
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers: Modifiers::SHIFT,
         };
         let after = baseline(
             frame(&ctx, &mut editor, size, vec![enter]).0,
@@ -6169,16 +6162,67 @@ for extension in sys.argv[2:]:
         let key = |key| Event::Key {
             key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
         };
-        frame(&ctx, &mut editor, size, vec![key(Key::Enter)]);
+        let line_break = Event::Key {
+            key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT,
+        };
+        frame(&ctx, &mut editor, size, vec![line_break.clone()]);
         frame(&ctx, &mut editor, size, vec![Event::Text("첫".into())]);
         for _ in 0..3 {
             frame(&ctx, &mut editor, size, vec![key(Key::ArrowRight)]);
         }
-        frame(&ctx, &mut editor, size, vec![key(Key::Enter)]);
+        frame(&ctx, &mut editor, size, vec![line_break]);
         frame(&ctx, &mut editor, size, vec![Event::Text("둘".into())]);
         let (after, _) = frame(&ctx, &mut editor, size, vec![]);
         assert_eq!(editor.text.as_ref().unwrap().value, "가나\n첫 다라\n둘 마바");
         assert_eq!(font(after, "가나\n첫 다라\n둘 마바"), before);
+    }
+
+    #[test]
+    fn hangul_enter_splits_the_paragraph_after_ime_commit_and_types_in_the_new_one() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.edit_digest = "before-split".into();
+        editor.start_text(editor.objects[0].target, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        let enter = Event::Key {
+            key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        };
+        // The input method commits before Enter. The syllable stays in the first
+        // paragraph, the split happens once and later typing waits for the new caret.
+        let input = vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("한".into())),
+            Event::Ime(ImeEvent::Commit("한".into())),
+            Event::Ime(ImeEvent::Disabled),
+            enter,
+            Event::Text("다".into()),
+        ];
+        assert!(frame(&ctx, &mut editor, size, input).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Bo한dy");
+        let Some(Command::Page(request)) = frame(&ctx, &mut editor, size, vec![]).1 else {
+            panic!("Hangul Enter must request a source paragraph split");
+        };
+        assert_eq!(request["operation"], "hangul_text_break");
+        assert_eq!(request["value"]["digest"], "before-split");
+        assert_eq!(request["selection"], json!([3, 3]));
+        assert_eq!(request["text_edit"]["text"], "Bo한dy");
+        assert!(frame(&ctx, &mut editor, size, vec![Event::Text("라".into())]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "Bo한dy");
+
+        let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
+        editor.update_background(&ctx, &json!({
+            "page": 1, "count": 1, "edit_digest": "split", "width": 612, "height": 792,
+            "objects": [
+                {"id": 1, "box": [0.2, 0.3, 0.8, 0.32], "text": "Bo한"},
+                {"id": 2, "box": [0.2, 0.33, 0.8, 0.35], "text": "dy"},
+            ],
+            "selected": {"id": 2}, "hangul_selection": [0, 0], "undo": true,
+        }), Some(page)).unwrap();
+        assert_eq!(editor.text.as_ref().unwrap().target.id, 2);
+        assert!(frame(&ctx, &mut editor, size, vec![]).1.is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "다라dy");
+        assert_eq!(editor.selection(&ctx), Some([2, 2]));
     }
 
     #[test]
