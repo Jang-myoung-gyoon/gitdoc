@@ -1294,6 +1294,43 @@ mod tests {
     }
 
     #[test]
+    fn ooxml_edit_undo_redo_and_save_only_target_the_visible_cell() {
+        for extension in ["xlsx", "xlsm"] {
+            let ctx = Context::default();
+            let mut editor = Editor::new(extension.into(), None, None, false);
+            editor.load(json!([
+                {"name":"Inputs", "cells":{"A1":["3",null,{},"number"], "B1":[null,"Hidden!A1+VeryHidden!A1+Protected!A1",{},"text"]}},
+                {"name":"Protected", "protected":true, "cells":{"A1":["20",null,{},"number"]}}
+            ]));
+            frame(&mut editor, &ctx, vec![]);
+            frame(&mut editor, &ctx, vec![Event::Text("7".into())]);
+            frame(&mut editor, &ctx, vec![press(Key::Enter, Modifiers::NONE)]);
+            assert_eq!(editor.input((0, 0)), Input::new("number", "7"));
+            frame(&mut editor, &ctx, vec![press(Key::Z, Modifiers::COMMAND)]);
+            assert_eq!(editor.input((0, 0)), Input::new("number", "3"));
+            frame(
+                &mut editor,
+                &ctx,
+                vec![press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)],
+            );
+            assert_eq!(editor.input((0, 0)), Input::new("number", "7"));
+            assert_eq!(
+                editor.input((0, 1)),
+                Input::new("formula", "=Hidden!A1+VeryHidden!A1+Protected!A1")
+            );
+            editor.tab = 1;
+            assert!(!editor.stage([((0, 0), Input::new("number", "8"))]));
+            assert_eq!(editor.input((0, 0)), Input::new("number", "20"));
+            assert!(matches!(
+                frame(&mut editor, &ctx, vec![press(Key::S, Modifiers::COMMAND)]),
+                Some(Command::Save(changes)) if changes == json!([
+                    {"sheet":"Inputs","cell":"A1","value_kind":"number","value":"7"}
+                ])
+            ));
+        }
+    }
+
+    #[test]
     fn paste_undo_restores_formula_and_number_and_save_includes_only_current_changes() {
         let ctx = Context::default();
         let mut editor = editor();
@@ -1309,6 +1346,14 @@ mod tests {
         assert_eq!(editor.input((0, 0)), Input::new("number", "12"));
         assert_eq!(editor.input((0, 1)), Input::new("formula", "=A1*2"));
         assert!(editor.changes.is_empty());
+        frame(
+            &mut editor,
+            &ctx,
+            vec![press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)],
+        );
+        assert_eq!(editor.input((0, 0)), Input::new("text", "one"));
+        assert_eq!(editor.input((0, 1)), Input::new("text", "two"));
+        frame(&mut editor, &ctx, vec![press(Key::Z, Modifiers::COMMAND)]);
         editor.tab = 1;
         assert!(!editor.stage([
             ((0, 0), Input::new("text", "partial")),
@@ -1316,6 +1361,7 @@ mod tests {
         ]));
         assert!(editor.changes.is_empty());
         assert!(editor.stage([((0, 0), Input::new("text", "saved"))]));
+        assert!(editor.redo.is_empty());
         assert!(
             matches!(editor.save(), Some(Command::Save(changes)) if changes == json!([
                 {"sheet":"Notes","cell":"A1","value_kind":"text","value":"saved"}

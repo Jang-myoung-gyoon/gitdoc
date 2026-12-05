@@ -133,7 +133,7 @@ def view(doc, ids, mode="auto", row_key=None):
         return result
     if mode == "auto" and all(row["extension"] in WORKBOOK_EXTENSIONS for row in records):
         try:
-            books = [read_workbook(row["extension"], content(doc, row["id"])) for row in records]
+            books = [read_workbook(row["extension"], content(doc, row["id"]), visible_only=True) for row in records]
         except Exception as error:
             raise ValueError("시트를 읽을 수 없습니다. 인쇄 레이아웃을 확인하세요.") from error
         return dict(result, books=books, pages=0)
@@ -341,7 +341,7 @@ def open_worksheet(doc, version, pilot=False):
         # Check the package guard before offering edits to a signed workbook.
         with open_package(data):
             pass
-    sheets = read_workbook(extension, data, for_edit=True)
+    sheets = read_workbook(extension, data, for_edit=True, visible_only=True)
     if not pilot:
         return sheets
     scope = rust_sheet_scope(extension, data)
