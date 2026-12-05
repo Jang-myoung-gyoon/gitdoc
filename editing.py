@@ -17,6 +17,7 @@ from pathlib import Path
 from time import perf_counter
 from urllib.parse import unquote
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
+from zlib import error as CompressionError
 
 from lxml import etree
 from office_oxide import EditableDocument, OfficeOxideError, XlsxWriter
@@ -53,6 +54,10 @@ WORD_PART = "word/document.xml"
 WORD_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 OPC_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 OPC_TYPE = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+PACKAGE_SIGNATURE_REL = "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/"
+PACKAGE_SIGNATURE_TYPE = "application/vnd.openxmlformats-package.digital-signature-"
+XML_SIGNATURE = "{http://www.w3.org/2000/09/xmldsig#}"
+VBA_REL = "http://schemas.microsoft.com/office/2006/relationships/vbaProject"
 WORD_HIGHLIGHTS = {"000000": "black", "FFFFFF": "white", "1E59B5": "blue",
                    "CE2B38": "red", "FFFF00": "yellow", "1D8053": "green"}
 DOCM_STRUCTURE = "DOCM 패키지 구조를 지원하지 않거나 파일이 손상되었습니다."
@@ -100,13 +105,31 @@ def rewrite_package(package, parts, *, additions=None, add_parts=False):
 
 def open_package(data):
     archive = ZipFile(io.BytesIO(data))
-    entries = archive.infolist()
-    if (sum(entry.file_size for entry in entries) > 100 * 1024 * 1024 or
-        len({entry.filename for entry in entries}) != len(entries) or
-        any(entry.filename.lower().startswith("_xmlsignatures/") for entry in entries)):
+    try:
+        entries = archive.infolist()
+        names = {entry.filename for entry in entries}
+        if sum(entry.file_size for entry in entries) > 100 * 1024 * 1024 or len(names) != len(entries):
+            raise ValueError("편집할 수 있는 문서 크기를 초과했거나 패키지 항목이 중복됩니다.")
+        if package_has_signature(archive, names):
+            raise ValueError("패키지에 디지털 서명된 문서는 편집할 수 없습니다.")
+    except Exception:
         archive.close()
-        raise ValueError("서명된 문서이거나 편집할 수 있는 문서 크기를 초과했습니다.")
+        raise
     return archive
+
+
+def package_has_signature(archive, names):
+    if any(name.lower().startswith("_xmlsignatures/") for name in names):
+        return True
+    if "[Content_Types].xml" not in names:
+        return False
+    types = parse_part(archive, "[Content_Types].xml")
+    if any("digital-signature" in (node.get("ContentType") or "").lower() for node in types):
+        return True
+    if "_rels/.rels" not in names:
+        return False
+    return any((node.get("Type") or "").lower().startswith(PACKAGE_SIGNATURE_REL)
+               for node in parse_part(archive, "_rels/.rels").findall(OPC_REL + "Relationship"))
 
 
 def text_groups(paragraph, namespace, *, native_docm=False):
@@ -319,6 +342,123 @@ def docm_target(relation, directory, names):
     if path not in names or path.startswith("../"):
         raise ValueError(DOCM_STRUCTURE)
     return path
+
+
+def package_signature_status(archive, names, types, relationships, target):
+    if not package_has_signature(archive, names):
+        return "absent"
+
+    def part_type(name):
+        media_types = [node.get("ContentType", "").lower() for node in types.findall(OPC_TYPE + "Override")
+                       if node.get("PartName") == "/" + name]
+        if not media_types:
+            suffix = posixpath.splitext(name)[1][1:].lower()
+            media_types = [node.get("ContentType", "").lower() for node in types.findall(OPC_TYPE + "Default")
+                           if node.get("Extension", "").lower() == suffix]
+        return media_types[0] if len(media_types) == 1 else None
+
+    origins = [node for node in relationships() if node.get("Type") == PACKAGE_SIGNATURE_REL + "origin"]
+    origin = target(origins[0], "", allow_empty=True) if len(origins) == 1 else None
+    if not origin or part_type(origin) != PACKAGE_SIGNATURE_TYPE + "origin":
+        return "incomplete"
+    signatures = [target(node, origin) for node in relationships(origin)
+                  if node.get("Type") == PACKAGE_SIGNATURE_REL + "signature"]
+    if not signatures or None in signatures or len(set(signatures)) != len(signatures):
+        return "incomplete"
+    for name in signatures:
+        if part_type(name) != PACKAGE_SIGNATURE_TYPE + "xmlsignature+xml":
+            return "incomplete"
+        root = parse_part(archive, name)
+        if (root.tag != XML_SIGNATURE + "Signature"
+                or root.find(XML_SIGNATURE + "SignedInfo") is None
+                or not (root.findtext(XML_SIGNATURE + "SignatureValue") or "").strip()):
+            return "incomplete"
+    return "present_unverified"
+
+
+def office_part_readable(archive, name):
+    """Read through EOF so ZIP validates the member's checksum."""
+    try:
+        with archive.open(name) as member:
+            while member.read(64 * 1024):
+                pass
+    except (BadZipFile, EOFError, OSError, NotImplementedError, RuntimeError, CompressionError):
+        return False
+    return True
+
+
+def office_macro_status(extension, data):
+    """Inspect stored OPC relationships. This does not validate signature bytes or trust."""
+    if extension not in MACRO_CONTENT_TYPES:
+        raise ValueError("DOCM·XLSM·PPTM 문서를 선택하세요.")
+    unreadable = dict(vba_project="unreadable", vba_signature="unreadable", package_signature="unreadable")
+    try:
+        with ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            names = set(archive.namelist())
+            if (sum(entry.file_size for entry in entries) > 100 * 1024 * 1024 or
+                    len({name.casefold() for name in names}) != len(entries) or
+                    any(entry.flag_bits & 1 for entry in entries)):
+                return unreadable
+
+            def relationships(part=""):
+                directory, basename = posixpath.split(part)
+                path = posixpath.join(directory, "_rels", basename + ".rels")
+                if path not in names:
+                    return []
+                root = parse_part(archive, path)
+                if root.tag != OPC_REL + "Relationships":
+                    raise ValueError("잘못된 관계 파트입니다.")
+                return root.findall(OPC_REL + "Relationship")
+
+            def target(relation, source, *, allow_empty=False):
+                try:
+                    name = docm_target(relation, posixpath.dirname(source), names)
+                except ValueError:
+                    return None
+                entry = archive.getinfo(name)
+                return name if not entry.is_dir() and (entry.file_size or allow_empty) else None
+
+            main = ZIP_MARKERS[extension]
+            if main not in names:
+                return unreadable
+            types = parse_part(archive, "[Content_Types].xml")
+            if types.tag != OPC_TYPE + "Types":
+                return unreadable
+            content_types = [(node.get("ContentType") or "").lower() for node in types]
+            projects = [node for node in relationships(main) if node.get("Type") == VBA_REL]
+            project_marked = (bool(projects) or "application/vnd.ms-office.vbaproject" in content_types or
+                              any(posixpath.basename(name).lower() == "vbaproject.bin" for name in names))
+            project = target(projects[0], main) if len(projects) == 1 else None
+            signatures = [node for node in relationships(project) if node.get("Type", "").startswith(
+                VBA_REL + "Signature")] if project else []
+            signature_marked = (bool(signatures) or
+                                any(kind.startswith("application/vnd.ms-office.vbaprojectsignature")
+                                    for kind in content_types) or
+                                any(posixpath.basename(name).lower().startswith("vbaprojectsignature")
+                                    for name in names))
+            signature = "absent"
+            if signature_marked:
+                signature_parts = [target(node, project) for node in signatures]
+                if (not signature_parts or None in signature_parts or project in signature_parts or
+                        len(set(signature_parts)) != len(signature_parts)):
+                    signature = "incomplete"
+                elif all(office_part_readable(archive, name) for name in signature_parts):
+                    signature = "present_unverified"
+                else:
+                    signature = "unreadable"
+            try:
+                package_signature = package_signature_status(archive, names, types, relationships, target)
+            except (BadZipFile, EOFError, ValueError, etree.XMLSyntaxError, OSError,
+                    NotImplementedError, RuntimeError, CompressionError):
+                package_signature = "unreadable"
+            project_status = "incomplete" if project_marked else "absent"
+            if project:
+                project_status = "present" if office_part_readable(archive, project) else "unreadable"
+            return dict(vba_project=project_status, vba_signature=signature, package_signature=package_signature)
+    except (BadZipFile, EOFError, KeyError, etree.XMLSyntaxError, ValueError, OSError,
+            NotImplementedError, RuntimeError, CompressionError):
+        return unreadable
 
 
 def word_story(path):

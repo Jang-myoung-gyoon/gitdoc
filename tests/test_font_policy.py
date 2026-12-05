@@ -13,6 +13,20 @@ from preview import office_profile
 class FontPolicyTests(unittest.TestCase):
     installed = {family_key(name): name for name in ("Arial", "Apple SD Gothic Neo", "Times New Roman", "Courier New")}
 
+    def test_office_profiles_disable_active_content_and_link_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = office_profile(Path(directory), recalculate_xlsx=True)
+            settings = ElementTree.parse(profile / "user/registrymodifications.xcu").getroot()
+        namespace = "{http://openoffice.org/2001/registry}"
+        values = {(item.get(namespace + "path"), prop.get(namespace + "name")): prop.findtext("value")
+                  for item in settings for prop in item.findall("prop")}
+        security = "/org.openoffice.Office.Common/Security/Scripting"
+        self.assertEqual(values[security, "DisableMacrosExecution"], "true")
+        self.assertEqual(values[security, "DisableActiveContent"], "true")
+        self.assertEqual(values["/org.openoffice.Office.Writer/Content/Update", "Link"], "2")
+        self.assertEqual(values["/org.openoffice.Office.Calc/Content/Update", "Link"], "1")
+        self.assertEqual(values["/org.openoffice.Office.Calc/Formula/Load", "OOXMLRecalcMode"], "0")
+
     def test_preserves_installed_font_and_selects_script_fallback(self):
         rules = {"Arial": "Courier New", "Missing Face": "Courier New"}
         self.assertIsNone(resolve_missing("ARIAL", self.installed, rules))

@@ -88,7 +88,7 @@ macOS 서명 및 공증 단계는 원본 저장소의 버전 태그 푸시에서
 
 로컬에서는 Apple Silicon Mac에서 `sh packaging/macos.sh`, Inno Setup 6을 설치한 PowerShell 7에서 `./packaging/windows.ps1`을 실행합니다. 결과물은 `dist/`에 생깁니다. 로컬 macOS 번들은 ad-hoc 서명됩니다.
 
-macOS 한글 캔버스용 네이티브 워커는 [rhwp 빌드 지침](desktop/hangul-native/README.md)에 따라 빌드합니다. 로컬 패키지는 `GITDOC_HANGUL_NATIVE`로 빌드한 워커를 포함할 수 있습니다. 워커가 없는 패키지는 기존 한글 편집 경로를 사용합니다.
+macOS 한글 캔버스용 네이티브 워커는 [rhwp 빌드 지침](desktop/hangul-native/README.md)에 따라 빌드합니다. 로컬 패키지는 `GITDOC_HANGUL_NATIVE`로 빌드한 워커를 포함할 수 있습니다. 워커는 열린 HWP·HWPX 문서에서 지원하는 단일 문단 입력, 글자 크기 변경, 선택 영역의 글자색 변경을 처리합니다. 그 밖의 편집과 워커가 없는 패키지는 기존 한글 편집 경로를 사용합니다.
 
 웹 헤더와 파비콘, 데스크톱 앱과 설치 패키지는 [제품 아이콘 SVG](static/gitdoc.svg)를 공유합니다. PNG, ICO, ICNS를 다시 만들려면 macOS에 `resvg` 0.45.1을 설치하고 Pillow가 있는 프로젝트 환경에서 `python packaging/generate-icons.py`를 실행하세요.
 
@@ -236,7 +236,9 @@ DOC의 **검토 → 변경 추적**에서 표 셀을 포함한 본문에 일반 
 
 데스크톱 브리지의 `edit`에서 `fields: {"operation":"add_sheet"}`로 XLSX·XLSM 파일에 빈 시트를 추가할 수 있습니다. 기존 시트 순서, 셀 내용과 XLSM의 VBA 파트를 보존하고 같은 형식으로 새 버전을 저장합니다. 탭 연결, 실행 취소·다시 실행, 형식별 검증 범위는 [스프레드시트 기능 대조표](docs/spreadsheet-feature-inventory.ko.md)에 기록합니다.
 
-PPT·XLS·ODS·ODP를 만들거나 편집하려면 LibreOffice가 필요합니다. GitDoc은 편집 내용을 원래 형식으로 변환해 새 버전으로 저장하며, 이때 복잡한 서식이나 일부 고급 기능이 달라질 수 있습니다. ODT는 원본 형식으로 직접 만들고 편집합니다. ODT 미리보기와 PDF 내보내기는 LibreOffice를 사용합니다. 로컬 `edit_odt` 작업은 세부 서식, 표·도형 편집, PNG·JPEG 그림 포함, 참조·페이지 설정·메모를 지원합니다. [ODT 명령과 호환 범위](docs/odt-editing.ko.md)를 참고하세요. MCP의 `edit_blocks`로 문단과 슬라이드 텍스트의 기본 서식도 수정할 수 있습니다. DOCM·XLSM·PPTM은 텍스트와 셀 편집 시 기존 VBA 프로젝트를 유지하며, 새 파일은 매크로가 없는 상태로 만들어집니다. DOCM 수정안은 `.docm`으로 저장되며 VBA 프로젝트와 서명 파트, 패키지 관계 및 콘텐츠 유형을 보존합니다. DOCM 미리보기 프로필에서는 매크로·OLE·DDE 실행을 끕니다. 패키지 서명이 있거나 쓰기 보호가 적용된 문서는 편집이 제한됩니다. Word 변경 추적이 켜진 DOCM은 **변경 추적 검토**에서 지원되는 기존 변경을 처리할 수 있습니다.
+PPT·XLS·ODS·ODP를 만들거나 편집하려면 LibreOffice가 필요합니다. GitDoc은 편집 내용을 원래 형식으로 변환해 새 버전으로 저장하며, 이때 복잡한 서식이나 일부 고급 기능이 달라질 수 있습니다. ODT는 원본 형식으로 직접 만들고 편집합니다. ODT 미리보기와 PDF 내보내기는 LibreOffice를 사용합니다. 로컬 `edit_odt` 작업은 세부 서식, 표·도형 편집, PNG·JPEG 그림 포함, 참조·페이지 설정·메모를 지원합니다. [ODT 명령과 호환 범위](docs/odt-editing.ko.md)를 참고하세요. MCP의 `edit_blocks`로 문단과 슬라이드 텍스트의 기본 서식도 수정할 수 있습니다. DOCM·XLSM·PPTM은 텍스트와 셀 편집 시 기존 VBA 프로젝트를 유지하며, 새 파일은 매크로가 없는 상태로 만들어집니다. DOCM 수정안은 `.docm`으로 저장되며 VBA 프로젝트와 서명 파트, 패키지 관계 및 콘텐츠 유형을 보존합니다. GitDoc의 LibreOffice 변환 프로필은 매크로 실행과 활성 OLE·DDE 콘텐츠를 끄고 Writer·Calc 링크 자동 갱신을 꺼 둡니다. 패키지 서명이 있거나 쓰기 보호가 적용된 문서는 편집이 제한됩니다. Word 변경 추적이 켜진 DOCM은 **변경 추적 검토**에서 지원되는 기존 변경을 처리할 수 있습니다.
+
+데스크톱 브리지의 `macro_status` 작업은 저장된 DOCM·XLSM·PPTM 버전의 VBA 프로젝트, VBA 서명 구조, 패키지 서명 구조를 각각 반환합니다. 연결된 VBA 파트는 끝까지 읽어 ZIP 체크섬을 검사합니다. 서명 상태는 표식 없음, 불완전한 연결 또는 파트, 읽기 실패, 연결된 파트의 암호학적 유효성 미검증을 구분합니다. [형식별 QA 기능표](docs/qa/file-roundtrip-macros.ko.md)를 참고하세요.
 
 PPTX 최신 확정본에서 **슬라이드 편집**을 열고 캔버스에서 글자나 표 셀을 클릭하세요. 키보드로 입력하고 텍스트 선택, 복사·붙여넣기, 실행 취소·다시 실행을 사용할 수 있습니다. 위쪽 도구 모음에서 글꼴, 크기, 굵게·기울임·밑줄, 색상, 정렬, 목록, 들여쓰기와 줄 간격을 바꿀 수 있습니다. 슬라이드를 추가·복제·삭제하고, 텍스트 상자·이미지·도형·표를 삽입할 수 있습니다. Shift+클릭으로 여러 개체를 선택해 그룹으로 묶을 수 있습니다. 복제본에는 원본 슬라이드의 레이아웃, 그림, 전환 설정과 링크를 포함한 발표자 노트 서식이 유지됩니다. 편집 작업은 [python-pptx](https://github.com/scanny/python-pptx)에 적용되며, 이미지로 들어간 글자를 바꾸려면 이미지 자체를 교체해야 합니다. 슬라이드 탐색 영역의 **↑ 앞으로**, **↓ 뒤로**로 선택한 슬라이드를 한 장씩 옮길 수 있습니다. 비교 화면에서는 순서만 바뀐 동일 슬라이드를 양쪽에 나란히 표시합니다. [프레젠테이션 기능표](docs/presentation-editor-inventory.ko.md)
 

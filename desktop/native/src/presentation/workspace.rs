@@ -4409,6 +4409,129 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "requires synthetic styled HWP/HWPX fixtures and a native Hangul worker"]
+    fn native_hangul_resident_edits_to_submitted_canvas() {
+        use std::{path::PathBuf, time::Duration};
+
+        let output = PathBuf::from(std::env::var_os("DOCVERS_NATIVE_HANGUL_QA_OUTPUT").unwrap());
+        let fixtures = PathBuf::from(std::env::var_os("DOCVERS_NATIVE_HANGUL_QA_FIXTURES").unwrap());
+        let database = PathBuf::from(std::env::var_os("DOCVERS_DB").unwrap());
+        assert!(database.is_absolute() && !database.exists());
+        assert!(std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_some());
+        std::fs::create_dir_all(&output).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let size = vec2(1200.0, 960.0);
+        for extension in qa_formats(&["hwp", "hwpx"]) {
+            let ctx = Context::default();
+            crate::configure(&ctx);
+            super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+            let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+            let python = crate::python(&root, None);
+            let bridge = crate::bridge::Bridge::start(root.clone(), python, None, ctx.clone());
+            let call = |op, params| {
+                bridge.send.send(crate::bridge::Message { op, scope: 0, params }).unwrap();
+                let reply = bridge.read.recv_timeout(Duration::from_secs(30)).unwrap();
+                assert_eq!(reply.op, op);
+                (reply.result.unwrap_or_else(|error| panic!("{extension} {op}: {error}")),
+                 reply.images.into_iter().next().flatten())
+            };
+            let name = format!("resident.{extension}");
+            let (doc, _) = call("register", json!({"file": fixtures.join(&name), "title": name}));
+            call("desktop_review", json!({"enabled":false}));
+            let open = |doc: &Value| {
+                let (detail, _) = call("detail", json!({"doc":doc,"branch":"main"}));
+                call("deck_open", json!({"doc":doc,"branch":"main","base":detail["branch"]["head_id"],"number":1}))
+            };
+            let (initial, pixels) = open(&doc);
+            let mut editor = Editor::new(1, Id::new(&name), Format::Hangul, extension.into());
+            let capture = |raster: &mut super::super::pixel_qa::Offscreen, editor: &mut Editor, stage| {
+                let (screen, _) = frame(&ctx, editor, size, vec![]);
+                let image = raster.render(&ctx, screen);
+                image.save(output.join(format!("{extension}-{stage}.png"))).unwrap();
+            };
+            editor.update_background(&ctx, &initial, pixels).unwrap();
+            capture(&mut raster, &mut editor, "initial");
+            let target = editor.objects[1].target;
+            let neighbor = editor.objects[2].target;
+            let original = editor.objects[1].text.clone().unwrap();
+            let end = original.chars().count();
+            editor.start_text(target, Some(end));
+            frame(&ctx, &mut editor, size, vec![]);
+            for event in [ImeEvent::Enabled, ImeEvent::Preedit("ㅎ".into()), ImeEvent::Commit("한".into())] {
+                frame(&ctx, &mut editor, size, vec![Event::Ime(event)]);
+            }
+            assert_eq!(editor.text_edit().unwrap()["text"], format!("{original}한"));
+            let Some(Command::Page(params)) = editor.select(&ctx, Some(neighbor), false, Some(0))
+                else { panic!("{extension}: paragraph switch did not submit input") };
+            assert_eq!(params["text_edit"]["text"], format!("{original}한"));
+            let apply = |editor: &mut Editor, params, expected: &str, counter, span: [usize; 2]| {
+                let (result, pixels) = call("deck_page", params);
+                let frame = &result["native_frame"];
+                assert_eq!(result[expected], "native-rhwp", "{extension}: {result:?}");
+                assert_eq!(frame["calls"]["open"], 1);
+                assert_eq!(frame["worker_revision"], counter);
+                assert_eq!(frame["revision"], result["edit_digest"]);
+                assert_eq!(frame["caret"]["first"], span[0]);
+                assert_eq!(frame["caret"]["last"], span[1]);
+                assert!(frame["caret"]["rects"].as_array().is_some_and(|rects| !rects.is_empty()));
+                editor.update_background(&ctx, &result, pixels).unwrap();
+                result
+            };
+            let typed = apply(&mut editor, params, "text_backend", 2, [end + 1; 2]);
+            capture(&mut raster, &mut editor, "typed");
+            editor.start_text(target, Some(3));
+            frame(&ctx, &mut editor, size, vec![]);
+            let right = Event::Key {
+                key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false,
+                modifiers: Modifiers::SHIFT,
+            };
+            frame(&ctx, &mut editor, size, vec![right; 3]);
+            assert_eq!(editor.selection(&ctx), Some([3, 6]));
+            let mut history = vec![initial, typed];
+            for (label, option, stage, revision) in [
+                ("글자 크기", "28 pt", "size", 3), ("글자 색", "빨강", "color", 4),
+            ] {
+                assert!(press_control(&ctx, &mut editor, size, label).is_none());
+                let Some(Command::Page(params)) = press_control(&ctx, &mut editor, size, option)
+                    else { panic!("{extension}: did not issue {stage} request") };
+                let original_pixels = editor.pixels.clone();
+                let result = apply(&mut editor, params, "format_backend", revision, [3, 6]);
+                assert_ne!(editor.pixels, original_pixels);
+                assert_eq!(editor.selection(&ctx), Some([3, 6]));
+                capture(&mut raster, &mut editor, stage);
+                history.push(result);
+            }
+            let final_pixels = editor.pixels.clone();
+            for (label, expected) in history[..3].iter().rev().map(|result| ("↶ 실행 취소", result))
+                .chain(history[1..].iter().map(|result| ("↷ 다시 실행", result)))
+            {
+                let Some(Command::Page(params)) = press_control(&ctx, &mut editor, size, label)
+                    else { panic!("{extension}: missing history request for {label}") };
+                let (result, pixels) = call("deck_page", params);
+                assert_eq!(result["edit_digest"], expected["edit_digest"]);
+                editor.update_background(&ctx, &result, pixels).unwrap();
+            }
+            let previous = history.last().unwrap();
+            assert!(press_control(&ctx, &mut editor, size, "수정안 저장").is_none());
+            let Some(Command::Save(params)) = press_control(&ctx, &mut editor, size, "저장")
+                else { panic!("{extension}: missing save request") };
+            let (saved, _) = call("deck_save", params);
+            let path = output.join(format!("saved-{name}"));
+            call("save", json!({"doc":doc,"version":saved["id"],"path":path,"format":extension,"overwrite":false}));
+            let (imported, _) = call("register", json!({"file":path,"title":format!("Reopened {name}")}));
+            let (reopened, pixels) = open(&imported);
+            assert_eq!(reopened["edit_digest"], previous["edit_digest"]);
+            assert_eq!(reopened["objects"], previous["objects"]);
+            assert_eq!(pixels, final_pixels);
+            editor.update_background(&ctx, &reopened, pixels).unwrap();
+            capture(&mut raster, &mut editor, "reopened");
+            call("deck_close", json!({}));
+            eprintln!("{extension}: resident input, size, color, caret, Undo/Redo and reopen passed");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     #[ignore = "requires four synthetic HWP/HWPX fixtures and a native Hangul worker"]
     fn native_hangul_font_dropdown_to_submitted_canvas() {
         use std::{io::Write, path::PathBuf, time::{Duration, Instant}};
