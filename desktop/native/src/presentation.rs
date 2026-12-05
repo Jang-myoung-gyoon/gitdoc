@@ -341,6 +341,9 @@ pub struct Editor {
     saving: bool,
     focus_reason: bool,
     closing: bool,
+    /// Trace event to write when the next frame starts, after the traced frame was painted.
+    frame_trace: Option<(u64, Value)>,
+    draft_trace: Option<(u64, Value)>,
 }
 
 impl Editor {
@@ -434,6 +437,8 @@ impl Editor {
             saving: false,
             focus_reason: false,
             closing: false,
+            frame_trace: None,
+            draft_trace: None,
         }
     }
 
@@ -449,6 +454,10 @@ impl Editor {
         result: &Value,
         preview: Option<PageImage>,
     ) -> Result<(), String> {
+        let trace_frame = crate::bridge::tracing().then(|| ctx.cumulative_frame_nr());
+        if let Some(current) = trace_frame {
+            self.trace_drawn_frames(current);
+        }
         self.word_find.load_pages(&result["word_search_pages"]);
         self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
         self.find_replace.applied = result["replace_applied"] == true;
@@ -561,6 +570,14 @@ impl Editor {
             ));
         }
         self.pixels = Some(pixels);
+        if let Some(current) = trace_frame {
+            // egui uploads the queued texture while painting this frame; the next
+            // frame start is the first observable point after it reached the screen.
+            let frame = json!({"edit_digest": result["edit_digest"], "page": result["page"], "trace": result["trace"]});
+            crate::bridge::trace_frame("shell_texture_queued", &frame, 0.0);
+            self.frame_trace = Some((current, frame));
+            ctx.request_repaint();
+        }
         if self.page != page {
             self.multiple.clear();
             self.pending_insertion = None;
@@ -1538,7 +1555,35 @@ impl Editor {
         self.waiting = waiting;
     }
 
+    fn trace_drawn_frames(&mut self, current: u64) {
+        for (name, pending) in [
+            ("shell_next_frame", &mut self.frame_trace),
+            ("draft_next_frame", &mut self.draft_trace),
+        ] {
+            if pending.as_ref().is_some_and(|(queued, _)| *queued != current)
+                && let Some((_, frame)) = pending.take()
+            {
+                crate::bridge::trace_frame(name, &frame, 0.0);
+            }
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        if crate::bridge::tracing() {
+            let ctx = ui.ctx();
+            let current = ctx.cumulative_frame_nr();
+            self.trace_drawn_frames(current);
+            // The local draft is painted in the frame that handles the input.
+            let typed = ctx.input(|input| input.events.iter().any(|event| {
+                matches!(event, Event::Text(_) | Event::Key { pressed: true, .. })
+            }));
+            if typed && self.text.is_some() {
+                let draft = json!({"edit_digest": self.edit_digest, "page": self.page});
+                crate::bridge::trace_frame("draft_input", &draft, 0.0);
+                self.draft_trace = Some((current, draft));
+                ctx.request_repaint();
+            }
+        }
         let command = self.show_editor(ui, title, version);
         if !self.is_docx() {
             return command;
@@ -3408,4 +3453,19 @@ fn backdrop(image: &ColorImage, canvas: Rect, target: Rect) -> Color32 {
     let y = ((point.y - canvas.top()) / canvas.height() * image.size[1] as f32)
         .clamp(0.0, (image.size[1] - 1) as f32) as usize;
     image[(x, y)]
+}
+
+#[cfg(test)]
+#[test]
+fn frame_trace_waits_for_a_new_egui_frame() {
+    let mut editor = Editor::new(1, Id::new("trace-test"), Format::Word, "DOCX".into());
+    editor.frame_trace = Some((8, json!({"page": 1})));
+    editor.draft_trace = Some((9, json!({"page": 1})));
+
+    editor.trace_drawn_frames(9);
+    assert!(editor.frame_trace.is_none());
+    assert!(editor.draft_trace.is_some());
+
+    editor.trace_drawn_frames(10);
+    assert!(editor.draft_trace.is_none());
 }
