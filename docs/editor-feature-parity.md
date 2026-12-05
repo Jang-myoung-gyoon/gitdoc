@@ -93,7 +93,7 @@ The [F287–F334 inventory](presentation-editor-inventory.ko.md) tracks the four
 | ODS | Calc Home, Insert, Format, Data | Same-format cell, sheet, table and chart editing | **Missing** as direct editing. Test ODF cell/formula metadata and Calc rendering. |
 | ODP | Impress Slide, Insert, Format | Same-format slide, text, table, shape and presentation editing | **Missing** as direct editing. Test ODF geometry, notes and linked resources. |
 | DOCM | Word Home, Insert, Layout | Edit ordinary document content while preserving macro parts byte-for-byte | **Missing**. Treat macro execution and editing as a separate scope. |
-| CSV, TSV | Calc Text Import and grid | Edit fields and rows while preserving bytes outside the changed records where possible | **Missing** as direct editing. Test quotes, embedded newlines, delimiters, line endings, UTF-8/UTF-16/CP949 and row keys. Workbook styles, charts, macros and multiple sheets are **format limits**. |
+| CSV, TSV | Calc Text Import and grid | Edit literal text fields and save in the same format | **Partial**. Direct edits preserve the detected encoding, BOM, record endings, and untouched records. See the [CSV and TSV inventory](csv-tsv-feature-parity.ko.md) for F275–F286, remaining import controls, and export limits. |
 
 ## Regression sequence
 
