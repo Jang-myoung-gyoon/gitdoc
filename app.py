@@ -26,6 +26,7 @@ from store import (
 )
 from workflow import MissingEntity, review_revision, save_document_edit
 from version_objects import CorruptVersion
+import version_reader
 
 app = Flask(__name__)
 app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS, workspace=workspace_info())
@@ -146,7 +147,7 @@ def detail(document_id):
         opened = version(db, document_id, open_id) if open_id is not None else None
         active = viewing_branch(db, document_id, opened)
         branches = branch_list(db, document_id)
-        versions = branch_history(db, active)
+        versions = version_reader.history(db, active)
         current = version(db, document_id, active["head_id"])
         review_enabled = desktop_review_enabled(db)
     return render_template("detail.html", doc=doc, versions=versions, current=current,
@@ -276,9 +277,10 @@ def paste_workbook(document_id, version_id):
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/file")
 def download(document_id, version_id):
     with database(readonly=True) as db:
-        item = version(db, document_id, version_id, "filename, extension, content")
+        item = version(db, document_id, version_id, "filename, extension")
+    data = require(version_reader.content(document_id, version_id))
     pdf = item["extension"] == "pdf" and request.args.get("preview") == "1"
-    return send_file(io.BytesIO(item["content"]),
+    return send_file(io.BytesIO(data),
                      mimetype="application/pdf" if pdf else "application/octet-stream",
                      as_attachment=not pdf, download_name=item["filename"])
 
