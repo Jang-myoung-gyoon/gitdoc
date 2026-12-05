@@ -2108,6 +2108,38 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn mixed_size_selection_spans_the_tallest_selected_glyph_on_each_line() {
+        // 작은 글자, 큰 글자, 작은 글자 / 줄바꿈 / 큰 글자, 작은 글자 (saved mixed sizes).
+        let object = Object::read(&json!({
+            "id": 1, "box": [0.1, 0.1, 0.9, 0.5], "text": "가나다\n라마", "hangul_format": true,
+            "baselines": [[0, 0.1, 0.2], [4, 0.1, 0.4]],
+            "glyph_boxes": [[0, [0.10, 0.18, 0.12, 0.20]], [1, [0.12, 0.12, 0.20, 0.21]],
+                            [2, [0.20, 0.18, 0.22, 0.20]], [4, [0.10, 0.32, 0.18, 0.41]],
+                            [5, [0.18, 0.38, 0.20, 0.40]]]
+        })).unwrap();
+        for (zoom, scroll) in [(1.0, Vec2::ZERO), (2.5, vec2(-130.0, -480.0))] {
+            let canvas = Rect::from_min_size(pos2(40.0, 60.0) + scroll, vec2(600.0, 800.0) * zoom);
+            let project = |bounds| super::super::project(canvas, bounds);
+            // The whole sentence: every line is as tall as its largest selected glyph.
+            assert_eq!(object.rendered_selection_rects(canvas, 0, 6), vec![
+                project([0.10, 0.12, 0.22, 0.21]), project([0.10, 0.32, 0.20, 0.41]),
+            ]);
+            // Only small glyphs are selected: unselected large glyphs do not stretch the line.
+            assert_eq!(object.rendered_selection_rects(canvas, 2, 3), vec![project([0.20, 0.18, 0.22, 0.20])]);
+            assert_eq!(object.rendered_selection_rects(canvas, 5, 6), vec![project([0.18, 0.38, 0.20, 0.40])]);
+            // A partial line keeps the neighbouring glyph outside the horizontal range.
+            assert_eq!(object.rendered_selection_rects(canvas, 1, 5), vec![
+                project([0.12, 0.12, 0.22, 0.21]), project([0.10, 0.32, 0.18, 0.41]),
+            ]);
+            // Hit-testing uses the same rendered lines in both drag directions.
+            let small = project([0.10, 0.18, 0.12, 0.20]).left_center() - vec2(1.0, 0.0);
+            let end = project([0.18, 0.38, 0.20, 0.40]).right_center() + vec2(1.0, 0.0);
+            assert_eq!(object.rendered_hit(canvas, small, false).unwrap().1.index, 0);
+            assert_eq!(object.rendered_hit(canvas, end, false).unwrap().1.index, 6);
+        }
+    }
+
+    #[test]
     fn reverse_drag_uses_the_rendered_lines_and_keeps_selection_through_the_color_menu() {
         let ctx = Context::default();
         let size = vec2(850.0, 950.0);
@@ -2181,10 +2213,22 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                 .iter()
                 .all(|vertex| vertex.color.a() == 0)
         }), "selecting existing text must not draw a second set of glyphs");
-        assert!(display.shapes.iter().any(|entry| {
-            matches!(&entry.shape, Shape::Rect(rect)
-                if rect.fill == Color32::from_rgba_unmultiplied(61, 124, 232, 76))
-        }));
+        // One multiplied page-raster pass per selected line, clipped to the selected glyphs.
+        let lines: Vec<_> = display.shapes.iter().filter_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture
+                && super::super::is_selection_highlight(&entry.shape) => Some(entry.clip_rect),
+            _ => None,
+        }).collect();
+        let project = |bounds| super::super::project(canvas, bounds);
+        let expected = [
+            project([0.22, 0.26, 0.28, 0.28]),
+            project([0.20, 0.32, 0.24, 0.34]),
+        ];
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (clip, rect) in lines.iter().zip(expected) {
+            assert!((clip.min - rect.min).length() < 0.01 && (clip.max - rect.max).length() < 0.01,
+                    "selection {clip:?} must match the selected glyph bounds {rect:?}");
+        }
         let tab = find_text(&display.shapes, "서식");
         assert!(click(&ctx, &mut editor, size, tab).is_none());
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
@@ -3390,10 +3434,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                     assert!(editor.step_history(&ctx, redo).is_none());
                     let (mut output, _) = frame(&ctx, &mut editor, view, vec![]);
                     // The mapped raster selection uses its own highlight color.
-                    let highlight = Color32::from_rgba_unmultiplied(61, 124, 232, 76);
-                    output.shapes.retain(|entry| {
-                        !matches!(&entry.shape, Shape::Rect(rect) if rect.fill == highlight)
-                    });
+                    output.shapes.retain(|entry| !super::super::is_selection_highlight(&entry.shape));
                     let image = raster.render(&ctx, output);
                     passed &= crate::text_pixel_qa::Checkpoint { stage, ..check }
                         .check(&before, &image, changed);
@@ -4144,10 +4185,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             raster.render(&ctx, initial);
             let (mut initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.45));
             // Compare glyph ink independently of the selection highlight.
-            let highlight = Color32::from_rgba_unmultiplied(61, 124, 232, 76);
-            initial.shapes.retain(|entry| {
-                !matches!(&entry.shape, Shape::Rect(rect) if rect.fill == highlight)
-            });
+            initial.shapes.retain(|entry| !super::super::is_selection_highlight(&entry.shape));
             let before = capture(&mut raster, initial, "before-enter");
             editor.apply_text_size(&ctx, 72);
             let (resized, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.46));
