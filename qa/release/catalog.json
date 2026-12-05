@@ -2020,6 +2020,8 @@
         "한글·Enter·붙여넣기·삭제",
         "HWP·HWPX·DOCX에서 문자 입력과 IME 확정 직후 Up/Down 한 번으로 인접 시각 줄 이동",
         "짧은 줄·자동 줄바꿈·문단 경계에서 연속 이동 및 목표 가로 위치 확인",
+        "HWP·HWPX에서 확정 화면, 첫 글자 입력 직후 및 새 엔진 프레임의 글자 사이를 클릭하고 각각 다른 표식 입력",
+        "HWP·HWPX에서 자동 줄바꿈·공백·글줄 끝의 클릭과 역방향 드래그, 인접 셀의 클릭과 상하 이동, 확대·스크롤 후 다른 문단 클릭",
         "이동 뒤 다음 문자 삽입, 동일 형식 저장 및 재열기",
         "역방향 선택",
         "실행 취소/다시 실행",
@@ -2028,13 +2030,16 @@
       "expected_target": "인접 줄의 기대 열에 다음 문자가 정확히 한 번 삽입되고 저장 후 유지. 페이지 첫·끝 줄, IME 후보 탐색, 선택 및 실행 취소 확인",
       "expected_unchanged_neighbor": "다른 문단과 기존 문자 서식",
       "evidence": [
-        "조작 전후 로그 또는 화면",
-        "원본 및 인접 대조 결과"
+        "후보 SHA, 플랫폼, 포맷, 문서함에서 본문 편집으로 들어간 경로",
+        "전후 PNG와 픽셀 차이 이미지 및 조작 로그",
+        "같은 형식으로 저장·재열기한 표식 위치와 인접 문자 서식 대조"
       ],
       "source_evidence": [
         "desktop/native/src/presentation.rs",
         "desktop/native/src/presentation/doc_keys.rs",
         "desktop/native/src/presentation/docx_selection.rs",
+        "desktop/native/src/presentation/table_cells.rs",
+        "desktop/hangul-native/src/main.rs",
         "desktop/paged_editor.py"
       ],
       "automation": "manual",

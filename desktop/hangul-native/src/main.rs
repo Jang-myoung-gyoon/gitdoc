@@ -3,7 +3,10 @@ mod font_catalog;
 
 use font_catalog::FontCatalog;
 use rhwp::DocumentCore;
-use rhwp::document_core::native_interaction::{NativeTextPosition, NativeTextSelection};
+use rhwp::document_core::native_interaction::{
+    NativeCellPathEntry, NativeInteractionBounds, NativeTextPosition, NativeTextSelection,
+};
+use rhwp::model::control::Control;
 use rhwp::document_core::queries::table_extract::extract_tables;
 use rhwp::paint::{GroupKind, LayerNode, LayerNodeKind, PaintOp, RenderProfile};
 use rhwp::renderer::{
@@ -27,6 +30,35 @@ const MAX_GLYPHS: usize = 4096;
 const MAX_EDITS: u32 = 96;
 
 type ParagraphBaselines = HashMap<usize, Vec<(usize, f64, f64)>>;
+
+struct VisualRow {
+    start: usize,
+    top: f64,
+    bottom: f64,
+    stops: Vec<f64>,
+}
+
+impl VisualRow {
+    fn new(start: usize, bounds: NativeInteractionBounds) -> Self {
+        Self { start, top: bounds.y, bottom: bounds.y + bounds.height, stops: vec![bounds.x] }
+    }
+
+    fn overlaps(&self, bounds: NativeInteractionBounds) -> bool {
+        let center = bounds.y + bounds.height * 0.5;
+        self.top <= center && center <= self.bottom
+    }
+
+    fn push(&mut self, bounds: NativeInteractionBounds) {
+        *self.stops.last_mut().unwrap() = bounds.x;
+        self.stops.push(bounds.x + bounds.width);
+        self.top = self.top.min(bounds.y);
+        self.bottom = self.bottom.max(bounds.y + bounds.height);
+    }
+
+    fn packed(self) -> Value {
+        json!([self.start, (self.top + self.bottom) * 0.5, self.stops, self.bottom - self.top])
+    }
+}
 
 fn first_body_run(node: &LayerNode, section: usize, paragraph: usize) -> Option<(usize, f64, f64)> {
     match &node.kind {
@@ -385,7 +417,9 @@ impl Session {
             false,
             &mut baselines,
         );
-        let glyphs = self.glyphs(page, placement, &mut baselines)?;
+        let mut budget = MAX_GLYPHS;
+        let glyphs = self.glyphs(page, placement, &mut baselines, &mut budget)?;
+        let cell_rows = self.cell_rows(page, placement, &mut budget)?;
         // Caret geometry is advisory; an unsupported position must not end the session.
         let caret = if caret.is_object() {
             self.caret(page, caret).unwrap_or(Value::Null)
@@ -421,7 +455,8 @@ impl Session {
         }
         let tables = catalog.then(|| extract_tables(self.doc.document()));
         let reply = json!({
-            "geometry": geometry, "glyphs": glyphs, "tables": tables, "revision": self.revision,
+            "geometry": geometry, "glyphs": glyphs, "cell_rows": cell_rows,
+            "tables": tables, "revision": self.revision,
             "width": raster.width, "height": raster.height, "caret": caret,
             "treeBuilds": rhwp::diagnostics::perf_counters::thread_page_tree_builds() - before,
             "timings": {
@@ -433,15 +468,106 @@ impl Session {
         Ok((reply, xml, raster.bytes))
     }
 
+    fn visual_text(&self, page: u32, mut at: NativeTextPosition, text: &str)
+        -> Outcome<(Vec<Value>, Vec<Value>)>
+    {
+        let mut rows = Vec::new();
+        let mut boxes = Vec::new();
+        let mut row: Option<VisualRow> = None;
+        let mut hard_break = false;
+        let caret_bounds = |at: &NativeTextPosition| {
+            let caret = self.doc.native_caret_rect(at).ok()?;
+            (caret.page == page && !caret.cell_overflowed).then_some(NativeInteractionBounds {
+                x: caret.x, y: caret.y, width: 0.0, height: caret.height,
+            })
+        };
+        for (offset, ch) in text.chars().enumerate() {
+            at.scalar_offset = offset as u32;
+            if matches!(ch, '\n' | '\u{b}') {
+                if let Some(line) = row.take().or_else(|| caret_bounds(&at).map(|b| VisualRow::new(offset, b))) {
+                    rows.push(line.packed());
+                }
+                hard_break = true;
+                continue;
+            }
+            hard_break = false;
+            let mut end = at.clone();
+            end.scalar_offset += 1;
+            let rects = self.doc.native_selection_rects(&NativeTextSelection {
+                anchor: at.clone(), focus: end,
+            })?;
+            let measured = rects.iter().find(|rect| rect.page == page).map(|rect| rect.bounds);
+            let Some(bounds) = measured.or_else(|| caret_bounds(&at)) else {
+                return Ok((Vec::new(), Vec::new()));
+            };
+            if let Some(line) = row.take_if(|line| !line.overlaps(bounds)) {
+                rows.push(line.packed());
+            }
+            row.get_or_insert_with(|| VisualRow::new(offset, bounds)).push(bounds);
+            if !ch.is_whitespace() && bounds.width > 0.0 && bounds.height > 0.0 {
+                boxes.push(json!([offset, [bounds.x, bounds.y,
+                                          bounds.x + bounds.width, bounds.y + bounds.height]]));
+            }
+        }
+        if let Some(line) = row {
+            rows.push(line.packed());
+        } else if text.is_empty() || hard_break {
+            at.scalar_offset = text.chars().count() as u32;
+            if let Some(bounds) = caret_bounds(&at) {
+                rows.push(VisualRow::new(at.scalar_offset as usize, bounds).packed());
+            }
+        }
+        Ok((rows, boxes))
+    }
+
+    fn cell_rows(&self, page: u32, placement: &Value, budget: &mut usize) -> Outcome<Vec<Value>> {
+        let section = integer(placement, "section")? as usize;
+        let mut output = Vec::new();
+        let mut visited = HashSet::new();
+        for column in placement["columns"].as_array().ok_or("missing columns")? {
+            for item in column["items"].as_array().ok_or("missing items")? {
+                if item["kind"] != "table" || item["isEndnote"] == true {
+                    continue;
+                }
+                let paragraph = integer(item, "paraIndex")? as usize;
+                let control = integer(item, "controlIndex")? as usize;
+                if !visited.insert((paragraph, control)) {
+                    continue;
+                }
+                let Some(Control::Table(table)) = self.doc.document().sections.get(section)
+                    .and_then(|section| section.paragraphs.get(paragraph))
+                    .and_then(|paragraph| paragraph.controls.get(control))
+                else { continue };
+                for (index, cell) in table.cells.iter().enumerate() {
+                    let [leaf] = cell.paragraphs.as_slice() else { continue };
+                    let count = leaf.text.chars().count();
+                    let Some(remaining) = budget.checked_sub(count.max(1)) else { continue };
+                    *budget = remaining;
+                    let position = NativeTextPosition {
+                        section: section as u32, paragraph: paragraph as u32, scalar_offset: 0,
+                        cell_path: vec![NativeCellPathEntry { control: control as u32, cell: index as u32, paragraph: 0 }],
+                    };
+                    if let Ok((rows, _)) = self.visual_text(page, position, &leaf.text)
+                        && !rows.is_empty()
+                    {
+                        output.push(json!({"address":[section, paragraph, control],
+                            "coordinate":[cell.row, cell.col], "text":leaf.text, "rows":rows}));
+                    }
+                }
+            }
+        }
+        Ok(output)
+    }
+
     fn glyphs(
         &self,
         page: u32,
         placement: &Value,
         baselines: &mut ParagraphBaselines,
+        budget: &mut usize,
     ) -> Outcome<Value> {
         let section = integer(placement, "section")? as u32;
         let mut ids = HashSet::new();
-        let mut budget = MAX_GLYPHS;
         let mut output = Vec::new();
         for column in placement["columns"].as_array().ok_or("missing columns")? {
             for item in column["items"].as_array().ok_or("missing items")? {
@@ -462,8 +588,8 @@ impl Session {
                     continue;
                 };
                 let count = model.text.chars().count();
-                budget = budget.checked_sub(count).ok_or("page glyph limit")?;
-                let mut position = NativeTextPosition {
+                *budget = budget.checked_sub(count.max(1)).ok_or("page glyph limit")?;
+                let position = NativeTextPosition {
                     section,
                     paragraph,
                     scalar_offset: 0,
@@ -476,7 +602,7 @@ impl Session {
                 {
                     continue;
                 }
-                let mut boxes = Vec::new();
+                let (rows, boxes) = self.visual_text(page, position, &model.text)?;
                 let mut styles = Vec::new();
                 let info = &self.doc.document().doc_info;
                 let mut previous_style = None;
@@ -497,38 +623,13 @@ impl Session {
                             previous_style = Some((size, color));
                         }
                     }
-                    if ch.is_whitespace() {
-                        continue;
-                    }
-                    position.scalar_offset = offset as u32;
-                    let mut end = position.clone();
-                    end.scalar_offset += 1;
-                    let rects = self.doc.native_selection_rects(&NativeTextSelection {
-                        anchor: position.clone(),
-                        focus: end,
-                    })?;
-                    if let [rect] = rects.as_slice()
-                        && rect.page == page
-                        && rect.bounds.width > 0.0
-                        && rect.bounds.height > 0.0
-                    {
-                        boxes.push(json!([
-                            offset,
-                            [
-                                rect.bounds.x,
-                                rect.bounds.y,
-                                rect.bounds.x + rect.bounds.width,
-                                rect.bounds.y + rect.bounds.height
-                            ]
-                        ]));
-                    }
                 }
                 let mut baselines = baselines.remove(&(paragraph as usize)).unwrap_or_default();
                 baselines.sort_by_key(|(index, _, _)| *index);
                 baselines.dedup_by_key(|(index, _, _)| *index);
                 output.push(json!({
                     "paragraph":paragraph, "text":model.text, "boxes":boxes,
-                    "styles":styles, "baselines":baselines,
+                    "styles":styles, "baselines":baselines, "rows":rows,
                 }));
             }
         }
