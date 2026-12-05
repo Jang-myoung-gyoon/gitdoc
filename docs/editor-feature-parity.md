@@ -8,6 +8,8 @@ Baseline checked on 2026-11-28 against the GitDoc desktop, its repository capabi
 - **Missing** means GitDoc currently lacks the operation. Registering, viewing, comparing, exporting, or submitting an external edit does not count as an in-app edit.
 - **Format limit** identifies an operation the format cannot carry, or one that needs a different workflow because it is vendor-hosted.
 
+The [common editing feature inventory](editor-common-features.ko.md) tracks F001–F057 by format, with acceptance cases and follow-up work.
+
 ## Reference editors and screens
 
 | Formats | Comparison baseline | Official reference screens and guides |
@@ -24,6 +26,8 @@ Use the [Microsoft format specifications](https://learn.microsoft.com/en-us/open
 
 ## Word and Hangul documents
 
+The [Word-format feature inventory](word-feature-inventory.ko.md) tracks F137–F206 for DOC, DOCX, DOCM and ODT.
+
 | Formats | Reference area | Document operation | Status and evidence |
 | --- | --- | --- | --- |
 | DOCX | Home / editing | Replace text, update text blocks, and apply supported basic character and paragraph formatting | **Verified**, [Office block test](../tests/test_office_blocks.py) reads edited XML and checks adjacent runs. |
@@ -36,10 +40,11 @@ Use the [Microsoft format specifications](https://learn.microsoft.com/en-us/open
 | DOC | Shape Format / `도형 서식` > `도형 선택`, `배치`, `크기` | Same operations on supported objects in a Word 97–2003 file | **In review**. LibreOffice read and wrote binary DOC. A duplicate rectangle fixture verifies geometry after reopening. A LibreOffice 24.2 check verified the size and intact paths after reading the binary DOC back as ODT. |
 | HWPX | 도형 / `도형 도구` > `도형 선택`, `크기`, `배치` | Same operations on supported inline rectangles, ellipses and polygons | **In review**. The native geometry is saved to HWPX and the result is reopened and rendered with rhwp. |
 | HWP | 도형 / `도형 도구` > `도형 선택`, `크기`, `배치` | Same operations on supported inline rectangles, ellipses and polygons | **In review**. Geometry is edited through HWPX and written to binary HWP with rhwp. The saved HWP reopens and renders through rhwp. A separate pyhwp binary-record inspection confirmed that only one shape received the resized dimensions. |
-| DOC, DOCX, HWP, HWPX | Shape Format / 도형 | Select shapes by clicking them on the page, position by dragging, wrap, rotate, and edit floating or grouped shapes | **Missing**. Map rendered shapes to source objects first. Verify separate positioning, wrapping and rotation properties after reopening. |
+| DOCX, HWP, HWPX | Body editor canvas | Drag a standalone basic shape or a supported body table to a marked paragraph boundary on the current page | **In review**. The source address is checked against the current page layout. A successful drop creates one undo entry and moves the original XML or HWP records. Support covers standalone inline shapes, DOCX body tables, and Hangul body tables with inline or supported paragraph-relative placement. Protected, nested, overlapping or ambiguous objects and cross-page drops are limited. [Bridge regressions](../tests/test_document_objects.py) cover save and reopen separately from desktop pointer QA. |
+| DOC, DOCX, HWP, HWPX | Shape Format / 도형 | Position floating or grouped shapes, wrap and rotate | **Missing** for direct canvas dragging. |
 | HWP, HWPX | Edit / 편집 and Format / 서식 | Place the caret on rendered body text, drag a range and change only its color | **In review**. A native widget test drives a reverse drag over two lines at 125% zoom and opens the color menu. Save tests verify the selected characters, adjacent runs, undo/redo and the rendered version. Selection remains within one mapped body paragraph. Table cells continue to use their separate editor. |
 | HWP, HWPX | Insert / 입력 | Insert a native table or shape at the body caret | **In review**. The [round-trip fixture](../tests/test_document_objects.py) checks the text on both sides of the object, base preservation, undo/redo, and rendering the saved version. Insertion requires a collapsed caret in mapped body text. The caret instructions apply to mapped body text. |
-| HWP, HWPX | Shape tools / 도형 도구 > 도형 선택, 배치, 크기 | Reselect an inline shape, move one character within its paragraph or resize it | **In review**. The menu identifies each object by its source position. [The regression](../tests/test_document_objects.py) reopens the original format, moves and resizes the second of two identical rectangles, uses undo/redo, and verifies the other shape and each character's formatting. The editor checks that the shape stays in a full body paragraph on the current single-column page. Page dragging, nested objects and movement across other controls are outside this path. |
+| HWP, HWPX | Shape tools / 도형 도구 > 도형 선택, 배치, 크기 | Reselect an inline shape, move one character within its paragraph or resize it | **In review**. The menu identifies each object by its source position. [The regression](../tests/test_document_objects.py) reopens the original format, moves and resizes the second of two identical rectangles, uses undo/redo, and verifies the other shape and each character's formatting. The editor checks that the shape stays in a full body paragraph on the current single-column page. This tool moves within a paragraph. The standalone-object canvas path uses paragraph boundaries. |
 | DOCX, HWPX, DOC, HWP | Shape Format / 도형 | Fill, line, effects, text in shapes, alignment, layering, groups, and geometry editing | **Missing**. Test native properties and visible results using two overlapping shapes and a grouped object. |
 | DOC, DOCX, HWP, HWPX | Table Layout / 표 레이아웃 | Select and delete an existing body table | **In review** on the [table deletion branch](https://github.com/Jang-myoung-gyoon/gitdoc/compare/codex/word-hwp-insert-objects...codex/word-hwp-existing-table-delete). Tests reopen a file with two tables, reject an obsolete selection, delete one, undo/redo, save a same-format draft, and check that the other table and original version survive. Word uses the document's top-level table list. Hangul selects verified table positions on the current page. |
 | DOCX, HWPX, DOC, HWP | Table Layout / 표 레이아웃 | Enter cell content, add/delete rows and columns, merge/split, distribute sizes, repeat header, and split/join tables | **Missing** in the canvas. Whole-document text replacement in existing table text and text-block editing have narrower scope. Verify the cell grid and unrelated cells after reopen. |
@@ -60,21 +65,23 @@ The [existing-shape branch](https://github.com/Jang-myoung-gyoon/gitdoc/compare/
 
 ## Presentations
 
+The [F287–F334 inventory](presentation-editor-inventory.ko.md) tracks the four presentation formats, the verified slide lifecycle scope, and follow-up acceptance tests.
+
 | Formats | Reference area | Document operation | Status and evidence |
 | --- | --- | --- | --- |
-| PPTX | Home / Slides and Insert | Add/duplicate/delete slides, edit text, insert pictures, basic shapes and tables, edit table cell text | **Verified** for duplicate, pictures, triangle, grouping and cell content with [presentation tests](../tests/test_presentation_edit.py). Additional shape types, new/delete slide round-trip, and independent preview checks need dedicated tests. |
+| PPTX | Home / Slides and Insert | Add/duplicate/delete slides, edit text, insert pictures, basic shapes and tables, edit table cell text | **Partial.** The [presentation tests](../tests/test_presentation_edit.py) cover slide lifecycle, styled notes and links, pictures, basic shapes, grouping and cell content. See the inventory for the renderer, GUI and format coverage. |
 | PPTX | Home / Arrange and formatting | Group/ungroup, object order, positioning, sizing, text selection formatting | **Verified** for group and order plus tested text styles. Move/resize and more formatting need original-format coverage. |
 | PPTX | Design, Slide Master, Table/Chart Design | Themes, layouts, background, masters, tables with styled cells, native charts, SmartArt, media and notes | **Missing** beyond existing table creation and cell text editing. Check relationship targets and intact masters or media after reopen. |
 | PPTX | Transitions, Animations, Slide Show, Review | Author effects, timing, slide show settings and in-file comments | **Missing**. Use format-specific structure checks and the corresponding reference editor for playback. |
 | PPT | Home, Insert, Design | Same editing baseline as PPTX where supported in Office 97–2003 | **Missing** as direct editing. Existing open/compare/export path does not prove same-format edits. Start with slide, text, table and shape round-trip through Impress. |
-| PPTM | Common slide editing | Preserve the macro project while editing ordinary content | **Missing**. Archive/preview support is separate. Macro editing or execution is outside the document parity scope. |
+| PPTM | Common slide editing | Preserve the macro project while editing ordinary content | **Partial.** Basic text edits use the OOXML package path. Slide structure and object editing with VBA preservation remain unverified. |
 
 ## Spreadsheets, PDF, and other formats
 
 | Formats | Reference area | Document operation | Status and evidence |
 | --- | --- | --- | --- |
 | XLSX | Home and Formulas | Edit cell text, numeric values, formula text, and clear a cell | **Needs verification** of a dedicated save/reopen fixture covering formula calculation, styles, and neighboring cells. [Current editor](../editing.py) writes the formula for the spreadsheet application to recalculate. |
-| XLSX, XLS, XLSM | Home, Insert, Page Layout, Data, Formulas | Range editing, paste/fill, row/column/sheet edits, merged cells, formulas, formatting, validation, filters/sort, tables, charts, pivot tables, and print setup | **Missing** beyond XLSX single-cell edits. XLS and XLSM are first eligible for basic cell edits once same-format writes preserve charts and other structures. XLSM parity requires preservation of the macro project without executing macros. |
+| XLSX, XLSM, XLS, ODS, CSV, TSV | Home, Insert, Page Layout, Data, Formulas | F207–F274 worksheet and cell editing, formulas, charts, and data | [Format-specific inventory and acceptance cases](spreadsheet-feature-inventory.ko.md). The XLSX/XLSM sheet-add bridge passes same-format save and reopen checks. Sheet-tab integration, Undo/Redo, and desktop rendering are pending. |
 | PDF | Organize Pages / Comments | Rotate/delete pages, insert blank/other PDF pages, create a text note | **Verified** through [PDF edit tests](../tests/test_pdf_edit.py) and [MCP output test](../tests/test_mcp_document_tools.py), including original geometry and annotation checks. |
 | PDF | Edit | Replace supported native text and change the fill color of one selected text object | **Partial.** [PDF editor coverage](pdf-editor-parity.md) records PDFium rendering, desktop bridge save and reopen, independent extraction, and installed-app verification status. |
 | PDF | Organize Pages | Reorder pages within a shared page-tree parent | **Verified** in the desktop bridge, Rust toolbar and MCP; independent reopen confirms page identity, geometry, annotations and document links. |

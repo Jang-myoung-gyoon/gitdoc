@@ -3,8 +3,10 @@
 import hashlib
 import io
 import math
+import os
 import re
 import tempfile
+from collections import Counter
 from copy import deepcopy
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -14,9 +16,10 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
 from pptx.enum.text import MSO_AUTO_SIZE, PP_ALIGN
-from pptx.oxml.ns import qn
-from pptx.oxml.xmlchemy import OxmlElement
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.oxml.ns import nsuri, qn
+from pptx.oxml.xmlchemy import OxmlElement
+from pptx.parts.slide import NotesSlidePart
 from pptx.util import Pt
 
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
@@ -26,7 +29,7 @@ from editing import SLIDE, format_block, open_package, replace_run_span, valid_t
 from font_policy import editor_font_families
 from page_text import embedded_text
 from preview import (CACHE, PreviewError, convert, page_dimensions, preview_cache_path, preview_path,
-                     preview_png, publish_preview)
+                     preview_png, publish_preview, read_page_dimensions)
 from page_alignment import reuse_fingerprints
 from uploads import MAX_FILE
 
@@ -35,6 +38,7 @@ ALIGN = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER,
 SHAPES = {"rectangle": MSO_SHAPE.RECTANGLE, "ellipse": MSO_SHAPE.OVAL,
           "triangle": MSO_SHAPE.ISOSCELES_TRIANGLE, "arrow": MSO_SHAPE.RIGHT_ARROW}
 EMU = 12700
+RELATIONSHIP_NS = f"{{{nsuri('r')}}}"
 
 
 def save(presentation):
@@ -330,26 +334,34 @@ def find_shape(shapes, shape_id):
     return None
 
 
-def duplicate_slide(source, target):
+def copy_slide_relationships(source_part, target_part, element, replacements):
     remap = {}
-    for rel in source.part.rels.values():
-        if rel.reltype in (RT.SLIDE_LAYOUT, RT.NOTES_SLIDE):
-            continue
-        value = rel.target_ref if rel.is_external else rel.target_part
-        remap[rel.rId] = target.part.relate_to(value, rel.reltype, rel.is_external)
-    clone = deepcopy(source._element)
-    for el in clone.iter():
+    for rel in source_part.rels.values():
+        value = rel.target_ref if rel.is_external else replacements.get(rel.target_part, rel.target_part)
+        remap[rel.rId] = target_part.relate_to(value, rel.reltype, rel.is_external)
+    for el in element.iter():
         for key, value in list(el.attrib.items()):
-            if key.startswith("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}") and value in remap:
+            if key.startswith(RELATIONSHIP_NS) and value in remap:
                 el.set(key, remap[value])
+
+
+def duplicate_slide(source, target):
+    replacements = {}
+    if source.has_notes_slide:
+        notes = source.notes_slide.part
+        package = target.part.package
+        notes_xml = deepcopy(notes._element)
+        copied_notes = NotesSlidePart(package.next_partname("/ppt/notesSlides/notesSlide%d.xml"),
+                                      notes.content_type, package, notes_xml)
+        replacements[notes] = copied_notes
+        # The notes page points back to its owning slide and shares the existing notes master.
+        copy_slide_relationships(notes, copied_notes, notes_xml, {**replacements, source.part: target.part})
+
+    clone = deepcopy(source._element)
+    copy_slide_relationships(source.part, target.part, clone, replacements)
     target.part._element = clone
     # The Slide lazy proxy has already been created by add_slide.
     target._element = clone
-    if source.has_notes_slide:
-        original = source.notes_slide.notes_text_frame
-        target_notes = target.notes_slide.notes_text_frame
-        if original is not None and target_notes is not None:
-            target_notes.text = original.text
 
 
 def move_layer(node, forward, extreme=False):
@@ -384,6 +396,63 @@ def ungroup(shape):
     node.getparent().remove(node)
 
 
+SLIDE_NUMBER_FIELD = re.compile(rb"<(?:[\w.-]+:)?fld\b[^>]*\btype=[\"']slidenum[\"']")
+
+
+def isolation_blocker(presentation, index):
+    """Return why one slide cannot be rendered from a one-slide copy, or None.
+
+    Only slides whose pixels cannot depend on their neighbours qualify. Anything
+    that can see deck position or other slides keeps the full-deck conversion.
+    """
+    slides = presentation.slides
+    if len(slides) < 2:
+        return "single-slide"
+    slide = slides[index]
+    if slide._element.get("show") in ("0", "false"):
+        return "hidden-slide"
+    if SLIDE_NUMBER_FIELD.search(slide.part.blob):
+        return "slide-number-field"
+    for relationship in slide.part.rels.values():
+        if relationship.is_external:
+            continue
+        if relationship.reltype == RT.SLIDE:
+            return "slide-link"
+    return None
+
+
+def isolated_slide(data, index):
+    """Build a one-slide PPTX with the original master, layout and theme parts.
+
+    Returns (bytes, None) or (None, reason) when the full deck must be converted.
+    """
+    presentation = Presentation(io.BytesIO(data))
+    if not 0 <= index < len(presentation.slides):
+        return None, "slide-index"
+    reason = isolation_blocker(presentation, index)
+    if reason:
+        return None, reason
+    entries = presentation.slides._sldIdLst
+    keep = entries[index]
+    for entry in list(entries):
+        if entry is not keep:
+            presentation.part.drop_rel(entry.rId)
+            entries.remove(entry)
+    root = presentation.part._element
+    # Custom shows and section lists name slide ids; neither affects pixels.
+    for node in list(root):
+        if node.tag == qn("p:custShowLst"):
+            root.remove(node)
+    for ext_list in root.findall(qn("p:extLst")):
+        for ext in list(ext_list):
+            if any(child.tag.endswith("}sectionLst") for child in ext):
+                ext_list.remove(ext)
+    try:
+        return save(presentation), None
+    except ValueError:
+        return None, "isolated-size"
+
+
 class Deck:
     def __init__(self, data, digest=None):
         with open_package(data):
@@ -393,6 +462,7 @@ class Deck:
         self.position = 0
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-slide-")
         self.pdfs = {}
+        self.render_stats = Counter()
         original = Presentation(io.BytesIO(data))
         self.original_ids = [slide.slide_id for slide in original.slides]
         self.original_signature = [signature(slide) for slide in original.slides]
@@ -417,26 +487,67 @@ class Deck:
                      signature(slide) == self.original_signature[index] and
                      [entry.id for entry in slides._sldIdLst] == self.original_ids)
         if unchanged:
+            self.render_stats["base-cache"] += 1
             return self.base_preview, index + 1
 
-        # The complete slide order stays available to Impress for numbering and
-        # links. Only the requested output PDF page is rendered.
         data = self.data if data is None else data
         key = hashlib.sha256(data).digest(), index
-        if key not in self.pdfs:
-            with tempfile.TemporaryDirectory(dir=self.directory.name) as run:
-                folder = Path(run)
-                source, pdf = folder / "slide.pptx", folder / "slide.pdf"
-                source.write_bytes(data)
-                convert(source, pdf, "pptx", page_range=str(index+1), hidden_slides=True)
-                if not pdf.is_file() or len(page_dimensions(pdf)) != 1:
+        if key in self.pdfs:
+            self.render_stats["slide-cache"] += 1
+            return self.pdfs[key], 1
+        expected = None
+        if self.base_preview is not None:
+            sizes = page_dimensions(self.base_preview)
+            expected = sizes[0] if len(set(sizes)) == 1 else None
+        with tempfile.TemporaryDirectory(dir=self.directory.name) as run:
+            folder = Path(run)
+            pdf = None
+            reason = "disabled" if os.environ.get("DOCVERS_SLIDE_ISOLATION") == "0" else None
+            if reason is None:
+                # Impress imports only this slide plus its master, layout and theme.
+                try:
+                    single, reason = isolated_slide(data, index)
+                except (AttributeError, KeyError, ValueError):
+                    single, reason = None, "isolated-build"
+                if single is not None:
+                    pdf = self.convert_slide(folder / "single", single, None, expected)
+                    reason = None if pdf else "isolated-render"
+            if pdf is None:
+                # The complete slide order stays available to Impress for
+                # numbering and links. Only the requested PDF page is exported.
+                self.render_stats[f"fallback:{reason}"] += 1
+                pdf = self.convert_slide(folder / "deck", data, str(index+1), None)
+                if pdf is None:
                     raise ValueError("선택한 슬라이드의 미리보기를 만들 수 없습니다.")
-                dst = Path(self.directory.name) / (key[0].hex() + f"-{index}.pdf")
-                pdf.replace(dst)
-            if len(self.pdfs) >= 32:
-                self.pdfs.pop(next(iter(self.pdfs))).unlink(missing_ok=True)
-            self.pdfs[key] = dst
-        return self.pdfs[key], 1
+                self.render_stats["full-deck"] += 1
+            else:
+                self.render_stats["isolated"] += 1
+            dst = Path(self.directory.name) / (key[0].hex() + f"-{index}.pdf")
+            pdf.replace(dst)
+        if len(self.pdfs) >= 32:
+            self.pdfs.pop(next(iter(self.pdfs))).unlink(missing_ok=True)
+        self.pdfs[key] = dst
+        return dst, 1
+
+    @staticmethod
+    def convert_slide(folder, data, page_range, expected):
+        folder.mkdir()
+        source, pdf = folder / "slide.pptx", folder / "slide.pdf"
+        source.write_bytes(data)
+        try:
+            convert(source, pdf, "pptx", page_range=page_range, hidden_slides=True)
+            if not pdf.is_file():
+                return None
+            sizes = read_page_dimensions(pdf)
+        except PreviewError:
+            if page_range is None:
+                return None
+            raise
+        if len(sizes) != 1:
+            return None
+        if expected is not None and any(abs(a - b) > 0.5 for a, b in zip(sizes[0], expected)):
+            return None
+        return pdf
 
     def render(self, presentation, index, data=None):
         slides = presentation.slides

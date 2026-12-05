@@ -2,10 +2,14 @@ use crate::pages::PageImage;
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const TYPES: [(&str, &str); 5] = [
-    ("text", "텍스트 상자"),
+const IMAGE_LIMIT: u64 = 8 * 1024 * 1024;
+const SHAPES: [(&str, &str); 4] = [
     ("rectangle", "사각형"),
     ("ellipse", "타원"),
     ("triangle", "삼각형"),
@@ -19,6 +23,8 @@ struct Object {
     #[serde(rename = "box")]
     bounds: [f32; 4],
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_hex: Option<Rc<str>>,
 }
 
 #[derive(Default)]
@@ -44,6 +50,7 @@ pub struct PdfObjects {
     pending: Option<Change>,
     tool: Tool,
     input: String,
+    image: Option<Rc<str>>,
     pub error: Option<String>,
 }
 
@@ -59,6 +66,7 @@ impl PdfObjects {
             pending: Some(Change::Open),
             tool: Tool::Select,
             input: String::new(),
+            image: None,
             error: None,
         }
     }
@@ -100,6 +108,7 @@ impl PdfObjects {
                 self.position += 1;
                 self.selected = selected;
                 self.tool = Tool::Select;
+                self.image = None;
             }
             Change::History(position) => {
                 self.position = position;
@@ -172,6 +181,11 @@ impl PdfObjects {
                     } else {
                         String::new()
                     },
+                    image_hex: if *kind == "image" {
+                        Some(self.image.clone()?)
+                    } else {
+                        None
+                    },
                 };
                 let mut objects = self.objects().to_vec();
                 let index = objects.len();
@@ -228,13 +242,27 @@ impl PdfObjects {
                         self.tool = Tool::Insert("text", None);
                     }
                     ui.menu_button("도형", |ui| {
-                        for (kind, label) in &TYPES[1..] {
+                        for (kind, label) in &SHAPES {
                             if ui.button(*label).clicked() {
                                 self.tool = Tool::Insert(kind, None);
                                 ui.close();
                             }
                         }
                     });
+                    if ui.button("이미지 삽입…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("PNG · JPEG", &["png", "jpg", "jpeg"])
+                            .pick_file()
+                    {
+                        match load_image(&path) {
+                            Ok(image) => {
+                                self.image = Some(image);
+                                self.tool = Tool::Insert("image", None);
+                                self.error = None;
+                            }
+                            Err(error) => self.error = Some(error),
+                        }
+                    }
                 });
                 if ui
                     .add_enabled(self.selected.is_some(), Button::new("이동"))
@@ -357,11 +385,38 @@ impl PdfObjects {
     }
 }
 
+fn load_image(path: &Path) -> Result<Rc<str>, String> {
+    let error = "8MB 이하의 PNG 또는 JPEG 파일을 선택하세요.";
+    let file = File::open(path).map_err(|_| error)?;
+    if !file.metadata().map_err(|_| error)?.is_file() {
+        return Err(error.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(IMAGE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error)?;
+    if bytes.is_empty() || bytes.len() as u64 > IMAGE_LIMIT {
+        return Err(error.into());
+    }
+    // History shares a snapshot so redo and save use the bytes originally previewed.
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(char::from(HEX[(byte >> 4) as usize]));
+        encoded.push(char::from(HEX[(byte & 15) as usize]));
+    }
+    Ok(encoded.into())
+}
+
 fn label(index: usize, object: &Object) -> String {
-    let kind = TYPES
-        .iter()
-        .find(|(kind, _)| *kind == object.kind)
-        .map_or("개체", |(_, label)| label);
+    let kind = match object.kind.as_str() {
+        "text" => "텍스트 상자",
+        "image" => "이미지",
+        kind => SHAPES
+            .iter()
+            .find(|(key, _)| *key == kind)
+            .map_or("개체", |(_, label)| label),
+    };
     let excerpt: String = object.text.chars().take(24).collect();
     format!("{} · {kind} {excerpt}", index + 1)
 }
@@ -372,6 +427,30 @@ mod tests {
 
     fn bitmap() -> PageImage {
         ColorImage::filled([260, 220], Color32::WHITE).into()
+    }
+
+    #[test]
+    fn image_corners_undo_redo_and_save_use_the_same_snapshot() {
+        let ctx = Context::default();
+        let mut editor = PdfObjects::new();
+        editor.load(&ctx, Ok(json!({"objects":[]})), Some(bitmap()));
+        editor.image = Some("89504e47".into());
+        editor.tool = Tool::Insert("image", None);
+        assert!(editor.point(pos2(0.2, 0.2)).is_none());
+        let placement = editor.point(pos2(0.6, 0.7)).unwrap();
+        let inserted = editor.dispatch(placement);
+        assert_eq!(inserted[0]["kind"], "image");
+        assert_eq!(inserted[0]["image_hex"], "89504e47");
+        editor.load(&ctx, Ok(json!({})), Some(bitmap()));
+        assert!(editor.image.is_none());
+        let saved = editor.fields(1).unwrap();
+        assert_eq!(saved["objects"], inserted);
+        assert_eq!(editor.dispatch(Change::History(0)), Value::Null);
+        editor.load(&ctx, Ok(json!({})), Some(bitmap()));
+        assert!(editor.fields(1).is_none());
+        assert_eq!(editor.dispatch(Change::History(1)), inserted);
+        editor.load(&ctx, Ok(json!({})), Some(bitmap()));
+        assert_eq!(editor.fields(1).unwrap(), saved);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build the self-contained GitDoc.app and its disk image for Apple Silicon.
 #   GITDOC_NATIVE_DIR      folder with prebuilt gitdoc-desktop and gitdoc-pdf (skips Cargo)
+#   GITDOC_HANGUL_NATIVE  optional prebuilt gitdoc-hangul-native (also discovered in GITDOC_NATIVE_DIR)
 #   GITDOC_PYTHON_ARCHIVE  local copy of the pinned Python archive (skips the download)
 # Use --assemble-only and --package-only to separate dependency installation from signing.
 set -eu
@@ -60,6 +61,13 @@ print(base64.b64encode(key).decode("ascii"))
     fi
 
     cp "$native/gitdoc-desktop" "$native/gitdoc-pdf" "$bundle/Contents/MacOS/"
+    worker="${GITDOC_HANGUL_NATIVE:-$native/gitdoc-hangul-native}"
+    if [ -f "$worker" ]; then
+        install -m 0755 "$worker" "$bundle/Contents/MacOS/gitdoc-hangul-native"
+    elif [ -n "${GITDOC_HANGUL_NATIVE:-}" ]; then
+        echo "native Hangul worker is missing: $worker" >&2
+        exit 1
+    fi
     swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -O -framework AppKit \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
         desktop/GitDoc.swift -o "$bundle/Contents/MacOS/GitDoc"

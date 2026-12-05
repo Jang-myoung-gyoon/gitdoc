@@ -591,6 +591,29 @@ mod tests {
     }
 
     #[test]
+    fn slide_ribbon_dispatches_lifecycle_commands_for_the_selected_slide() {
+        let ctx = Context::default();
+        let size = vec2(1200.0, 850.0);
+        let mut editor = fixture(Format::Slides, &ctx);
+        editor.count = 1;
+        assert!(press_control(&ctx, &mut editor, size, "슬라이드").is_none());
+        assert!(press_control(&ctx, &mut editor, size, "삭제").is_none());
+        editor.count = 3;
+        editor.page = 2;
+        for (label, operation) in [
+            ("＋ 새 슬라이드", "new_slide"),
+            ("복제", "duplicate_slide"),
+            ("삭제", "delete_slide"),
+        ] {
+            assert!(matches!(
+                press_control(&ctx, &mut editor, size, label),
+                Some(Command::Page(params)) if params["operation"] == operation && params["number"] == 2
+            ));
+            editor.waiting = false;
+        }
+    }
+
+    #[test]
     fn ribbon_view_and_collapse_preserve_the_active_text_range() {
         for format in [Format::Hangul, Format::Word, Format::Slides] {
             let ctx = Context::default();
@@ -1799,6 +1822,77 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn page_object_move_commits_only_on_release_and_uses_the_rendered_address() {
+        for kind in ["shape", "table"] {
+            let ctx = Context::default();
+            let size = vec2(1000.0, 1000.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.zoom = 125.0;
+            editor.edit_digest = "original".into();
+            let layout = json!({
+                "move_layout": "test-layout",
+                "object_moves": [
+                    {"kind": kind, "address": [0, 4], "box": [0.3, 0.15, 0.5, 0.21], "targets": []},
+                    {"kind": kind, "address": [0, 5], "box": [0.3, 0.22, 0.5, 0.28],
+                     "targets": [{"address": [0, 2], "edge": "before", "line": [0.15, 0.13, 0.8]}]}
+                ]
+            });
+            editor.page_moves.replace_layout(&layout);
+            if kind == "table" {
+                editor.page_tables = serde_json::from_value(json!([{
+                    "address": [0, 5], "box": [0.3, 0.22, 0.5, 0.28],
+                    "rows": 1, "columns": 1, "cells": [
+                        {"coordinate": [0, 0], "text": "Cell", "box": [0.3, 0.22, 0.5, 0.28]}
+                    ]
+                }])).unwrap();
+            }
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas_bounds = |output: FullOutput| output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).expect("page canvas");
+            let mut canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+            if kind == "table" {
+                let cell = pos2(canvas.left() + canvas.width() * 0.4, canvas.top() + canvas.height() * 0.25);
+                assert!(click(&ctx, &mut editor, size, cell).is_none());
+                assert_eq!(editor.selected_cell, Some(0));
+                canvas = canvas_bounds(frame(&ctx, &mut editor, size, vec![]).0);
+            }
+            let start = if kind == "shape" {
+                pos2(canvas.left() + canvas.width() * 0.4, canvas.top() + canvas.height() * 0.25)
+            } else {
+                pos2(canvas.left() + canvas.width() * 0.3 - 2.0, canvas.top() + canvas.height() * 0.25)
+            };
+            let end = pos2(start.x, canvas.top() + canvas.height() * 0.13);
+            let button = |pos, pressed| Event::PointerButton {
+                pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+            };
+            let press = || vec![Event::PointerMoved(start), button(start, true)];
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![Event::PointerGone]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            let escape = Event::Key {
+                key: Key::Escape, physical_key: None, pressed: true, repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            assert!(frame(&ctx, &mut editor, size, vec![escape]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            editor.page_moves.replace_layout(&layout);
+            assert!(frame(&ctx, &mut editor, size, vec![button(end, false)]).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, press()).1.is_none());
+            assert!(frame(&ctx, &mut editor, size, vec![Event::PointerMoved(end)]).1.is_none());
+            assert!(matches!(
+                frame(&ctx, &mut editor, size, vec![button(end, false)]).1,
+                Some(Command::Page(value)) if value["operation"] == "move_page_object"
+                    && value["value"]["layout"] == "test-layout" && value["value"]["address"] == json!([0, 5])
+                    && value["value"]["destination"] == json!([0, 2])
+            ));
+        }
+    }
+
+    #[test]
     fn shape_toolbar_selects_the_second_duplicate_and_respects_the_contextual_order() {
         for (format, size, title, second_shape) in [
             (
@@ -2042,6 +2136,38 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn mixed_size_selection_spans_the_tallest_selected_glyph_on_each_line() {
+        // 작은 글자, 큰 글자, 작은 글자 / 줄바꿈 / 큰 글자, 작은 글자 (saved mixed sizes).
+        let object = Object::read(&json!({
+            "id": 1, "box": [0.1, 0.1, 0.9, 0.5], "text": "가나다\n라마", "hangul_format": true,
+            "baselines": [[0, 0.1, 0.2], [4, 0.1, 0.4]],
+            "glyph_boxes": [[0, [0.10, 0.18, 0.12, 0.20]], [1, [0.12, 0.12, 0.20, 0.21]],
+                            [2, [0.20, 0.18, 0.22, 0.20]], [4, [0.10, 0.32, 0.18, 0.41]],
+                            [5, [0.18, 0.38, 0.20, 0.40]]]
+        })).unwrap();
+        for (zoom, scroll) in [(1.0, Vec2::ZERO), (2.5, vec2(-130.0, -480.0))] {
+            let canvas = Rect::from_min_size(pos2(40.0, 60.0) + scroll, vec2(600.0, 800.0) * zoom);
+            let project = |bounds| super::super::project(canvas, bounds);
+            // The whole sentence: every line is as tall as its largest selected glyph.
+            assert_eq!(object.rendered_selection_rects(canvas, 0, 6), vec![
+                project([0.10, 0.12, 0.22, 0.21]), project([0.10, 0.32, 0.20, 0.41]),
+            ]);
+            // Only small glyphs are selected: unselected large glyphs do not stretch the line.
+            assert_eq!(object.rendered_selection_rects(canvas, 2, 3), vec![project([0.20, 0.18, 0.22, 0.20])]);
+            assert_eq!(object.rendered_selection_rects(canvas, 5, 6), vec![project([0.18, 0.38, 0.20, 0.40])]);
+            // A partial line keeps the neighbouring glyph outside the horizontal range.
+            assert_eq!(object.rendered_selection_rects(canvas, 1, 5), vec![
+                project([0.12, 0.12, 0.22, 0.21]), project([0.10, 0.32, 0.18, 0.41]),
+            ]);
+            // Hit-testing uses the same rendered lines in both drag directions.
+            let small = project([0.10, 0.18, 0.12, 0.20]).left_center() - vec2(1.0, 0.0);
+            let end = project([0.18, 0.38, 0.20, 0.40]).right_center() + vec2(1.0, 0.0);
+            assert_eq!(object.rendered_hit(canvas, small, false).unwrap().1.index, 0);
+            assert_eq!(object.rendered_hit(canvas, end, false).unwrap().1.index, 6);
+        }
+    }
+
+    #[test]
     fn reverse_drag_uses_the_rendered_lines_and_keeps_selection_through_the_color_menu() {
         let ctx = Context::default();
         let size = vec2(850.0, 950.0);
@@ -2115,10 +2241,22 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                 .iter()
                 .all(|vertex| vertex.color.a() == 0)
         }), "selecting existing text must not draw a second set of glyphs");
-        assert!(display.shapes.iter().any(|entry| {
-            matches!(&entry.shape, Shape::Rect(rect)
-                if rect.fill == Color32::from_rgba_unmultiplied(61, 124, 232, 76))
-        }));
+        // One multiplied page-raster pass per selected line, clipped to the selected glyphs.
+        let lines: Vec<_> = display.shapes.iter().filter_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture
+                && super::super::is_selection_highlight(&entry.shape) => Some(entry.clip_rect),
+            _ => None,
+        }).collect();
+        let project = |bounds| super::super::project(canvas, bounds);
+        let expected = [
+            project([0.22, 0.26, 0.28, 0.28]),
+            project([0.20, 0.32, 0.24, 0.34]),
+        ];
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (clip, rect) in lines.iter().zip(expected) {
+            assert!((clip.min - rect.min).length() < 0.01 && (clip.max - rect.max).length() < 0.01,
+                    "selection {clip:?} must match the selected glyph bounds {rect:?}");
+        }
         let tab = find_text(&display.shapes, "서식");
         assert!(click(&ctx, &mut editor, size, tab).is_none());
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
@@ -2131,6 +2269,44 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             if params["operation"] == "color" && params["value"] == "1852A3"
                 && params["selection"] == json!([1,7]) && params["text_edit"].is_null())
         );
+    }
+
+    #[test]
+    fn docx_font_and_size_menus_send_both_selection_endpoints() {
+        for operation in ["font", "size"] {
+            let ctx = Context::default();
+            let size = vec2(1200.0, 1000.0);
+            let mut editor = fixture(Format::Word, &ctx);
+            editor.extension = "DOCX".into();
+            editor.objects[0].word_order = Some(0);
+            editor.objects.push(Object::read(&json!({
+                "id": 2, "box": [0.2, 0.4, 0.8, 0.5],
+                "text": "Next", "name": "Next", "word_order": 1,
+            })).unwrap());
+            let first = editor.objects[0].target;
+            let second = editor.objects[1].target;
+            editor.start_text(first, Some(2));
+            editor.docx_selection.span = Some([
+                editor.docx_point(second, text::CCursor::new(3)).unwrap(),
+                editor.docx_point(first, text::CCursor::new(2)).unwrap(),
+            ]);
+            let expected = json!([[second.id, 3], [first.id, 2]]);
+            let (menu, choice, value) = if operation == "font" {
+                editor.font_families = vec!["Arial".into()];
+                ("글꼴".to_owned(), "Arial", json!("Arial"))
+            } else {
+                (editor.current_text_size(&ctx).to_string(), "44", json!(44))
+            };
+            assert!(press_control(&ctx, &mut editor, size, &menu).is_none());
+            let Some(Command::Page(params)) = press_control(&ctx, &mut editor, size, choice) else {
+                panic!("expected a DOCX {operation} request");
+            };
+            assert_eq!(params["operation"], operation);
+            assert_eq!(params["value"], value);
+            assert_eq!(params["text_span"], expected);
+            assert!(params["text_edit"].is_null());
+            assert_eq!(editor.docx_selection.payload(), Some(expected));
+        }
     }
 
     #[test]
@@ -2479,6 +2655,77 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         );
         assert_eq!(editor.selected_cell, Some(0));
         assert!(editor.toolbar_tab == crate::presentation::toolbar::Tab::Table);
+    }
+
+    #[test]
+    fn paged_cell_click_owns_text_ime_history_and_tab() {
+        for (extension, format) in [("DOCX", Format::Word), ("HWP", Format::Hangul), ("HWPX", Format::Hangul)] {
+            let ctx = Context::default();
+            let size = vec2(1100.0, 850.0);
+            let mut editor = fixture(format, &ctx);
+            editor.extension = extension.into();
+            editor.edit_digest = "snapshot".into();
+            let address = if extension == "DOCX" { json!([1]) } else { json!([0, 2, 1]) };
+            let first = json!({"address": address, "box": [0.1, 0.43, 0.8, 0.49], "rows": 1, "columns": 2,
+                "cells": [
+                    {"coordinate":[0,0], "box":[0.1,0.43,0.45,0.49],
+                     "inline":{"text":"ABC","rows":[[0,0.46,[0.12,0.135,0.15,0.165]]],
+                               "size":11.0,"ink":[0.12,0.45,0.165,0.47]}},
+                    {"coordinate":[0,1], "box":[0.45,0.43,0.8,0.49],
+                     "inline":{"text":"","rows":[[0,0.46,[0.47]]],"size":11.0}}
+                ]});
+            editor.page_tables = serde_json::from_value(json!([first])).unwrap();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let hit = canvas.min + canvas.size() * vec2(0.135, 0.46);
+            assert!(click(&ctx, &mut editor, size, hit).is_none());
+            frame(&ctx, &mut editor, size, vec![]);
+            assert!(editor.inline_cell.is_some());
+            assert!(editor.cell_draft.is_none());
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled)]);
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowRight, Modifiers::NONE));
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowLeft, Modifiers::NONE));
+            assert!(frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::SHIFT)).1.is_none());
+            assert!(editor.error.is_some());
+            frame(&ctx, &mut editor, size, vec![
+                Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+            ]);
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Commit("한".into())),
+                Event::Ime(ImeEvent::Disabled)]);
+            let current = |editor: &Editor| editor.inline_cell.as_ref().unwrap().request("snapshot");
+            assert_eq!(current(&editor)["text"], "A한BC", "{extension}");
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, Modifiers::COMMAND));
+            assert_eq!(current(&editor)["text"], "ABC");
+            frame(&ctx, &mut editor, size, doc_key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT));
+            assert_eq!(current(&editor)["text"], "A한BC");
+            let (_, state) = frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::NONE));
+            assert!(matches!(state, Some(Command::Page(params)) if params["operation"] == "edit_inline_cell"
+                && params["value"] == json!({"address":address,"coordinate":[0,0],
+                    "text":"A한BC","changes":[[1,1,"한"]],"digest":"snapshot"})), "{extension}");
+            assert!(editor.next_cell.is_some());
+            let next = editor.next_cell.take().unwrap();
+            editor.waiting = false;
+            editor.focus_inline(next);
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(current(&editor)["coordinate"], json!([0,1]));
+            frame(&ctx, &mut editor, size, vec![Event::Text("X".into())]);
+            assert_eq!(current(&editor)["text"], "X");
+            frame(&ctx, &mut editor, size, doc_key(Key::Backspace, Modifiers::NONE));
+            assert_eq!(current(&editor)["text"], "");
+            assert!(frame(&ctx, &mut editor, size, doc_key(Key::Tab, Modifiers::SHIFT)).1.is_none());
+            assert_eq!(current(&editor)["coordinate"], json!([0,0]));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("ㅁ".into())), Event::Ime(ImeEvent::Disabled)]);
+            assert_eq!(current(&editor)["text"], "ABC");
+            frame(&ctx, &mut editor, size, doc_key(Key::Escape, Modifiers::NONE));
+            assert!(editor.inline_cell.is_none());
+        }
     }
 
     #[test]
@@ -3119,6 +3366,116 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn hangul_later_line_size_keeps_the_original_page_raster() {
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+        ctx.style_mut(|style| {
+            style.visuals.selection.bg_fill = Color32::TRANSPARENT;
+            style.visuals.selection.stroke.color = Color32::BLACK;
+        });
+        let view = vec2(1200.0, 960.0);
+        let artifacts = std::env::var_os("DOCVERS_QA_ARTIFACTS").map(std::path::PathBuf::from);
+        let directory = artifacts.clone().unwrap_or_else(std::env::temp_dir);
+        let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+        let mut passed = true;
+        for (separator, label) in [(" ", "wrapped"), ("\n", "explicit")] {
+            for points in [8_u16, 28] {
+                let mut editor = fixture(Format::Hangul, &ctx);
+                editor.extension = "HWP".into();
+                editor.count = 1;
+                let value = format!("윗줄 A12{separator}대상 B34 / C56");
+                let mut page = ColorImage::filled([1000, 1000], Color32::WHITE);
+                for (top, bottom) in [(312, 325), (351, 368)] {
+                    for y in top..bottom {
+                        for x in 202..295 {
+                            page.pixels[y * 1000 + x] = Color32::BLACK;
+                        }
+                    }
+                }
+                editor.image = Some(ctx.load_texture("source-page", page, TextureOptions::LINEAR));
+                editor.objects[0] = Object::read(&json!({
+                    "id": 1, "box": [0.2, 0.3, 0.8, 0.39],
+                    "ink": [0.2, 0.31, 0.33, 0.37], "text": value,
+                    "hangul_format": true, "size": 12, "fonts": [[0, "", 12, null]],
+                    "baselines": [[0, 0.2, 0.324], [7, 0.2, 0.366]],
+                    "glyph_boxes": [[0, [0.2, 0.31, 0.3, 0.327]],
+                                    [7, [0.2, 0.35, 0.22, 0.37]],
+                                    [12, [0.28, 0.35, 0.30, 0.37]]]
+                })).unwrap();
+                let (frame_before, _) = frame(&ctx, &mut editor, view, vec![]);
+                let texture = editor.image.as_ref().unwrap().id();
+                let canvas = frame_before.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                    _ => None,
+                }).unwrap();
+                let projected = |bounds| pixel_region(super::super::project(canvas, bounds));
+                let before = raster.render(&ctx, frame_before);
+                let destination = |x| canvas.min + canvas.size() * vec2(x, 0.36);
+                let button = |pos, pressed| Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                };
+                let start = destination(0.202);
+                let end = destination(0.298);
+                for events in [
+                    vec![Event::PointerMoved(start), button(start, true)],
+                    vec![Event::PointerMoved(end)],
+                    vec![button(end, false)],
+                ] {
+                    let (output, _) = frame(&ctx, &mut editor, view, events);
+                    raster.render(&ctx, output);
+                }
+                assert_eq!(editor.selection(&ctx), Some([7, 13]));
+                let (toolbar, _) = frame(&ctx, &mut editor, view, vec![]);
+                raster.render(&ctx, toolbar.clone());
+                assert!(click(&ctx, &mut editor, view, find_text(&toolbar.shapes, "글자 크기")).is_none());
+                let (menu, _) = frame(&ctx, &mut editor, view, vec![]);
+                let choice = find_text(&menu.shapes, &format!("{points} pt"));
+                assert!(click(&ctx, &mut editor, view, choice).is_none());
+                let (output, _) = frame(&ctx, &mut editor, view, vec![]);
+                assert_eq!(editor.text_edit().unwrap()["sizes"], json!([[7, 13, points]]));
+                let draft = output.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == value => Some(text),
+                    _ => None,
+                }).unwrap();
+                let selected = value.char_indices().nth(7).unwrap().0;
+                let selected_size = draft.galley.job.sections.iter()
+                    .find(|section| section.byte_range.contains(&selected)).unwrap().format.font_id.size;
+                assert!((selected_size - f32::from(points) * canvas.width() / editor.width).abs() < 0.01);
+                let check = crate::text_pixel_qa::Checkpoint {
+                    directory: &directory,
+                    format: "hwp-native",
+                    operation: &format!("{label}-{points}pt"),
+                    stage: "immediate",
+                    protected: projected([0.2, 0.31, 0.30, 0.327]),
+                    target: projected([0.2, 0.35, 0.30, 0.37]),
+                };
+                let after = raster.render(&ctx, output);
+                if let Some(artifacts) = &artifacts {
+                    before.save(artifacts.join(format!("hwp-native-{label}-{points}pt-source.png"))).unwrap();
+                    after.save(artifacts.join(format!("hwp-native-{label}-{points}pt-preview.png"))).unwrap();
+                }
+                passed &= check.check(&before, &after, true);
+                for (redo, stage, expected, changed) in [
+                    (false, "undo", &before, false), (true, "redo", &after, true),
+                ] {
+                    assert!(editor.step_history(&ctx, redo).is_none());
+                    let (mut output, _) = frame(&ctx, &mut editor, view, vec![]);
+                    // The mapped raster selection uses its own highlight color.
+                    output.shapes.retain(|entry| !super::super::is_selection_highlight(&entry.shape));
+                    let image = raster.render(&ctx, output);
+                    passed &= crate::text_pixel_qa::Checkpoint { stage, ..check }
+                        .check(&before, &image, changed);
+                    passed &= crate::text_pixel_qa::Checkpoint { stage: "history-equality", ..check }
+                        .check(expected, &image, false);
+                }
+            }
+        }
+        assert!(passed, "raster changes recorded in {}", directory.display());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     #[ignore = "known regression: resizing a trailing selection moves protected glyphs on the same line"]
     fn same_line_size_preserves_protected_widget_rgb() {
         check_partial_widget_size(true);
@@ -3355,6 +3712,341 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         }))
     }
 
+    #[test]
+    fn updates_only_changed_page_texels() {
+        let before = ColorImage::filled([4, 3], Color32::WHITE);
+        assert!(super::super::changed_page_pixels(&before, &before).is_none());
+        let mut after = before.clone();
+        after.pixels[1] = Color32::RED;
+        after.pixels[10] = Color32::BLUE;
+        let (origin, patch) = super::super::changed_page_pixels(&before, &after).unwrap();
+        assert_eq!(origin, [1, 0]);
+        assert_eq!(patch.size, [2, 3]);
+        let [red, white, _, _, _, blue] = patch.pixels[..] else {
+            panic!("unexpected region size");
+        };
+        assert_eq!([red, white, blue], [Color32::RED, Color32::WHITE, Color32::BLUE]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires four synthetic HWP/HWPX fixtures and a native Hangul worker"]
+    fn native_hangul_font_dropdown_to_submitted_canvas() {
+        use std::{io::Write, path::PathBuf, time::{Duration, Instant}};
+
+        let output = PathBuf::from(std::env::var_os("DOCVERS_NATIVE_HANGUL_QA_OUTPUT").unwrap());
+        let fixtures = PathBuf::from(std::env::var_os("DOCVERS_NATIVE_HANGUL_QA_FIXTURES").unwrap());
+        let database = PathBuf::from(std::env::var_os("DOCVERS_DB").unwrap());
+        assert!(database.is_absolute() && !database.exists());
+        assert!(std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_some());
+        std::fs::create_dir_all(&output).unwrap();
+        let mut log = std::fs::File::create(output.join("frames.jsonl")).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let size = vec2(1200.0, 960.0);
+        let faces = ["Apple SD Gothic Neo", "Arial", "Times New Roman"];
+        let mut overall = true;
+        for (stem, number, identity, span) in [
+            // Include Latin glyphs so Arial and Times New Roman each have visible ink.
+            ("single", 1, 1, [3, 14]),
+            ("table-shape", 2, 3, [3, 14]),
+        ] {
+            for extension in qa_formats(&["hwp", "hwpx"]) {
+                let name = format!("{stem}.{extension}");
+                let ctx = Context::default();
+                ctx.enable_accesskit();
+                crate::configure(&ctx);
+                super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+                let python = crate::python(&root, None);
+                let bridge = crate::bridge::Bridge::start(root.clone(), python, None, ctx.clone());
+                let reply = |op, params| {
+                    bridge.send.send(crate::bridge::Message { op, scope: 0, params }).unwrap();
+                    let reply = bridge.read.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert_eq!(reply.op, op);
+                    reply
+                };
+                let call = |op, params| reply(op, params).result.unwrap();
+                let doc = call("register", json!({"file": fixtures.join(&name), "title": name}));
+                let detail = call("detail", json!({"doc":doc, "branch":"main"}));
+                let mut open = reply("deck_open", json!({
+                    "doc": doc, "branch": "main", "base": detail["branch"]["head_id"], "number": number
+                }));
+                let mut initial = open.result.unwrap();
+                let mut editor = Editor::new(number, Id::new(&name), Format::Hangul, extension.into());
+                let target = Target::read(&json!({"id":identity})).unwrap();
+                initial["selected"] = target.json();
+                initial["hangul_selection"] = json!(span);
+                editor.update_background(&ctx, &initial, open.images.pop().flatten()).unwrap();
+                assert!(initial["native_frame"].is_object(), "{name} open fell back: {}", initial["native_fallback"]);
+                let get_item = |value: &Value| {
+                    value["objects"].as_array().unwrap().iter()
+                        .find(|item| item["id"] == identity).unwrap().clone()
+                };
+                let face_at = |item: &Value, offset| {
+                    item["font_names"].as_array().unwrap().iter().rev()
+                        .find(|pair| pair[0].as_u64().unwrap() <= offset)
+                        .unwrap()[1].as_str().unwrap().to_owned()
+                };
+                let initial_item = get_item(&initial);
+                let text = initial_item["text"].as_str().unwrap();
+                let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+                let renderer = raster.renderer();
+                let texture_geometry = |editor: &Editor, output: &FullOutput| {
+                    let id = editor.image.as_ref().unwrap().id();
+                    output.shapes.iter().find_map(|entry| match &entry.shape {
+                        Shape::Mesh(mesh) if mesh.texture_id == id => Some((mesh.calc_bounds(), entry.clip_rect)),
+                        _ => None,
+                    }).expect("drawn page texture")
+                };
+                let paragraph_ink = |editor: &Editor, canvas| {
+                    let object = editor.objects.iter().find(|item| item.target == target).unwrap();
+                    super::super::project(canvas, object.ink.unwrap_or(object.bounds))
+                };
+                let region = |editor: &Editor, canvas, offsets: std::ops::Range<usize>| {
+                    editor.objects.iter().find(|item| item.target == target).unwrap().glyph_boxes.iter()
+                        .filter(|(index, _)| offsets.contains(index))
+                        .fold(Rect::NOTHING, |r, (_, bounds)| r.union(super::super::project(canvas, *bounds)))
+                };
+                let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+                raster.render(&ctx, screen);
+                let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+                let (mut canvas, mut clip) = texture_geometry(&editor, &screen);
+                let mut selection = region(&editor, canvas, span[0]..span[1]);
+                let mut paragraph = paragraph_ink(&editor, canvas);
+                let mut before = raster.render(&ctx, screen);
+                before.save(output.join(format!("{name}-before.png"))).unwrap();
+                let mut previous = initial.clone();
+                let mut undo_digest = Value::Null;
+
+                for (iteration, family) in faces.into_iter().cycle().take(9).enumerate() {
+                    let activate = |screen: &FullOutput, label: &str| {
+                        let nodes = &screen.platform_output.accesskit_update.as_ref().unwrap().nodes;
+                        let (target, _) = nodes.iter()
+                            .find(|(_, node)| node.label() == Some(label)
+                                  && node.supports_action(accesskit::Action::Click))
+                            .unwrap_or_else(|| panic!("missing clickable {label} for {name}"));
+                        Event::AccessKitActionRequest(accesskit::ActionRequest {
+                            action: accesskit::Action::Click, target: *target, data: None,
+                        })
+                    };
+                    let (main, _) = frame(&ctx, &mut editor, size, vec![]);
+                    let open_picker = activate(&main, "글꼴");
+                    raster.submit(&ctx, main);
+                    let (opened, command) = frame(&ctx, &mut editor, size, vec![open_picker]);
+                    assert!(command.is_none());
+                    raster.submit(&ctx, opened);
+                    let search = match family {
+                        "Apple SD Gothic Neo" => "gothic",
+                        _ => family,
+                    };
+                    let (searched, _) = frame(&ctx, &mut editor, size, vec![Event::Text(search.into())]);
+                    raster.submit(&ctx, searched);
+                    let (menu, _) = frame(&ctx, &mut editor, size, vec![]);
+                    let choose_font = activate(&menu, family);
+                    raster.submit(&ctx, menu);
+                    let (clicked, command) = frame(&ctx, &mut editor, size, vec![choose_font]);
+                    let Some(Command::Page(params)) = command
+                    else { panic!("{name} font picker issued no edit for {family}: {:?}", editor.error) };
+                    let started = editor.font_picker_started.take().unwrap();
+                    assert_eq!(params["selection"], json!(span));
+                    assert_eq!(params["font_revision"], previous["edit_digest"]);
+                    assert!(params["text_edit"].is_null());
+                    // Mirror the desktop's preview request while the document edit is queued.
+                    bridge.send.send(crate::bridge::Message {
+                        op: "deck_font_preview", scope: 0, params: json!({"family": family}),
+                    }).unwrap();
+                    bridge.send.send(crate::bridge::Message { op: "deck_page", scope: 0, params }).unwrap();
+                    let pending_frame = raster.submit(&ctx, clicked);
+                    let preview = bridge.read.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert_eq!(preview.op, "deck_font_preview");
+                    if let Some(font) = preview.preview_font {
+                        editor.show_font_preview(&ctx, font);
+                    }
+                    let preview_returned = Instant::now();
+                    let mut changed = bridge.read.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert_eq!(changed.op, "deck_page");
+                    let returned = Instant::now();
+                    let result = changed.result.unwrap();
+                    let previous_pixels = editor.pixels.as_ref().unwrap().clone();
+                    editor.update_background(&ctx, &result, changed.images.pop().flatten()).unwrap();
+                    let source_pixels_changed = previous_pixels != *editor.pixels.as_ref().unwrap();
+                    let updated = Instant::now();
+                    let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+                    let canvas_built = Instant::now();
+                    let (next_canvas, next_clip) = texture_geometry(&editor, &screen);
+                    let next_selection = region(&editor, next_canvas, span[0]..span[1]);
+                    let next_paragraph = paragraph_ink(&editor, next_canvas);
+                    let (after, submitted) = raster.render_with_submission(&ctx, screen);
+                    let read = Instant::now();
+                    let ink = selection.union(next_selection);
+                    let visible = Rect::from_min_size(Pos2::ZERO, size);
+                    let compare = |rect: Rect| {
+                        let [left, top, right, bottom] = pixel_region(rect.intersect(visible));
+                        (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y)))
+                            .filter(|&(x, y)| before.get_pixel(x, y) != after.get_pixel(x, y)).count()
+                    };
+                    let selected_pixels = compare(ink);
+                    let allowed = paragraph.union(next_paragraph).union(ink).expand(4.0);
+                    let [left, top, right, bottom] = pixel_region(
+                        canvas.intersect(next_canvas).intersect(clip).intersect(next_clip).intersect(visible),
+                    );
+                    let protected_pixels = (top..bottom)
+                        .flat_map(|y| (left..right).map(move |x| (x, y)))
+                        .filter(|&(x, y)| !allowed.contains(pos2(x as f32 + 0.5, y as f32 + 0.5)))
+                        .filter(|&(x, y)| before.get_pixel(x, y) != after.get_pixel(x, y))
+                        .count();
+                    let item = get_item(&result);
+                    let selected_style = (span[0]..span[1]).all(|i| face_at(&item, i as u64) == family);
+                    let outside_style = (0..text.chars().count()).filter(|i| !(span[0]..span[1]).contains(i))
+                        .all(|i| face_at(&item, i as u64) == face_at(&initial_item, i as u64));
+                    let backend_ok = result["font_backend"] == "native-rhwp"
+                        && result["native_frame"].is_object() && result["native_fallback"].is_null()
+                        && result["native_frame"]["tree_builds"] == 1;
+                    let span_ok = editor.selection(&ctx) == Some(span);
+                    let page_ok = result["page"] == number && result["count"] == initial["count"]
+                        && item["text"] == initial_item["text"];
+                    let revision_ok = result["edit_digest"] != previous["edit_digest"]
+                        && result["edit_digest"] == editor.edit_digest;
+                    let baselines_ok = item["baselines"].as_array().is_some_and(|marks| {
+                        marks.len() == initial_item["baselines"].as_array().map_or(0, Vec::len)
+                            && !marks.is_empty()
+                    });
+                    let structure_ok = result["tables"] == initial["tables"] && result["shapes"] == initial["shapes"];
+                    let ms = |last: Instant| (last - started).as_secs_f64() * 1000.0;
+                    let submitted_ms = ms(submitted.flushed);
+                    let passed = submitted_ms <= 500.0;
+                    let correct = source_pixels_changed && selected_pixels > 0 && selected_style && outside_style && backend_ok
+                        && span_ok && page_ok && revision_ok && structure_ok && baselines_ok
+                        && protected_pixels == 0;
+                    let after_name = format!("{name}-after-{iteration}.png");
+                    writeln!(log, "{}", json!({
+                        "file":name, "iteration":iteration, "font":family, "page":number, "selection":span,
+                        "revision":result["edit_digest"], "backend":"macOS production egui Glow / CGL offscreen",
+                        "gl_renderer":renderer,
+                        "fallback":result["native_fallback"], "native_frame":backend_ok,
+                        "pending_frame_submitted_ms":ms(pending_frame.flushed),
+                        "preview_ms":ms(preview_returned), "bridge_ms":ms(returned),
+                        "texture_ms":ms(updated), "canvas_ms":ms(canvas_built),
+                        "tessellated_ms":ms(submitted.tessellated), "painted_ms":ms(submitted.painted),
+                        "submitted_ms":submitted_ms, "readback_ms":ms(read),
+                        "selected_pixel_delta":selected_pixels, "source_pixels_changed":source_pixels_changed,
+                        "protected_pixel_delta":protected_pixels, "baselines_ok":baselines_ok,
+                        "selected_font_ok":selected_style,
+                        "outside_font_ok":outside_style, "selection_ok":span_ok, "page_ok":page_ok,
+                        "canvas_same_bounds":canvas == next_canvas,
+                        "revision_ok":revision_ok, "structure_ok":structure_ok, "pass_500ms":passed,
+                        "readback_pass_500ms":ms(read) <= 500.0,
+                        "correct":correct, "image":after_name,
+                    })).unwrap();
+                    after.save(output.join(after_name)).unwrap();
+                    overall &= passed && correct;
+                    undo_digest = previous["edit_digest"].clone();
+                    previous = result;
+                    before = after;
+                    canvas = next_canvas;
+                    clip = next_clip;
+                    selection = next_selection;
+                    paragraph = next_paragraph;
+                }
+
+                let offset = text.chars().count();
+                let type_with_ime = |editor: &mut Editor| {
+                    editor.start_text(target, Some(offset));
+                    frame(&ctx, editor, size, vec![]);
+                    for event in [
+                        ImeEvent::Enabled,
+                        ImeEvent::Preedit("ㅎ".into()),
+                        ImeEvent::Commit("한".into()),
+                    ] {
+                        frame(&ctx, editor, size, vec![Event::Ime(event)]);
+                    }
+                };
+                type_with_ime(&mut editor);
+                let ime_ok = editor.text_edit().is_some_and(|edit| edit["text"] == format!("{text}한"))
+                    && editor.selection(&ctx) == Some([offset + 1, offset + 1]);
+                let local_undo_ok = editor.step_history(&ctx, false).is_none()
+                    && editor.text_edit().is_none();
+
+                let stale = reply("deck_page", json!({
+                    "number":number, "operation":"font", "target":target.json(),
+                    "value":faces[0], "selection":span, "font_revision":initial["edit_digest"],
+                }));
+                let stale_rejected = stale.result.is_err() && stale.images.is_empty()
+                    && call("deck_page", json!({"number":number}))["edit_digest"] == previous["edit_digest"];
+                let undo = call("deck_page", json!({"number":number,"operation":"undo"}));
+                let redo = call("deck_page", json!({"number":number,"operation":"redo"}));
+                let undo_ok = undo["edit_digest"] == undo_digest && undo["native_frame"].is_object();
+                let redo_ok = redo["edit_digest"] == previous["edit_digest"] && redo["native_frame"].is_object();
+                let committed = call("deck_save", json!({"number":number,"reason":"Synthetic native Hangul font QA"}));
+                let saved = output.join(format!("saved-{name}"));
+                call("save", json!({"doc":doc,"version":committed["id"],"path":saved,
+                                    "format":extension,"overwrite":false}));
+                let imported = call("register", json!({"file":saved,"title":format!("Reopened {name}")}));
+                let detail = call("detail", json!({"doc":imported,"branch":"main"}));
+                let mut reopened = reply("deck_open", json!({
+                    "doc":imported,"branch":"main","base":detail["branch"]["head_id"],"number":number
+                }));
+                let reopened_result = reopened.result.unwrap();
+                let reopened_item = get_item(&reopened_result);
+                let previous_item = get_item(&previous);
+                let reopened_pixels = reopened.images.pop().flatten();
+                let reopened_pixels_ok = reopened_pixels == editor.pixels;
+                let reopen_ok = reopened_result["edit_digest"] == previous["edit_digest"]
+                    && reopened_item["font_names"] == previous_item["font_names"]
+                    && reopened_item["glyph_boxes"] == previous_item["glyph_boxes"]
+                    && reopened_item["baselines"] == previous_item["baselines"]
+                    && reopened_pixels_ok;
+                editor.update_background(&ctx, &reopened_result, reopened_pixels).unwrap();
+                let (before_scroll, _) = frame(&ctx, &mut editor, size, vec![]);
+                let (paper, viewport) = texture_geometry(&editor, &before_scroll);
+                let wheel = |delta| Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta),
+                    modifiers: Modifiers::NONE,
+                };
+                frame(&ctx, &mut editor, size, vec![
+                    Event::PointerMoved(paper.intersect(viewport).center()),
+                    wheel(-180.0),
+                ]);
+                let scroll_ok = (0..8).any(|_| {
+                    let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+                    texture_geometry(&editor, &screen).0.top() < paper.top() - 1.0
+                        && editor.edit_digest == previous["edit_digest"]
+                });
+                frame(&ctx, &mut editor, size, vec![wheel(180.0)]);
+                type_with_ime(&mut editor);
+                assert!(press_control(&ctx, &mut editor, size, "수정안 저장").is_none());
+                let Some(Command::Save(params)) = press_control(&ctx, &mut editor, size, "저장") else {
+                    panic!("{name} did not issue a save from the editor dialog");
+                };
+                let expected_text = format!("{text}한");
+                assert_eq!(params["text_edit"]["text"], expected_text);
+                let persisted = reply("deck_save", params).result.and_then(|version| {
+                    let path = output.join(format!("saved-ime-{name}"));
+                    call("save", json!({"doc":imported,"version":version["id"],"path":path,
+                                        "format":extension,"overwrite":false}));
+                    let doc = call("register", json!({"file":path,"title":format!("Reopened IME {name}")}));
+                    let detail = call("detail", json!({"doc":doc,"branch":"main"}));
+                    reply("deck_open", json!({
+                        "doc":doc,"branch":"main","base":detail["branch"]["head_id"],"number":number
+                    })).result.map(|result| get_item(&result)["text"] == expected_text)
+                });
+                let ime_persisted = persisted == Ok(true);
+                call("deck_close", json!({}));
+                writeln!(log, "{}", json!({
+                    "file": name, "undo_ok": undo_ok, "redo_ok": redo_ok,
+                    "reopened_ok": reopen_ok, "reopened_pixels_ok": reopened_pixels_ok,
+                    "ime_next_input_ok": ime_ok, "ime_local_undo_ok": local_undo_ok,
+                    "stale_font_request_rejected": stale_rejected,
+                    "scroll_ok": scroll_ok, "ime_persisted": ime_persisted,
+                    "ime_save_error": persisted.err(),
+                })).unwrap();
+                overall &= undo_ok && redo_ok && reopen_ok && ime_ok && local_undo_ok && stale_rejected
+                    && scroll_ok && ime_persisted;
+            }
+        }
+        assert!(overall, "native font frame or correctness requirement failed; inspect frames.jsonl");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires macOS fonts, local document converters and a new DOCVERS_DB"]
@@ -3521,10 +4213,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             raster.render(&ctx, initial);
             let (mut initial, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.45));
             // Compare glyph ink independently of the selection highlight.
-            let highlight = Color32::from_rgba_unmultiplied(61, 124, 232, 76);
-            initial.shapes.retain(|entry| {
-                !matches!(&entry.shape, Shape::Rect(rect) if rect.fill == highlight)
-            });
+            initial.shapes.retain(|entry| !super::super::is_selection_highlight(&entry.shape));
             let before = capture(&mut raster, initial, "before-enter");
             editor.apply_text_size(&ctx, 72);
             let (resized, _) = frame_at(&ctx, &mut editor, size, vec![], Some(time + 0.46));

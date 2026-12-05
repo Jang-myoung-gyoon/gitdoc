@@ -2,6 +2,7 @@ mod doc_keys;
 mod docx_selection;
 pub(crate) mod find_replace;
 mod hangul_ribbon;
+mod object_move;
 #[cfg(all(test, target_os = "macos"))]
 mod pixel_qa;
 mod shape_tools;
@@ -60,6 +61,7 @@ struct Object {
     align: Vec<String>,
     word_paragraph: Option<usize>,
     word_cell: Option<[usize; 2]>,
+    in_word_cell: bool,
     word_order: Option<usize>,
     word_rows: Vec<docx_selection::Row>,
     hangul_format: bool,
@@ -87,6 +89,7 @@ impl Object {
             name: value["name"].as_str().unwrap_or("").to_owned(),
             word_paragraph: value["word_paragraph"].as_u64().and_then(|n| usize::try_from(n).ok()),
             word_cell: serde_json::from_value(value["word_cell"].clone()).ok(),
+            in_word_cell: value["in_word_cell"] == true,
             word_order: value["word_order"].as_u64().map(|order| order as usize),
             word_rows: serde_json::from_value(value["word_rows"].clone()).unwrap_or_default(),
             hangul_format: value["hangul_format"] == true,
@@ -217,6 +220,32 @@ struct WordHeading {
     text: String,
 }
 
+fn changed_page_pixels(before: &ColorImage, after: &ColorImage) -> Option<([usize; 2], ColorImage)> {
+    let [width, height] = after.size;
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (row, (old, new)) in before
+        .pixels
+        .chunks_exact(width)
+        .zip(after.pixels.chunks_exact(width))
+        .enumerate()
+    {
+        if old == new {
+            continue;
+        }
+        let matching = || old.iter().zip(new).map(|(a, b)| a == b);
+        left = left.min(matching().position(|equal| !equal).unwrap());
+        right = right.max(width - matching().rev().position(|equal| !equal).unwrap());
+        top = top.min(row);
+        bottom = row + 1;
+    }
+    (top < bottom).then(|| {
+        let pixels = (top..bottom)
+            .flat_map(|row| after.pixels[row * width + left..row * width + right].iter().copied())
+            .collect();
+        ([left, top], ColorImage::new([right - left, bottom - top], pixels))
+    })
+}
+
 pub struct Editor {
     pub page: usize,
     format: Format,
@@ -252,6 +281,7 @@ pub struct Editor {
     word_format_copied: bool,
     word_text_copied: bool,
     object_drag: Option<Vec2>,
+    page_moves: object_move::PageMoves,
     text_drag: Option<(Target, text::CCursor)>,
     resize_drag: Option<Vec2>,
     session: Id,
@@ -285,6 +315,8 @@ pub struct Editor {
     font_families: Vec<String>,
     hangul_language_fonts: HashMap<String, Vec<String>>,
     font_query: String,
+    #[cfg(test)]
+    font_picker_started: Option<std::time::Instant>,
     edit_digest: String,
     selected_table: Option<usize>,
     selected_cell: Option<usize>,
@@ -293,6 +325,8 @@ pub struct Editor {
     cell_paint: table_cells::CellPaint,
     subdivision_counts: [u32; 2],
     cell_draft: Option<table_cells::CellDraft>,
+    inline_cell: Option<table_cells::InlineCell>,
+    next_cell: Option<table_cells::CellFocus>,
     grid_removal: Option<table_cells::GridRemoval>,
     reveal_table: bool,
     reason: String,
@@ -338,6 +372,7 @@ impl Editor {
             word_format_copied: false,
             word_text_copied: false,
             object_drag: None,
+            page_moves: object_move::PageMoves::default(),
             text_drag: None,
             resize_drag: None,
             session,
@@ -371,6 +406,8 @@ impl Editor {
             font_families: Vec::new(),
             hangul_language_fonts: Default::default(),
             font_query: String::new(),
+            #[cfg(test)]
+            font_picker_started: None,
             edit_digest: String::new(),
             selected_table: None,
             selected_cell: None,
@@ -379,6 +416,8 @@ impl Editor {
             cell_paint: table_cells::CellPaint::default(),
             subdivision_counts: [2, 2],
             cell_draft: None,
+            inline_cell: None,
+            next_cell: None,
             grid_removal: None,
             reveal_table: false,
             reason: String::new(),
@@ -390,17 +429,7 @@ impl Editor {
 
     #[cfg(test)]
     pub fn update(&mut self, ctx: &Context, result: &Value) -> Result<(), String> {
-        let preview = result["image"]
-            .as_str()
-            .and_then(|path| image::open(path).ok())
-            .map(|image| {
-                let image = image.into_rgba8();
-                ColorImage::from_rgba_unmultiplied(
-                    [image.width() as usize, image.height() as usize],
-                    image.as_raw(),
-                )
-                .into()
-            });
+        let preview = crate::bridge::decode_canvas_preview(result)?;
         self.update_background(ctx, result, preview)
     }
 
@@ -490,12 +519,23 @@ impl Editor {
         self.pending_paragraph = None;
         let live = if keep_draft { self.text.take() } else { None };
         self.patched.clear();
-        self.typefaces.update(ctx, &result["fonts"]);
-        self.image = Some(ctx.load_texture(
-            "editor-page",
-            ImageData::Color(pixels.clone()),
-            TextureOptions::LINEAR,
-        ));
+        self.typefaces.update(ctx, &result["fonts"], result["native_frame"].is_object());
+        if let (true, Some(texture), Some(previous)) = (
+            result["native_frame"].is_object(),
+            self.image.as_mut(),
+            self.pixels.as_ref(),
+        ) && previous.size == pixels.size
+        {
+            if let Some((origin, patch)) = changed_page_pixels(previous, &pixels) {
+                texture.set_partial(origin, patch, TextureOptions::LINEAR);
+            }
+        } else {
+            self.image = Some(ctx.load_texture(
+                "editor-page",
+                ImageData::Color(pixels.clone()),
+                TextureOptions::LINEAR,
+            ));
+        }
         self.pixels = Some(pixels);
         if self.page != page {
             self.multiple.clear();
@@ -527,6 +567,7 @@ impl Editor {
         self.font_families
             .sort_by_cached_key(|name| (!hangul_font_families.contains(name), name.to_lowercase()));
         self.font_families.dedup();
+        self.page_moves.replace_layout(result);
         self.hangul_language_fonts =
             serde_json::from_value(result["hangul_language_fonts"].clone()).unwrap_or_default();
         self.page_tables = serde_json::from_value(result["tables"].clone()).unwrap_or_default();
@@ -549,6 +590,7 @@ impl Editor {
         self.cell_range_end = None;
         self.restore_table_selection(&result["table_selection"]);
         self.cell_draft = None;
+        self.inline_cell = None;
         self.grid_removal = None;
         self.reveal_table = false;
         self.object_drag = None;
@@ -639,6 +681,10 @@ impl Editor {
         }
         self.waiting = false;
         self.error = None;
+        if let Some(cell) = self.next_cell.take() {
+            self.focus_inline(cell);
+            self.reveal_table = true;
+        }
         Ok(())
     }
 
@@ -665,6 +711,11 @@ impl Editor {
 
     pub fn set_error(&mut self, error: String) {
         self.waiting = false;
+        self.next_cell = None;
+        if let Some(cell) = &mut self.inline_cell {
+            self.saving = false;
+            cell.refocus();
+        }
         if let Some(pending) = self.pending_input.take()
             && let Some(history) = pending.history
             && let Some(edit) = &mut self.text
@@ -691,6 +742,7 @@ impl Editor {
 
     fn changed(&self) -> bool {
         self.dirty || self.text_edit().is_some() || self.failed_paragraph.is_some()
+            || self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::changed)
     }
 
     fn text_range(&self, ctx: &Context) -> Option<text::CCursorRange> {
@@ -702,6 +754,9 @@ impl Editor {
     }
 
     fn selection(&self, ctx: &Context) -> Option<[usize; 2]> {
+        if let Some(cell) = self.inline_cell.as_ref() {
+            return self.selected.map(|_| cell.selected_range());
+        }
         let [first, last] = self.text_range(ctx)?.sorted_cursors();
         Some([first.index, last.index])
     }
@@ -1007,7 +1062,10 @@ impl Editor {
         value: Value,
         insertion_point: Option<(Target, usize)>,
     ) -> Command {
-        if operation != "color" {
+        let word_span = (self.is_docx() && matches!(operation, "color" | "font" | "size"))
+            .then(|| self.docx_selection.payload())
+            .flatten();
+        if operation != "color" && word_span.is_none() {
             self.docx_selection.span = None;
             self.docx_selection.x = None;
         }
@@ -1058,6 +1116,7 @@ impl Editor {
                     | "slide_later"
                     | "delete_object"
                     | "delete_table"
+                    | "move_page_object"
                     | "doc_shape_color"
                     | "doc_picture"
                     | "doc_table"
@@ -1092,10 +1151,11 @@ impl Editor {
         let mut params = json!({"number": number, "operation": operation, "value": value,
             "target": target, "ids": self.multiple, "selection": selection,
             "patch_text": operation == "align" && self.image.is_some() && self.format == Format::Slides});
-        if self.is_docx() && operation == "color"
-            && let Some(span) = self.docx_selection.payload()
-        {
-            params["text_span"] = span;
+        if self.format == Format::Hangul && operation == "font" && !self.edit_digest.is_empty() {
+            params["font_revision"] = json!(self.edit_digest);
+        }
+        if let Some(span) = &word_span {
+            params["text_span"] = span.clone();
         }
         // Text belongs to the current slide, including when navigating away.
         if let Some(edit) = self
@@ -1105,7 +1165,8 @@ impl Editor {
             params["text_edit"] = edit;
             params["text_page"] = json!(self.page);
         }
-        self.keep_typing_during_style(ctx, operation, params["value"].as_str(), defer_draft);
+        let preview_family = if word_span.is_some() { None } else { params["value"].as_str() };
+        self.keep_typing_during_style(ctx, operation, preview_family, defer_draft);
         self.waiting = true;
         self.error = None;
         Command::Page(params)
@@ -1410,6 +1471,10 @@ impl Editor {
                             .selectable_label(family == &current_font, family)
                             .clicked()
                         {
+                            #[cfg(test)]
+                            {
+                                self.font_picker_started = Some(std::time::Instant::now());
+                            }
                             *action = Some(("font", json!(family)));
                             ui.close();
                         }
@@ -1430,6 +1495,7 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
+        self.page_moves.cancel_on_escape(ui.ctx());
         if self.pending_input.is_none() {
             self.typefaces.clear_preview(ui.ctx());
         }
@@ -1472,7 +1538,7 @@ impl Editor {
                 && self.doc_canvas_has_focus(ui.ctx());
             self.doc_clipboard_keys.filter(ui.ctx(), focused);
         }
-        if let Some(command) = self.docx_vertical_key(ui.ctx()) {
+        if self.inline_cell.is_none() && let Some(command) = self.docx_vertical_key(ui.ctx()) {
             return Some(command);
         }
         self.docx_guard_span_input(ui.ctx());
@@ -1480,6 +1546,23 @@ impl Editor {
         let doc_action = (doc_keys && self.engine_ready() && self.doc_canvas_has_focus(ui.ctx()))
             .then(|| self.shortcuts(ui.ctx())).flatten();
         let (mut action, command) = self.workspace(ui, title, version);
+        if self.saving {
+            if self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::composing) {
+                return None;
+            }
+            if self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::changed) {
+                return self.engine_ready().then(|| self.finish_inline(ui.ctx(), None)).flatten();
+            }
+        }
+        if self.inline_cell.is_some() && command.is_some() {
+            return command;
+        }
+        if !self.waiting && !self.saving && !self.closing
+            && self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::changed)
+            && action.as_ref().is_some_and(|(name, _)| !matches!(*name, "undo_tool" | "redo_tool"))
+        {
+            return self.finish_inline(ui.ctx(), None);
+        }
 
         if self.waiting || self.failed_paragraph.is_some() {
             if self.can_type()
@@ -1593,12 +1676,18 @@ impl Editor {
                     self.focus_text(ui.ctx());
                     None
                 } else {
+                    if self.inline_cell.is_some() {
+                        self.resume_inline();
+                    }
                     let command = self.request(ui.ctx(), "color", value);
                     if let Some(edit) = &mut self.text {
                         edit.focus = true;
                     }
                     Some(command)
                 }
+            }
+            Some(("size", value)) if self.is_docx() && self.docx_selection.span.is_some() => {
+                Some(self.request(ui.ctx(), "size", value))
             }
             Some(("size", value)) if value.as_u64().is_some() => {
                 self.apply_text_size(ui.ctx(), value.as_u64().unwrap() as u16);
@@ -1694,6 +1783,9 @@ impl Editor {
     }
 
     fn can_step_history(&self, redo: bool) -> bool {
+        if let Some(cell) = &self.inline_cell {
+            return cell.can_step(redo) || (!cell.changed() && !cell.composing() && if redo { self.redo } else { self.undo });
+        }
         if self.pending_input.is_some() || self.pending_paragraph.is_some() || self.failed_paragraph.is_some() {
             return self.text.as_ref().is_some_and(|edit| {
                 !edit.history.composing() && edit.history.can_step(redo)
@@ -1712,6 +1804,11 @@ impl Editor {
 
     fn step_history(&mut self, ctx: &Context, redo: bool) -> Option<Command> {
         if !self.can_step_history(redo) {
+            return None;
+        }
+        if let Some(cell) = &mut self.inline_cell && cell.can_step(redo) {
+            cell.step(redo);
+            ctx.request_repaint();
             return None;
         }
         if let Some(edit) = &mut self.text
@@ -1947,7 +2044,14 @@ impl Editor {
         } else {
             None
         };
-        let mapped_pointer = !picking && self.track_rendered_selection(ui, canvas);
+        let prefer_cell_input = self.inline_supported() && !self.track_changes;
+        let tables = &self.page_tables;
+        let in_cell_table = |point| {
+            prefer_cell_input && tables.iter().any(|table| {
+                table.bounds.is_some_and(|bounds| project(canvas, bounds).contains(point))
+            })
+        };
+        let cell_pointer = ui.input(|input| input.pointer.interact_pos()).is_some_and(&in_cell_table);
         let pointer = response
             .hover_pos()
             .or_else(|| response.interact_pointer_pos());
@@ -1955,6 +2059,26 @@ impl Editor {
         if hit.is_some() && !self.waiting && !picking {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
+        let objects = &self.objects;
+        let text_at = |point| {
+            in_cell_table(point) || objects.iter().any(|item| {
+                item.text.is_some() && item.ink.is_some_and(|ink| project(canvas, ink).contains(point))
+            })
+        };
+        let can_move = self.engine_ready() && !self.saving && !self.closing && !self.track_changes
+            && !self.text.as_ref().is_some_and(|edit| edit.changed() || edit.history.composing())
+            && !self.inline_cell.as_ref().is_some_and(|cell| cell.changed() || cell.composing());
+        let (handling_move, drop) = self.page_moves.draw(
+            ui, canvas, &response, !picking && self.cell_draft.is_none(), can_move,
+            text_at, &self.edit_digest,
+        );
+        if let Some(value) = drop {
+            return Some(self.request(ui.ctx(), "move_page_object", value));
+        }
+        let mapped_pointer = handling_move || (!picking
+            && (!cell_pointer || self.text_drag.is_some())
+            && self.inline_cell.is_none()
+            && self.track_rendered_selection(ui, canvas));
         let border = Color32::from_rgb(63, 158, 249);
         if let Some(bounds) = self
             .selected_table
@@ -2177,7 +2301,18 @@ impl Editor {
                 [first.index, last.index]
             });
             let draft = before.as_ref().map(|snapshot| snapshot.value.as_str());
+            let protected_size_prefix = if self.format == Format::Hangul && !localized
+                && preview.is_none() && edit.value == object.font_reference
+            {
+                last_sizes.iter().position(Option::is_some)
+                    .and_then(|first| object.size_line_boundary(canvas, first))
+            } else {
+                None
+            };
             let raster_prefix = |value: &str| {
+                if value == original && let Some((start, _, _)) = protected_size_prefix {
+                    return start;
+                }
                 if !localized && preview.is_none() && !sized_draft
                     && (typing_size.is_none() || draft == Some(value))
                 {
@@ -2209,6 +2344,8 @@ impl Editor {
                 );
                 if sizes.is_empty() {
                     object.place_lines(galley, value, canvas, edit_box.min, localized)
+                } else if value == original && let Some((start, top, left)) = protected_size_prefix {
+                    place_resized_lines(galley, start, pos2(left, top) - edit_box.min)
                 } else {
                     // The saved raster's baselines belong to the previous point sizes.
                     galley
@@ -2255,9 +2392,17 @@ impl Editor {
             // The canvas draws both kinds of caret so a mapped click restarts the blink.
             child.visuals_mut().text_cursor.stroke = Stroke::NONE;
             child.visuals_mut().text_cursor.blink = false;
+            if child.visuals().dark_mode {
+                // Draft selections are painted on the light page, so a dark app theme
+                // must not put a dark selection fill behind page text.
+                child.visuals_mut().selection.bg_fill = DRAFT_SELECTION_FILL;
+                child.visuals_mut().selection.stroke.color = DRAFT_SELECTION_TEXT;
+            }
             if raster_text_visible {
                 // egui recolors selected glyphs even if the text layouter drew them transparent.
                 child.visuals_mut().selection.stroke.color = Color32::TRANSPARENT;
+                // An opaque fill would hide the raster glyphs that stay visible below it.
+                child.visuals_mut().selection.bg_fill = selection_shade();
             }
             if exact_geometry {
                 child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
@@ -2345,13 +2490,13 @@ impl Editor {
                 {
                     let last = text::CCursor::new(last.index.min(prefix));
                     object.paint_rendered_selection(
-                        ui, canvas, text::CCursorRange::two(first, last), None,
+                        ui, canvas, text::CCursorRange::two(first, last), None, Some(texture),
                     );
                 }
             }
             if exact_geometry && !edit.changed() {
                 if let Some(range) = edit.rendered_range {
-                    object.paint_rendered_selection(ui, canvas, range, caret_elapsed);
+                    object.paint_rendered_selection(ui, canvas, range, caret_elapsed, Some(texture));
                 }
             } else if let (Some(range), Some(elapsed)) =
                 (rendered.cursor_range.or(edit.rendered_range), caret_elapsed)
@@ -2377,8 +2522,12 @@ impl Editor {
                 }
             }
             if localized || preview.is_some() || edit.changed() {
+                let mut erase = ink_area;
+                if edit.value == edit.original && let Some((_, top, _)) = protected_size_prefix {
+                    erase.min.y = erase.min.y.max(top);
+                }
                 ui.painter()
-                    .set(background, Shape::rect_filled(ink_area, 0.0, color));
+                    .set(background, Shape::rect_filled(erase, 0.0, color));
             }
             if edit.changed() {
                 if self.format == Format::Slides && object.grow_text && object.target.cell.is_none() {
@@ -2427,7 +2576,14 @@ impl Editor {
                 if let Some(range) = object.word_order.zip(object.text.as_ref())
                     .and_then(|(order, value)| self.docx_selection.range(order, value.chars().count()))
                 {
-                    object.paint_rendered_selection(ui, canvas, range, None);
+                    // A patched or edited object no longer matches the page raster.
+                    let raster = !self.patched.contains(&object.target)
+                        && !self.text.as_ref().is_some_and(|edit| {
+                            edit.target == object.target && edit.changed()
+                        });
+                    object.paint_rendered_selection(
+                        ui, canvas, range, None, raster.then_some(texture),
+                    );
                 }
             }
         }
@@ -2472,6 +2628,11 @@ impl Editor {
                 }
             }
         }
+        if !picking && self.inline_cell.is_some() {
+            if let Some(command) = self.draw_inline_cell(ui, canvas) {
+                return Some(command);
+            }
+        }
         if picking {
             if let Some(point) = picker_click {
                 let target = draft_insertion
@@ -2510,11 +2671,17 @@ impl Editor {
             self.docx_selection.x = None;
             self.selected_shape = None;
             let multi = ui.input(|input| input.modifiers.shift);
-            if self.format == Format::Hangul {
-                self.select_table_at(canvas, pointer.filter(|_| hit.is_none()), multi);
-            }
-            if self.selected_table.is_some() && hit.is_none() {
-                return self.select(ui.ctx(), None, false, None);
+            if self.inline_supported() && let Some(point) = pointer {
+                let (handled, command) = self.click_inline_cell(ui, canvas, point, multi);
+                if handled {
+                    return command;
+                }
+                if self.is_docx() && !self.track_changes && self.objects.iter().any(|item| {
+                    item.in_word_cell && project(canvas, item.ink.unwrap_or(item.bounds)).contains(point)
+                }) {
+                    self.error = Some("이 화면에서 편집할 셀의 위치를 확인할 수 없습니다.".into());
+                    return None;
+                }
             }
             if self.format != Format::Slides || !multi {
                 let caret = draft_cursor
@@ -2593,6 +2760,7 @@ impl Editor {
         let slide_target = if self.format == Format::Slides { Some(self.hit(canvas, point)?) } else { None };
         self.objects.iter()
             .filter(|object| slide_target.is_none_or(|target| object.target == target))
+            .filter(|object| self.track_changes || !object.in_word_cell)
             .filter(|object| !self.patched.contains(&object.target))
             .filter_map(|object| {
                 let (score, cursor) = if self.is_docx() && object.blank_caret
@@ -2684,6 +2852,28 @@ fn editing_rect(canvas: Rect, object: &Object, width: f32, localized: bool) -> (
     (editor, erase.expand(1.5).intersect(canvas), size)
 }
 
+/// Multiplied over the page raster for a selection on unchanged text.
+const SELECTION_TINT: Color32 = Color32::from_rgb(196, 218, 255);
+/// Selection colors for draft text drawn on the page. They do not follow the
+/// application theme because the page itself stays light.
+const DRAFT_SELECTION_FILL: Color32 = Color32::from_rgb(217, 232, 248);
+const DRAFT_SELECTION_TEXT: Color32 = Color32::from_rgb(30, 95, 153);
+
+/// Translucent selection over a raster whose source texture cannot be repainted.
+fn selection_shade() -> Color32 {
+    Color32::from_rgba_unmultiplied(61, 124, 232, 76)
+}
+
+#[cfg(test)]
+fn is_selection_highlight(shape: &Shape) -> bool {
+    match shape {
+        Shape::Rect(rect) => rect.fill == selection_shade(),
+        Shape::Mesh(mesh) => !mesh.vertices.is_empty()
+            && mesh.vertices.iter().all(|vertex| vertex.color == SELECTION_TINT),
+        _ => false,
+    }
+}
+
 fn contrast(color: Color32) -> Color32 {
     if color.r() as u32 + color.g() as u32 + (color.b() as u32) < 390 {
         Color32::WHITE
@@ -2693,17 +2883,52 @@ fn contrast(color: Color32) -> Color32 {
 }
 
 impl Object {
-    fn rendered_hit(&self, canvas: Rect, pointer: Pos2, near_row: bool)
-        -> Option<([f32; 4], text::CCursor)>
-    {
-        let line = |index| self.baselines.partition_point(|mark| mark.0 <= index);
-        self.glyph_boxes.chunk_by(|(a, before), (b, after)| {
+    fn size_line_boundary(&self, canvas: Rect, first: usize) -> Option<(usize, f32, f32)> {
+        let line = self.baselines.partition_point(|mark| mark.0 <= first);
+        if line < 2 {
+            return None;
+        }
+        let (start, left, _) = self.baselines[line - 1];
+        let (previous, affected) = self.glyph_boxes.split_at(
+            self.glyph_boxes.partition_point(|(index, _)| *index < start),
+        );
+        let previous_bottom = previous.iter().map(|(_, rect)| rect[3]).reduce(f32::max)?;
+        let affected_top = affected.first()?.1[1];
+        // Keep the original texture above the gap, including glyph antialiasing.
+        let seam = previous_bottom + (affected_top - previous_bottom).max(0.0) / 2.0;
+        Some((start, canvas.top() + canvas.height() * seam, canvas.left() + canvas.width() * left))
+    }
+
+    /// Rendered glyph boxes grouped into visual lines of the current page revision.
+    fn rendered_rows(&self) -> impl Iterator<Item = &[(usize, [f32; 4])]> + '_ {
+        let line = move |index: usize| self.baselines.partition_point(|mark| mark.0 <= index);
+        self.glyph_boxes.chunk_by(move |(a, before), (b, after)| {
             if self.baselines.is_empty() {
                 before[1] < after[3] && after[1] < before[3]
             } else {
                 line(*a) == line(*b)
             }
-        }).filter_map(|row| {
+        })
+    }
+
+    /// One selection rectangle per rendered line. It spans the selected glyphs'
+    /// actual left and right edges and the tallest selected glyph's top and bottom.
+    fn rendered_selection_rects(&self, canvas: Rect, first: usize, last: usize) -> Vec<Rect> {
+        self.rendered_rows()
+            .filter_map(|row| {
+                let bounds = row
+                    .iter()
+                    .filter(|(offset, _)| (first..last).contains(offset))
+                    .fold(Rect::NOTHING, |rect, (_, bounds)| rect.union(project(canvas, *bounds)));
+                bounds.is_positive().then_some(bounds)
+            })
+            .collect()
+    }
+
+    fn rendered_hit(&self, canvas: Rect, pointer: Pos2, near_row: bool)
+        -> Option<([f32; 4], text::CCursor)>
+    {
+        self.rendered_rows().filter_map(|row| {
             let bounds = row.iter().fold(Rect::NOTHING, |rect, (_, box_)| {
                 rect.union(project(canvas, *box_))
             });
@@ -2735,17 +2960,24 @@ impl Object {
         canvas: Rect,
         range: text::CCursorRange,
         caret_elapsed: Option<f64>,
+        page: Option<TextureId>,
     ) {
         let [first, last] = range.sorted_cursors();
         let painter = ui.painter().with_clip_rect(canvas);
         if first.index != last.index {
-            let shade = Color32::from_rgba_unmultiplied(61, 124, 232, 76);
-            for (_, bounds) in self
-                .glyph_boxes
-                .iter()
-                .filter(|(offset, _)| (first.index..last.index).contains(offset))
-            {
-                painter.rect_filled(project(canvas, *bounds), 0.0, shade);
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+            for rect in self.rendered_selection_rects(canvas, first.index, last.index) {
+                match page {
+                    // Multiply the unchanged page raster instead of covering it, so every
+                    // glyph keeps its color and contrast. Repainting the source texture
+                    // also highlights overlapping glyph boxes only once.
+                    Some(texture) => {
+                        painter.with_clip_rect(rect).image(texture, canvas, uv, SELECTION_TINT);
+                    }
+                    None => {
+                        painter.rect_filled(rect, 0.0, selection_shade());
+                    }
+                }
             }
         } else if let Some(elapsed) = caret_elapsed {
             let cursor = range.primary;
@@ -2930,6 +3162,40 @@ impl Object {
         moved.mesh_bounds = bounds;
         galley
     }
+}
+
+fn place_resized_lines(mut galley: std::sync::Arc<Galley>, start: usize, boundary: Vec2)
+    -> std::sync::Arc<Galley>
+{
+    let mut row_start = 0;
+    let first = galley.rows.iter().position(|row| {
+        let end = row_start + row.glyphs.len() + usize::from(row.ends_with_newline);
+        if end > start {
+            return true;
+        }
+        row_start = end;
+        false
+    });
+    if let Some(first) = first {
+        let row = &galley.rows[first];
+        let shift = (boundary.y - row.pos.y - row.visuals.mesh_bounds.top().min(0.0)).max(0.0);
+        // Egui may measure the preceding text more narrowly than rhwp and join
+        // the visual lines. Place the first visible glyph at the original left edge.
+        let x_shift = row.glyphs.get(start - row_start).filter(|_| start != row_start)
+            .map_or(0.0, |glyph| boundary.x - row.pos.x - glyph.pos.x);
+        if shift > 0.0 || x_shift != 0.0 {
+            let moved = std::sync::Arc::make_mut(&mut galley);
+            moved.rows[first].pos.x += x_shift;
+            for row in &mut moved.rows[first..] {
+                row.pos.y += shift;
+            }
+            moved.rect.max.y += shift;
+            moved.mesh_bounds = moved.rows.iter().fold(Rect::NOTHING, |bounds, row| {
+                bounds.union(row.visuals.mesh_bounds.translate(row.pos.to_vec2()))
+            });
+        }
+    }
+    galley
 }
 
 fn align_galley(
