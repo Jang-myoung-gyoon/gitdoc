@@ -4839,10 +4839,75 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn hangul_enter_reflows_later_paragraphs_and_keeps_input_during_refresh() {
+        let ctx = Context::default();
+        let size = vec2(1100.0, 900.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        let first = |text, bottom| json!({
+            "id": 1, "box": [0.2, 0.3, 0.8, bottom], "text": text, "size": 16,
+            "ink": [0.2, 0.3, 0.26, 0.317],
+        });
+        let next = json!({"id": 2, "box": [0.2, 0.33, 0.8, 0.35], "text": "Following glyphs"});
+        let reply = |count, digest, objects| json!({
+            "page": 1, "count": count, "edit_digest": digest, "width": 612, "height": 792,
+            "hangul_body_bottom": 0.9, "objects": objects, "undo": count == 2,
+        });
+        let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
+        editor.update_background(&ctx,
+            &reply(1, "original", vec![first("gypsy", 0.32), next]), Some(page.clone())).unwrap();
+        let texture = editor.image.as_ref().unwrap().id();
+        editor.start_text(editor.objects[0].target, Some(0));
+        frame(&ctx, &mut editor, size, vec![]);
+        let enter = Event::Key {
+            key: Key::Enter, physical_key: None, pressed: true, repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let (output, request) = frame(&ctx, &mut editor, size, vec![enter.clone()]);
+        let Some(Command::Page(request)) = request else {
+            panic!("Enter before following text must request pagination");
+        };
+        assert_eq!(request["text_edit"]["text"], "\ngypsy");
+        assert!(!output.shapes.iter().any(|entry| {
+            matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == "\ngypsy")
+        }), "do not paint a draft clipped at the previous paragraph boundary");
+        assert_eq!(editor.edit_digest, "original");
+        assert_eq!(editor.count, 1);
+        assert!(frame(&ctx, &mut editor, size, vec![enter]).1.is_none());
+        assert_eq!(editor.text_edit().unwrap()["text"], "\n\ngypsy");
+
+        let mut changed = (*page).clone();
+        changed.pixels[16 * 6 + 3] = Color32::BLACK;
+        editor.update_background(&ctx,
+            &reply(2, "first-enter", vec![first("\ngypsy", 0.35)]),
+            Some(std::sync::Arc::new(changed))).unwrap();
+        assert_eq!(editor.image.as_ref().unwrap().id(), texture);
+        assert_eq!(editor.count, 2);
+        assert_eq!(editor.selection(&ctx), Some([2, 2]));
+        let (output, request) = frame(&ctx, &mut editor, size, vec![]);
+        let (_, patch) = output.textures_delta.set.iter()
+            .find(|(id, _)| *id == texture).expect("updated page texture");
+        assert_eq!(patch.pos, Some([3, 6]));
+        assert_eq!(patch.image.size(), [1, 1]);
+        let Some(Command::Page(request)) = request else {
+            panic!("the queued Enter must reflow the updated page");
+        };
+        assert_eq!(request["text_edit"]["text"], "\n\ngypsy");
+        editor.update_background(&ctx,
+            &reply(2, "second-enter", vec![first("\n\ngypsy", 0.38)]), Some(page)).unwrap();
+        assert!(editor.text_edit().is_none());
+        assert_eq!(editor.edit_digest, "second-enter");
+        assert_eq!(editor.selection(&ctx), Some([2, 2]));
+        assert!(matches!(editor.step_history(&ctx, false), Some(Command::Page(request))
+            if request["operation"] == "undo"));
+    }
+
+    #[test]
     fn hangul_enter_before_existing_break_moves_following_line() {
         let ctx = Context::default();
         let size = vec2(940.0, 720.0);
         let mut editor = fixture(Format::Hangul, &ctx);
+        editor.hangul_body_bottom = Some(0.9);
+        editor.count = 1;
         editor.objects[0] = Object::read(&json!({
             "id": 1, "box": [0.2, 0.3, 0.8, 0.34], "text": "First\nSecond",
             "size": 10, "fonts": [[0, "", 10, null]],
