@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -468,6 +469,9 @@ class CanvasSession:
     working = None
     saved_preview = None
     frame = None
+    generation = None
+    preview_sequence = 0
+    edit_sequence = 0
 
     def remember_frame(self, result):
         if self.extension in ("docx", "hwpx") and ("image" in result or "native_frame" in result):
@@ -476,7 +480,7 @@ class CanvasSession:
         return result
 
     @traced("deck_open")
-    def open(self, doc, branch, base, number):
+    def open(self, doc, branch, base, number, generation=None):
         self.close()
         with database(readonly=True) as db:
             active = require(find_branch(db, doc, branch), "브랜치")
@@ -494,10 +498,11 @@ class CanvasSession:
             raise ValueError("캔버스 편집을 지원하는 문서를 선택하세요.")
         try:
             result = working.page(number)
-        except Exception:
+        except BaseException:
             working.close()
             raise
         self.working = working
+        self.generation = generation
         self.destination = doc, branch, base
         self.filename = original["filename"]
         self.extension = extension
@@ -515,18 +520,59 @@ class CanvasSession:
 
     @traced("deck_page")
     def page(self, **params):
-        return self.remember_frame(self.active().page(**params))
+        sequence = params.pop("sequence", None)
+        working = self.active(params.pop("generation", None), sequence)
+        result = self.remember_frame(working.page(**params))
+        if sequence is not None:
+            self.edit_sequence = sequence
+        return result
 
-    def active(self):
-        if self.working is None:
+    def active(self, generation=None, sequence=None):
+        if (self.working is None or generation is not None and generation != self.generation
+                or sequence is not None and sequence <= max(self.edit_sequence, self.preview_sequence)):
             raise ValueError("문서 편집을 다시 시작하세요.")
         return self.working
 
+    @traced("deck_previews")
+    def previews(self, generation, requests):
+        """Execute queued, speculative snapshots before the next canvas command."""
+        mode = os.environ.get("GITDOC_DOCX_PREVIEWS")
+        if mode not in ("all", "merge") or self.working is None or generation != self.generation:
+            return
+        if self.extension != "docx" or self.working.track_changes:
+            return
+        pending = {}
+        for request in requests:
+            sequence = request["sequence"]
+            if sequence <= max(self.preview_sequence, self.edit_sequence) or request["revision"] != self.working.current_key:
+                continue
+            self.preview_sequence = sequence
+            if mode == "all":
+                self.warm_preview(request)
+                continue
+            target = request["text_edit"]["target"]
+            key = request["number"], target["id"], tuple(target.get("cell", ()))
+            if pending.pop(key, None) is not None:
+                render_trace.record("preview_superseded", 0, extension="docx")
+            pending[key] = request
+        for request in pending.values():
+            self.warm_preview(request)
+
+    @traced("deck_preview")
+    def warm_preview(self, request):
+        try:
+            digest = self.working.warm_preview(request["number"], request["text_edit"])
+            return {"edit_digest": digest}
+        except (OSError, PreviewError, ValueError):
+            # The authoritative page/save call still validates and applies its own snapshot.
+            render_trace.record("preview_failed", 0, extension="docx")
+
     @traced("deck_save")
-    def save(self, reason, number, text_edit=None, include_preview=False):
-        working = self.active()
+    def save(self, reason, number, text_edit=None, include_preview=False, generation=None, sequence=None):
+        working = self.active(generation, sequence)
         if text_edit is not None:
-            self.page(number=number, text_edit=text_edit)
+            # Keep the edit and its frame under the save request's trace ID.
+            self.page(number=number, text_edit=text_edit, generation=generation, sequence=sequence)
         if working.position == 0:
             raise ValueError("저장할 변경이 없습니다.")
         slide = self.extension == "pptx"
@@ -542,16 +588,25 @@ class CanvasSession:
                 pass
         label = "슬라이드 편집" if slide else "본문 편집"
         version = save_proposal(*self.destination, upload, reason.strip() or label, use_workspace_policy=True)
+        if self.extension == "docx":
+            working.publish_warmed_preview(upload[3])
         result = saved_version(self.destination[0], version)
         if include_preview and self.frame is not None and self.frame["edit_digest"] == upload[3]:
             # Keep the frame file alive until the desktop bridge copies it.
             result["committed_frame"] = self.frame
+            if self.extension == "docx":
+                working.close_writer()
             self.saved_preview, self.working = working, None
         else:
             self.close()
         return result
 
-    def close(self):
+    def close(self, generation=None):
+        if generation is not None and generation != self.generation:
+            return
+        self.generation = None
+        self.preview_sequence = 0
+        self.edit_sequence = 0
         if self.saved_preview is not None:
             self.saved_preview.close()
             self.saved_preview = None
@@ -584,20 +639,33 @@ OPERATIONS = {
     "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_preview": preview_worksheet,
     "sheet_save": save_worksheet,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
+    "deck_previews": canvas_editor.previews,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,
 }
 
 
+def stop_on_terminate(_signal, _frame):
+    raise SystemExit(0)
+
+
 def main():
     initialize()
-    for line in sys.stdin.buffer:
-        try:
-            command = json.loads(line)
-            result = {"result": OPERATIONS[command["op"]](**command["params"])}
-        except Exception as error:
-            result = {"error": str(error) or type(error).__name__}
-        sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
-        sys.stdout.buffer.flush()
+    clean_writer_shutdown = os.name == "posix" and os.environ.get("GITDOC_DOCX_REUSE_WRITER") == "1"
+    if clean_writer_shutdown:
+        signal.signal(signal.SIGTERM, stop_on_terminate)
+    try:
+        for line in sys.stdin.buffer:
+            try:
+                command = json.loads(line)
+                result = {"result": OPERATIONS[command["op"]](**command["params"])}
+            except Exception as error:
+                result = {"error": str(error) or type(error).__name__}
+            sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
+            sys.stdout.buffer.flush()
+    finally:
+        if clean_writer_shutdown:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        canvas_editor.close()
 
 
 if __name__ == "__main__":
