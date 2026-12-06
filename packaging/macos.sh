@@ -118,7 +118,8 @@ print(base64.b64encode(key).decode("ascii"))
     fi
 
     cp "$native/gitdoc-desktop" "$native/gitdoc-pdf" "$bundle/Contents/MacOS/"
-    mkdir -p "$bundle/Contents/Resources/licenses"
+    mkdir -p "$bundle/Contents/Resources/licenses/docx"
+    cp "$project"/docx-licenses/*.txt "$bundle/Contents/Resources/licenses/docx/"
     build_hangul_worker
     verify_hangul_worker "$bundle"
     swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -O -framework AppKit \

@@ -375,6 +375,8 @@ pub struct Editor {
     draft_trace: Option<(u64, Value)>,
     native_draft_trace: Option<(u64, Value)>,
     preview_enabled: bool,
+    rust_docx: bool,
+    docx_layout_fallback: Option<String>,
     edit_sequence: u64,
     hangul_draft_layout: Option<HangulDraftLayout>,
     native_input_frame: hangul_input_frame::NativeInputFrame,
@@ -480,6 +482,8 @@ impl Editor {
             frame_trace: None,
             draft_trace: None,
             native_draft_trace: None,
+            rust_docx: false,
+            docx_layout_fallback: None,
             preview_enabled: matches!(std::env::var("GITDOC_DOCX_PREVIEWS").as_deref(), Ok("all" | "merge")),
             edit_sequence: 0,
             hangul_draft_layout: None,
@@ -575,8 +579,11 @@ impl Editor {
             .filter_map(Object::read)
             .collect();
         let reflow = self.pending_input.as_ref().filter(|pending| pending.reflow);
+        let docx_input = result["docx_input"] == true;
+        let refreshed_target = docx_input.then(|| Target::read(&result["selected"])).flatten();
         let can_resume = self.text.as_ref().is_some_and(|edit| {
-            objects.iter().any(|item| item.target == edit.target && item.text.is_some())
+            let target = refreshed_target.unwrap_or(edit.target);
+            objects.iter().any(|item| item.target == target && item.text.is_some())
         });
         // Pagination can split the edited paragraph across pages. Install the new page
         // even if that paragraph no longer has an editable object on it.
@@ -587,11 +594,11 @@ impl Editor {
         });
         let resume_hangul = completed_reflow && result["hangul_selection"].is_array();
         let keep_draft = (self.pending_input.is_some() || self.pending_paragraph.is_some())
-            && !resume_hangul && (!completed_reflow || can_resume && self.page == page);
+            && !resume_hangul && (!completed_reflow || !docx_input && can_resume && self.page == page);
         if keep_draft
             && let Some(edit) = &mut self.text
             && (preview.is_none()
-                || self.page != page
+                || self.page != page && !docx_input
                 || !can_resume)
         {
             if let Some(pending) = self.pending_input.take() {
@@ -683,6 +690,8 @@ impl Editor {
         self.hangul_body_bottom = result["hangul_body_bottom"].as_f64().map(|y| y as f32);
         self.native_input_frame.reset_for_page(result);
         self.objects = objects;
+        self.rust_docx = result["docx_layout_backend"] == "rust";
+        self.docx_layout_fallback = result["docx_layout_fallback"].as_str().map(str::to_owned);
         self.docx_selection.neighbors =
             serde_json::from_value(result["word_neighbors"].clone()).unwrap_or_default();
         self.docx_selection.draft_rows.clear();
@@ -735,7 +744,7 @@ impl Editor {
         self.selected = Target::read(&result["selected"])
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
-        let break_size = if result["docx_text_break"] == true || resume_hangul {
+        let typing_size = if docx_input || result["docx_text_break"] == true || resume_hangul {
             self.text.as_ref().and_then(|edit| edit.typing_size)
         } else {
             None
@@ -756,6 +765,12 @@ impl Editor {
             }
         });
         if let Some(mut edit) = live {
+            if let Some(target) = refreshed_target {
+                if target != edit.target {
+                    edit.target = target;
+                    edit.focus = true;
+                }
+            }
             if let Some(pending) = pending_input
                 && pending.submitted == edit.value && pending.sizes == edit.sizes
             {
@@ -786,7 +801,7 @@ impl Editor {
             if let Some(target) = target {
                 self.start_text(target, None);
             }
-            if find_selection {
+            if find_selection && !docx_input {
                 self.reveal = target;
             }
             let range = range.or_else(|| {
@@ -804,7 +819,7 @@ impl Editor {
             if let Some(edit) = &mut self.text
                 && let Some(range) = range
             {
-                edit.typing_size = break_size;
+                edit.typing_size = typing_size;
                 let limit = edit.value.chars().count();
                 let range = text::CCursorRange {
                     primary: text::CCursor {
@@ -920,7 +935,7 @@ impl Editor {
 
     pub(crate) fn preview_request(&mut self) -> Option<Value> {
         let snapshot = self.text.as_ref().filter(|edit| {
-            self.preview_enabled && self.is_docx() && !self.waiting && !self.saving
+            self.preview_enabled && self.is_docx() && !self.rust_docx && !self.waiting && !self.saving
                 && !self.closing && !self.track_changes && edit.changed() && !edit.history.composing()
         }).map(|edit| {
             let text_edit = edit.request();
@@ -2694,6 +2709,7 @@ impl Editor {
         }
         let doc = self.is_binary_word();
         let docx = self.is_docx();
+        let rust_docx = self.rust_docx;
         let allow_escape = !doc || self.doc_keys_available(ui.ctx());
         let mut finish = false;
         let mut draft_cursor = None;
@@ -2763,7 +2779,7 @@ impl Editor {
                 state.store(&ctx, id);
                 edit.rendered_range = Some(caret);
             }
-            if track_history && object.native_body && edit.history.composing()
+            if track_history && (object.native_body || rust_docx) && edit.history.composing()
                 && ctx.input(|input| hangul_input_frame::ime_cancelled(&input.events))
                 && let Some(snapshot) = edit.history.cancel_composition()
             {
@@ -2835,7 +2851,7 @@ impl Editor {
             let mut layout = |ui: &Ui, input: &dyn TextBuffer, wrap: f32| {
                 layout_width.set(wrap);
                 let value = input.as_str();
-                if native_input {
+                if native_input || rust_docx {
                     return ui.painter().layout(value.to_owned(), FontId::proportional(font_size),
                         Color32::TRANSPARENT, f32::INFINITY);
                 }
@@ -2911,7 +2927,7 @@ impl Editor {
                     .layout(Layout::top_down(Align::Min)),
             );
             child.set_clip_rect(editor_visible.intersect(ui.clip_rect()));
-            if native_input {
+            if native_input || rust_docx {
                 child.set_opacity(0.0);
             }
             let raster_text_visible = !localized && preview.is_none() && !sized_draft && edit.value == edit.original;
@@ -2991,10 +3007,10 @@ impl Editor {
                 let clean = layout(&child, &edit.value, layout_width.get());
                 restore_galley_paint(&ctx, layer, first_shape, &rendered.galley, clean);
             }
-            if docx && edit.changed() {
+            if docx && !rust_docx && edit.changed() {
                 self.docx_selection.remember_draft(&rendered.galley, rendered.galley_pos, canvas);
             }
-            if !native_input && let Some(hit) = find_hit
+            if !native_input && !rust_docx && let Some(hit) = find_hit
                 && hit.id == edit.target.id && edit.changed() && !rendered.response.changed()
             {
                 self.word_find.paint_match(
@@ -3062,6 +3078,73 @@ impl Editor {
                         history: Some(std::mem::take(&mut edit.history)), reflow: true,
                     });
                     self.waiting = true;
+                    return Some(Command::Page(json!({"number": self.page, "text_edit": request})));
+                }
+            } else if rust_docx {
+                if let Some(range) = edit.rendered_range {
+                    let visible = if edit.changed() {
+                        text::CCursorRange::two(
+                            remap_visible_cursor(&edit.value, &object.font_reference, range.secondary),
+                            remap_visible_cursor(&edit.value, &object.font_reference, range.primary),
+                        )
+                    } else {
+                        range
+                    };
+                    let painter = ui.painter().with_clip_rect(canvas);
+                    docx_selection::Row::paint(&object.word_rows, ui, &painter, canvas, visible,
+                        (focused || mapped_pointer).then_some(now - edit.caret_since), Some(texture));
+                    if focused {
+                        let composition = edit.history.composition();
+                        let anchor = composition.map_or(visible.primary, |snapshot| {
+                            remap_visible_cursor(&snapshot.value, &object.font_reference,
+                                                 snapshot.cursor.sorted_cursors()[0])
+                        });
+                        if let Some(rect) = docx_selection::Row::cursor_rect(&object.word_rows, canvas, anchor) {
+                            let transform = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+                            let caret = transform * rect;
+                            ctx.output_mut(|output| {
+                                output.ime = Some(output::IMEOutput { rect: caret, cursor_rect: caret });
+                            });
+                            if let Some(snapshot) = composition {
+                                // Preedit is transient IME feedback. Only a committed
+                                // string is written to OOXML or painted as document text.
+                                let (start, _, end) = change_bounds(&snapshot.value, &edit.value);
+                                let value: String = edit.value.chars().skip(start).take(end - start).collect();
+                                let galley = painter.layout_no_wrap(value, FontId::proportional(font_size), foreground);
+                                let position = pos2(rect.left(), rect.center().y - galley.size().y * 0.5);
+                                let bounds = Rect::from_min_size(position, galley.size());
+                                painter.rect_filled(bounds, 0.0, color);
+                                painter.galley(position, galley, foreground);
+                                painter.line_segment([bounds.left_bottom(), bounds.right_bottom()],
+                                                     Stroke::new(1.0_f32, foreground));
+                            }
+                        }
+                    }
+                    if self.show_paragraph_marks {
+                        let breaks = object.font_reference.chars().enumerate().filter_map(|(index, ch)| {
+                            (ch == '\n').then_some((index, "↵"))
+                        });
+                        for (offset, symbol) in breaks.chain([(object.font_reference.chars().count(), "¶")]) {
+                            if let Some(rect) = docx_selection::Row::cursor_rect(
+                                &object.word_rows, canvas, text::CCursor::new(offset),
+                            ) {
+                                paint_paragraph_mark(&painter, rect.right_center(), symbol);
+                            }
+                        }
+                    }
+                }
+                if !self.waiting && !self.saving && !self.closing && !edit.history.composing()
+                    && edit.changed() && (self.error.is_none() || rendered.response.changed())
+                {
+                    let mut request = edit.request();
+                    request["docx_caret"] = json!(edit.rendered_range
+                        .map_or_else(|| edit.value.chars().count(), |range| range.primary.index));
+                    self.pending_input = Some(PendingInput {
+                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), font: None,
+                        history: Some(std::mem::take(&mut edit.history)), reflow: true,
+                    });
+                    self.waiting = true;
+                    self.error = None;
                     return Some(Command::Page(json!({"number": self.page, "text_edit": request})));
                 }
             } else {

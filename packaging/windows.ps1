@@ -73,6 +73,8 @@ if (-not $native) {
 Remove-Item -Recurse -Force "dist\windows" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$stage\app\desktop", "dist\cache" | Out-Null
 Copy-Item "$native\gitdoc-desktop.exe", "$native\gitdoc-pdf.exe" $stage
+New-Item -ItemType Directory -Force "$stage\app\licenses\docx" | Out-Null
+Copy-Item "$project\docx-licenses\*.txt" "$stage\app\licenses\docx"
 Copy-Item *.py, LICENSE "$stage\app"
 Copy-Item desktop\*.py, desktop\windows-update.ps1 "$stage\app\desktop"
 if ($signerPins) {

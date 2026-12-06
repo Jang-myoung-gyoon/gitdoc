@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import subprocess
 import tempfile
 import time
 import unicodedata
@@ -18,7 +19,7 @@ import olefile
 from lxml import etree
 from pypdfium2 import PdfiumError
 
-from desktop import docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move, table_clipboard
+from desktop import docx_layout, docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move, table_clipboard
 from desktop.cell_text import UNSAFE_CELL, validate_edits
 from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
@@ -78,7 +79,8 @@ from editing import (
 import render_trace
 from page_text import embedded_text, spread
 from preview import (
-    MAX_PREVIEW, WORKERS, PreviewError, WriterPreviewSession, convert, page_dimensions, preview_cache_path,
+    MAX_PREVIEW, WORKERS, PreviewError, WriterPreviewSession, convert, render_docx_layout, docx_layout_worker,
+    page_dimensions, preview_cache_path,
     preview_path, preview_png, preview_raster, preview_with_cache_state, publish_preview, rhwp_command, run_converter,
 )
 from uploads import MAX_FILE
@@ -976,6 +978,9 @@ class PagedEditor:
                        if extension == "docx" and os.name == "posix"
                        and os.environ.get("GITDOC_DOCX_REUSE_WRITER") == "1" else None)
         self.warmed_preview = None
+        self.docx_worker = docx_layout_worker() if extension == "docx" else None
+        self.docx_layout_active = False
+        self.docx_layout_images = []
         self.current_key = None
         self.current_preview = None
         self.rendered_pages = OrderedDict()
@@ -1071,6 +1076,9 @@ class PagedEditor:
         render_trace.record("edit_apply", (time.perf_counter() - started) * 1000,
                             extension="docx", text_edit=True)
         key = hashlib.sha256(data).hexdigest()
+        if self.docx_layout_active:
+            # The Rust editor lays out each committed input directly.
+            return key
         pdf = preview_path("docx", key, lambda: data, writer=self.writer, cache=Path(self.directory.name))
         previous = self.warmed_preview
         try:
@@ -1306,14 +1314,78 @@ class PagedEditor:
             evicted.unlink(missing_ok=True)
         return png
 
+    def docx_frame(self, data, number, follow_word=None, follow_order=None):
+        model, items = docx_layout.model(data)
+        if follow_order is None and follow_word is not None:
+            follow_order = next((order for order, item in enumerate(items) if item["id"] == follow_word), None)
+        image = Path(self.directory.name) / f"docx-{uuid4().hex}.png"
+        try:
+            layout = render_docx_layout(self.docx_worker, dict(model, number=number, follow_order=follow_order), image)
+            by_id = {item["id"]: item for item in items}
+            locations = [[by_id[placement["id"]] | placement for placement in page] for page in layout["pages"]]
+            number = layout["page"]
+            if not 1 <= number <= len(locations):
+                raise PreviewError("DOCX 조판 쪽 번호가 올바르지 않습니다.")
+        except BaseException:
+            image.unlink(missing_ok=True)
+            raise
+        return model, locations, number, image
+
+    def rust_docx_result(self, data, key, frame):
+        model, locations, number, image = frame
+        width, height = model["width"], model["height"]
+        changed = key != self.current_key or not self.docx_layout_active
+        self.docx_layout_images.append(image)
+        if len(self.docx_layout_images) > PAGE_CACHE_SIZE:
+            self.docx_layout_images.pop(0).unlink(missing_ok=True)
+        self.docx_layout_active = True
+        self.close_writer()
+        self.current_source, self.current_key, self.current_preview = data, key, None
+        self.current_page, self.page_count = number, len(locations)
+        self.current_page_size = width, height
+        self.page_objects = locations[number - 1]
+        self.locations = locations
+        self.tables, self.shapes, self.page_shapes, self.word_tables = [], [], [], []
+        self.word_cell_boxes, self.word_move_boxes = {}, {}
+        self.object_moves, self.move_layout = [], uuid4().hex
+        self.rendered_pages.clear()
+        neighbors = [
+            {name: item[name] for name in ("id", "word_order", "word_rows")} | {"page": page}
+            for page in (number - 1, number + 1) if 1 <= page <= self.page_count
+            for item in locations[page - 1]
+        ]
+        search = ({"word_search_pages": [[(item["id"], item["text"]) for item in page] for page in locations]}
+                  if changed else {})
+        return dict(page=number, count=self.page_count, edit_digest=key, width=width, height=height,
+                    image=str(image), immutable_image=True, docx_layout_backend="rust",
+                    objects=self.page_objects, tables=[], shapes=[], object_moves=[], move_layout=self.move_layout,
+                    word_neighbors=neighbors, fonts={}, font_families=editor_font_families(), **search)
+
     def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None, follow_hangul=None,
-               moved_object=None, preserve_hangul_text=False):
+               moved_object=None, preserve_hangul_text=False, follow_word_order=None, tracking=False):
         key = self.current_key if data is self.current_source else hashlib.sha256(data).hexdigest()
         changed = key != self.current_key
         # Only reuse frames when the conversion PDF predates this request.
         # Its name incorporates the font policy as well as the source digest.
         docx_preview, cached_pdf = (None, False)
+        docx_fallback = None
         if self.extension == "docx":
+            if self.docx_worker and not tracking:
+                try:
+                    frame = self.docx_frame(data, number, follow_word, follow_word_order)
+                except (docx_layout.UnsupportedDocx, PreviewError, OSError, subprocess.SubprocessError,
+                        json.JSONDecodeError, KeyError) as error:
+                    docx_fallback = str(error) if isinstance(error, (docx_layout.UnsupportedDocx, PreviewError)) else (
+                        "Rust 조판 도구를 실행할 수 없습니다.")
+                else:
+                    return self.rust_docx_result(data, key, frame)
+            elif tracking:
+                docx_fallback = "변경 추적 편집"
+            else:
+                docx_fallback = "Rust 조판 도구를 찾을 수 없습니다."
+            if follow_word_order is not None:
+                follow_word = next((item["id"] for item in docx_navigation_blocks(data)
+                                    if item.get("word_order") == follow_word_order), None)
             warmed = self.warmed_preview
             draft_cache = warmed[1].parent if warmed is not None and warmed[0] == key else None
             docx_preview, cached_pdf = preview_with_cache_state(
@@ -1334,13 +1406,16 @@ class PagedEditor:
                 )
                 self.object_moves = cached["object_moves"]
                 self.move_layout = uuid4().hex
-                return dict(cached, move_layout=self.move_layout)
+                return dict(cached, move_layout=self.move_layout, docx_layout_fallback=docx_fallback)
         result = self.render_page(
             data, number, key, changed, docx_preview, cached_pdf, keep_inline_shape=keep_inline_shape,
             table_layout=table_layout, follow_word=follow_word, moved_object=moved_object,
             follow_hangul=follow_hangul,
             preserve_hangul_text=preserve_hangul_text,
         )
+        if self.extension == "docx":
+            self.docx_layout_active = False
+            result.update(docx_layout_backend="libreoffice", docx_layout_fallback=docx_fallback)
         if cached_pdf:
             snapshot = dict(result)
             # The full search index is sent only when the layout changes.
@@ -2113,7 +2188,12 @@ class PagedEditor:
                 coordinates.update(subdivision_children(start, counts))
             layout = {"address": value["address"], "coordinates": coordinates,
                       "sizing": operation == "edit_table_subdivision" or value.get("change") in ("width", "height")}
-        render_options = dict(keep_inline_shape=selected_shape, table_layout=layout,
+        layout_order = None
+        if self.extension == "docx" and text_edit and type(offset := text_edit.get("docx_caret")) is int:
+            item = next((item for item in self.page_objects if item["id"] == text_edit["target"]["id"]), {})
+            layout_order = item.get("word_order")
+        render_options = dict(follow_word_order=layout_order, tracking=track_changes,
+                              keep_inline_shape=selected_shape, table_layout=layout,
                               follow_word=follow_word, follow_hangul=follow_hangul, moved_object=moved_object)
         render_trace.record("edit_apply", (time.perf_counter() - started) * 1000, extension=self.extension,
                             operation=operation, text_edit=bool(text_edit))
@@ -2139,7 +2219,7 @@ class PagedEditor:
             digest = result.get("edit_digest")
             trace.update(version=render_trace.version(digest), changed_layout=digest != previous_key,
                          page=result.get("page"), count=result.get("count"),
-                         backend="native" if result.get("native_frame") else "pdf")
+                         backend=result.get("docx_layout_backend", "native" if result.get("native_frame") else "pdf"))
         if operation in NATIVE_FORMATS and self.extension in HANGUL_EXTENSIONS:
             backend = "native-rhwp" if native_format_applied else "legacy"
             result["format_backend"] = backend
@@ -2170,6 +2250,12 @@ class PagedEditor:
                     if cell:
                         found["table_selection"] = {"address": table["address"], "coordinate": cell["coordinate"]}
                         break
+        if layout_order is not None and not found:
+            item = next((item for item in result["objects"] if item.get("word_order") == layout_order), None)
+            if item:
+                caret = max(0, min(offset, len(item["text"])))
+                found = {"selected": {"id": item["id"]}, "text_selection": [caret, caret],
+                         "text_selection_focus": True, "docx_input": True}
         result.update(found)
         changed = index == self.position and updated != source
         if changed:
@@ -2413,8 +2499,19 @@ class PagedEditor:
             locations = self.locations
             if data != self.data:
                 digest = hashlib.sha256(data).hexdigest()
-                pdf = preview_path(self.source_extension, digest, lambda: data)
-                locations = word_locations(data, pdf, len(page_dimensions(pdf)), self.source_extension)
+                draft = None
+                if self.docx_layout_active and not self.track_changes:
+                    try:
+                        draft = self.docx_frame(data, number)
+                    except (docx_layout.UnsupportedDocx, PreviewError, OSError, subprocess.SubprocessError,
+                            json.JSONDecodeError, KeyError):
+                        pass
+                if draft is not None:
+                    _, locations, _, image = draft
+                    image.unlink(missing_ok=True)
+                else:
+                    pdf = preview_path(self.source_extension, digest, lambda: data)
+                    locations = word_locations(data, pdf, len(page_dimensions(pdf)), self.source_extension)
             return find_next(min(number, len(locations)), len(locations), value, lambda page: locations[page - 1])
         with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
             folder = Path(work)
