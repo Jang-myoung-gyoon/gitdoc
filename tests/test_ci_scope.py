@@ -3,7 +3,6 @@ import functools
 import importlib.util
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import unittest
@@ -37,9 +36,9 @@ def office_suite_commands():
     return arms
 
 
-def gate_script():
-    lines = WORKFLOW.splitlines()
-    start = next(i for i, line in enumerate(lines) if "name: Verify every selected regression" in line)
+def workflow_step_script(workflow, step_name):
+    lines = workflow.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {step_name}")
     run = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |")
     indent = len(lines[run + 1]) - len(lines[run + 1].lstrip())
     body = []
@@ -114,6 +113,7 @@ class CIScopeTests(unittest.TestCase):
                 self.assertEqual(tuple(row["group"] for row in matrix if row["suite"] == "office"), expected_jobs)
                 self.assertEqual(tuple(row["group"] for row in matrix if row["cache_writer"]), expected_jobs[:1])
 
+    @unittest.skipUnless(shutil.which("bash"), "bash is required to execute the Office runner")
     def test_word_jobs_run_each_former_word_case_exactly_once(self):
         arms = office_suite_commands()
         self.assertEqual(tuple(arm for arm in arms if arm.startswith("word-")), scope.WORD_GROUPS)
@@ -130,12 +130,21 @@ class CIScopeTests(unittest.TestCase):
         ]
         self.assertEqual(len(expected_cases), 8)
         actual_cases = []
-        for group in object_groups:
-            command, = arms[group]
-            verbose, *cases = shlex.split(command)
-            self.assertEqual(verbose, "-v")
-            self.assertTrue(cases)
-            actual_cases.extend(cases)
+        with TemporaryDirectory() as folder:
+            recorder = Path(folder) / "python"
+            recorder.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+            recorder.chmod(0o700)
+            env = {**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
+            for group in object_groups:
+                with self.subTest(group=group):
+                    result = subprocess.run(
+                        ["bash", ".github/ci/run_office_tests.sh", group],
+                        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+                    )
+                    module_flag, module_name, verbose, *cases = result.stdout.splitlines()
+                    self.assertEqual([module_flag, module_name, verbose], ["-m", "unittest", "-v"])
+                    self.assertTrue(cases)
+                    actual_cases.extend(cases)
         self.assertCountEqual(actual_cases, expected_cases)
 
         word = [command for group in scope.WORD_GROUPS if group not in object_groups for command in arms[group]]
@@ -177,7 +186,7 @@ class CIScopeTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "bash is required to execute the merge gate")
     def test_required_gate_blocks_a_failed_or_missing_word_job(self):
-        script = gate_script()
+        script = workflow_step_script(WORKFLOW, "Verify every selected regression")
         word_keys = [group.replace("-", "_").upper() for group in scope.WORD_GROUPS]
         passing = {
             "SCOPE_RESULT": "success", "ENGINE": "true", "ENGINE_RESULT": "success", "WORD": "true",
@@ -228,6 +237,31 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("\n  pull_request:\n", WORKFLOW)
         self.assertIn('sh -n "$script"', WORKFLOW)
         self.assertIn("System.Management.Automation.Language.Parser]::ParseFile", WORKFLOW)
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is required to execute the release gate")
+    def test_release_gate_requires_all_tag_jobs_and_package_identities(self):
+        script = workflow_step_script(
+            RELEASE_WORKFLOW, "Require both package builds, both QA jobs and the candidate updater regression",
+        )
+        passing = {
+            **dict.fromkeys(("MACOS_RESULT", "WINDOWS_RESULT", "UPDATER_RESULT", "QA_RESULT"), "success"),
+            "MACOS_ID": "123",
+            "WINDOWS_ID": "456",
+        }
+
+        def gate(**changes):
+            result = subprocess.run(
+                ["bash", "-c", script], env={**passing, **changes}, capture_output=True, text=True,
+            )
+            return result.returncode
+
+        self.assertEqual(gate(), 0)
+        for key in passing:
+            with self.subTest(missing=key):
+                self.assertNotEqual(gate(**{key: ""}), 0)
+            if key.endswith("_RESULT"):
+                with self.subTest(failed=key):
+                    self.assertNotEqual(gate(**{key: "failure"}), 0)
 
     def test_main_and_manual_hangul_cache_warming_share_the_release_worker(self):
         action = "uses: ./.github/actions/macos-hangul-worker"
