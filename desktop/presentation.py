@@ -26,6 +26,7 @@ from pptx.util import Pt
 from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
 from desktop.find_replace import find_next, replace_all
 from desktop.editor_fonts import use_rendered_fonts
+from desktop.slide_native import Unsupported, native_slide_enabled, render_native_slide
 from desktop.slide_rust import rust_text_package
 from editing import SLIDE, format_block, open_package, replace_run_span, valid_text, XML_SPACE
 from font_policy import editor_font_families
@@ -459,7 +460,7 @@ class Deck:
     def __init__(self, data, digest=None):
         with open_package(data):
             pass
-        self.data = data
+        self.data = self.original_data = data
         self.states = [data]
         self.position = 0
         self.directory = tempfile.TemporaryDirectory(prefix="gitdoc-slide-")
@@ -471,14 +472,33 @@ class Deck:
         original = Presentation(io.BytesIO(data))
         self.original_ids = [slide.slide_id for slide in original.slides]
         self.original_signature = [signature(slide) for slide in original.slides]
-        self.base_preview = None
-        if digest:
-            try:
-                path = preview_path("pptx", digest, lambda: data)
-                if len(page_dimensions(path)) == len(original.slides):
-                    self.base_preview = path
-            except (OSError, PreviewError):
-                pass
+        self.digest = digest
+        self._base_preview = None
+        self.base_loaded = not digest
+        if digest and not native_slide_enabled():
+            self.load_base_preview()
+
+    def load_base_preview(self):
+        # Converting the whole deck needs LibreOffice. With the native slide
+        # renderer enabled this runs only when a slide falls back.
+        self.base_loaded = True
+        try:
+            path = preview_path("pptx", self.digest, lambda: self.original_data)
+            if len(page_dimensions(path)) == len(self.original_ids):
+                self._base_preview = path
+        except (OSError, PreviewError):
+            pass
+
+    @property
+    def base_preview(self):
+        if not self.base_loaded:
+            self.load_base_preview()
+        return self._base_preview
+
+    @base_preview.setter
+    def base_preview(self, path):
+        self.base_loaded = True
+        self._base_preview = path
 
     def close(self):
         self.directory.cleanup()
@@ -572,20 +592,39 @@ class Deck:
             x, y, w, h = first_text_box(width, height)
             items.append({"id": 0, "name": "빈 슬라이드", "text": "", "blank_caret": True,
                           "size": 18, "box": [x/width, y/height, (x+w)/width, (y+h)/height]})
-        pdf, page = self.source_page(presentation, index, data)
         png = Path(self.directory.name) / "slide.png"
+        result = {"page": index+1, "count": len(slides), "width": width/EMU, "height": height/EMU,
+                  "objects": items, "image": str(png), "font_families": editor_font_families()}
+        if native_slide_enabled():
+            try:
+                pixels, fields, fonts, _ = render_native_slide(presentation, index,
+                                                               Path(self.directory.name) / "fonts")
+            except (Unsupported, OSError, ValueError, KeyError) as error:
+                # Support is decided before drawing; a font or raster failure is
+                # reported separately. Both keep the LibreOffice frame below.
+                reason = error.args[0] if isinstance(error, Unsupported) else "native-error"
+                self.render_stats[f"native-fallback:{reason}"] += 1
+                result["slide_fallback"] = reason
+            else:
+                self.render_stats["native"] += 1
+                png.write_bytes(pixels)
+                for item in items:
+                    if "cell" not in item and item["id"] in fields:
+                        item.update(fields[item["id"]])
+                return dict(result, fonts=fonts, slide_backend="native")
+        pdf, page = self.source_page(presentation, index, data)
         png.write_bytes(preview_png(pdf, page, prefer_pdfium=True))
         try:
             text_hits(items, pdf, page)
         except (OSError, ValueError, RuntimeError):
             pass
         fonts = use_rendered_fonts(items, pdf, page, Path(self.directory.name) / "fonts")
-        return {"page": index+1, "count": len(slides), "width": width/EMU, "height": height/EMU,
-                "objects": items, "image": str(png), "fonts": fonts,
-                "font_families": editor_font_families()}
+        return dict(result, fonts=fonts, slide_backend="libreoffice")
 
     def prime_preview(self, digest):
-        if self.base_preview is None:
+        # A deck shown only through native frames never converted its base
+        # preview; reusing it would start LibreOffice just to save.
+        if not self.base_loaded or self.base_preview is None:
             return
         deck = Presentation(io.BytesIO(self.data))
         slides = deck.slides
