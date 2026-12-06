@@ -983,12 +983,18 @@ impl GitDoc {
                             }
                         }
                     }
-                    if let Some(sheet) = &self.selection.sheet {
+                    // Prefer an explicit destination, then the workbook's stored active sheet.
+                    let target = self
+                        .selection
+                        .sheet
+                        .clone()
+                        .or_else(|| self.pane.data["active_sheet"].as_str().map(str::to_owned));
+                    if let Some(sheet) = target {
                         self.pane.sheet = self
                             .pane
                             .sheets
                             .iter()
-                            .position(|name| name == sheet)
+                            .position(|name| *name == sheet)
                             .unwrap_or(0);
                     }
                     self.pane.cell = self.selection.cell.clone().unwrap_or_default();
