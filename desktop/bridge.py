@@ -41,7 +41,7 @@ from store import (
 )
 from uploads import MAX_FILE, load_local_file, prepare_upload
 import version_reader
-from workbook import read_workbook
+from workbook import active_sheet, read_workbook
 from pdf_edit import extract_pdf_pages, extract_separate_pdf_pages
 from pdf_text_edit import pdf_text_targets
 from pdf_objects import edit_objects, open_objects
@@ -133,10 +133,11 @@ def view(doc, ids, mode="auto", row_key=None):
         return result
     if mode == "auto" and all(row["extension"] in WORKBOOK_EXTENSIONS for row in records):
         try:
-            books = [read_workbook(row["extension"], content(doc, row["id"]), visible_only=True) for row in records]
+            sources = [(row["extension"], content(doc, row["id"])) for row in records]
+            books = [read_workbook(extension, data, visible_only=True) for extension, data in sources]
         except Exception as error:
             raise ValueError("시트를 읽을 수 없습니다. 인쇄 레이아웃을 확인하세요.") from error
-        return dict(result, books=books, pages=0)
+        return dict(result, books=books, pages=0, active_sheet=active_sheet(*sources[-1]))
     if len(records) == 2 and records[0]["sha256"] != records[1]["sha256"]:
         with ThreadPoolExecutor(max_workers=2) as workers:
             previews = list(workers.map(inspect_preview, records))

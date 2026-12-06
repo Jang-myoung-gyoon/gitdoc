@@ -1405,8 +1405,57 @@ def rust_worksheet_result(data, reference, edits, metrics):
     return None
 
 
+VBA_RELATIONSHIP = "http://schemas.microsoft.com/office/2006/relationships/vbaProject"
+WORKBOOK_RELS = "xl/_rels/workbook.xml.rels"
+PRESERVATION_ERROR = "변경하지 않은 통합 문서 구조를 보존할 수 없어 저장하지 않았습니다. 원본은 그대로 유지됩니다."
+
+
+def verify_vba_link(archive):
+    """Refuse cell saves when a workbook's VBA relationship points at a missing or untyped part."""
+    names = set(archive.namelist())
+    if WORKBOOK_RELS not in names:
+        return
+    links = [node for node in parse_part(archive, WORKBOOK_RELS)
+             if node.get("Type") == VBA_RELATIONSHIP and node.get("TargetMode") != "External"]
+    if not links:
+        return
+    types = parse_part(archive, "[Content_Types].xml") if "[Content_Types].xml" in names else None
+    for link in links:
+        target = link.get("Target") or ""
+        path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl", target))
+        typed = types is not None and any(
+            (node.tag == OPC_TYPE + "Override" and node.get("PartName") == "/" + path)
+            or (node.tag == OPC_TYPE + "Default"
+                and (node.get("Extension") or "").lower() == posixpath.splitext(path)[1][1:].lower())
+            for node in types)
+        if path not in names or not typed:
+            raise ValueError("VBA 프로젝트 관계가 손상된 통합 문서는 셀을 저장하지 않습니다. 원본은 그대로 유지됩니다.")
+
+
+def verify_workbook_preservation(before, output, changed):
+    """Check that a cell save changed only the edited parts and kept sheet states and VBA bytes."""
+    with ZipFile(io.BytesIO(output)) as after:
+        if before.namelist() != after.namelist():
+            raise ValueError(PRESERVATION_ERROR)
+        for old, new in zip(before.infolist(), after.infolist()):
+            if old.filename in changed:
+                continue
+            if (old.CRC, old.file_size) != (new.CRC, new.file_size) or (
+                    old.filename.lower().endswith(".bin") and before.read(old) != after.read(new)):
+                raise ValueError(PRESERVATION_ERROR)
+        workbook = ZIP_MARKERS["xlsx"]
+        if workbook in changed:
+            old_book, new_book = parse_part(before, workbook), parse_part(after, workbook)
+            for path in ("{*}sheets", "{*}bookViews", "{*}definedNames"):
+                old_node, new_node = old_book.find(path), new_book.find(path)
+                if (None if old_node is None else etree.tostring(old_node, method="c14n")) != (
+                        None if new_node is None else etree.tostring(new_node, method="c14n")):
+                    raise ValueError(PRESERVATION_ERROR)
+
+
 def update_cells(data, sheets, *, rust_edits=None, metrics=None):
     with open_package(data) as archive:
+        verify_vba_link(archive)
         paths = {name: path for (name,), path in
                  ordered_parts(archive, ZIP_MARKERS["xlsx"], "sheet", ("name",))}
         shared = {}
@@ -1436,7 +1485,9 @@ def update_cells(data, sheets, *, rust_edits=None, metrics=None):
         if calculation is not None:
             calculation.set("fullCalcOnLoad", "1")
             changes[workbook_path] = workbook
-        return rewrite_package(archive, changes)
+        output = rewrite_package(archive, changes)
+        verify_workbook_preservation(archive, output, changes.keys())
+        return output
 
 
 def worksheet_edits(extension, fields):

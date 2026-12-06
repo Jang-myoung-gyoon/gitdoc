@@ -1,9 +1,10 @@
 """Read sparse worksheet previews while keeping the original file untouched."""
 
 import io
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 import xlrd
+from defusedxml import DefusedXmlException
 
 from delimited import sheet as delimited_sheet, table_rows
 from desktop.exporting import convert_for_edit, convert_format
@@ -78,6 +79,30 @@ def xlsx_sheets(data, *, for_edit=False, visible_only=False):
                     if formula.get("t") in ("array", "shared", "dataTable") and ":" in formula.get("ref", "")
                 ]
             yield sheet
+
+
+def active_sheet(extension, data):
+    """Return the visible sheet the workbook stores as active, or None for other formats."""
+    if extension not in ("xlsx", "xlsm"):
+        return None
+    try:
+        with ZipFile(io.BytesIO(data)) as package:
+            workbook = read_xml(package, ZIP_MARKERS["xlsx"])
+            sheets = list(ordered_parts(package, ZIP_MARKERS["xlsx"], "sheet", ("name", "state")))
+    except (BadZipFile, KeyError, ValueError, SyntaxError, DefusedXmlException):
+        return None
+    view = workbook.find("./{*}bookViews/{*}workbookView")
+    tab = view.get("activeTab", "0") if view is not None else "0"
+    index = int(tab) if tab.isdigit() else 0
+    visible = [name for (name, state), _ in sheets if state not in ("hidden", "veryHidden")]
+    if not visible:
+        return None
+    if index < len(sheets):
+        (name, state), _ = sheets[index]
+        if state not in ("hidden", "veryHidden"):
+            return name
+    # A hidden active tab falls back to the first visible sheet, as Excel does.
+    return visible[0]
 
 
 def rgb(node):
