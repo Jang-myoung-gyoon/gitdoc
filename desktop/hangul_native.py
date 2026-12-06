@@ -186,11 +186,12 @@ class NativeHangul:
     def text(self, identity, original, first, last, insert):
         return self.edit("text", identity, original, first, last, insert=insert)
 
-    def render(self, number, catalog, caret=None):
+    def render(self, number, catalog, caret=None, *, passive=False):
         started = monotonic()
         params = {"caret": caret} if caret else {}
-        result, xml, pixels = self.request("render", page=number - 1, catalog=catalog, **params)
-        self.calls["render"] = self.calls.get("render", 0) + 1
+        result, xml, pixels = self.request("render", page=number - 1, catalog=catalog, passive=passive, **params)
+        kind = "passive_render" if passive else "render"
+        self.calls[kind] = self.calls.get(kind, 0) + 1
         result.setdefault("timings", {})["roundTripMs"] = (monotonic() - started) * 1000
         geometry = result["geometry"]
         width, height = result["width"], result["height"]

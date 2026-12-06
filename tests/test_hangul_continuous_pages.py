@@ -1,0 +1,132 @@
+"""Regression fixtures and editor-session checks for continuous Hangul paging."""
+
+from contextlib import closing
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from blank_documents import blank_hangul
+from desktop.bridge import CanvasSession, detail, register
+from desktop.exporting import convert_format
+from desktop.hangul_format import HANGUL
+from desktop.paged_editor import rhwp
+from editing import open_package, parse_part, rewrite_package
+from preview import PreviewError, rhwp_command
+from test_hangul_text_edit_preservation import SECTION, rendered_sample
+import store
+
+
+def continuous_hangul_sample(folder, count=4):
+    source = folder / "scroll-template.hwpx"
+    source.write_bytes(rendered_sample(blank_hangul("hwpx"), "본문"))
+    rhwp(["edit", "insert-table", source.name, "--para", "1", "--rows", "2", "--cols", "2",
+          "-o", "scroll-table.hwpx"], folder)
+    with open_package((folder / "scroll-table.hwpx").read_bytes()) as package:
+        section = parse_part(package, SECTION)
+        first, table, paragraph, *_ = section.findall(HANGUL + "p")
+        for child in list(section)[1:]:
+            section.remove(child)
+        first.findall(f".//{HANGUL}t")[-1].text = "원본 첫 문단"
+        for page in range(2, count + 1):
+            body = deepcopy(paragraph)
+            body.set("id", str(page * 2))
+            body.set("pageBreak", "1")
+            body.find(f".//{HANGUL}t").text = f"본문 {page} 가나다"
+            section.append(body)
+            if page in (2, 3):
+                grid = deepcopy(table)
+                grid.set("id", str(page * 2 + 1))
+                for index, cell in enumerate(grid.findall(f".//{HANGUL}tc")):
+                    cell.find(f".//{HANGUL}cellSz").set("height", "1800")
+                    cell.find(f".//{HANGUL}t").text = f"셀{page}{index}"
+                section.append(grid)
+        hwpx = rewrite_package(package, {SECTION: section})
+    paths = {}
+    for extension in ("hwp", "hwpx"):
+        path = folder / f"continuous-{count}.{extension}"
+        path.write_bytes(hwpx if extension == "hwpx" else convert_format("hwpx", "hwp", hwpx))
+        paths[extension] = path
+    return paths
+
+
+class HangulContinuousPagesTests(unittest.TestCase):
+    def test_passive_frames_keep_the_active_revision_page_and_cell_coordinates(self):
+        try:
+            rhwp_command(require_current=True)
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            with patch.object(store, "DATABASE", folder / "synthetic.sqlite3"):
+                store.initialize()
+                for extension, path in continuous_hangul_sample(folder).items():
+                    with self.subTest(format=extension), closing(CanvasSession()) as canvas:
+                        doc = register(str(path), f"Synthetic continuous {extension}")
+                        base = detail(doc, "main")["branch"]["head_id"]
+                        active = canvas.open(doc, "main", base, 1, generation=2)
+                        work = canvas.working
+                        digest = active["edit_digest"]
+                        self.assertEqual(active["count"], 4)
+                        before = (work.current_page, work.move_layout, work.page_objects,
+                                  work.tables, work.data, work.position, canvas.frame)
+                        active_pixels = active.get("image") or active["native_frame"]["path"]
+                        pixels = Path(active_pixels).read_bytes()
+                        with self.assertRaises(ValueError):
+                            canvas.hangul_page_preview(1, 3, digest)
+                        with self.assertRaises(ValueError):
+                            canvas.hangul_page_preview(2, 3, "stale")
+                        with self.assertRaises(ValueError):
+                            canvas.hangul_page_preview(2, 5, digest)
+                        for number in (3, 2, 4, 3):
+                            preview = canvas.hangul_page_preview(2, number, digest)
+                            self.assertEqual((preview["page"], preview["edit_digest"]), (number, digest))
+                            self.assertIn(f"본문 {number} 가나다", [obj["text"] for obj in preview["objects"]])
+                            if number in (2, 3):
+                                self.assertIn(f"셀{number}0", [
+                                    cell["inline"]["text"] for table in preview["tables"]
+                                    for cell in table["cells"] if cell.get("inline")
+                                ])
+                            self.assertEqual(before, (work.current_page, work.move_layout, work.page_objects,
+                                                      work.tables, work.data, work.position, canvas.frame))
+                            self.assertEqual(Path(active_pixels).read_bytes(), pixels)
+                        page = canvas.page(number=3, generation=2, sequence=1)
+                        self.assertEqual((page["objects"], page["tables"]), (preview["objects"], preview["tables"]))
+                        self.assertEqual(canvas.edit_sequence, 1)
+                        self.assertEqual(work.current_page, 3)
+
+    def test_page_geometry_grows_and_undo_restores_it(self):
+        try:
+            rhwp_command(require_current=True)
+        except PreviewError as error:
+            self.skipTest(str(error))
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            with patch.object(store, "DATABASE", folder / "synthetic.sqlite3"):
+                store.initialize()
+                for extension, path in continuous_hangul_sample(folder).items():
+                    with self.subTest(format=extension), closing(CanvasSession()) as canvas:
+                        doc = register(str(path), f"Synthetic reflow {extension}")
+                        base = detail(doc, "main")["branch"]["head_id"]
+                        opened = canvas.open(doc, "main", base, 4, generation=2)
+                        original = next(item for item in opened["objects"] if item["text"] == "본문 4 가나다")
+                        grown = canvas.page(
+                            number=4, generation=2, sequence=1,
+                            text_edit={"target": {"id": original["id"]},
+                                       "text": original["text"] + "\n가나다라마바사" * 55},
+                        )
+                        self.assertGreater(grown["count"], opened["count"])
+                        if grown["hangul_page_sizes"] is not None:
+                            self.assertEqual(len(grown["hangul_page_sizes"]), grown["count"])
+                        digest = grown["edit_digest"]
+                        tail = canvas.hangul_page_preview(2, grown["count"], digest)
+                        self.assertEqual(tail["page"], grown["count"])
+                        undone = canvas.page(number=grown["page"], operation="undo", generation=2, sequence=2)
+                        self.assertEqual(undone["count"], 4)
+                        self.assertEqual(undone["edit_digest"], opened["edit_digest"])
+                        self.assertEqual(undone["hangul_page_sizes"], opened["hangul_page_sizes"])
+                        with self.assertRaises(ValueError):
+                            canvas.hangul_page_preview(2, 4, digest)
+                        first = canvas.hangul_page_preview(2, 1, undone["edit_digest"])
+                        self.assertIn("원본 첫 문단", [item["text"] for item in first["objects"]])

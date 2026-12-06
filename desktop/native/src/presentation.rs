@@ -2,6 +2,7 @@ mod caret_format;
 mod doc_keys;
 mod docx_selection;
 pub(crate) mod find_replace;
+mod hangul_pages;
 mod hangul_ribbon;
 mod object_move;
 #[cfg(all(test, target_os = "macos"))]
@@ -280,8 +281,7 @@ pub struct Editor {
     width: f32,
     height: f32,
     hangul_body_bottom: Option<f32>,
-    hangul_scroll_entry: Option<bool>,
-    hangul_scroll_request: Option<usize>,
+    hangul_pages: hangul_pages::Strip,
     hangul_reveal_caret: bool,
     hangul_queued_input: Vec<Event>,
     image: Option<TextureHandle>,
@@ -386,8 +386,7 @@ impl Editor {
             width: 720.0,
             height: 405.0,
             hangul_body_bottom: None,
-            hangul_scroll_entry: None,
-            hangul_scroll_request: None,
+            hangul_pages: Default::default(),
             hangul_reveal_caret: false,
             hangul_queued_input: Vec::new(),
             image: None,
@@ -611,9 +610,20 @@ impl Editor {
         let live = if keep_draft { self.text.take() } else { None };
         self.patched.clear();
         self.typefaces.update(ctx, &result["fonts"], result["native_frame"].is_object());
+        if self.format == Format::Hangul {
+            let same_revision = result["edit_digest"].as_str() == Some(self.edit_digest.as_str());
+            if same_revision && self.page != page
+                && let (Some(texture), Some(image)) = (&self.image, &self.pixels)
+            {
+                self.hangul_pages.retain_active(self.page, texture, image);
+            }
+            self.hangul_pages.update(page, count, !same_revision, [
+                result["width"].as_f64().unwrap_or(720.0) as f32,
+                result["height"].as_f64().unwrap_or(405.0) as f32,
+            ], result);
+        }
         if let (true, Some(texture), Some(previous)) = (
-            result["native_frame"].is_object()
-                || self.page == page && (self.format == Format::Hangul || result["immutable_image"] == true),
+            self.page == page && (self.format == Format::Hangul || result["immutable_image"] == true),
             self.image.as_mut(),
             self.pixels.as_ref(),
         ) && previous.size == pixels.size
@@ -640,9 +650,16 @@ impl Editor {
             ctx.request_repaint();
         }
         if self.page != page {
-            self.hangul_reveal_caret = resume_hangul && self.hangul_scroll_request.is_none();
+            self.hangul_reveal_caret = resume_hangul;
             self.multiple.clear();
-            self.pending_insertion = None;
+            if !self.hangul_pages.clicking() {
+                self.pending_insertion = None;
+            }
+            if self.format == Format::Hangul && result["selected"].is_object() && !resume_hangul
+                && !self.hangul_pages.clicking()
+            {
+                self.scroll_to_hangul_page(ctx, page);
+            }
         }
         self.page = page;
         if live.is_none() {
@@ -851,8 +868,9 @@ impl Editor {
             self.word_find.clear();
         }
         self.waiting = false;
-        self.hangul_scroll_entry = None;
-        self.hangul_scroll_request = None;
+        if self.hangul_pages.cancel_click() {
+            self.hangul_queued_input.clear();
+        }
         self.docx_selection.break_pending = false;
         self.next_cell = None;
         if let Some(cell) = &mut self.inline_cell {
@@ -1790,21 +1808,24 @@ impl Editor {
         self.word_find.submit(self.page, self.find_replace.query().to_owned(), draft);
     }
 
+    fn defer_hangul_input(&mut self, ctx: &Context) {
+        ctx.input_mut(|input| input.events.retain(|event| {
+            let queued = matches!(event, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy
+                | Event::Ime(_) | Event::Key { key: Key::Enter | Key::Backspace
+                    | Key::Delete | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
+                    .. }) || matches!(event, Event::Key { key: Key::Z | Key::Y, modifiers, .. }
+                        if modifiers.command || modifiers.ctrl);
+            if queued {
+                self.hangul_queued_input.push(event.clone());
+            }
+            !queued
+        }));
+    }
+
     fn show_editor(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
-        if self.pending_input.as_ref().is_some_and(|pending| pending.reflow) {
-            // Keep input addressed to the logical caret while the engine
-            // replaces the visible fragment. Replay once its new page is ready.
-            ui.input_mut(|input| input.events.retain(|event| {
-                let queued = matches!(event, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy
-                    | Event::Ime(_) | Event::Key { key: Key::Enter | Key::Backspace
-                        | Key::Delete | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
-                        .. }) || matches!(event, Event::Key { key: Key::Z | Key::Y, modifiers, .. }
-                            if modifiers.command || modifiers.ctrl);
-                if queued {
-                    self.hangul_queued_input.push(event.clone());
-                }
-                !queued
-            }));
+        if self.hangul_pages.clicking() || self.pending_input.as_ref().is_some_and(|pending| pending.reflow) {
+            // Give edits received during an asynchronous page change to the resolved caret.
+            self.defer_hangul_input(ui.ctx());
         } else if !self.hangul_queued_input.is_empty() {
             ui.input_mut(|input| {
                 input.events.splice(0..0, self.hangul_queued_input.drain(..));
@@ -1892,7 +1913,10 @@ impl Editor {
         }
         if !self.waiting && !self.saving && !self.closing
             && self.inline_cell.as_ref().is_some_and(table_cells::InlineCell::changed)
-            && action.as_ref().is_some_and(|(name, _)| !matches!(*name, "undo_tool" | "redo_tool"))
+            && action.as_ref().is_some_and(|(name, _)| {
+                !matches!(*name, "undo_tool" | "redo_tool")
+                    && (*name != "page" || self.format != Format::Hangul)
+            })
         {
             return self.finish_inline(ui.ctx(), None);
         }
@@ -1936,16 +1960,6 @@ impl Editor {
         if self.saving || self.closing {
             return None;
         }
-        if command.is_none() && action.is_none() && history_key.is_none()
-            && let Some(number) = self.hangul_scroll_request.take()
-        {
-            let number = number.min(self.count);
-            if number != self.page {
-                self.hangul_scroll_entry = Some(number < self.page);
-                self.hangul_reveal_caret = false;
-                return Some(self.request(ui.ctx(), "page", json!(number)));
-            }
-        }
         if let Some(redo) = history_key {
             return self.step_history(ui.ctx(), redo);
         }
@@ -1978,6 +1992,12 @@ impl Editor {
                 None
             }
             Some(("review_docx", _)) => Some(Command::ReviewDocx),
+            Some(("page", value)) if self.format == Format::Hangul => {
+                if let Some(page) = value.as_u64() {
+                    self.scroll_to_hangul_page(ui.ctx(), page as usize);
+                }
+                None
+            }
             Some(("select_all", _)) => {
                 if let Some(edit) = &mut self.text {
                     let range = text::CCursorRange::two(
@@ -2334,19 +2354,18 @@ impl Editor {
                 }
             }
         }
-        if self.page > 1 && consume(Modifiers::NONE, Key::PageUp) {
-            return Some(("page", json!(self.page - 1)));
+        let page = self.viewport_page();
+        if page > 1 && consume(Modifiers::NONE, Key::PageUp) {
+            return Some(("page", json!(page - 1)));
         }
-        if self.page < self.count && consume(Modifiers::NONE, Key::PageDown) {
-            return Some(("page", json!(self.page + 1)));
+        if page < self.count && consume(Modifiers::NONE, Key::PageDown) {
+            return Some(("page", json!(page + 1)));
         }
         None
     }
 
     fn canvas(&mut self, ui: &mut Ui) -> Option<Command> {
-        let Some(texture) = self.image.as_ref().map(TextureHandle::id) else {
-            return None;
-        };
+        self.image.as_ref()?;
         let limit = if self.format == Format::Slides {
             940.0
         } else {
@@ -2360,6 +2379,34 @@ impl Editor {
         }
         let (_, space) = ui.allocate_space(vec2(left + size.x, size.y));
         let canvas = Rect::from_min_size(space.min + vec2(left, 0.0), size);
+        self.canvas_at(ui, canvas)
+    }
+
+    fn paint_paper(&self, ui: &Ui, canvas: Rect, texture: Option<TextureId>) {
+        if !ui.is_rect_visible(canvas) {
+            return;
+        }
+        if self.show_page_outline {
+            ui.painter().rect_filled(
+                canvas.translate(vec2(1.0, 3.0)).expand(1.0),
+                3.0,
+                Color32::from_black_alpha(36),
+            );
+        }
+        if let Some(texture) = texture {
+            ui.painter().image(
+                texture,
+                canvas,
+                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            ui.painter().rect_filled(canvas, 0.0, Color32::WHITE);
+        }
+    }
+
+    fn canvas_at(&mut self, ui: &mut Ui, canvas: Rect) -> Option<Command> {
+        let texture = self.image.as_ref()?.id();
         self.ruler(ui, canvas);
         if !self.waiting && let Some(y) = self.docx_selection.reveal_y.take() {
             let position = Rect::from_center_size(pos2(canvas.center().x, canvas.top() + y * canvas.height()), vec2(1.0, 16.0));
@@ -2376,19 +2423,7 @@ impl Editor {
                 ui.scroll_to_rect(position, Some(Align::Center));
             }
         }
-        if self.show_page_outline {
-            ui.painter().rect_filled(
-                canvas.translate(vec2(1.0, 3.0)).expand(1.0),
-                3.0,
-                Color32::from_black_alpha(36),
-            );
-        }
-        ui.painter().image(
-            texture,
-            canvas,
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        self.paint_paper(ui, canvas, Some(texture));
         let find_hit = self.word_find.visible.map(|(hit, _)| hit)
             .filter(|hit| hit.page == self.page && !self.word_find.navigating);
         if let Some(hit) = find_hit
@@ -2858,6 +2893,9 @@ impl Editor {
                 .interactive(can_type && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
+            if hangul && can_type && !mapped_pointer && !picking {
+                hangul_pages::keep_ime_on_clipped_page(ui, &rendered);
+            }
             if std::mem::take(&mut self.hangul_reveal_caret)
                 && let Some(range) = rendered.cursor_range
                 && !ctx.input(|input| input.raw_scroll_delta.y != 0.0)

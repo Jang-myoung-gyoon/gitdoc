@@ -17,3 +17,23 @@
             "tree": tree,
         }))
     }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+    pub fn editor_retain_pages(&self, pages: &[u32]) {
+        let retain = |index: usize| pages.contains(&(index as u32));
+        for (index, tree) in self.page_tree_cache.borrow_mut().iter_mut().enumerate() {
+            if !retain(index) {
+                *tree = None;
+            }
+        }
+        for (index, trees) in self.page_layer_tree_cache.borrow_mut().iter_mut().enumerate() {
+            if !retain(index) {
+                trees.clear();
+            }
+        }
+        for (index, trees) in self.layer_tree_json_cache.borrow_mut().iter_mut().enumerate() {
+            if !retain(index) {
+                trees.clear();
+            }
+        }
+    }

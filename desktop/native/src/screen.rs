@@ -733,7 +733,7 @@ impl GitDoc {
             return;
         }
         let wanted = match reply.op {
-            "deck_open" | "deck_page" | "deck_save" | "deck_font_preview" => {
+            "deck_open" | "deck_page" | "deck_save" | "deck_font_preview" | "hangul_page_preview" => {
                 reply.scope == self.canvas_generation
             }
             "deck_close" => return,
@@ -795,6 +795,12 @@ impl GitDoc {
                 && let Some(font) = reply.preview_font
             {
                 deck.show_font_preview(ctx, font);
+            }
+            return;
+        }
+        if reply.op == "hangul_page_preview" {
+            if let Some(deck) = &mut self.deck {
+                deck.hangul_preview_reply(ctx, reply.result, reply.images.into_iter().next().flatten());
             }
             return;
         }
@@ -2458,7 +2464,7 @@ impl GitDoc {
                 let command = deck.show(ui, title, &version);
                 match command {
                     Some(presentation::Command::Close) => {
-                        let page = deck.page;
+                        let page = deck.viewport_page();
                         deck.release_fonts(ctx);
                         self.deck = None;
                         self.request("deck_close", self.canvas_generation, json!({}));
@@ -2492,7 +2498,11 @@ impl GitDoc {
                         }
                     }
                     None => {
-                        if let Some(params) = deck.preview_request() {
+                        if let Some(params) = deck.hangul_preview_request() {
+                            let _ = self.bridge.send.send(Message {
+                                op: "hangul_page_preview", scope: self.canvas_generation, params,
+                            });
+                        } else if let Some(params) = deck.preview_request() {
                             let _ = self.bridge.send.send(Message {
                                 op: "deck_previews", scope: self.canvas_generation, params,
                             });
