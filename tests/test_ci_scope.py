@@ -132,15 +132,30 @@ class CIScopeTests(unittest.TestCase):
         actual_cases = []
         with TemporaryDirectory() as folder:
             recorder = Path(folder) / "python"
-            recorder.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+            recorder.write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit \"${RECORDER_EXIT:-0}\"\n", encoding="utf-8",
+            )
             recorder.chmod(0o700)
-            env = {**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
+            env = {
+                **os.environ,
+                "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+                "DOCVERS_SOFFICE": str(recorder),
+                "RECORDER_EXIT": "0",
+            }
             for group in object_groups:
                 with self.subTest(group=group):
-                    result = subprocess.run(
-                        ["bash", ".github/ci/run_office_tests.sh", group],
-                        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+                    command = ["bash", ".github/ci/run_office_tests.sh", group]
+                    missing_converter = subprocess.run(
+                        command, cwd=ROOT, env={**env, "DOCVERS_SOFFICE": str(Path(folder) / "missing")},
+                        capture_output=True, text=True,
                     )
+                    self.assertEqual(missing_converter.returncode, 1)
+                    self.assertIn("requires LibreOffice", missing_converter.stderr)
+                    failed_tests = subprocess.run(
+                        command, cwd=ROOT, env={**env, "RECORDER_EXIT": "23"}, capture_output=True, text=True,
+                    )
+                    self.assertEqual(failed_tests.returncode, 23)
+                    result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=True)
                     module_flag, module_name, verbose, *cases = result.stdout.splitlines()
                     self.assertEqual([module_flag, module_name, verbose], ["-m", "unittest", "-v"])
                     self.assertTrue(cases)

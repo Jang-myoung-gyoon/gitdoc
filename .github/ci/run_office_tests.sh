@@ -3,6 +3,16 @@ set -euo pipefail
 
 suite=${1:?expected word-objects-tables-shapes, word-objects-bridge, word-docx, word-formats, word-pixels, slides, spreadsheet or shared}
 case "$suite" in
+  word-objects-*)
+    # The fixture skips when LibreOffice is missing. A selected CI shard must run its tests.
+    if ! command -v "${DOCVERS_SOFFICE:-soffice}" >/dev/null; then
+      printf '%s requires LibreOffice (soffice)\n' "$suite" >&2
+      exit 1
+    fi
+    ;;
+esac
+
+case "$suite" in
   word-objects-tables-shapes)
     PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python -m unittest -v \
       test_document_objects.WordDocumentObjectTests.test_adjacent_tables_stay_distinct_in_saved_doc \
