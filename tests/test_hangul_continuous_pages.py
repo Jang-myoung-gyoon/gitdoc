@@ -1,5 +1,6 @@
 """Regression fixtures and editor-session checks for continuous Hangul paging."""
 
+import io
 from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
@@ -7,10 +8,14 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import olefile
+
 from blank_documents import blank_hangul
+from desktop import paged_editor
 from desktop.bridge import CanvasSession, detail, register
 from desktop.exporting import convert_format
 from desktop.hangul_format import HANGUL
+from desktop.hangul_native import native_worker
 from desktop.paged_editor import rhwp
 from editing import open_package, parse_part, rewrite_package
 from preview import PreviewError, rhwp_command
@@ -52,6 +57,68 @@ def continuous_hangul_sample(folder, count=4):
 
 
 class HangulContinuousPagesTests(unittest.TestCase):
+    def test_resident_body_then_hwp_cell_requires_an_exact_regenerated_preview(self):
+        try:
+            rhwp_command(require_current=True)
+        except PreviewError as error:
+            self.skipTest(str(error))
+        if not native_worker():
+            self.skipTest("requires the resident Hangul worker")
+
+        def corrupt_preview(args, folder):
+            result = rhwp(args, folder)
+            if args[:2] == ["edit", "insert-text-in-cell"]:
+                with olefile.OleFileIO(args[-1], write_mode=True) as output:
+                    preview = output.openstream("PrvText").read()
+                    output.write_stream("PrvText", b"X\x00" + preview[2:])
+            return result
+
+        with TemporaryDirectory() as directory, closing(CanvasSession()) as canvas:
+            folder = Path(directory)
+            path = continuous_hangul_sample(folder)["hwp"]
+            original = path.read_bytes()
+            with patch.object(store, "DATABASE", folder / "synthetic.sqlite3"):
+                store.initialize()
+                store.set_desktop_review(False)
+                doc = register(str(path), "Synthetic HWP with regenerated preview")
+                base = detail(doc, "main")["branch"]["head_id"]
+                opened = canvas.open(doc, "main", base, 2)
+                body = next(item for item in opened["objects"] if item["text"] == "본문 2 가나다")
+                edited = canvas.page(number=2, text_edit={
+                    "target": {"id": body["id"]}, "text": "새본문 2 가나다",
+                })
+                self.assertEqual(edited["text_backend"], "native-rhwp")
+                checkpoint = canvas.working.data
+                with olefile.OleFileIO(io.BytesIO(checkpoint)) as source:
+                    self.assertEqual(source.openstream("PrvText").read().decode("utf-16le"), "\r\n")
+                edit = {"address": edited["tables"][0]["address"], "coordinate": [0, 0],
+                        "digest": edited["edit_digest"], "text": "Q셀20", "changes": [[0, 0, "Q"]]}
+                with patch.object(paged_editor, "rhwp", corrupt_preview):
+                    with self.assertRaisesRegex(ValueError, paged_editor.UNSAFE_CELL):
+                        canvas.page(number=2, operation="edit_inline_cell", value=edit)
+                self.assertEqual(canvas.working.data, checkpoint)
+
+                def cells(page):
+                    return [cell["inline"]["text"] for cell in page["tables"][0]["cells"]]
+
+                expected = ["Q셀20", "셀21", "셀22", "셀23"]
+                self.assertEqual(cells(canvas.page(number=2, operation="edit_inline_cell", value=edit)), expected)
+                self.assertEqual(cells(canvas.page(number=2, operation="undo")), ["셀20", *expected[1:]])
+                self.assertEqual(cells(canvas.page(number=2, operation="redo")), expected)
+                saved = canvas.save("Edit cell after resident body input", 2)
+                with store.database(readonly=True) as db:
+                    revision = store.find_version(db, doc, saved["id"], "extension, content")
+                    self.assertEqual(revision["extension"], "hwp")
+                    with olefile.OleFileIO(io.BytesIO(revision["content"])) as output:
+                        self.assertEqual(output.openstream("PrvText").read().decode("utf-16le"),
+                                         "원본 첫 문단\r\n새본문 2 가나다\r\n본문 3 가나다\r\n본문 4 가나다\r\n")
+                    self.assertEqual(store.find_version(db, doc, base, "content")["content"], original)
+                reopened = canvas.open(doc, "main", saved["id"], 2)
+                self.assertEqual(cells(reopened), expected)
+                self.assertIn("새본문 2 가나다", [item["text"] for item in reopened["objects"]])
+                self.assertEqual(cells(canvas.page(number=3)), ["셀30", "셀31", "셀32", "셀33"])
+                self.assertEqual(path.read_bytes(), original)
+
     def test_passive_frames_keep_the_active_revision_page_and_cell_coordinates(self):
         try:
             rhwp_command(require_current=True)
