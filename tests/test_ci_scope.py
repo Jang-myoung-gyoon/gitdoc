@@ -17,6 +17,7 @@ scope = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scope)
 WORKFLOW = (ROOT / ".github/workflows/document-objects.yml").read_text(encoding="utf-8")
 RELEASE_WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+HANGUL_CACHE_WORKFLOW = (ROOT / ".github/workflows/macos-hangul-worker-cache.yml").read_text(encoding="utf-8")
 OFFICE_RUNNER = (ROOT / ".github/ci/run_office_tests.sh").read_text(encoding="utf-8")
 
 
@@ -227,6 +228,21 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("\n  pull_request:\n", WORKFLOW)
         self.assertIn('sh -n "$script"', WORKFLOW)
         self.assertIn("System.Management.Automation.Language.Parser]::ParseFile", WORKFLOW)
+
+    def test_main_and_manual_hangul_cache_warming_share_the_release_worker(self):
+        action = "uses: ./.github/actions/macos-hangul-worker"
+        self.assertIn(action, RELEASE_WORKFLOW)
+        self.assertIn(action, HANGUL_CACHE_WORKFLOW)
+        self.assertIn("GITDOC_HANGUL_WORKER_DIR:", RELEASE_WORKFLOW)
+        events = HANGUL_CACHE_WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"^  ([a-z_]+):", events, re.MULTILINE), ["push", "workflow_dispatch"])
+        self.assertIn("branches: [main]", events)
+        self.assertIn("if: github.ref == 'refs/heads/main'", HANGUL_CACHE_WORKFLOW)
+        jobs = HANGUL_CACHE_WORKFLOW.split("\njobs:\n", 1)[1]
+        self.assertEqual(re.findall(r"^  ([a-z-]+):", jobs, re.MULTILINE), ["warm-hangul-worker"])
+        self.assertEqual(re.findall(r"^      - uses: (.+)$", jobs, re.MULTILINE), [
+            "actions/checkout@v4", "./.github/actions/macos-hangul-worker",
+        ])
 
     def test_office_groups_preserve_shared_consumers(self):
         for paths, expected in (
