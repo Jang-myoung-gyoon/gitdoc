@@ -88,7 +88,7 @@ macOS 서명 및 공증 단계는 원본 저장소의 버전 태그 푸시에서
 
 로컬에서는 Apple Silicon Mac에서 `sh packaging/macos.sh`, Inno Setup 6과 라이선스가 있는 Visual Studio C++ 빌드 도구 및 x64 재배포 구성 요소를 준비한 PowerShell 7에서 `./packaging/windows.ps1`을 실행합니다. 결과물은 `dist/`에 생깁니다. 로컬 macOS 번들은 ad-hoc 서명됩니다. 패키징은 공식 rhwp CLI 아카이브의 SHA-256을 검증합니다. 로컬에 보관한 아카이브를 쓰려면 `GITDOC_RHWP_ARCHIVE`를 지정합니다. 라이선스와 제3자 고지는 macOS의 `Contents/Resources/licenses/rhwp`, Windows의 `app/licenses/rhwp`에 포함합니다. [rhwp v0.9.0 공식 자산](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0)
 
-macOS 한글 캔버스용 네이티브 워커는 [rhwp 빌드 지침](desktop/hangul-native/README.md)에 따라 빌드합니다. 로컬 패키지는 `GITDOC_HANGUL_NATIVE`로 빌드한 워커를 포함할 수 있습니다. 워커는 열린 HWP·HWPX 문서에서 지원하는 단일 문단 입력, 글자 크기 변경, 선택 영역의 글자색 변경을 처리합니다. 지원하는 본문 문단에서는 일반 입력과 한글 IME 조합 중에도 확정 본문과 같은 네이티브 렌더러와 캐럿 좌표를 사용합니다. 그 밖의 편집과 워커가 없는 패키지는 기존 한글 편집 경로를 사용합니다.
+Apple Silicon 패키지는 고정된 rhwp 릴리스 소스와 Skia 라이브러리로 [한글 캔버스용 네이티브 워커](desktop/hangul-native/README.md)를 빌드하고 서명합니다. GitDoc은 앱 번들에서 워커를 자동으로 찾아 지원되는 HWP·HWPX 본문 입력, 글자 크기 변경과 선택 영역의 글자색 변경에 사용합니다. 지원하는 본문 문단에서는 일반 입력과 한글 IME 조합 중에도 확정 본문과 같은 네이티브 렌더러와 캐럿 좌표를 사용합니다. macOS 앱에서 지원되는 HWP·HWPX 파일을 편집하려면 네이티브 렌더러가 필요합니다. Windows와 워커가 지원하지 않는 문서 구조는 기존 rhwp 편집 경로를 사용합니다. macOS 패키지 검사는 창을 열지 않고 번들에 포함된 데스크톱 실행 파일에서 합성 문서로 입력 프레임과 다중 페이지 표 셀 편집을 확인합니다.
 
 웹 헤더와 파비콘, 데스크톱 앱과 설치 패키지는 [제품 아이콘 SVG](static/gitdoc.svg)를 공유합니다. PNG, ICO, ICNS를 다시 만들려면 macOS에 `resvg` 0.45.1을 설치하고 Pillow가 있는 프로젝트 환경에서 `python packaging/generate-icons.py`를 실행하세요.
 
