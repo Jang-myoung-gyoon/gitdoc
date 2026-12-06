@@ -65,7 +65,7 @@ pub(crate) fn trace_frame(name: &str, value: &Value, ms: f64) {
         .map(|digest| digest.chars().take(12).collect());
     let event = json!({
         "request": value["trace"]["request"], "name": name, "ms": ms, "end_wall_ms": end_wall_ms,
-        "version": version, "page": value["page"], "process": "shell",
+        "version": version, "page": value["page"], "draft_generation": value["draft_generation"], "process": "shell",
     });
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let line = format!("{event}\n");

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
+from desktop.hangul_format import HH
 from desktop.paged_editor import NATIVE_FORMATS, PagedEditor, hwp_id
 
 
@@ -130,6 +131,32 @@ class NativeTextRouting(unittest.TestCase):
         self.addCleanup(instance.directory.cleanup)
         self.assertIsNone(instance.native_text(source, identity, "가나다라", "가나다라!"))
         self.assertIsNone(instance.native)
+
+    def test_native_text_checkpoint_keeps_the_original_header_when_effect_order_changes(self):
+        def header(effects):
+            return (f'<hh:head xmlns:hh="{HH[1:-1]}"><hh:refList>'
+                    f'<hh:charProperties><hh:charPr id="0">{effects}</hh:charPr></hh:charProperties>'
+                    '</hh:refList></hh:head>')
+
+        original = header('<hh:underline type="BOTTOM"/><hh:bold/><hh:italic/>')
+        reordered = header('<hh:italic/><hh:bold/><hh:underline type="BOTTOM"/>')
+        source = package("<p>가나다라</p>", header=original)
+        for candidate, accepted in (
+            (reordered, True),
+            (reordered.replace('type="BOTTOM"', 'type="NONE"'), False),
+        ):
+            with self.subTest(accepted=accepted):
+                worker = FakeWorker(package("<p>가X나다라</p>", header=candidate))
+                instance, identity = editor(source, worker)
+                self.addCleanup(instance.directory.cleanup)
+                saved = instance.native_text(source, identity, "가나다라", "가X나다라")
+                if accepted:
+                    with ZipFile(io.BytesIO(saved)) as archive:
+                        self.assertEqual(archive.read("Contents/header.xml"), original.encode())
+                    self.assertEqual(worker.digest, hashlib.sha256(saved).hexdigest())
+                else:
+                    self.assertIsNone(saved)
+                    self.assertTrue(worker.closed)
 
 
 class NativeFormatRouting(unittest.TestCase):
