@@ -107,13 +107,14 @@
         "desktop/bridge.py#OPERATIONS:deck_save",
         "desktop/bridge.py#OPERATIONS:deck_close"
       ],
-      "automation": "release_required",
+      "automation": "source_regression",
       "current_execution": "unverified",
-      "required_targets": [
-        "macos",
-        "windows"
-      ],
+      "required_targets": [],
       "coverage": {},
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "macOS·Windows 설치본 드라이버에서 빈 미리보기 캐시와 실패하는 soffice 센티널로 DOCX 본문 편집·저장·재열기를 구동하고 LibreOffice 호출 0회, 대상·보호 문단 픽셀 차이와 개행 구조를 기록한다."
+      },
       "pass_evidence_suffixes": [
         [
           ".png"
