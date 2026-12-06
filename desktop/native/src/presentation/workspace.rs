@@ -2217,6 +2217,50 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     #[test]
     #[ignore = "needs synthetic mixed.hwp/mixed.hwpx, the native draft worker and macOS CGL"]
     fn native_hangul_input_draft_uses_one_canvas() {
+        check_native_hangul_input_draft(HangulDraftSite::FirstLine);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs synthetic mixed.hwp/mixed.hwpx with an existing line break, the worker and macOS CGL"]
+    fn native_hangul_input_draft_before_existing_break() {
+        check_native_hangul_input_draft(HangulDraftSite::BeforeLineBreak);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs synthetic mixed.hwp/mixed.hwpx with an existing line break, the worker and macOS CGL"]
+    fn native_hangul_input_draft_after_existing_break() {
+        check_native_hangul_input_draft(HangulDraftSite::AfterLineBreak);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs synthetic mixed.hwp/mixed.hwpx, the worker and macOS CGL"]
+    fn native_hangul_input_draft_before_paragraph_break() {
+        check_native_hangul_input_draft(HangulDraftSite::BeforeParagraphBreak);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs synthetic mixed.hwp/mixed.hwpx, the worker and macOS CGL"]
+    fn native_hangul_input_draft_after_paragraph_break() {
+        check_native_hangul_input_draft(HangulDraftSite::AfterParagraphBreak);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[derive(Clone, Copy, PartialEq)]
+    enum HangulDraftSite {
+        FirstLine,
+        BeforeLineBreak,
+        AfterLineBreak,
+        BeforeParagraphBreak,
+        AfterParagraphBreak,
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_native_hangul_input_draft(site: HangulDraftSite) {
+        use HangulDraftSite::*;
         use std::time::Duration;
         let artifacts = std::path::PathBuf::from(std::env::var_os("DOCVERS_QA_ARTIFACTS").unwrap());
         let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
@@ -2243,13 +2287,29 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let (opened, pixels) = call("deck_open", json!({"doc":doc,"branch":"main",
             "base":detail["branch"]["head_id"], "number":1}));
         assert_eq!(opened["count"], 4);
-        let mut editor = Editor::new(1, Id::new("mixed-format"), Format::Hangul, format);
+        let mut editor = Editor::new(1, Id::new("mixed-format"), Format::Hangul, format.clone());
         editor.update_background(&ctx, &opened, pixels).unwrap();
-        let object = editor.objects.iter().find(|o| o.font_reference.starts_with("가B1")).unwrap();
+        let following = editor.objects.iter().find(|o| o.font_reference == "후속 S90").unwrap();
+        let object = if site == AfterParagraphBreak {
+            following
+        } else {
+            editor.objects.iter().find(|o| o.font_reference.starts_with("가B1")).unwrap()
+        };
         assert!(object.native_body, "{opened}");
         let target = object.target;
         let bounds = object.bounds;
-        editor.start_text(target, Some(4));
+        let offset = match site {
+            FirstLine => 4,
+            BeforeLineBreak | AfterLineBreak => {
+                object.font_reference.chars().position(|ch| ch == '\n').unwrap()
+                    + usize::from(site == AfterLineBreak)
+            }
+            BeforeParagraphBreak => object.font_reference.chars().count(),
+            AfterParagraphBreak => 0,
+        };
+        let protected_paragraph = matches!(site, AfterLineBreak | BeforeParagraphBreak)
+            .then_some(following.bounds);
+        editor.start_text(target, Some(offset));
         let size = vec2(1200.0, 960.0);
         let (before, _) = frame(&ctx, &mut editor, size, vec![]);
         let texture = editor.image.as_ref().unwrap().id();
@@ -2257,8 +2317,21 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             Shape::Mesh(mesh) if mesh.texture_id == texture => Some((mesh.calc_bounds(), entry.clip_rect)),
             _ => None,
         }).unwrap();
-        let [left, top, right, bottom] = pixel_region(super::super::project(canvas, bounds).intersect(clip));
-        let lower_top = top + (bottom - top) * 64 / 100;
+        let target_region = super::super::project(canvas, bounds);
+        let following = protected_paragraph.map(|bounds| super::super::project(canvas, bounds));
+        let mut region = following.map_or(target_region, |following| target_region.union(following));
+        if site == AfterParagraphBreak {
+            region.max.y += 20.0;
+        }
+        let [left, top, right, bottom] = pixel_region(region.intersect(clip));
+        let lower_top = if let Some(following) = following {
+            pixel_region(following.intersect(clip))[1]
+        } else if site == AfterParagraphBreak {
+            pixel_region(target_region.intersect(clip))[3]
+        } else {
+            top + (bottom - top) * 64 / 100
+        };
+        assert!(top < lower_top && lower_top < bottom);
         let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
         let initial = raster.render(&ctx, before);
         let compare = |before: &image::RgbaImage, after: &image::RgbaImage, y0, y1| {
@@ -2271,7 +2344,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let waiting = raster.render(&ctx, waiting);
         assert_eq!(compare(&initial, &waiting, top, bottom), 0);
         let request = editor.hangul_draft_request(&ctx).unwrap();
-        assert_eq!(request["replacement"], json!([4, 4]));
+        assert_eq!(request["replacement"], json!([offset, offset]));
         let sent = std::time::Instant::now();
         let (draft, pixels) = call("deck_hangul_draft", request.clone());
         assert_eq!(draft["edit_digest"], opened["edit_digest"]);
@@ -2310,7 +2383,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let changed = compare(&initial, &edited, top, lower_top);
         initial.save(artifacts.join("canvas-before.png")).unwrap();
         edited.save(artifacts.join("canvas-native-typing.png")).unwrap();
-        eprintln!("native generation {} presented after {:?}; protected RGB diff={protected}, input RGB diff={changed}",
+        eprintln!("{format} native generation {} at {offset} presented after {:?}; protected RGB diff={protected}, input RGB diff={changed}",
                   draft["draft_generation"], sent.elapsed());
         assert_eq!(protected, 0);
         assert!(changed > 0);
@@ -2385,37 +2458,41 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let (restored_frame, restored_pixels) = call("deck_hangul_draft", restored);
         editor.apply_hangul_draft(&ctx, &restored_frame, restored_pixels);
 
-        let (_, rows) = editor.native_hangul_geometry(target).unwrap();
-        let point = canvas.min + vec2(rows[0].2[4], rows[0].1) * canvas.size();
-        let drag_start = canvas.min + vec2(rows[0].2[1], rows[0].1) * canvas.size();
-        assert_eq!(editor.hangul_hit(editor.objects.iter().find(|object| object.target == target).unwrap(),
-            canvas, point, true).unwrap().1.index, 4);
-        let button = |pos, pressed| Event::PointerButton {
-            pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
-        };
-        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(drag_start), button(drag_start, true)]);
-        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(point)]);
-        frame(&ctx, &mut editor, size, vec![button(point, false)]);
-        assert_eq!(editor.selection(&ctx), Some([1, 4]));
-        assert!(click(&ctx, &mut editor, size, point).is_none());
-        frame(&ctx, &mut editor, size, vec![]);
-        assert_eq!(editor.selection(&ctx), Some([4, 4]));
-        frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, Modifiers::NONE));
-        frame(&ctx, &mut editor, size, vec![]);
-        assert!(editor.selection(&ctx).unwrap()[0] > 4);
-        frame(&ctx, &mut editor, size, doc_key(Key::ArrowUp, Modifiers::NONE));
-        frame(&ctx, &mut editor, size, vec![]);
-        assert_eq!(editor.selection(&ctx), Some([4, 4]));
+        if site == FirstLine {
+            let (_, rows) = editor.native_hangul_geometry(target).unwrap();
+            let point = canvas.min + vec2(rows[0].2[4], rows[0].1) * canvas.size();
+            let drag_start = canvas.min + vec2(rows[0].2[1], rows[0].1) * canvas.size();
+            assert_eq!(editor.hangul_hit(editor.objects.iter().find(|object| object.target == target).unwrap(),
+                canvas, point, true).unwrap().1.index, 4);
+            let button = |pos, pressed| Event::PointerButton {
+                pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            frame(&ctx, &mut editor, size, vec![Event::PointerMoved(drag_start), button(drag_start, true)]);
+            frame(&ctx, &mut editor, size, vec![Event::PointerMoved(point)]);
+            frame(&ctx, &mut editor, size, vec![button(point, false)]);
+            assert_eq!(editor.selection(&ctx), Some([1, 4]));
+            assert!(click(&ctx, &mut editor, size, point).is_none());
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.selection(&ctx), Some([4, 4]));
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, Modifiers::NONE));
+            frame(&ctx, &mut editor, size, vec![]);
+            assert!(editor.selection(&ctx).unwrap()[0] > 4);
+            frame(&ctx, &mut editor, size, doc_key(Key::ArrowUp, Modifiers::NONE));
+            frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.selection(&ctx), Some([4, 4]));
+        }
 
-        let (_, Some(Command::Page(switch))) = frame(
-            &ctx, &mut editor, size, doc_key(Key::Enter, Modifiers::NONE)
-        ) else { panic!("expected authoritative Hangul Enter") };
-        assert_eq!(switch["operation"], "hangul_text_break");
-        assert_eq!(switch["text_edit"]["text"], json!(committed));
-        // Save the current native draft without the structural break, then
-        // reopen the persisted revision through the desktop bridge.
+        let edit = editor.text_edit().unwrap();
+        assert_eq!(edit["text"], json!(committed));
+        if site == FirstLine {
+            let (_, Some(Command::Page(switch))) = frame(
+                &ctx, &mut editor, size, doc_key(Key::Enter, Modifiers::NONE)
+            ) else { panic!("expected authoritative Hangul Enter") };
+            assert_eq!(switch["operation"], "hangul_text_break");
+            assert_eq!(switch["text_edit"], edit);
+        }
         let saved = call("deck_save", json!({"number": 1, "reason": "Native canvas QA",
-            "text_edit": switch["text_edit"]})).0;
+            "text_edit": edit})).0;
         let (reopened, pixels) = call("deck_open", json!({"doc":doc, "branch":"main",
             "base":saved["id"], "number":1}));
         assert_ne!(reopened["edit_digest"], opened["edit_digest"]);

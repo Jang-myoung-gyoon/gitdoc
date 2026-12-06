@@ -57,11 +57,13 @@ from desktop.hangul_format import (
 )
 from desktop import legacy_word_text
 from desktop.hangul_paragraphs import (
-    BREAK_TARGET as HANGUL_BREAK_TARGET, blank_paragraphs, split_hwpx, split_plan, verify_split,
+    BREAK_TARGET as HANGUL_BREAK_TARGET, blank_paragraphs, has_plain_soft_breaks,
+    soft_break_checkpoint, split_hwpx, split_plan, verify_split,
 )
 from desktop.hangul_native import (
-    NativeHangul, draft_page_frame, hwp_id, native_body_text, native_fonts, native_frame_rects,
-    native_glyph_lines, native_text_replacement, native_visual_rows, native_worker, supported_source,
+    NativeHangul, draft_page_frame, hwp_id, native_body_replacement, native_body_text,
+    native_fonts, native_frame_rects, native_glyph_lines,
+    native_text_replacement, native_visual_rows, native_worker, supported_source,
 )
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
@@ -1194,15 +1196,17 @@ class PagedEditor:
         """Single-paragraph insert, delete or selection replacement on the resident document."""
         selected = self.native_selected({"id": identity}, source, body=True)
         address = identity >> 32, (identity & 0xffffffff) - 1
-        if (selected is None or self.texts.get(address) != original or original == edited
-                or not native_body_text(original) or not native_body_text(edited)):
+        if selected is None or self.texts.get(address) != original or original == edited:
             return None
         first, last, inserted = native_text_replacement(original, edited, replacement)
-        if "\n" in original[first:last] or "\n" in inserted:
+        if (not native_body_replacement(original, edited, first, last, inserted, inferred=replacement is None)
+                or not self.native_soft_break_source(source, identity, original)):
             return None
         try:
             data = self.native.text(identity, original, first, last, inserted)
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+            if self.extension == "hwpx" and "\n" in original:
+                data = soft_break_checkpoint(source, data, section, paragraph, first, last, inserted)
             data, key = self.native_checkpoint(source, data, section, doc_info=False)
         except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
             self.disable_native("text", error)
@@ -1223,7 +1227,7 @@ class PagedEditor:
                 or type(follow_caret) is not bool
                 or type(draft_generation) is not int
                 or not self.native_draft_generation < draft_generation < 2**64
-                or not isinstance(text, str) or not native_body_text(text)):
+                or not isinstance(text, str)):
             return rejected
         selected = self.native_selected(target, None, body=True)
         if selected is None or not selected.get("native_body"):
@@ -1251,9 +1255,9 @@ class PagedEditor:
             replacement = [first_offset + offset for offset in replacement]
         try:
             first, last, inserted = native_text_replacement(original, edited, replacement)
-            if "\n" in original[first:last] or "\n" in inserted:
-                return rejected
         except ValueError:
+            return rejected
+        if not native_body_replacement(original, edited, first, last, inserted, inferred=replacement is None):
             return rejected
         selection = [first_offset + offset for offset in selection]
         if composition is not None:
@@ -1280,6 +1284,15 @@ class PagedEditor:
         self.native_draft_path = raw
         return dict(draft_page_frame(frame, raw, revision, draft_generation),
                     request_page=number, target={"id": identity})
+
+    def native_soft_break_source(self, source, identity, original):
+        if "\n" not in original or self.extension == "hwp":
+            return True
+        address = identity >> 32, (identity & 0xffffffff) - 1
+        try:
+            return has_plain_soft_breaks(source, *address, original)
+        except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError):
+            return False
 
     def cached_preview_image(self, pdf, number):
         revision_key = pdf, number
@@ -1732,15 +1745,18 @@ class PagedEditor:
                     item["hangul_character_effects"] = True
         font_directory = Path(self.directory.name) / "fonts"
         if native_frame:
-            editable_paragraphs = {glyph["paragraph"]: glyph for glyph in native["glyphs"]
-                                   if glyph["rows"] and native_body_text(glyph["text"])
-                                   and ("\n" not in glyph["text"] or native.get("draftPreservesSoftBreaks"))}
+            editable_paragraphs = {
+                glyph["paragraph"]: glyph for glyph in native["glyphs"]
+                if glyph["rows"] and native_body_text(glyph["text"])
+                and ("\n" not in glyph["text"] or glyph.get("softBreakAddresses"))
+            }
             for item in objects:
                 address = item["id"] >> 32, (item["id"] & 0xffffffff) - 1
                 glyph = editable_paragraphs.get(address[1])
                 if (native.get("draftProtocol") == 1 and address in formatting and glyph
                         and glyph["text"] == texts.get(address)
-                        and item["text"] == glyph["text"][glyph["first"]:glyph["last"]]):
+                        and item["text"] == glyph["text"][glyph["first"]:glyph["last"]]
+                        and self.native_soft_break_source(data, item["id"], glyph["text"])):
                     item["native_body"] = True
             fonts = native_fonts(objects, native["glyphs"], declared_fonts,
                                  render_bounds["w"], render_bounds["h"], font_directory)
