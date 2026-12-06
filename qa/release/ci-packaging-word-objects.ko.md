@@ -2,13 +2,18 @@
 
 제출 기준은 `b804a780d8d5572985b8385b1902f9f0cfb6a7c4`다. 배정 워크트리의 작업은 PR #163 병합 커밋 `395cbcd2770b19211caf611d0b8cfb4f9b472d32`에서 시작했다. 검증할 때 로컬의 `origin/main`은 PR #165 병합 커밋 `18213e9e2b1af4d7dd38315262a6345f7f32f51b`였다. 원격 확인은 `Could not resolve host: github.com`으로 중단됐다. 로컬 `origin/main`과의 병합 미리보기에서 `release.yml` 이벤트 선언 충돌을 확인했다. 통합 시 `push.tags: ["v*"]`를 적용하고 한글 워커 예열은 분리된 워크플로의 단일 작업으로 유지한다. 최신 기준에 포함된 macOS DOCX 라이선스 복사도 보존한다.
 
-| 변경 전 기준 | 관측 범위 |
-| --- | --- |
-| [PR #163 문서 회귀](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47650331228) · [Word 개체 작업](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47650331228/job/146084708956) | 요청에 첨부된 측정값은 작업 276초, 검사 단계 251초다. |
-| [PR #163 설치본](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47650331222) | PR에서 설치본이 실행된 비교 기준이다. |
-| [이전 전체 main 문서 회귀](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47647635137) | 전체 회귀 비교 기준이다. PR 회귀와 별도로 비교한다. |
+| 변경 전 기준 | 첫 작업 시작→마지막 작업 종료 | 러너 작업 수 | 생성→시작 대기 합계 | 러너 실행 합계 |
+| --- | ---: | ---: | ---: | ---: |
+| [PR #163 문서 회귀](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47650331228) | 300초 | 17 | 76초 | 23.47분 |
+| [PR #163 Word 개체 작업](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47650331228/job/146084708956) | 276초 | 1 | 8초 | 4.60분 |
+| [이전 전체 main 문서 회귀](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47647635137) | 305초 | 17 | 56초 | 22.60분 |
+| [이전 전체 main Word 개체 작업](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47647635137) | 289초 | 1 | 3초 | 4.82분 |
 
-이 작업 환경에서 GitHub 기준 실행의 원본 로그를 읽을 수 없었다. 작업 트리에 있던 4개씩의 배정을 유지했다. 테스트별 소요 시간과 배정의 균형은 기준 로그를 확보한 뒤 확인해야 한다.
+저장된 GitHub 작업 응답에서 첫 작업 생성→마지막 작업 종료는 PR #163에서 303초, 전체 main에서 308초였다. 두 Word 개체 작업은 GitHub Actions 러너 그룹의 `ubuntu-24.04`에서 Office 이미지 캐시에 적중했다. 이미지 로드는 각각 16초, 검사 단계는 각각 251초와 258초였다.
+
+[PR #163 설치본 실행](https://github.com/Jang-myoung-gyoon/gitdoc/actions/runs/47650331222)의 저장된 응답에는 Windows와 macOS 작업이 있었다. 각각 생성 후 3초와 9초에 시작했다. Windows는 587초에 끝났으며, 이 응답이 저장될 때 macOS는 실행 중이었다. 전체 설치본 실행 시간과 러너 실행 합계는 완료된 응답에서 대조한다.
+
+PR #163 검사 로그에서 테스트 8개가 248.161초에 통과했다. 검사 단계 시작과 연속 테스트 종료 시각의 차이를 합산하면 표·인접 도형·저장 후 재열기 묶음이 124.6초, 표 삭제·브리지 이동과 크기 조절·편집 취소 묶음이 125.9초다. 첫 구간에 공통 초기화가 포함되며, 이 합계는 분할 근거로 사용한다.
 
 ## 로컬 실행 결과
 
@@ -24,17 +29,19 @@ $ python -B -m unittest discover -s tests -p test_ci_scope.py -v
 test_release_gate_requires_all_tag_jobs_and_package_identities ... ok
 test_required_gate_blocks_a_failed_or_missing_word_job ... ok
 test_word_jobs_run_each_former_word_case_exactly_once ... ok
-Ran 12 tests in 1.976s
+Ran 12 tests in 2.147s
 OK
 
-$ python -B -m unittest discover -s qa/release -p 'test_*.py'
-Ran 20 tests in 5.673s
+$ python -B -m unittest discover -s qa/release -p 'test_*.py' -v
+Ran 20 tests in 5.214s
 OK
 ```
 
-YAML 파싱과 Bash 및 패키징 셸 스크립트 문법 검사를 통과했다. PowerShell 문법 검사는 PR의 Windows 작업에서 실행한다. 태그 경로는 YAML과 게이트 계약으로 검사했다. 로컬에서는 태그와 릴리스를 생성하거나 수정하지 않았다.
+`actionlint`, Bash 및 패키징 셸 스크립트 문법 검사와 `git diff --check`를 통과했다. Word 완료 단계의 셸 명령을 실제로 실행해 각 작업의 출력 키를 생성하고, 이 값을 필수 검사에 넘겨 정상·누락·실패를 확인했다. PowerShell 문법 검사는 PR의 Windows 작업에서 실행한다. 태그 경로는 YAML과 게이트 계약으로 검사했다. 로컬에서는 태그와 릴리스를 생성하거나 수정하지 않았다.
 
 기존 단일 작업과 새 Word 작업 두 개를 로컬에서 호출했다. 세 실행 모두 `WordDocumentObjectTests.setUpClass`에서 LibreOffice 첫 변환을 시작할 때 중단됐다. `sandbox-exec`는 종료 코드 71을 반환했고, 최소 명령도 같은 환경에서 `sandbox-exec: sandbox_apply: Operation not permitted`를 출력했다. 전체 Python 검색에서도 변환기 오류가 재현됐고, 정체된 실행은 중단했다. 개발 그래프의 릴리스 테스트는 로컬 Python에 `langgraph`가 없어 로딩에서 중단됐다. 테스트 ID 수집 및 계약 통과와 실제 편집 회귀 통과는 별도로 판정한다.
+
+앞선 독립 검증 재현은 합성 DB에서 기준판 359개와 후보판 361개를 실행했다. 두 실행에서 각각 오류 27개와 건너뜀 50개가 발생했고, 실패 ID 목록은 일치했다. 현재 후보의 Python 3.12 계약 재실행에서는 CI 계약 12개와 출시 QA 계약 20개가 모두 통과했다. CI 계약은 각 새 Word 셸 진입점에서 변환기가 없으면 실패하고 테스트 프로세스의 비정상 종료 코드가 전파되는 것도 확인했다.
 
 ```text
 Baseline suite exit 5

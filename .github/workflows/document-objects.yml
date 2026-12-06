@@ -274,7 +274,8 @@ jobs:
         if: matrix.suite == 'office' && startsWith(matrix.group, 'word-') && steps.office-regression.outcome == 'success'
         env:
           OFFICE_GROUP: ${{ matrix.group }}
-        run: printf '%s=success\n' "${OFFICE_GROUP//-/_}" >> "$GITHUB_OUTPUT"
+        run: |
+          printf '%s=success\n' "${OFFICE_GROUP//-/_}" >> "$GITHUB_OUTPUT"
 
   desktop-toolbar:
     needs: scope

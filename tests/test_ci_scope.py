@@ -193,6 +193,8 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(len(writers), 2)
         self.assertTrue(all("refs/heads/main" in line and "cache-hit != 'true'" in line for line in writers))
         self.assertEqual(WORKFLOW.count("uses: actions/cache/restore@v4"), 2)
+        completion = WORKFLOW.split("id: word-complete", 1)[1].split("run: |", 1)[0]
+        self.assertIn("steps.office-regression.outcome == 'success'", completion)
         for group in scope.WORD_GROUPS:
             key = group.replace("-", "_")
             self.assertIn(f"{key}: ${{{{ steps.word-complete.outputs.{key} }}}}", WORKFLOW)
@@ -202,11 +204,24 @@ class CIScopeTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("bash"), "bash is required to execute the merge gate")
     def test_required_gate_blocks_a_failed_or_missing_word_job(self):
         script = workflow_step_script(WORKFLOW, "Verify every selected regression")
-        word_keys = [group.replace("-", "_").upper() for group in scope.WORD_GROUPS]
+        completion = workflow_step_script(WORKFLOW, "Record successful Word group completion")
+        word_results = {}
+        with TemporaryDirectory() as folder:
+            for group in scope.WORD_GROUPS:
+                with self.subTest(group=group):
+                    output = Path(folder) / group
+                    subprocess.run(
+                        ["bash", "-e", "-c", completion], check=True,
+                        env={**os.environ, "OFFICE_GROUP": group, "GITHUB_OUTPUT": str(output)},
+                    )
+                    key, value = output.read_text(encoding="utf-8").strip().split("=")
+                    self.assertEqual((key, value), (group.replace("-", "_"), "success"))
+                    word_results[key.upper()] = value
+        word_keys = list(word_results)
         passing = {
             "SCOPE_RESULT": "success", "ENGINE": "true", "ENGINE_RESULT": "success", "WORD": "true",
             "RELEASE_CATALOG_RESULT": "success", "WINDOWS_QA_RESULT": "success",
-            **dict.fromkeys(word_keys, "success"),
+            **word_results,
             "DESKTOP": "false", "DESKTOP_RESULT": "skipped", "BROWSER": "false", "BROWSER_RESULT": "skipped",
             "GRAPH": "false", "GRAPH_RESULT": "skipped",
         }
