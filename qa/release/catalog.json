@@ -3594,6 +3594,34 @@
       }
     },
     {
+      "id": "editor.slide.native-frame-pilot",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["pptx"],
+      "entry_point": "DOCVERS_PPTX_NATIVE_SLIDE=1 → 최신 PPTX → 활성 슬라이드 클릭·텍스트 편집",
+      "fixture": "명시 배경·글꼴·색상의 텍스트 상자와 사각형·타원, 슬라이드별 노트가 있는 합성 3장 PPTX와 숨김 장·자리 표시자·테마 글꼴·없는 글꼴·테마 스타일·그림 폴백 대조본",
+      "steps": [
+        "LibreOffice를 제거하거나 격리하고 캐시를 비운 뒤 지원 슬라이드를 열어 변환기 탐색·프로세스 실행이 없는지 기록",
+        "글자 경계를 클릭해 커서와 실제 삽입 위치를 대조하고 텍스트를 입력",
+        "PPTX 새 버전으로 저장하고 재열어 저장 직전 프레임과 픽셀을 비교",
+        "변경 영역 밖 화면, 다른 슬라이드·노트·관계와 원본 파일을 대조",
+        "미지원 슬라이드의 폴백 사유와 기존 변환기 경로 또는 오류 안내 및 원본 보존 확인"
+      ],
+      "expected_target": "지원 범위 슬라이드는 외부 프로세스 없이 그린 프레임과 글자 좌표로 편집되고 저장·재열기 픽셀이 같음",
+      "expected_unchanged_neighbor": "편집한 텍스트 상자 밖 픽셀, 다른 슬라이드·노트·마스터·테마 파트와 원본 버전",
+      "evidence": ["설치본별 프레임 캡처와 픽셀 비교", "render_stats·slide_backend·slide_fallback", "변환기 탐색·프로세스 실행 기록", "저장·재열기 패키지 대조"],
+      "source_evidence": ["desktop/slide_native.py", "desktop/presentation.py", "desktop/slide_rust.py", "docs/pptx-rust-slide-pilot.ko.md"],
+      "regression_sources": ["tests/test_slide_native.py", "tests/test_slide_rust_pilot.py", "tests/test_slide_isolation.py"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "macOS·Windows 설치본에서 LibreOffice 격리 상태로 지원·폴백 합성 PPTX를 사용자 포커스 없이 열기→편집→저장→재열기하고 결과를 소스·모의 결과와 분리해 기록한다."
+      }
+    },
+    {
       "id": "editor.pdf.pages",
       "surface": [
         "desktop",
