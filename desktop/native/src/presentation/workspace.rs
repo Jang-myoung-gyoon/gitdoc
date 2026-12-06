@@ -144,6 +144,9 @@ impl Editor {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        if let Some(reason) = &self.docx_layout_fallback {
+            ui.label("LibreOffice 미리보기").on_hover_text(reason);
+        }
         if self.failed_paragraph.is_some() {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("미반영 문단 다시 편집").clicked() {
@@ -3300,6 +3303,176 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let reopened = call("deck_open", json!({"doc": reopened, "branch": "main", "base": head, "number": 1}));
         assert!(red_on_left(&reopened));
         call("deck_close", json!({}));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires offscreen CGL, the Rust DOCX helper, and a fresh synthetic DOCVERS_DB"]
+    fn native_rust_docx_input_drag_and_reopen_without_office() {
+        use std::{io::Write, path::PathBuf, time::{Duration, Instant}};
+
+        let db = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let output = db.parent().unwrap();
+        let trace_path = PathBuf::from(std::env::var_os("GITDOC_RENDER_TRACE").expect("isolated trace"));
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let python = crate::python(&root, None);
+        let fixture = output.join("input.docx");
+        assert!(std::process::Command::new(&python).current_dir(&root)
+            .arg("tests/test_docx_rust_layout.py").arg(&fixture)
+            .env("PYTHONPATH", &root).status().unwrap().success());
+
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+        let (bridge, worker) = crate::bridge::Bridge::start_worker(root, python, None, ctx.clone());
+        let reply = |op, params| {
+            bridge.send.send(crate::bridge::Message { op, scope: 1, params }).unwrap();
+            let mut reply = bridge.read.recv_timeout(Duration::from_secs(45)).unwrap();
+            assert_eq!(reply.op, op);
+            let value = reply.result.unwrap_or_else(|error| panic!("{op}: {error}"));
+            (value, reply.images.pop().flatten())
+        };
+        reply("desktop_review", json!({"enabled": false}));
+        let (doc, _) = reply("register", json!({"file": fixture, "title": "Synthetic Rust DOCX"}));
+        let base = reply("detail", json!({"doc":doc,"branch":"main"})).0["branch"]["head_id"].clone();
+        let open = |id| reply("deck_open", json!({"doc":doc,"branch":"main","base":id,"number":1}));
+        let activate = |editor: &mut Editor, (page, pixels): (Value, Option<crate::pages::PageImage>)| {
+            assert_eq!(page["docx_layout_backend"], "rust", "{}", page["docx_layout_fallback"]);
+            editor.update_background(&ctx, &page, pixels).unwrap();
+            page
+        };
+        let size = vec2(1200.0, 960.0);
+        let mut editor = Editor::new(1, Id::new("rust-docx"), Format::Word, "DOCX".into());
+        let started = Instant::now();
+        let initial = activate(&mut editor, open(base));
+        let opened_ms = started.elapsed().as_secs_f64() * 1e3;
+        let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+        let item = |page: &Value, order| {
+            page["objects"].as_array().unwrap().iter()
+                .find(|item| item["word_order"] == order).unwrap().clone()
+        };
+        let paper = |editor: &Editor, screen: &FullOutput| {
+            let texture = editor.image.as_ref().unwrap().id();
+            screen.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap()
+        };
+        let (warm, _) = frame(&ctx, &mut editor, size, vec![]);
+        raster.submit(&ctx, warm);
+        let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+        let canvas = paper(&editor, &screen);
+        let before = raster.render(&ctx, screen);
+        before.save(output.join("screen-before.png")).unwrap();
+        let point = |index: usize| {
+            let row = &item(&initial, 1)["word_rows"][0];
+            canvas.min + canvas.size() * vec2(row[2][index].as_f64().unwrap() as f32,
+                                              row[1].as_f64().unwrap() as f32)
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(point(3)), button(point(3), true)],
+            vec![Event::PointerMoved(point(9))],
+            vec![button(point(9), false)],
+            vec![],
+        ] {
+            let (output, _) = frame(&ctx, &mut editor, size, events);
+            raster.submit(&ctx, output);
+        }
+        assert_eq!(editor.selection(&ctx), Some([3, 9]));
+
+        let start = Instant::now();
+        let (pending, request) = frame(&ctx, &mut editor, size, vec![Event::Text("Edited".into())]);
+        let Some(Command::Page(params)) = request else { panic!("input did not request Rust layout") };
+        assert_eq!(params["text_edit"]["text"], "작업 Edited 123");
+        bridge.send.send(crate::bridge::Message { op: "deck_page", scope: 1, params }).unwrap();
+        let pending_canvas = paper(&editor, &pending);
+        let immediate = raster.render(&ctx, pending);
+        let mut confirmation = bridge.read.recv_timeout(Duration::from_secs(45)).unwrap();
+        assert_eq!(confirmation.op, "deck_page");
+        let confirmed = activate(&mut editor, (confirmation.result.unwrap(), confirmation.images.pop().flatten()));
+        let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+        let confirmed_canvas = paper(&editor, &screen);
+        let after = raster.render(&ctx, screen);
+        let confirmed_ms = start.elapsed().as_secs_f64() * 1e3;
+        immediate.save(output.join("screen-input.png")).unwrap();
+        after.save(output.join("screen-confirmed.png")).unwrap();
+        assert_eq!(item(&confirmed, 1)["text"], "작업 Edited 123");
+        assert_eq!(editor.selection(&ctx), Some([9, 9]));
+        let zone = |order| {
+            let bounds = serde_json::from_value(item(&initial, order)["box"].clone()).unwrap();
+            pixel_region(super::super::project(canvas, bounds))
+        };
+        let changed = |a: &image::RgbaImage, b: &image::RgbaImage, region| {
+            let [l, t, r, btm] = region;
+            (t..btm).flat_map(|y| (l..r).map(move |x| (x, y)))
+                .filter(|&(x, y)| a.get_pixel(x, y).0[..3] != b.get_pixel(x, y).0[..3]).count()
+        };
+        assert_eq!(pending_canvas, canvas);
+        assert_eq!(confirmed_canvas, canvas);
+        for order in [0, 2] {
+            assert_eq!(item(&initial, order)["word_rows"], item(&confirmed, order)["word_rows"]);
+            assert_eq!(changed(&before, &immediate, zone(order)), 0);
+            assert_eq!(changed(&before, &after, zone(order)), 0);
+        }
+        let target_pixels = changed(&before, &after, zone(1));
+        assert!(target_pixels > 0);
+
+        let (undone, _) = reply("deck_page", json!({"number":1,"operation":"undo"}));
+        assert_eq!(undone["edit_digest"], initial["edit_digest"]);
+        let redone = activate(&mut editor, reply("deck_page", json!({"number":1,"operation":"redo"})));
+        assert_eq!(redone["edit_digest"], confirmed["edit_digest"]);
+        let (saved, _) = reply("deck_save", json!({"number":1,"reason":"Synthetic Rust DOCX"}));
+        reply("deck_close", json!({}));
+        let reopened = activate(&mut editor, open(saved["id"].clone()));
+        assert_eq!(reopened["objects"], confirmed["objects"]);
+        let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
+        let reread = raster.render(&ctx, screen);
+        reread.save(output.join("screen-reopened.png")).unwrap();
+        assert_eq!(changed(&after, &reread, zone(1)), 0);
+        for order in [0, 2] {
+            assert_eq!(changed(&before, &reread, zone(order)), 0);
+        }
+        // Compare only the page pixels, independently of toolbar state.
+        let difference = image::RgbaImage::from_fn(after.width(), after.height(), |x, y| {
+            let a = before.get_pixel(x, y);
+            let b = after.get_pixel(x, y);
+            image::Rgba([a[0].abs_diff(b[0]), a[1].abs_diff(b[1]), a[2].abs_diff(b[2]), 255])
+        });
+        difference.save(output.join("screen-difference.png")).unwrap();
+        let target = Target::read(&item(&reopened, 1)).unwrap();
+        editor.start_text(target, Some(9));
+        for events in [vec![], vec![Event::Ime(ImeEvent::Enabled)], vec![Event::Ime(ImeEvent::Preedit("ㅎ".into()))]] {
+            let (output, command) = frame(&ctx, &mut editor, size, events);
+            assert!(command.is_none());
+            raster.submit(&ctx, output);
+        }
+        let (ime, command) = frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Commit("한".into()))]);
+        raster.submit(&ctx, ime);
+        let Some(Command::Page(params)) = command else { panic!("IME commit did not request Rust layout") };
+        let ime = activate(&mut editor, reply("deck_page", params));
+        assert_eq!(item(&ime, 1)["text"], "작업 Edited한 123");
+        reply("deck_close", json!({}));
+        bridge.shutdown();
+        drop(bridge);
+        worker.join().unwrap();
+        assert!(!output.join("soffice.log").exists());
+        assert!(!output.join("previews-v2").exists());
+        let trace = std::fs::read_to_string(trace_path).unwrap();
+        let events: Vec<Value> = trace.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(events.iter().any(|event| event["name"] == "docx_rust_layout"));
+        assert!(!events.iter().any(|event| event["converter"] == "soffice"));
+        let mut log = std::fs::File::create(output.join("offscreen.json")).unwrap();
+        writeln!(log, "{}", json!({
+            "scope": "native egui/Glow CGL offscreen", "renderer": raster.renderer(),
+            "opening_ms": opened_ms, "input_to_confirmed_readback_ms": confirmed_ms,
+            "immediate_target_pixels": changed(&before, &immediate, zone(1)),
+            "confirmed_target_pixels": target_pixels, "protected_pixels": 0,
+            "soffice": 0, "pdf_cache_files": 0,
+        })).unwrap();
     }
 
     #[cfg(target_os = "macos")]

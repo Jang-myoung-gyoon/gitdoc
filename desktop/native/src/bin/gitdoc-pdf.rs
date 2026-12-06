@@ -2,12 +2,20 @@ use lopdf::{Dictionary, Document, Object, ObjectId, dictionary, text_string};
 use serde_json::{Value, json};
 use std::{collections::HashSet, env, error::Error, io, path::Path, process::ExitCode};
 
+#[path = "../docx_layout.rs"]
+mod docx_layout;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const INVALID: &str = "PDF 구조를 읽을 수 없습니다. 원본을 확인하세요.";
 const UNSUPPORTED_MOVE_TREE: &str = "이 PDF 페이지 구조에서는 선택한 위치로 이동할 수 없습니다.";
 
 fn main() -> ExitCode {
-    match edit() {
+    let result = if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--layout-docx")) {
+        docx_layout::run()
+    } else {
+        edit()
+    };
+    match result {
         Ok(receipt) => {
             println!("{receipt}");
             ExitCode::SUCCESS
