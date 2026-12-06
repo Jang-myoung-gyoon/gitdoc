@@ -331,6 +331,14 @@ fn main() -> eframe::Result {
         );
         return Ok(());
     }
+    // The DMG smoke runs the installed bridge with the same discovery as a window.
+    #[cfg(target_os = "macos")]
+    if env::args().nth(1).as_deref() == Some("--headless-bridge") && root.join("PACKAGED").is_file()
+    {
+        use std::os::unix::process::CommandExt;
+        let error = bridge::engine_command(&root, python, shared.as_deref()).exec();
+        return Err(eframe::Error::AppCreation(Box::new(error)));
+    }
     let setup = env::args()
         .nth(1)
         .map_or_else(|| Ok(Destination::default()), |arg| destination(&arg));

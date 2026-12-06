@@ -18,8 +18,17 @@ on:
       - "desktop/OCR.swift"
       - "desktop/Info.plist"
       - "desktop/icons/**"
+      - "desktop/hangul-native/**"
+      - "desktop/bridge.py"
+      - "desktop/hangul_native.py"
+      - "desktop/paged_editor.py"
       - "desktop/native/Cargo.toml"
       - "desktop/native/Cargo.lock"
+      - "desktop/native/src/bridge.rs"
+      - "desktop/native/src/main.rs"
+      - "tests/test_hangul_continuous_pages.py"
+      - "tests/test_hangul_native_draft.py"
+      - "tests/test_hangul_text_edit_preservation.py"
 
 permissions:
   contents: read
@@ -50,7 +59,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/native
-          key: aarch64-apple-darwin
+          cache-directories: dist/cache/hangul-target
+          key: aarch64-apple-darwin-${{ hashFiles('packaging/macos.sh', 'desktop/hangul-native/build.sh') }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            dist/cache/rhwp-source-0.9.0-amo.zip
+            dist/cache/skia-binaries-*.tar.gz
+          key: macos-hangul-inputs-${{ hashFiles('packaging/macos.sh') }}
       - name: Check the release updater key configuration
         if: env.GITDOC_DISTRIBUTION == 'true'
         env:
@@ -101,19 +117,24 @@ jobs:
           set -eu
           image=$(ls dist/GitDoc-*-macos-arm64.dmg)
           shasum -a 256 "$image"
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/gitdoc-image" "$image"
-          test -L "$RUNNER_TEMP/gitdoc-image/Applications"
+          mount="$RUNNER_TEMP/gitdoc-image"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$image"
+          trap 'hdiutil detach -quiet "$mount" || true' EXIT
+          test -L "$mount/Applications"
           mkdir "$RUNNER_TEMP/Applications"
-          cp -R "$RUNNER_TEMP/gitdoc-image/GitDoc.app" "$RUNNER_TEMP/Applications/"
-          hdiutil detach -quiet "$RUNNER_TEMP/gitdoc-image"
+          ditto "$mount/GitDoc.app" "$RUNNER_TEMP/Applications/GitDoc.app"
+          hdiutil detach -quiet "$mount"
+          trap - EXIT
           bundle="$RUNNER_TEMP/Applications/GitDoc.app"
           echo 'Verifying the installed signature before smoke tests'
           codesign --verify --deep --strict --verbose=2 "$bundle"
-          codesign --verify --strict --verbose=2 "$bundle/Contents/MacOS/rhwp"
-          cmp dist/macos/GitDoc.app/Contents/MacOS/rhwp "$bundle/Contents/MacOS/rhwp"
+          for name in rhwp gitdoc-hangul-native; do
+            codesign --verify --strict --verbose=2 "$bundle/Contents/MacOS/$name"
+            cmp "dist/macos/GitDoc.app/Contents/MacOS/$name" "$bundle/Contents/MacOS/$name"
+          done
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$bundle/Contents/Info.plist")" = GitDoc.icns
           cmp desktop/icons/GitDoc.icns "$bundle/Contents/Resources/GitDoc.icns"
-          for name in GitDoc gitdoc-desktop gitdoc-pdf gitdoc-ocr rhwp; do
+          for name in GitDoc gitdoc-desktop gitdoc-pdf gitdoc-ocr rhwp gitdoc-hangul-native; do
             test "$(lipo -archs "$bundle/Contents/MacOS/$name")" = arm64
           done
           python="$bundle/Contents/Resources/python/bin/python3"

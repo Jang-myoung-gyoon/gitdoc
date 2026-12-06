@@ -11,7 +11,8 @@ import unittest
 from zipfile import ZipFile
 
 from desktop.hangul_format import HH
-from desktop.paged_editor import NATIVE_FORMATS, PagedEditor, hwp_id
+from desktop.paged_editor import NATIVE_FORMATS, NATIVE_HANGUL_REQUIRED, PagedEditor, hwp_id
+from preview import PreviewError
 
 
 def package(section, header="<head/>", other="<settings/>"):
@@ -52,6 +53,7 @@ def editor(source, worker, text="가나다라"):
     instance.extension = "hwpx"
     instance.native = worker
     instance.native_executable = "/synthetic/worker"
+    instance.native_required = False
     instance.native_fallback = None
     instance.native_expected = {}
     instance.native_caret = None
@@ -123,6 +125,20 @@ class NativeTextRouting(unittest.TestCase):
         self.assertTrue(worker.closed)
         self.assertIsNone(instance.native)
         self.assertTrue(instance.native_fallback.startswith("text:"))
+
+    def test_required_renderer_failure_stops_body_confirmation(self):
+        source = package("<p/>")
+        worker = FakeWorker(error=BrokenPipeError())
+        instance, identity = editor(source, worker)
+        self.addCleanup(instance.directory.cleanup)
+        instance.native_required = True
+        instance.hwp_shapes_allowed = True
+        for _ in range(2):
+            with self.assertRaisesRegex(PreviewError, NATIVE_HANGUL_REQUIRED):
+                instance.replace_hangul_text(source, identity, "가나다라", "가나다라!")
+        self.assertEqual(len(worker.calls), 1)
+        self.assertTrue(worker.closed)
+        self.assertFalse(instance.native_text_applied)
 
     def test_text_edit_may_not_touch_header(self):
         source = package("<p/>")
