@@ -1,7 +1,9 @@
 import io
 import os
+import subprocess
 import tempfile
 import unittest
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -15,12 +17,15 @@ from blank_documents import blank_bytes
 from delimited import TABLE_NAME
 from desktop.bridge import open_worksheet, preview_worksheet, register, save_file, save_worksheet, view
 from desktop.exporting import convert_for_edit
-from editing import OPC_REL, OPC_TYPE, PLAIN_SHEET, XLSX_RUST_ENV, modify_document, rust_worksheet_result
+from editing import (
+    OPC_REL, OPC_TYPE, PLAIN_SHEET, XLSX_RUST_ENV, modify_document, rust_worksheet_result,
+    verify_workbook_preservation,
+)
 from extract import matches_format
 from formats import MACRO_CONTENT_TYPES
 from preview import BUNDLED_BIN, PreviewError, convert_once, executable
 from uploads import MAX_FILE
-from workbook import read_workbook
+from workbook import active_sheet, read_workbook
 
 
 SHEET_PART = "xl/worksheets/sheet1.xml"
@@ -162,6 +167,85 @@ def preservation_fixture(extension):
         for name, data in parts.items():
             package.writestr(name, data)
     return output.getvalue()
+
+
+CHART_PART = "xl/charts/chart1.xml"
+CHART_DATA = (b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+              b'<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+              b'<c:chart><c:plotArea><c:layout/></c:plotArea></c:chart></c:chartSpace>')
+
+
+def active_fixture(active_tab, extension="xlsx", *, vba_target=None):
+    """Build a workbook whose stored active tab differs from the first sheet."""
+    writer = XlsxWriter()
+    inputs = writer.add_sheet("Inputs")
+    hidden = writer.add_sheet("Hidden")
+    report = writer.add_sheet("Report")
+    writer.set_cell(inputs, 0, 0, 3)
+    writer.set_formula(inputs, 0, 1, "Hidden!A1*2")
+    writer.set_cell(hidden, 0, 0, 5)
+    writer.set_cell(report, 0, 0, "Total")
+    writer.set_cell(report, 0, 1, 10)
+    writer.set_cell(report, 0, 2, "Keep")
+    parts = package_parts(writer.to_bytes())
+
+    workbook = etree.fromstring(parts[WORKBOOK])
+    ns = f"{{{etree.QName(workbook).namespace}}}"
+    sheets = workbook.find(ns + "sheets")
+    sheets[1].set("state", "hidden")
+    views = workbook.find(ns + "bookViews")
+    if views is None:
+        views = etree.Element(ns + "bookViews")
+        sheets.addprevious(views)
+    book_view = views.find(ns + "workbookView")
+    if book_view is None:
+        book_view = etree.SubElement(views, ns + "workbookView")
+    book_view.set("activeTab", str(active_tab))
+    parts[WORKBOOK] = etree.tostring(workbook)
+
+    types = etree.fromstring(parts[MANIFEST])
+    etree.SubElement(types, OPC_TYPE + "Override", PartName="/" + CHART_PART,
+                     ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml")
+    if extension == "xlsm":
+        main = types.find(f"./{{*}}Override[@PartName='/{WORKBOOK}']")
+        main.set("ContentType", MACRO_CONTENT_TYPES[extension])
+        etree.SubElement(types, OPC_TYPE + "Default", Extension="bin",
+                         ContentType="application/vnd.ms-office.vbaProject")
+        relationships = etree.fromstring(parts[WORKBOOK_RELS])
+        etree.SubElement(relationships, OPC_REL + "Relationship", Id="rIdGitDocSyntheticVba",
+                         Type=VBA_REL, Target=vba_target or "vbaProject.bin")
+        parts[WORKBOOK_RELS] = etree.tostring(relationships)
+        parts[VBA_PART] = VBA_DATA
+    parts[MANIFEST] = etree.tostring(types)
+    parts[CHART_PART] = CHART_DATA
+
+    output = io.BytesIO()
+    with ZipFile(output, "w") as package:
+        for name, data in parts.items():
+            package.writestr(name, data)
+    return output.getvalue()
+
+
+@contextmanager
+def office_process_record():
+    """Record converter discovery, fallback calls and spawned processes during a workbook flow."""
+    with ExitStack() as stack:
+        record = {
+            "discovery": [stack.enter_context(patch(target, wraps=executable))
+                          for target in ("preview.executable", "desktop.exporting.executable")],
+            "fallback": [stack.enter_context(patch(target))
+                         for target in ("preview.run_office_converter", "desktop.exporting.run_office_converter",
+                                        "editing.convert_for_edit", "workbook.convert_for_edit",
+                                        "workbook.convert_format")],
+            "process": stack.enter_context(patch("subprocess.Popen", wraps=subprocess.Popen)),
+        }
+        yield record
+
+
+def office_processes(record):
+    return [call for call in record["process"].call_args_list
+            if any(name in str(call.args[0] if call.args else call.kwargs.get("args")).lower()
+                   for name in ("soffice", "libreoffice", "unoconv"))]
 
 
 class WorksheetDesktopTests(unittest.TestCase):
@@ -440,6 +524,92 @@ class WorksheetDesktopTests(unittest.TestCase):
         self.assertEqual(result[VBA_PART], VBA_DATA)
         self.assertEqual(result[WORKBOOK_RELS], original[WORKBOOK_RELS])
         self.assertEqual(result[MANIFEST], original[MANIFEST])
+
+    def test_active_sheet_follows_stored_tab_and_skips_hidden_sheets(self):
+        for tab, expected in ((0, "Inputs"), (1, "Inputs"), (2, "Report"), (9, "Inputs")):
+            with self.subTest(tab=tab):
+                self.assertEqual(active_sheet("xlsx", active_fixture(tab)), expected)
+        self.assertEqual(active_sheet("xlsm", active_fixture(2, "xlsm")), "Report")
+        self.assertIsNone(active_sheet("csv", b"a,b\r\n"))
+        self.assertIsNone(active_sheet("xlsx", b"not a workbook"))
+
+    def test_ooxml_active_sheet_edit_saves_and_reopens_without_office_converter(self):
+        report = "xl/worksheets/sheet3.xml"
+        for extension in ("xlsx", "xlsm"):
+            with self.subTest(extension=extension), office_process_record() as record:
+                source = active_fixture(2, extension)
+                path = self.folder / f"active.{extension}"
+                path.write_bytes(source)
+                doc = register(str(path), "Synthetic active sheet")
+                with store.database(readonly=True) as db:
+                    base = store.find_document(db, doc)["current_id"]
+                shown = view(doc, [base])
+                self.assertEqual(shown["active_sheet"], "Report")
+                self.assertEqual([sheet["name"] for sheet in shown["books"][0]], ["Inputs", "Report"])
+                opened = {sheet["name"]: sheet for sheet in open_worksheet(doc, base, pilot=True)["sheets"]}
+                self.assertEqual(opened["Report"]["cells"]["B1"][:2], ["10", None])
+
+                version = save_worksheet(doc, "main", base, [cell("Report", "B1", "number", "12")])["id"]
+                saved, sheets = self.reopen(doc, version, extension)
+                reopened = register(str(self.folder / f"saved.{extension}"), "Reopened active sheet")
+                with store.database(readonly=True) as db:
+                    head = store.find_document(db, reopened)["current_id"]
+                after = view(reopened, [head])
+                self.assertEqual(after["active_sheet"], "Report")
+
+            for mock in record["discovery"] + record["fallback"]:
+                mock.assert_not_called()
+            self.assertEqual(office_processes(record), [])
+            by_name = {sheet["name"]: sheet for sheet in sheets}
+            self.assertEqual(by_name["Report"]["cells"]["B1"][:2], ["12", None])
+            self.assertEqual(by_name["Report"]["cells"]["C1"], opened["Report"]["cells"]["C1"])
+            self.assertEqual(by_name["Inputs"]["cells"]["B1"][1], "Hidden!A1*2")
+            self.assertEqual(by_name["Hidden"]["cells"]["A1"][:2], ["5", None])
+            self.assertEqual(path.read_bytes(), source)
+
+            before, result = package_parts(source), package_parts(saved)
+            self.assertEqual(list(before), list(result))
+            self.assertLessEqual({name for name in before if before[name] != result[name]}, {report, WORKBOOK})
+            self.assertEqual(result[CHART_PART], CHART_DATA)
+            for node in ("{*}sheets", "{*}bookViews"):
+                self.assertEqual(etree.tostring(etree.fromstring(result[WORKBOOK]).find(node), method="c14n"),
+                                 etree.tostring(etree.fromstring(before[WORKBOOK]).find(node), method="c14n"))
+            if extension == "xlsm":
+                self.assertEqual(result[VBA_PART], VBA_DATA)
+                self.assertEqual(result[WORKBOOK_RELS], before[WORKBOOK_RELS])
+                self.assertEqual(result[MANIFEST], before[MANIFEST])
+
+    def test_xlsm_with_broken_vba_relationship_is_not_saved(self):
+        for target in ("missingProject.bin", "../outside/vbaProject.bin"):
+            with self.subTest(target=target):
+                source = active_fixture(2, "xlsm", vba_target=target)
+                path = self.folder / f"broken-{target}.xlsm"
+                path.write_bytes(source)
+                doc = register(str(path), "Broken VBA link")
+                with store.database(readonly=True) as db:
+                    base = store.find_document(db, doc)["current_id"]
+                with self.assertRaisesRegex(ValueError, "VBA 프로젝트 관계"):
+                    save_worksheet(doc, "main", base, [cell("Report", "B1", "number", "12")])
+                with store.database(readonly=True) as db:
+                    self.assertEqual(store.find_document(db, doc)["current_id"], base)
+                self.assertEqual(path.read_bytes(), source)
+
+    def test_preservation_gate_rejects_changes_outside_edited_parts(self):
+        source = active_fixture(2, "xlsm")
+        parts = package_parts(source)
+        for name, data in ((CHART_PART, CHART_DATA.replace(b"layout", b"Layout")),
+                           (VBA_PART, VBA_DATA[::-1]),
+                           (WORKBOOK, parts[WORKBOOK].replace(b'state="hidden"', b""))):
+            with self.subTest(part=name):
+                tampered = io.BytesIO()
+                with ZipFile(tampered, "w") as package:
+                    for part, content in parts.items():
+                        package.writestr(part, data if part == name else content)
+                with ZipFile(io.BytesIO(source)) as original, self.assertRaisesRegex(ValueError, "보존할 수 없어"):
+                    verify_workbook_preservation(original, tampered.getvalue(), {"xl/worksheets/sheet3.xml", WORKBOOK}
+                                                 if name == WORKBOOK else {"xl/worksheets/sheet3.xml"})
+        with ZipFile(io.BytesIO(source)) as original:
+            verify_workbook_preservation(original, source, set())
 
     def test_xlsm_preview_disables_active_content_in_isolated_converter_profile(self):
         source = self.folder / "source.xlsm"

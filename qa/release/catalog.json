@@ -3467,11 +3467,13 @@
         "방향키로 이동하고 Shift+방향키로 범위 선택",
         "홈에서 복사·붙여넣기·비우기를 실행하고 실행 취소·다시 실행으로 수식과 값을 대조",
         "XLSX·XLSM에서 숨김 시트가 탭에 나타나지 않는지 확인하고 보이는 셀을 편집",
+        "첫 시트와 저장된 활성 시트가 다른 XLSX·XLSM을 열어 활성 시트가 먼저 표시되는지 확인하고, 숨김 활성 탭은 첫 보이는 시트로 여는지 확인",
+        "VBA 관계 대상이 없는 합성 XLSM에서 셀 저장이 거부되고 새 버전 없이 원본이 유지되는지 확인",
         "수정안 저장 후 같은 확장자로 내보내고 다시 열기",
         "CSV·TSV 저장 메뉴의 형식 제한을 확인하고 내보낸 파일을 등록해 BOM·인코딩·CRLF/LF·마지막 줄 끝과 필드 대조"
       ],
       "expected_target": "선택과 편집 중의 키 동작이 구분되고 붙여넣기·비우기를 각각 한 단위로 실행 취소·다시 실행함. 붙여넣기는 텍스트",
-      "expected_unchanged_neighbor": "인접 셀·수식·시트, 보호 영역, 숨김 시트의 상태·내용·참조, XLSM VBA 바이트·관계·콘텐츠 형식, CSV·TSV 원본 버전과 행 순서 및 수정하지 않은 레코드의 바이트",
+      "expected_unchanged_neighbor": "인접 셀·수식·시트, 보호 영역, 숨김 시트의 상태·내용·참조, 활성 시트 지정·차트 파트, XLSM VBA 바이트·관계·콘텐츠 형식, XLSX·XLSM 저장 시 LibreOffice 탐색·변환 미호출, CSV·TSV 원본 버전과 행 순서 및 수정하지 않은 레코드의 바이트",
       "evidence": [
         "조작 전후 로그 또는 화면",
         "원본 및 인접 대조 결과",
@@ -3483,6 +3485,7 @@
         "desktop/native/src/screen.rs",
         "desktop/native/src/worksheet.rs",
         "desktop/bridge.py",
+        "workbook.py",
         "static/workbook.js",
         "app.py#POST /documents/<int:document_id>/versions/<int:version_id>/workbook/paste"
       ],
