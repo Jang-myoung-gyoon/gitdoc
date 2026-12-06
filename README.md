@@ -90,6 +90,8 @@ To build locally, run `sh packaging/macos.sh` on an Apple Silicon Mac or `./pack
 
 Apple Silicon packages build and sign the [native Hangul canvas worker](desktop/hangul-native/README.md) from the pinned rhwp release source and Skia libraries. GitDoc discovers it in the app bundle and uses it for supported HWP and HWPX input, character size changes, and selection color changes. In supported body paragraphs, ordinary typing and Hangul IME composition use the same native renderer and caret geometry as confirmed text. Opening a supported HWP or HWPX file for editing requires the native renderer in the macOS app. Windows and document structures outside the worker's supported range use the existing rhwp editing path. The macOS package check runs the bundled desktop executable without opening a window and checks draft frames and multi-page table cell edits with synthetic files.
 
+In supported body paragraphs with an existing soft line break, inserting plain text within a line preserves the break and surrounding character formatting when saved in the original format.
+
 The [product icon source](static/gitdoc.svg) is shared by the web header and favicon, native app, and desktop packages. To regenerate the checked-in PNG, ICO, and ICNS, install `resvg` 0.45.1 on macOS and run `python packaging/generate-icons.py` in the project environment with Pillow installed.
 
 ## Reporting a bug

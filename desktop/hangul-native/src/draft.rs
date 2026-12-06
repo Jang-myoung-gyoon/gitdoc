@@ -1,5 +1,5 @@
 //! Transient body edits share the committed document's editing and page renderer.
-use super::{Outcome, Session, integer};
+use super::{Outcome, Session, body_insert, integer};
 use rhwp::{DocumentCore, document_core::native_interaction::NativeTextPosition};
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -32,12 +32,7 @@ impl TextEdit {
         if edit.first > edit.last
             || edit.last > edit.original.chars().count()
             || edit.inserted.chars().count() > 20_000
-            || edit
-                .original
-                .chars()
-                .any(|ch| ch.is_control() && ch != '\n')
-            || edit.original.chars().skip(edit.first).take(edit.last - edit.first).any(char::is_control)
-            || edit.inserted.chars().any(char::is_control)
+            || !body_insert::preserves_breaks(&edit.original, edit.first, edit.last, &edit.inserted)
         {
             return Err("unsupported body text edit".into());
         }
@@ -54,14 +49,15 @@ impl TextEdit {
     }
 
     pub fn validate_base(&self, doc: &DocumentCore) -> Outcome<()> {
-        if doc
+        let paragraph = doc
             .document()
             .sections
             .get(self.section)
             .and_then(|s| s.paragraphs.get(self.paragraph))
-            .is_none_or(|p| p.text != self.original)
-        {
-            return Err("stale target text".into());
+            .filter(|p| p.text == self.original)
+            .ok_or("stale target text")?;
+        if self.original.contains('\n') && !body_insert::has_scalar_addresses(paragraph) {
+            return Err("unsupported body control or text address".into());
         }
         doc.check_native_interaction_support(&self.position(self.first)?)?;
         Ok(())
@@ -80,6 +76,10 @@ impl TextEdit {
             original,
             inserted,
         } = self;
+        let styles = original.contains('\n').then(|| {
+            let before = &doc.document().sections[*section].paragraphs[*paragraph];
+            body_insert::character_styles(before).collect::<Vec<_>>()
+        });
         if last > first {
             doc.delete_text_native(*section, *paragraph, *first, last - first)?;
         }
@@ -91,10 +91,11 @@ impl TextEdit {
             .take(*first)
             .chain(inserted.chars())
             .chain(original.chars().skip(*last));
-        if doc.document().sections[*section].paragraphs[*paragraph]
-            .text
-            .chars()
-            .ne(expected)
+        let after = &doc.document().sections[*section].paragraphs[*paragraph];
+        if after.text.chars().ne(expected)
+            || styles.is_some_and(|styles| {
+                !body_insert::preserves_styles(after, &styles, *first, *last, inserted.chars().count())
+            })
         {
             return Err("native text edit diverged".into());
         }
