@@ -138,6 +138,7 @@ In the browser, select text on a rendered page or click a spreadsheet cell, then
 | HWP, HWPX | Convert to PDF with rhwp |
 | DOCX | Rust layout for supported desktop body previews. LibreOffice for other DOCX previews |
 | DOC, DOCM, ODT, PPT, PPTX, PPTM, ODP | Convert to PDF with LibreOffice |
+| PPT (unencrypted PowerPoint 97–2003) | In the desktop app, read slide text, display order, and hidden state directly without LibreOffice. Comparisons match slides by slide ID, so a moved or hidden slide still lines up with itself. Other PPT files use the LibreOffice path above. |
 | XLS, XLSX, XLSM, ODS | Compare cell values, merges, and some formatting by sheet and address. Print-layout preview is also available. |
 | CSV, TSV | View and compare literal cell values. Compare by row number or by a shared unique header selected in the desktop app or passed as `--row-key`. |
 
