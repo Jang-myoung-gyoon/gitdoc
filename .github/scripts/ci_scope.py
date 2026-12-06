@@ -117,7 +117,6 @@ def changed_paths(event, payload):
     return [os.fsdecode(path) for path in paths.split(b"\0") if path]
 
 
-
 def document_matrix(suites, groups):
     office_jobs = [job for group in groups for job in (WORD_GROUPS if group == "word" else (group,))]
     return {"include": [
@@ -127,6 +126,7 @@ def document_matrix(suites, groups):
             [{"suite": suite, "group": "", "cache_writer": False}]
         )
     ]}
+
 
 def main():
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
