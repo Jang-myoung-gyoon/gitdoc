@@ -42,12 +42,32 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(scope.document_matrix(["core", "office"], ["word", "slides", "spreadsheet"]), {
             "include": [
                 {"suite": "core", "group": "", "cache_writer": False},
-                {"suite": "office", "group": "word", "cache_writer": True},
+                {"suite": "office", "group": "word-objects", "cache_writer": True},
+                {"suite": "office", "group": "word-docx", "cache_writer": False},
+                {"suite": "office", "group": "word-formats", "cache_writer": False},
+                {"suite": "office", "group": "word-pixels", "cache_writer": False},
                 {"suite": "office", "group": "slides", "cache_writer": False},
                 {"suite": "office", "group": "spreadsheet", "cache_writer": False},
             ],
         })
         self.assertEqual(scope.document_matrix([], []), {"include": []})
+
+    def test_office_matrix_keeps_all_word_jobs_in_scope_and_has_one_cache_writer(self):
+        word_jobs = ("word-objects", "word-docx", "word-formats", "word-pixels")
+        for paths, expected_jobs in (
+            ({"tests/test_docx_tracked_changes.py"}, word_jobs),
+            ({"tests/test_office_blocks.py", "desktop/presentation.py"}, (*word_jobs, "slides")),
+            ({"desktop/presentation.py"}, ("slides",)),
+            ({"workbook.py"}, ("spreadsheet", "shared")),
+            ({"tests/test_hangul_cells.py"}, ()),
+            ({"desktop/document_objects.py"}, (*word_jobs, "slides", "spreadsheet", "shared")),
+            (None, (*word_jobs, "slides", "spreadsheet", "shared")),
+        ):
+            with self.subTest(paths=paths):
+                suites = [suite for suite in scope.SUITES if scope.select(paths)[suite]]
+                matrix = scope.document_matrix(suites, scope.office_groups(paths))["include"]
+                self.assertEqual(tuple(row["group"] for row in matrix if row["suite"] == "office"), expected_jobs)
+                self.assertEqual(tuple(row["group"] for row in matrix if row["cache_writer"]), expected_jobs[:1])
 
     def test_office_groups_preserve_shared_consumers(self):
         for paths, expected in (

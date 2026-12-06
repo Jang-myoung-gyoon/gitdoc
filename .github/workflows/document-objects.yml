@@ -47,6 +47,7 @@ jobs:
     outputs:
       engine: ${{ steps.scope.outputs.engine }}
       document_matrix: ${{ steps.scope.outputs.document_matrix }}
+      word: ${{ steps.scope.outputs.word }}
       desktop: ${{ steps.scope.outputs.desktop }}
       native_pdf: ${{ steps.scope.outputs.native_pdf }}
       browser: ${{ steps.scope.outputs.browser }}
@@ -68,6 +69,12 @@ jobs:
       matrix: ${{ fromJSON(needs.scope.outputs.document_matrix) }}
     name: document-objects (${{ matrix.group || matrix.suite }})
     runs-on: ubuntu-24.04
+    # Matrix outputs merge by name. Each Word job supplies only its own output.
+    outputs:
+      word_objects: ${{ steps.word-complete.outputs.word_objects }}
+      word_docx: ${{ steps.word-complete.outputs.word_docx }}
+      word_formats: ${{ steps.word-complete.outputs.word_formats }}
+      word_pixels: ${{ steps.word-complete.outputs.word_pixels }}
     steps:
       - name: Prepare document pixel evidence
         run: |
@@ -119,24 +126,29 @@ jobs:
           name: converter-install-office-${{ matrix.group }}
           path: ${{ runner.temp }}/gitdoc-converters/*.log
           if-no-files-found: error
-      - name: Run selected Office regressions and record group durations
+      - name: Run the selected Office regression group and record its duration
         if: matrix.suite == 'office'
+        id: office-regression
         env:
-          OFFICE_GROUPS: ${{ matrix.group }}
+          OFFICE_GROUP: ${{ matrix.group }}
         run: |
-          test -n "$OFFICE_GROUPS"
-          read -ra suites <<< "$OFFICE_GROUPS"
-          for suite in "${suites[@]}"; do
-            echo "::group::Office regression $suite"
-            start=$SECONDS
-            code=0
-            docker run --rm --network none --user "$(id -u):$(id -g)" \
-              -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-office.sqlite3 -e DOCVERS_SOFFICE=/usr/bin/soffice \
-              -v "$PWD:/workspace:ro" gitdoc-office-ci:ci bash .github/ci/run_office_tests.sh "$suite" || code=$?
-            printf '%s: %ss (exit %s)\n' "$suite" "$((SECONDS-start))" "$code" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "::endgroup::"
-            if (( code != 0 )); then exit "$code"; fi
-          done
+          test -n "$OFFICE_GROUP"
+          db=/tmp/gitdoc-office.sqlite3
+          extra=()
+          if [[ "$OFFICE_GROUP" == word-pixels ]]; then
+            db=/tmp/gitdoc-text-qa.sqlite3
+            extra=(-e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1 -v "$DOCVERS_QA_ARTIFACTS:/text-qa")
+          fi
+          echo "::group::Office regression $OFFICE_GROUP"
+          start=$SECONDS
+          code=0
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e "DOCVERS_DB=$db" -e DOCVERS_SOFFICE=/usr/bin/soffice \
+            -v "$PWD:/workspace:ro" "${extra[@]}" gitdoc-office-ci:ci \
+            bash .github/ci/run_office_tests.sh "$OFFICE_GROUP" || code=$?
+          printf '%s: %ss (exit %s)\n' "$OFFICE_GROUP" "$((SECONDS-start))" "$code" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::endgroup::"
+          exit "$code"
       - name: Serialize the validated Office image
         if: matrix.suite == 'office' && matrix.cache_writer && steps.office-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
@@ -205,7 +217,7 @@ jobs:
         run: python -m unittest discover -s tests -p test_installed_text_qa.py -v
 
       - name: Check text preservation for the selected Office groups
-        if: matrix.suite == 'office'
+        if: matrix.suite == 'office' && (matrix.group == 'slides' || matrix.group == 'spreadsheet')
         env:
           OFFICE_GROUPS: ${{ matrix.group }}
         run: |
@@ -218,12 +230,6 @@ jobs:
               python -m unittest discover -s tests "$@" -v
           }
           failed=0
-          case " $OFFICE_GROUPS " in
-            *" word "*) run_text_qa -p test_office_text_edit_style_ranges.py \
-              -k '*WordRangePreservationTests.*rendered_and_reopened' || failed=1
-              run_text_qa -p test_docx_editor_selection.py \
-              -k test_multiblock_font_and_size_save_and_render_reopened_docx || failed=1 ;;
-          esac
           case " $OFFICE_GROUPS " in
             *" slides "*) run_text_qa -p test_office_text_edit_style_ranges.py \
               -k SlideRangePreservationTests || failed=1 ;;
@@ -246,6 +252,12 @@ jobs:
           name: document-text-pixels-${{ matrix.group || matrix.suite }}-${{ github.sha }}
           path: ${{ env.DOCVERS_QA_ARTIFACTS }}
           if-no-files-found: error
+      - name: Record successful Word group completion
+        id: word-complete
+        if: matrix.suite == 'office' && startsWith(matrix.group, 'word-') && steps.office-regression.outcome == 'success'
+        env:
+          OFFICE_GROUP: ${{ matrix.group }}
+        run: printf '%s=success\n' "${OFFICE_GROUP//-/_}" >> "$GITHUB_OUTPUT"
 
   desktop-toolbar:
     needs: scope
@@ -416,6 +428,11 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           ENGINE: ${{ needs.scope.outputs.engine }}
           ENGINE_RESULT: ${{ needs.document-objects.result }}
+          WORD: ${{ needs.scope.outputs.word }}
+          WORD_OBJECTS: ${{ needs.document-objects.outputs.word_objects }}
+          WORD_DOCX: ${{ needs.document-objects.outputs.word_docx }}
+          WORD_FORMATS: ${{ needs.document-objects.outputs.word_formats }}
+          WORD_PIXELS: ${{ needs.document-objects.outputs.word_pixels }}
           DESKTOP: ${{ needs.scope.outputs.desktop == 'true' || needs.scope.outputs.native_pdf == 'true' }}
           DESKTOP_RESULT: ${{ needs.desktop-toolbar.result }}
           BROWSER: ${{ needs.scope.outputs.browser }}
@@ -432,6 +449,10 @@ jobs:
             esac
           }
           verify "$ENGINE" "$ENGINE_RESULT" document-objects
+          verify "$WORD" "${WORD_OBJECTS:-skipped}" word-objects
+          verify "$WORD" "${WORD_DOCX:-skipped}" word-docx
+          verify "$WORD" "${WORD_FORMATS:-skipped}" word-formats
+          verify "$WORD" "${WORD_PIXELS:-skipped}" word-pixels
           verify "$DESKTOP" "$DESKTOP_RESULT" desktop-toolbar
           verify "$BROWSER" "$BROWSER_RESULT" browser-reader
           verify "$GRAPH" "$GRAPH_RESULT" development-graph

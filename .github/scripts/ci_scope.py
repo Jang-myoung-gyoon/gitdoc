@@ -10,6 +10,7 @@ import subprocess
 SUITES = ("core", "office", "hangul", "pdf")
 CHECKS = (*SUITES, "desktop", "native_pdf", "browser", "graph")
 OFFICE_GROUPS = ("word", "slides", "spreadsheet", "shared")
+WORD_GROUPS = ("word-objects", "word-docx", "word-formats", "word-pixels")
 OFFICE_EXCLUSIVE_PATHS = {
     "word": ("tests/test_docx_*.py", "tests/test_office_blocks.py"),
     "slides": ("desktop/presentation.py", "tests/test_presentation_edit.py"),
@@ -118,10 +119,11 @@ def changed_paths(event, payload):
 
 
 def document_matrix(suites, groups):
+    office_jobs = [job for group in groups for job in (WORD_GROUPS if group == "word" else (group,))]
     return {"include": [
         item for suite in suites for item in (
             [{"suite": "office", "group": group, "cache_writer": index == 0}
-             for index, group in enumerate(groups)] if suite == "office" else
+             for index, group in enumerate(office_jobs)] if suite == "office" else
             [{"suite": suite, "group": "", "cache_writer": False}]
         )
     ]}
@@ -130,10 +132,12 @@ def main():
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
         paths = changed_paths(os.environ["GITHUB_EVENT_NAME"], json.load(event_file))
     selected = select(paths)
+    groups = office_groups(paths)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         suites = [suite for suite in SUITES if selected[suite]]
         print(f"engine={str(bool(suites)).lower()}", file=output)
-        print(f"document_matrix={json.dumps(document_matrix(suites, office_groups(paths)))}", file=output)
+        print(f"document_matrix={json.dumps(document_matrix(suites, groups))}", file=output)
+        print(f"word={str('word' in groups).lower()}", file=output)
         image_changed = paths is None or any(path in BROWSER_IMAGE_FILES for path in paths)
         print(f"browser_image_changed={str(image_changed).lower()}", file=output)
         for area in CHECKS[len(SUITES):]:
