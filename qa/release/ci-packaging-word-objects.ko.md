@@ -55,6 +55,31 @@ Ran 0 tests in 0.081s
 FAILED (errors=1)
 ```
 
+후속 확인에서 후보 `a7aad47357e0d42ffff2549dc933c0aca31e74c1`과 로컬 `origin/main` 통합본을 각각 Python 3.12.14와 임시 합성 DB로 검사했다. 통합 미리보기의 유일한 충돌은 `.github/workflows/release.yml`이었다. 임시 트리에 후보의 태그 전용 워크플로를 적용했다. 통합본에 기존 네이티브 DOCX 검증 작업과 macOS DOCX 라이선스 복사가 포함됐고, Bash 및 패키징 셸 문법 검사도 통과했다. 공식 원격 갱신은 읽기 전용 Git 메타데이터에 `FETCH_HEAD`를 쓸 수 없어 차단됐다.
+
+```text
+후보: CI 계약 12개 4.446초 OK, 출시 QA 계약 20개 5.008초 OK
+통합 미리보기: CI 계약 12개 3.045초 OK, 출시 QA 계약 20개 5.759초 OK
+word-objects-tables-shapes: 종료 5, Ran 0 tests in 0.082s, FAILED (errors=1)
+word-objects-bridge: 종료 5, Ran 0 tests in 0.076s, FAILED (errors=1)
+sandbox-exec: sandbox_apply: Operation not permitted
+127.0.0.1 소켓 바인드: PermissionError [Errno 1] Operation not permitted
+```
+
+두 Word 작업의 오류는 모두 첫 합성 문서 변환 중 `sandbox-exec` 종료 코드 71이었다. 실제 편집 회귀는 LibreOffice와 로컬 소켓을 사용할 수 있는 검증 러너에서 확인한다.
+
+캐시된 LangGraph 의존성을 사용해 `python -B -m unittest discover -s dev/langgraph/tests -p test_release.py -v`도 다시 실행했다. 24개 중 22개가 통과했다. PR 단계의 필수 검사와 태그 출시 게이트를 확인하는 두 테스트도 통과했다. 병합 대기열 통합 테스트 2개는 그래프 시작 시 공식 `origin/main` 갱신에 실패했다.
+
+```text
+test_review_main_checks_and_signed_package_gate_each_step ... ok
+test_tag_packaging_cannot_publish_without_a_passing_updater_gate ... ok
+test_only_owner_scope_choices_open_a_report ... ERROR
+test_stacked_prs_merge_then_continue_to_verified_public_release ... ERROR
+ValueError: Could not refresh GitDoc origin/main. Retry after restoring Git access.
+Ran 24 tests in 5.205s
+FAILED (errors=2)
+```
+
 ## 정확한 PR HEAD의 CI 실측
 
 각 기준 실행과 새 PR HEAD의 run ID, 시도 번호, 실행 이벤트, 러너 그룹·이미지와 Office 캐시 적중 여부를 함께 기록한다. Word 매트릭스의 첫 작업 시작부터 마지막 작업 종료까지의 경과 시간, 각 검사 단계 소요 시간, 전체 회귀 시작부터 종료까지의 경과 시간과 작업 수를 비교한다. 대기 시간은 작업의 배정 가능 시점과 실제 시작 시각을 구할 수 있을 때 산출한다. API가 그 시점을 제공하지 않으면 관찰 가능한 시작 지연과 선행 작업을 따로 기록한다. runner-minutes는 같은 방식으로 실행된 작업의 시작→종료 시간 합계를 분 단위로 비교한다.
