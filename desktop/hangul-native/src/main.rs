@@ -1,4 +1,5 @@
 //! Private, single-document worker. stdout is exclusively the framed protocol.
+mod body_insert;
 mod draft;
 mod font_catalog;
 
@@ -638,6 +639,7 @@ impl Session {
                 "paragraph":paragraph, "text":model.text, "boxes":boxes,
                 "styles":styles, "baselines":baselines, "rows":rows,
                 "first":span.start, "last":span.end,
+                "softBreakAddresses": model.text.contains('\n') && body_insert::has_scalar_addresses(model),
             }));
         }
         Ok(json!(output))
