@@ -137,7 +137,7 @@ class NativeHangul:
                 received.extend(chunk)
             return received
 
-        message = json.dumps(dict(op=op, revision=self.revision, **params)).encode() + b"\n"
+        message = json.dumps(dict(op=op, revision=self.revision, **params), ensure_ascii=False).encode() + b"\n"
         if len(message) > 128 * 1024 or len(data) > DOCUMENT_LIMIT:
             raise ValueError("native worker input limit")
         send(message)
@@ -186,13 +186,42 @@ class NativeHangul:
     def text(self, identity, original, first, last, insert):
         return self.edit("text", identity, original, first, last, insert=insert)
 
-    def render(self, number, catalog, caret=None, *, passive=False):
+    def render(self, number, catalog, caret=None, *, passive=False, follow_caret=False):
         started = monotonic()
-        params = {"caret": caret} if caret else {}
+        params = {"caret": caret, "followCaret": follow_caret} if caret else {}
         result, xml, pixels = self.request("render", page=number - 1, catalog=catalog, passive=passive, **params)
         kind = "passive_render" if passive else "render"
         self.calls[kind] = self.calls.get(kind, 0) + 1
         result.setdefault("timings", {})["roundTripMs"] = (monotonic() - started) * 1000
+        if follow_caret and "caretPage" in result:
+            number = result["caretPage"] + 1
+        self.validate_frame(result, pixels, number)
+        return result, xml, pixels
+
+    def render_draft(self, number, generation, identity, original, first, last, insert,
+                     selection, focus, composition, follow_caret):
+        started = monotonic()
+        result, source, pixels = self.request(
+            "renderDraft", page=number - 1, generation=generation,
+            section=identity >> 32, paragraph=(identity & 0xffffffff) - 1,
+            text=original, first=first, last=last, insert=insert,
+            selection=selection, focus=focus, composition=composition, followCaret=follow_caret,
+        )
+        self.calls["renderDraft"] = self.calls.get("renderDraft", 0) + 1
+        if result.get("generation") != generation or source:
+            raise ValueError("native worker draft frame mismatch")
+        if result.get("rejected"):
+            if pixels:
+                raise ValueError("native worker returned pixels for rejected draft")
+            return None
+        result["timings"]["roundTripMs"] = (monotonic() - started) * 1000
+        if follow_caret:
+            number = result["focus"]["page"] + 1
+        self.validate_frame(result, pixels, number)
+        return result, pixels
+
+    @staticmethod
+    def validate_frame(result, pixels, number):
         geometry = result["geometry"]
         width, height = result["width"], result["height"]
         if (geometry["schemaVersion"] != 1 or geometry["page"] != min(number, geometry["pageCount"]) - 1
@@ -200,7 +229,87 @@ class NativeHangul:
                 or not (1 <= width * height <= PIXEL_LIMIT)
                 or len(pixels) != width * height * 4):
             raise ValueError("native worker frame mismatch")
-        return result, xml, pixels
+
+
+def native_body_text(text):
+    return len(text) <= 20_000 and all(
+        ord(char) >= 32 and not 127 <= ord(char) <= 159 and char not in "\ufffe\uffff"
+        for char in text
+    )
+
+
+def native_text_replacement(original, edited, replacement=None):
+    """Resolve a scalar replacement without shifting an explicit edit among repeated glyphs."""
+    if replacement is not None:
+        if (not isinstance(replacement, list) or len(replacement) != 2
+                or not all(type(offset) is int for offset in replacement)):
+            raise ValueError("invalid native text replacement")
+        first, last = replacement
+        end = len(edited) - (len(original) - last)
+        if (not 0 <= first <= last <= len(original) or end < first
+                or edited[:first] != original[:first] or edited[end:] != original[last:]):
+            raise ValueError("native text replacement does not match draft")
+        if original == edited:
+            return first, first, ""
+        return first, last, edited[first:end]
+    first = 0
+    limit = min(len(original), len(edited))
+    while first < limit and original[first] == edited[first]:
+        first += 1
+    suffix = 0
+    while suffix < limit - first and original[-1 - suffix] == edited[-1 - suffix]:
+        suffix += 1
+    return first, len(original) - suffix, edited[first:len(edited) - suffix]
+
+
+def native_frame_rects(rects, width, height):
+    return [[left / width, top / height, right / width, bottom / height]
+            for left, top, right, bottom in rects]
+
+
+def hwp_id(section, paragraph):
+    return (section << 32) | (paragraph + 1)
+
+
+def draft_page_frame(frame, raw, revision, draft_generation):
+    """Project a worker response as one page with layout-normalized overlays."""
+    geometry = frame["geometry"]
+    w, h = (geometry["tree"]["bbox"][axis] for axis in ("w", "h"))
+    page = geometry["page"] + 1
+
+    def overlay(name):
+        value = frame[name]
+        if value is not None:
+            value = dict(value, rects=native_frame_rects(value["rects"], w, h))
+        return value
+
+    caret = frame["focus"]
+    focus_rect = native_frame_rects(
+        [[caret["x"], caret["y"], caret["x"], caret["y"] + caret["height"]]], w, h,
+    )[0] if caret["page"] == page - 1 else None
+    damage = frame["damage"]
+    damage = ({"from_page": damage["fromPage"] + 1} if "fromPage" in damage
+              else {"pages": [index + 1 for index in damage["pages"]]})
+    section = geometry["placement"]["section"]
+    body = [
+        {"id": hwp_id(section, item["paragraph"]),
+         "text": item["text"], "fragment": [item["first"], item["last"]],
+         "hangul_rows": native_visual_rows(item["rows"], w, h),
+         "glyph_boxes": [[index, native_frame_rects([rect], w, h)[0]] for index, rect in item["boxes"]]}
+        for item in frame["glyphs"]
+    ]
+    return {
+        "edit_digest": revision, "draft_generation": draft_generation, "page": page,
+        "count": geometry["pageCount"], "width": w * .75, "height": h * .75,
+        "body": body, "damage": damage,
+        "native_frame": {
+            "path": str(raw), "revision": revision, "draft_generation": draft_generation,
+            "page": page, "worker_revision": frame["revision"], "width": frame["width"],
+            "height": frame["height"], "tree_builds": frame["treeBuilds"], "timings": frame["timings"],
+            "caret": overlay("caret"), "composition": overlay("composition"),
+            "focus": {"page": caret["page"] + 1, "rect": focus_rect},
+        },
+    }
 
 
 def native_glyph_lines(glyphs, width, height):

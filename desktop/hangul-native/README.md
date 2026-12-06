@@ -32,11 +32,36 @@ The worker keeps one document in memory per session. Each edit advances the revi
 | --- | --- | --- |
 | `font` / `format` (`font`, `size` 7–72 pt, `color` `RRGGBB`) | Scalar range in one body paragraph | HWP `DocInfo` and the target `BodyText/Section{n}`; HWPX `header.xml` and the target section |
 | `text` | Replace `[first, last)` of one body paragraph with single-line text (insert, delete, selection replacement) | HWP target `BodyText/Section{n}` only; HWPX target section only |
-| `render` | One page, with an optional `caret` range | None |
+| `render` | One committed page, with an optional `caret` range | None |
+| `renderDraft` | One page with an in-memory body text replacement and selection/composition geometry | None |
 
 Edits still return a serialized checkpoint for history and saving. After an edit, the editor marks the checkpoint digest as already loaded, so the next frame renders from memory without reopening the document. The editor rejects a checkpoint that changes any other part or body text. In that case it closes the worker and repeats the request on the legacy path. Multi-line text, character size runs typed into a draft, cells, and protected documents stay on the legacy path.
 
 `render` returns caret or selection rectangles from the same layout as the pixels with the frame's revision. It also reports `timings` (`layoutMs`, `glyphMs`, `rasterMs`, `catalogMs`, `catalogExports`). Edit replies report `editMs` and `exports`. The editor adds the round-trip time and per-session request counts (`open`, `render`, and each edit op) to `native_frame` and reports the backend in `format_backend`, `font_backend`, or `text_backend`. The desktop offscreen test measures GPU upload and submission. For an HWP catalog frame, the worker exports one HWPX copy for the editor's paragraph and shape catalogs. Undo and redo to a different digest reopen the document.
+
+## Draft frame contract
+
+The existing canvas can show a `native_frame` and then draw from a different layout during typing. Its `TextEdit` draft replaces the edited part of the paragraph with an egui galley. `raster_prefix` retains the unchanged prefix when it can be aligned to the raster. The galley carries remapped font, size, and color, while the native raster also includes bold, italic, underline, and strikethrough from the document. `restore_galley_paint` restores the galley after egui selection recoloring. Its input is still the egui layout. A later page response can restore the native appearance because it brings a new raster. The draft contract below gives the canvas the native pixels and input geometry before the authoritative edit.
+
+The desktop bridge offers `deck_hangul_draft` for a body object with `native_body: true`. The request uses the committed `number` and `revision` from the editor page, a session-wide increasing `draft_generation`, the `target` object, and its entire visible draft `text`. Supply a sorted `selection` pair and a separate `focus` scalar offset. Supply a `composition` pair in the same offsets while the IME is composing. The default `follow_caret: true` returns the page that contains the focus. Restoring the original visible text cancels the draft. To preserve the insertion point among repeated glyphs, send the base fragment’s exact changed range in `replacement`. Pass that same range in `text_edit.hangul_replacement` when confirming the edit. The bridge collapses adjacent queued generations at the same base revision and preserves commit, navigation, and save commands in order.
+
+The reply uses the committed digest in `edit_digest` and `native_frame.revision`. Read `draft_generation` on both the reply and the frame. Publish the pixels, page, and overlay geometry together only if the base digest and generation still match the current editor input. `native_frame.focus`, `caret`, and `composition` supply normalized geometry from the page layout. The `body` objects use paragraph-global scalar offsets in their visible `fragment`, hit-test rows, and glyph boxes. `damage` gives 1-based pages to refresh relative to the committed base, or the first page to invalidate through the end when pagination or line flow changes. The worker renders one raster per request. `draft_rejected` replies carry no pixels. Keep the last exact frame until the current request produces valid pixels and coordinates.
+
+Draft commands hold one in-memory snapshot for rollback. A matching authoritative text edit promotes the current layout and exports one checkpoint. Cancellation, a different draft, or a committed read restores the base when needed. rhwp rebuilds derived layout during snapshot restoration. Only explicit authoritative edits enter editor history. Only saving writes a document version. Draft metrics include `draftMs`, layout, glyph geometry, Skia raster and round-trip time, with zero catalog or checkpoint exports.
+
+The path uses the macOS native worker and its scalar-coordinate support. Inline-control affinity, table-cell drafts, multi-line control insertion, protected documents, and documents outside the worker limits require their existing paths. A Windows package or a macOS package without this binary uses its existing converter. Font fidelity depends on the renderer and available font faces. The draft bridge is the engine entry point for the native editor integration.
+
+With the built worker and rhwp v0.9.0 on the environment, run the synthetic buffer, checkpoint, and persistence check.
+
+```sh
+DOCVERS_DB=/absolute/path/new-synthetic.sqlite3 \
+DOCVERS_RHWP=/absolute/path/rhwp \
+DOCVERS_NATIVE_HANGUL_WORKER=/absolute/path/gitdoc-hangul-native \
+DOCVERS_NATIVE_HANGUL_QA_OUTPUT=/absolute/path/results \
+python -m unittest discover -s tests -p 'test_hangul_native_*.py'
+```
+
+The test retains before, draft, confirmed, and diff PNGs with layout and timing JSON when the output path is set. These are rhwp/Skia worker pixels. Actual editing input, IME events, zoom, scroll, and window paint are separate desktop checks.
 
 ## Candidate validation
 
