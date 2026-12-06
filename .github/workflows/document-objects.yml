@@ -289,6 +289,18 @@ jobs:
           cargo build --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-pdf
           python -m unittest discover -s tests -p test_pdf_edit.py -v
           python -m unittest discover -s tests -p test_mcp_document_tools.py -k move_via_mcp -v
+      - name: Verify native DOCX body preview and persistence
+        if: needs.scope.outputs.native_pdf == 'true'
+        env:
+          DOCVERS_DOCX_LAYOUT: ${{ github.workspace }}/desktop/native/target/debug/gitdoc-pdf
+        run: |
+          evidence="$DOCVERS_QA_ARTIFACTS/docx-rust"
+          test -x "$DOCVERS_DOCX_LAYOUT"
+          mkdir -p "$evidence"
+          export DOCVERS_DB="$evidence/unused.sqlite3"
+          export GITDOC_DOCX_RUST_EVIDENCE="$evidence"
+          set -o pipefail
+          python -m unittest discover -s tests -p test_docx_rust_layout.py -v 2>&1 | tee "$evidence/bridge.log"
       - name: Upload desktop pixel evidence
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
         uses: actions/upload-artifact@v4

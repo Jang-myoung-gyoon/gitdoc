@@ -1,4 +1,4 @@
-"""Check Hangul body paragraph splits through the exported HWPX structure."""
+"""Verify paragraph splits and edits around existing HWPX line breaks."""
 
 import re
 from copy import deepcopy
@@ -12,6 +12,7 @@ from editing import open_package, parse_part, rewrite_package
 BREAK_TARGET = "문단을 나눌 본문 위치를 다시 선택하세요."
 BREAK_UNSUPPORTED = "이 한글 문단은 Enter로 나눌 수 없습니다. Shift+Enter로 줄을 바꾸세요."
 BREAK_MISMATCH = "문단 나누기 결과에서 본문과 서식을 확인할 수 없어 변경을 적용하지 않았습니다."
+SOFT_BREAK_MISMATCH = "한글 문단의 기존 줄바꿈과 글자 서식을 확인할 수 없습니다."
 SECTION = re.compile(r"Contents/section(\d+)\.xml")
 
 
@@ -36,6 +37,58 @@ def plain_paragraph(paragraph):
     """Text runs whose caret offsets equal the engine's character offsets."""
     return all(child.tag == HANGUL + "lineBreak"
                for node in paragraph.iter(HANGUL + "t") for child in node)
+
+
+def soft_break_paragraph(root, paragraph):
+    """Return the source node and styled scalars when its text axis has only soft breaks."""
+    items = root.findall(HANGUL + "p")
+    if not 0 <= paragraph < len(items):
+        raise ValueError(BREAK_TARGET)
+    target = items[paragraph]
+    characters = []
+    for run in target:
+        if run.tag == HANGUL + "linesegarray":
+            if any(segment.tag != HANGUL + "lineseg" or len(segment) for segment in run):
+                raise ValueError(SOFT_BREAK_MISMATCH)
+            continue
+        if run.tag != HANGUL + "run" or set(run.attrib) != {"charPrIDRef"}:
+            raise ValueError(SOFT_BREAK_MISMATCH)
+        style = run.get("charPrIDRef")
+        for node in run:
+            if node.tag != HANGUL + "t" or node.attrib or any(
+                br.tag != HANGUL + "lineBreak" or br.attrib or br.text or len(br) for br in node
+            ):
+                raise ValueError(SOFT_BREAK_MISMATCH)
+            if any("\n" in value for value in (node.text or "", *(br.tail or "" for br in node))):
+                raise ValueError(SOFT_BREAK_MISMATCH)
+            characters.extend((char, style) for char in node_text(node))
+    return target, characters
+
+
+def has_plain_soft_breaks(data, section, paragraph, original):
+    with open_package(data) as archive:
+        _, characters = soft_break_paragraph(parse_part(archive, f"Contents/section{section}.xml"), paragraph)
+    return "\n" in original and "".join(char for char, _ in characters) == original
+
+
+def soft_break_checkpoint(source, exported, section, paragraph, first, last, inserted):
+    """Keep source parts and siblings; copy the engine's verified edit and line layout."""
+    path = f"Contents/section{section}.xml"
+    with open_package(source) as original, open_package(exported) as edited:
+        root = parse_part(original, path)
+        old, before = soft_break_paragraph(root, paragraph)
+        new, after = soft_break_paragraph(parse_part(edited, path), paragraph)
+        end = first + len(inserted)
+        if not 0 <= first <= last <= len(before) or any(char == "\n" for char, _ in before[first:last]):
+            raise ValueError(SOFT_BREAK_MISMATCH)
+        neighboring_styles = {before[at][1] for at in (first - 1, last) if 0 <= at < len(before)}
+        if (after[:first] != before[:first] or after[end:] != before[last:]
+                or "".join(char for char, _ in after[first:end]) != inserted
+                or any(style not in neighboring_styles for _, style in after[first:end])
+                or any(old.get(key) != new.get(key) for key in ("paraPrIDRef", "styleIDRef"))):
+            raise ValueError(SOFT_BREAK_MISMATCH)
+        old[:] = list(new)
+        return rewrite_package(original, {path: root})
 
 
 def blank_paragraph(paragraph):

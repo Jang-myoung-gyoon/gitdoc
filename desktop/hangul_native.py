@@ -24,6 +24,28 @@ UNPACKED_LIMIT = 96 * 1024 * 1024
 WORKER_FOOTPRINT_LIMIT = 768 * 1024 * 1024
 
 
+def native_body_text(text, *, existing_breaks=True):
+    return len(text) <= 20_000 and all(
+        (existing_breaks and char == "\n")
+        or (ord(char) >= 32 and not 127 <= ord(char) <= 159
+            and char not in "\u2028\u2029\ufffc\ufffe\uffff")
+        for char in text
+    )
+
+
+def native_preserves_breaks(original, first, last, inserted, *, inferred=False):
+    if not 0 <= first <= last <= len(original):
+        return False
+    if "\n" in original and inserted and first == last:
+        # A maximal common prefix can move an insertion across repeated glyphs.
+        if inferred and first > 0 and original[first - 1] == inserted[-1]:
+            return False
+    return (
+        native_body_text(original) and native_body_text(inserted, existing_breaks=False)
+        and "\n" not in original[first:last]
+    )
+
+
 class ProcessUsage(ctypes.Structure):
     """Darwin RUSAGE_INFO_V0."""
     _fields_ = [
@@ -231,11 +253,9 @@ class NativeHangul:
             raise ValueError("native worker frame mismatch")
 
 
-def native_body_text(text):
-    return len(text) <= 20_000 and all(
-        char == "\n" or ord(char) >= 32 and not 127 <= ord(char) <= 159 and char not in "\ufffe\uffff"
-        for char in text
-    )
+def native_body_replacement(original, edited, first, last, inserted, *, inferred):
+    return (native_body_text(edited)
+            and native_preserves_breaks(original, first, last, inserted, inferred=inferred))
 
 
 def native_text_replacement(original, edited, replacement=None):

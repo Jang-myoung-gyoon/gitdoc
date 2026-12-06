@@ -68,6 +68,8 @@ The test retains before, draft, confirmed, and diff PNGs with layout and timing 
 
 Run `native_hangul_input_draft_uses_one_canvas` with a fresh synthetic database for each format. Set `DOCVERS_QA_FORMAT` to `hwp` or `hwpx`, and `DOCVERS_QA_ARTIFACTS` to the directory containing the four-page `mixed.hwp` or `mixed.hwpx` fixture. Page 1 has the mixed-format `가B1` paragraph from the lower-line pixel probe. The test saves framebuffer PNGs and checks that inserting `X` changes the input region and leaves the protected lower crop identical. It also exercises IME, paste, stale replies, hit-testing, and undo/redo.
 
+Run `native_hangul_input_draft_after_existing_break` with the same fixture and a fresh database. The target paragraph needs an existing explicit line break and the following `후속 S90` paragraph. The test starts at the first caret after the break and compares the following paragraph's pixels through typing, IME, and save and reopen.
+
 ## Candidate validation
 
 The offscreen run from base `6e2700e0f981a1d9804e75d4af246baf1b9e190b` used the Apple Software Renderer. All 36 edits changed the selected pixels and passed the per-frame revision, formatting, and structure checks. Every frame exceeded 500 ms. The median paint time for the changed frame alone was 412–478 ms. Requesting an accelerated CGL pixel format returned error 10002 with zero formats. The measured build used release optimization, retained font resources, and partial texture uploads.

@@ -10,7 +10,7 @@ import time
 from collections import deque
 from contextlib import suppress
 from functools import lru_cache
-from hashlib import md5
+from hashlib import md5, sha256
 from io import BytesIO
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -372,6 +372,64 @@ def convert_once(source, destination, extension, *, page_range=None, hidden_slid
         run_office_converter(command, args, profile, folder, env)
         return
     run_converter(args, folder, env)
+
+
+def docx_layout_worker():
+    # The packaged Rust helper also serves PDF edits. The desktop bridge
+    # supplies its sibling path for source builds.
+    override = os.environ.get("DOCVERS_DOCX_LAYOUT")
+    if override:
+        candidate = Path(override)
+    elif PACKAGED:
+        return packaged_tool("gitdoc-pdf")
+    else:
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or Path(__file__).parent / "desktop/native/target")
+        candidate = target / "debug" / ("gitdoc-pdf.exe" if os.name == "nt" else "gitdoc-pdf")
+    return candidate.resolve() if candidate.is_file() else None
+
+
+def render_docx_layout(worker, model, destination):
+    """Run the compositor against a validated OOXML layout model."""
+    with WORKERS, render_trace.span("docx_rust_layout", extension="docx") as trace:
+        process = subprocess.run(
+            [str(worker), "--layout-docx", str(destination)],
+            input=json.dumps(model, ensure_ascii=False).encode("utf-8"),
+            capture_output=True, timeout=12, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        trace["returncode"] = process.returncode
+        if process.returncode or not destination.is_file() or not 0 < destination.stat().st_size <= MAX_PREVIEW:
+            raise PreviewError("Rust 조판의 지원 범위를 벗어났거나 미리보기를 생성할 수 없습니다.")
+        return json.loads(process.stdout)
+
+
+def docx_reader_preview(digest, load_content):
+    """Use the body compositor for the desktop reader beside the editor."""
+    worker = docx_layout_worker()
+    if worker is None:
+        return None
+    from desktop import docx_layout
+    try:
+        model, _ = docx_layout.model(load_content())
+        inputs = [worker, *(Path(font["path"]) for font in model["fonts"])]
+        fingerprints = []
+        for path in inputs:
+            info = path.stat()
+            fingerprints.append((str(path), info.st_size, info.st_mtime_ns))
+        policy = sha256(json.dumps(fingerprints).encode()).hexdigest()
+        cache = CACHE / "docx-rust"
+        cache.mkdir(parents=True, exist_ok=True)
+        path = cache / f"{digest}-{policy}.pdf"
+        if path.is_file():
+            return path
+        with tempfile.TemporaryDirectory(dir=cache) as folder:
+            staged = Path(folder) / "reader.pdf"
+            render_docx_layout(worker, dict(model, number=1), staged)
+            read_page_dimensions(staged)
+            staged.replace(path)
+        return path
+    except (docx_layout.UnsupportedDocx, OSError, PreviewError, subprocess.SubprocessError, json.JSONDecodeError):
+        return None
 
 
 def read_page_dimensions(path):

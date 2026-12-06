@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+from shutil import copyfile
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -18,7 +19,7 @@ from test_hangul_text_edit_preservation import character_properties, native_pixe
 import store
 
 
-def make_fixtures(folder, rhwp):
+def make_fixtures(folder, rhwp, original="가A12  mixed 한글 Z89", style_start=6):
     def run(*args):
         subprocess.run([rhwp, *map(str, args)], cwd=folder, check=True, capture_output=True,
                        env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"), timeout=30)
@@ -27,9 +28,8 @@ def make_fixtures(folder, rhwp):
     spec.write_text('{"version":"1","blocks":[]}')
     blank = folder / "blank.hwpx"
     run("scaffold", spec, "--format", "hwpx", "-o", blank)
-    original = "가A12  mixed 한글 Z89"
     data = rendered_sample(blank.read_bytes(), original, page_height=48000)
-    for paragraph, value, start in ((1, original, 6), (2, "후속 S90", 1)):
+    for paragraph, value, start in ((1, original, style_start), (2, "후속 S90", 1)):
         for operation, setting in (
             ("bold", True), ("italic", True), ("underline", True), ("strike", True),
             ("font", "Arial"), ("size", 16), ("color", "B12C68"),
@@ -48,6 +48,113 @@ def make_fixtures(folder, rhwp):
 @unittest.skipUnless(native_worker() and os.environ.get("DOCVERS_RHWP"),
                      "requires the macOS native Hangul worker and rhwp v0.9.0")
 class NativeDraftFrames(unittest.TestCase):
+    def test_existing_breaks_use_resident_renderer_until_reopen(self):
+        original = "가B12 mixed\n다E34 서식"
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            fixtures, _, convert = make_fixtures(folder, os.environ["DOCVERS_RHWP"],
+                                                original, original.index("\n") + 1)
+            with patch.object(store, "DATABASE", folder / "synthetic.sqlite3"):
+                store.initialize()
+                for path in fixtures:
+                    line_break = original.index("\n")
+                    for case, paragraph, text, offset, inserted in (
+                        ("soft-before", 1, original, line_break, "X"),
+                        ("soft-after", 1, original, line_break + 1, "한"),
+                        ("hard-before", 1, original, len(original), "X"),
+                        ("hard-after", 2, "후속 S90", 0, "한"),
+                    ):
+                        with self.subTest(format=path.suffix, case=case), closing(CanvasSession()) as canvas:
+                            self.check_existing_break(canvas, path, case, paragraph, text, offset, inserted, convert)
+
+    def check_existing_break(self, canvas, path, case, paragraph_index, original, offset, inserted, convert):
+        def open_document(file):
+            doc = register(str(file), file.name)
+            version = detail(doc, "main")["branch"]["head_id"]
+            return doc, canvas.open(doc, "main", version, 1)
+
+        doc, opened = open_document(path)
+        paragraph = next(item for item in opened["objects"] if item["text"] == original)
+        target = {"id": paragraph["id"]}
+        self.assertTrue(paragraph["native_body"])
+        worker = canvas.working.native
+        before = native_pixels(opened)
+        if case == "soft-before":
+            lower_top = int(paragraph["hangul_rows"][1][1] * before.height)
+        elif case == "hard-after":
+            lower_top = int(paragraph["box"][3] * before.height) + 2
+        else:
+            following = next(item for item in opened["objects"] if item["text"] == "후속 S90")
+            lower_top = int(following["box"][1] * before.height)
+        edited = original[:offset] + inserted + original[offset:]
+        # Existing control spans cannot be replaced by a draft request.
+        if "\n" in original:
+            line_break = original.index("\n")
+            rejected = canvas.hangul_draft(
+                number=1, revision=opened["edit_digest"], draft_generation=1, target=target,
+                text=original.replace("\n", "", 1), focus=line_break, selection=[line_break] * 2,
+                replacement=[line_break, line_break + 1],
+            )
+            self.assertTrue(rejected["draft_rejected"])
+        draft = canvas.hangul_draft(
+            number=1, revision=opened["edit_digest"], draft_generation=1, target=target,
+            text=edited, focus=offset + 1, selection=[offset + 1, offset + 1],
+            composition=[offset, offset + 1], replacement=[offset, offset],
+        )
+        self.assertIn("native_frame", draft)
+        self.assertTrue(draft["native_frame"]["composition"]["rects"])
+        drafted = native_pixels(draft)
+        self.assertEqual(drafted.size, before.size)
+        changed = ImageChops.difference(before, drafted).getbbox()
+        self.assertIsNotNone(changed)
+        self.assertLessEqual(changed[3], lower_top)
+        confirmed = canvas.page(number=1, text_edit={
+            "target": target, "text": edited, "hangul_replacement": [offset, offset],
+        })
+        self.assertIs(canvas.working.native, worker)
+        self.assertEqual(confirmed["text_backend"], "native-rhwp")
+        frame = confirmed["native_frame"]
+        self.assertEqual(frame["calls"]["renderDraft"], 1)
+        self.assertEqual(frame["calls"]["text"], 1)
+        self.assertEqual(frame["caret"]["rects"], [draft["native_frame"]["focus"]["rect"]])
+        self.assertEqual(native_pixels(confirmed).tobytes(), drafted.tobytes())
+        self.assertEqual(native_pixels(canvas.page(number=1, operation="undo")).tobytes(), before.tobytes())
+        self.assertEqual(native_pixels(canvas.page(number=1, operation="redo")).tobytes(), drafted.tobytes())
+
+        saved = canvas.save("Synthetic existing break", 1)
+        destination = path.with_name(f"saved-{case}{path.suffix}")
+        save_file(doc, saved["id"], str(destination), path.suffix[1:])
+        _, reopened = open_document(destination)
+        self.assertIn(edited, [item["text"] for item in reopened["objects"]])
+        self.assertEqual(native_pixels(reopened).tobytes(), drafted.tobytes())
+        inspected = (path, destination)
+        if path.suffix == ".hwp":
+            inspected = tuple(file.with_name(f"{file.name}-inspect.hwpx") for file in inspected)
+            for file, copy in zip((path, destination), inspected, strict=True):
+                convert("export-hwpx", file, copy)
+        old, new = [
+            [[(char, property_signature(props)) for char, props in row] for row in character_properties(file)]
+            for file in inspected
+        ]
+        observed = "".join(char for char, _ in new[paragraph_index])
+        self.assertEqual(observed, edited)
+        self.assertEqual(new[paragraph_index].pop(offset)[0], inserted)
+        self.assertEqual(old, new)
+
+        if output := os.environ.get("DOCVERS_NATIVE_HANGUL_QA_OUTPUT"):
+            evidence = Path(output) / "existing-break" / path.suffix[1:] / case
+            evidence.mkdir(parents=True, exist_ok=True)
+            for file in (path, destination):
+                copyfile(file, evidence / file.name)
+            before.save(evidence / "before.png")
+            drafted.save(evidence / "draft.png")
+            (evidence / "observed.json").write_text(json.dumps({
+                "original": original, "expected": edited, "observed": observed,
+                "backend": confirmed["text_backend"], "calls": frame["calls"],
+                "changed_bounds": changed, "protected_region_top": lower_top,
+                "draft_confirmed_reopened_pixels_match": True, "original_character_styles_match": True,
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+
     def test_composition_cancel_commit_and_reopen(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory)
