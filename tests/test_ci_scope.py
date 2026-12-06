@@ -1,14 +1,49 @@
 import functools
 import importlib.util
+import os
+import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("ci_scope", Path(__file__).resolve().parents[1] / ".github/scripts/ci_scope.py")
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("ci_scope", ROOT / ".github/scripts/ci_scope.py")
 scope = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scope)
+WORKFLOW = (ROOT / ".github/workflows/document-objects.yml").read_text(encoding="utf-8")
+OFFICE_RUNNER = (ROOT / ".github/ci/run_office_tests.sh").read_text(encoding="utf-8")
+
+
+def office_suite_commands():
+    """Map each case arm of run_office_tests.sh to its unittest invocations."""
+    arms, current = {}, None
+    for line in OFFICE_RUNNER.splitlines():
+        label = re.match(r"^  ([a-z-]+)\)", line)
+        if label:
+            current = label.group(1)
+            arms[current] = []
+        if current and "python -m unittest" in line:
+            command = line.split("python -m unittest", 1)[1].rstrip(" \\")
+            arms[current].append(command.split("||")[0].strip())
+        elif current and arms[current] and line.strip().startswith("-k "):
+            arms[current][-1] += " " + line.strip().split("||")[0].strip()
+    return arms
+
+
+def gate_script():
+    lines = WORKFLOW.splitlines()
+    start = next(i for i, line in enumerate(lines) if "name: Verify every selected regression" in line)
+    run = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |")
+    indent = len(lines[run + 1]) - len(lines[run + 1].lstrip())
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) < indent:
+            break
+        body.append(line[indent:])
+    return "\n".join(body) + "\n"
 
 
 class CIScopeTests(unittest.TestCase):
@@ -68,6 +103,76 @@ class CIScopeTests(unittest.TestCase):
                 matrix = scope.document_matrix(suites, scope.office_groups(paths))["include"]
                 self.assertEqual(tuple(row["group"] for row in matrix if row["suite"] == "office"), expected_jobs)
                 self.assertEqual(tuple(row["group"] for row in matrix if row["cache_writer"]), expected_jobs[:1])
+
+    def test_word_jobs_run_each_former_word_case_exactly_once(self):
+        arms = office_suite_commands()
+        self.assertEqual(tuple(arm for arm in arms if arm.startswith("word-")), scope.WORD_GROUPS)
+        word = [command for group in scope.WORD_GROUPS for command in arms[group]]
+        # The former single Word job: objects, DOCX, Office formats and two rendered pixel checks.
+        expected = [
+            "discover -s tests -p test_document_objects.py -k WordDocumentObjectTests -v",
+            "discover -s tests -p 'test_docx_*.py' -v",
+            "discover -s tests -p 'test_office_*.py' -v",
+            "discover -s tests -p test_office_text_edit_style_ranges.py "
+            "-k '*WordRangePreservationTests.*rendered_and_reopened' -v",
+            "discover -s tests -p test_docx_editor_selection.py "
+            "-k test_multiblock_font_and_size_save_and_render_reopened_docx -v",
+        ]
+        self.assertCountEqual(word, expected)
+        self.assertEqual(len(word), len(set(word)))
+        # Rendering checks run only in the pixel job; the remaining Word jobs keep their default conditions.
+        pixel_arm = OFFICE_RUNNER.split("word-pixels)", 1)[1].split(";;", 1)[0]
+        self.assertIn("DOCVERS_QA_RENDER_WORD=1", pixel_arm)
+        self.assertEqual(OFFICE_RUNNER.count("DOCVERS_QA_RENDER_WORD"), 1)
+        self.assertIn("exit \"$failed\"", pixel_arm)
+        for group in ("slides", "spreadsheet", "shared"):
+            self.assertTrue(arms[group])
+            self.assertFalse(any("test_docx_" in command or "Word" in command for command in arms[group]))
+
+    def test_word_jobs_keep_isolation_unique_artifacts_and_single_cache_writer(self):
+        self.assertIn("name: document-objects (${{ matrix.group || matrix.suite }})", WORKFLOW)
+        self.assertIn("docker run --rm --network none", WORKFLOW.split("id: office-regression", 1)[1].split("- name:", 1)[0])
+        self.assertIn("name: document-text-pixels-${{ matrix.group || matrix.suite }}-${{ github.sha }}", WORKFLOW)
+        self.assertIn("name: converter-install-office-${{ matrix.group }}", WORKFLOW)
+        writers = [line for line in WORKFLOW.splitlines() if "matrix.cache_writer" in line]
+        self.assertEqual(len(writers), 2)
+        self.assertTrue(all("refs/heads/main" in line and "cache-hit != 'true'" in line for line in writers))
+        self.assertEqual(WORKFLOW.count("uses: actions/cache/restore@v4"), 2)
+        for group in scope.WORD_GROUPS:
+            key = group.replace("-", "_")
+            self.assertIn(f"{key}: ${{{{ steps.word-complete.outputs.{key} }}}}", WORKFLOW)
+            self.assertIn(f"${{{{ needs.document-objects.outputs.{key} }}}}", WORKFLOW)
+            self.assertIn(f'"${{{key.upper()}:-skipped}}" {group}', WORKFLOW)
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is required to execute the merge gate")
+    def test_required_gate_blocks_a_failed_or_missing_word_job(self):
+        script = gate_script()
+        word_keys = [group.replace("-", "_").upper() for group in scope.WORD_GROUPS]
+        passing = {
+            "SCOPE_RESULT": "success", "ENGINE": "true", "ENGINE_RESULT": "success", "WORD": "true",
+            **dict.fromkeys(word_keys, "success"),
+            "DESKTOP": "false", "DESKTOP_RESULT": "skipped", "BROWSER": "false", "BROWSER_RESULT": "skipped",
+            "GRAPH": "false", "GRAPH_RESULT": "skipped",
+        }
+
+        def gate(**changes):
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **passing, **changes}
+            return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+
+        self.assertEqual(gate().returncode, 0, gate().stderr)
+        self.assertEqual(gate(WORD="false", **dict.fromkeys(word_keys, "")).returncode, 0)
+        for key, group in zip(word_keys, scope.WORD_GROUPS):
+            with self.subTest(group=group, case="failed"):
+                result = gate(ENGINE_RESULT="failure", **{key: ""})
+                self.assertNotEqual(result.returncode, 0)
+            with self.subTest(group=group, case="missing"):
+                # The matrix may succeed overall while one selected Word job never reported completion.
+                result = gate(**{key: ""})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{group} expected=true result=skipped", result.stderr)
+            with self.subTest(group=group, case="unexpected"):
+                unexpected = {**dict.fromkeys(word_keys, ""), key: "success"}
+                self.assertNotEqual(gate(WORD="false", **unexpected).returncode, 0)
 
     def test_office_groups_preserve_shared_consumers(self):
         for paths, expected in (
