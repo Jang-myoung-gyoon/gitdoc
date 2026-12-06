@@ -30,6 +30,7 @@ from editing import (
 )
 from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
+from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
 from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
@@ -131,6 +132,12 @@ def view(doc, ids, mode="auto", row_key=None):
     result["diff"] = "\n".join(diff)
     if result.get("delimited"):
         return result
+    decks = legacy_slide_decks(doc, records) if mode == "auto" else None
+    if decks is not None:
+        # Supported binary PPT opens from its slide records without a converter.
+        slides, pairs = slide_view(decks)
+        return dict(result, pages=0, slides=slides, slide_pairs=pairs, counts=[len(deck) for deck in decks],
+                    faults=[])
     if mode == "auto" and all(row["extension"] in WORKBOOK_EXTENSIONS for row in records):
         try:
             books = [read_workbook(row["extension"], content(doc, row["id"]), visible_only=True) for row in records]
@@ -150,6 +157,18 @@ def view(doc, ids, mode="auto", row_key=None):
                 pdfium_directory=str(Path(pypdfium2_raw.__file__).resolve().parent),
                 pdf_comparison=len(records) == 2 and all(row["extension"] == "pdf" for row in records),
                 pdf_notes=len(records) == 1 and records[0]["extension"] == "pdf")
+
+
+def legacy_slide_decks(doc, records):
+    if not records or any(row["extension"] != "ppt" for row in records):
+        return None
+    decks = []
+    for row in records:
+        slides = read_slides(content(doc, row["id"]))
+        if slides is None:
+            return None
+        decks.append(slides)
+    return decks
 
 
 def inspect_preview(record):

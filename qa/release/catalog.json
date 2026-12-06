@@ -784,6 +784,47 @@
       }
     },
     {
+      "id": "compare.legacy-slides",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "ppt"
+      ],
+      "entry_point": "PPT 버전 열기 → 두 버전 비교",
+      "fixture": "슬라이드 텍스트·표시 순서·숨김 여부를 미리 정한 합성 PowerPoint 97–2003 두 버전과 미지원(암호화 표시) 사본",
+      "steps": [
+        "두 버전을 각각 열어 슬라이드별 텍스트·순서·숨김 상태 확인",
+        "두 버전 비교에서 이동한 숨김 슬라이드의 변경이 같은 슬라이드 ID에 연결되는지 확인",
+        "지원 입력의 실행 기록에서 외부 변환기 호출 0건 확인",
+        "미지원 사본의 기존 처리 안내와 실행 전후 원본 해시 대조"
+      ],
+      "expected_target": "슬라이드 ID 기준으로 텍스트·표시 순서·숨김 변경만 비교 결과에 표시",
+      "expected_unchanged_neighbor": "변경하지 않은 슬라이드와 원본 PPT 바이트",
+      "evidence": [
+        "조작 전후 로그 또는 화면",
+        "원본 및 인접 대조 결과"
+      ],
+      "source_evidence": [
+        "legacy_slides.py",
+        "extract.py",
+        "desktop/bridge.py#view",
+        "tests/test_legacy_slides.py"
+      ],
+      "automation": "manual",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "격리 합성 PPT 두 버전으로 설치 앱의 보기·비교를 구동하고 슬라이드 대응과 변환기 미실행을 단언한 뒤 결과 증거를 보관한다."
+      }
+    },
+    {
       "id": "viewer.navigation",
       "surface": [
         "desktop",

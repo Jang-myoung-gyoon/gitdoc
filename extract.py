@@ -15,6 +15,7 @@ from pypdf import PdfReader
 
 from delimited import lines as table_lines, records
 from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, ODF_MIMETYPES
+from legacy_slides import aligned_comparison_text, read_slides, slide_lines
 
 OLE = bytes.fromhex("D0CF11E0A1B11AE1")
 ZIP_MARKERS = {
@@ -174,6 +175,8 @@ def odf_lines(data, *, native_text=False):
 def comparison_text(version):
     text = version["extracted"]
     extension = version["extension"]
+    if extension == "ppt" and (aligned := aligned_comparison_text(text)) is not None:
+        return aligned
     tag = "페이지" if extension == "pdf" else "슬라이드" if extension in ("pptx", "pptm") else None
     if tag is None:
         return text
@@ -198,6 +201,9 @@ def extract(extension, data):
             if any(line.strip() for line in lines):
                 yield f"[페이지 {number}]"
                 yield from lines
+    elif extension == "ppt" and (slides := read_slides(data)) is not None:
+        # Supported binary decks are read directly; others keep the converter path below.
+        yield from slide_lines(slides)
     elif extension == "xls":
         workbook = xlrd.open_workbook(file_contents=data, on_demand=True)
         try:
