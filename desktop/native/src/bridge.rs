@@ -400,6 +400,15 @@ pub(crate) fn engine_command(
             command.env("DOCVERS_PDF_EDITOR", editor);
         }
     }
+    if std::env::var_os("DOCVERS_DOCX_LAYOUT").is_none()
+        && let Ok(executable) = std::env::current_exe()
+    {
+        let mut layout = executable.with_file_name("gitdoc-pdf");
+        layout.set_extension(std::env::consts::EXE_EXTENSION);
+        if layout.is_file() {
+            command.env("DOCVERS_DOCX_LAYOUT", layout);
+        }
+    }
     #[cfg(target_os = "macos")]
     if std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_none()
         && let Ok(executable) = std::env::current_exe()

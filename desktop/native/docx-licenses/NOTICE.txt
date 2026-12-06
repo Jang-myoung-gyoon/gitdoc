@@ -1,0 +1,9 @@
+GitDoc DOCX layout component
+
+Rustybuzz is a Rust port of HarfBuzz by the HarfBuzz developers and
+Yevhenii Reizner. The font outline and text shaping component combines
+rustybuzz, ttf-parser and the dependencies identified by Cargo.lock.
+
+The adjacent files retain the license notices for the dependencies introduced
+by the DOCX layout component. The NanumMyeongjo font files carry their OFL
+license in assets/fonts/nanummyeongjo.

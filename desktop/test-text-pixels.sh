@@ -4,8 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 suite=${1:-all}
 case "$suite" in
-    all|engine-hangul|engine-office|engine-word-render|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx) ;;
-    *) printf '%s\n' "Usage: $0 [all|engine-hangul|engine-office|engine-word-render|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
+    all|engine-hangul|engine-office|engine-word-render|docx-rust|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx) ;;
+    *) printf '%s\n' "Usage: $0 [all|engine-hangul|engine-office|engine-word-render|docx-rust|engine-pptx-render|engine-pdf|native|widget-rgb|widget-size|hwp|hwpx|doc|docx|pptx]" >&2; exit 2 ;;
 esac
 if [ "$#" -gt 1 ]; then
     printf '%s\n' 'Specify one suite per invocation.' >&2
@@ -123,6 +123,34 @@ case "$suite" in
     all|engine-word-render)
         DOCVERS_QA_RENDER_WORD=1 run word-render "$DOCVERS_PYTHON" -m unittest discover -s tests \
             -p test_office_text_edit_style_ranges.py -k '*WordRangePreservationTests.*rendered_and_reopened' -v ;;
+esac
+case "$suite" in
+    docx-rust)
+        # Keep helper discovery and cache data in this synthetic workspace.
+        if [ -z "${DOCVERS_DOCX_LAYOUT:-}" ]; then
+            target="${CARGO_TARGET_DIR:-$PWD/desktop/native/target}"
+            run docx-rust-build cargo build --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-pdf
+            case "$(uname -s)" in
+                MINGW*|MSYS*|CYGWIN*) suffix=.exe ;;
+                *) suffix= ;;
+            esac
+            DOCVERS_DOCX_LAYOUT="$target/debug/gitdoc-pdf$suffix"
+            export DOCVERS_DOCX_LAYOUT
+        fi
+        [ -x "$DOCVERS_DOCX_LAYOUT" ] || exit 1
+        GITDOC_DOCX_RUST_EVIDENCE="$qa" python_test test_docx_rust_layout
+        if [ "$(uname -s)" = Darwin ]; then
+            mkdir "$qa/docx-native"
+            sentinel="$qa/docx-native/soffice"
+            cat > "$sentinel" <<'EOF'
+#!/bin/sh
+printf '%s\n' called >> "$(dirname "$0")/soffice.log"
+exit 67
+EOF
+            chmod 700 "$sentinel"
+            DOCVERS_DB="$qa/docx-native/synthetic.sqlite3" DOCVERS_SOFFICE="$sentinel" \
+                GITDOC_RENDER_TRACE="$qa/docx-native/trace.jsonl" run docx-rust-native native native_rust_docx_input_drag_and_reopen_without_office -- --ignored --nocapture
+        fi ;;
 esac
 case "$suite" in
     all|engine-pptx-render)
