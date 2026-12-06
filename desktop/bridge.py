@@ -529,6 +529,13 @@ class CanvasSession:
                 result["request_sequence"] = sequence
         return result
 
+    @traced("deck_hangul_draft")
+    def hangul_draft(self, generation=None, **params):
+        working = self.active(generation)
+        if self.extension not in ("hwp", "hwpx"):
+            raise ValueError("한글 본문 편집을 다시 시작하세요.")
+        return working.hangul_draft(**params)
+
     def active(self, generation=None, sequence=None):
         if (self.working is None or generation is not None and generation != self.generation
                 or sequence is not None and sequence <= max(self.edit_sequence, self.preview_sequence)):
@@ -648,6 +655,7 @@ OPERATIONS = {
     "sheet_save": save_worksheet,
     "deck_open": canvas_editor.open, "deck_page": canvas_editor.page, "deck_font_preview": canvas_editor.font_preview,
     "deck_previews": canvas_editor.previews, "hangul_page_preview": canvas_editor.hangul_page_preview,
+    "deck_hangul_draft": canvas_editor.hangul_draft,
     "deck_save": canvas_editor.save, "deck_close": canvas_editor.close,
 }
 

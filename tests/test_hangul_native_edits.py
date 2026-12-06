@@ -95,6 +95,14 @@ class NativeTextRouting(unittest.TestCase):
             instance.native_text(source, identity, original, edited)
             self.assertEqual(worker.calls[0][3:], expected)
 
+    def test_explicit_replacement_keeps_the_selected_repeated_glyph_boundary(self):
+        source = package("<p/>")
+        worker = FakeWorker(package("<p>x</p>"))
+        instance, identity = editor(source, worker, "가가")
+        self.addCleanup(instance.directory.cleanup)
+        instance.native_text(source, identity, "가가", "가가가", [1, 1])
+        self.assertEqual(worker.calls[0][3:], (1, 1, "가"))
+
     def test_unsupported_text_stays_on_legacy_path(self):
         source = package("<p/>")
         worker = FakeWorker(package("<p>x</p>"))
