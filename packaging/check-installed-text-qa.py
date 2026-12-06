@@ -17,7 +17,9 @@ REQUIRED_CASES = {
     "pptx": ("centered-enter", "frame-size", "frame-color", "group-edit", "table-edit", "block-replace"),
     "ppt": ("block-replace",),
     "pptm": ("block-replace",),
-    "odp": ("block-replace",),
+    # native-text-replace: empty-cache open, phrase replace, new ODP version, cache reset and reopen
+    # with no converter call, compared with the original outside the edited text.
+    "odp": ("block-replace", "native-text-replace"),
     "xls": ("cell-newline",),
     "xlsx": ("cell-newline",),
     "xlsm": ("cell-newline",),
