@@ -1,0 +1,19 @@
+name: macOS Hangul worker
+description: Restore an exact Hangul worker build or compile it from pinned inputs
+runs:
+  using: composite
+  steps:
+    - name: Fingerprint the Hangul worker inputs
+      id: key
+      shell: sh
+      run: |
+        set -eu
+        key=$(sh packaging/macos-hangul-worker.sh --key)
+        printf 'cache=macos-hangul-worker-v1-%s\n' "$key" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      with:
+        path: dist/cache/hangul-worker-ci
+        key: ${{ steps.key.outputs.cache }}
+    - name: Prepare the Hangul worker
+      shell: sh
+      run: sh packaging/macos-hangul-worker.sh --prepare "$GITHUB_WORKSPACE/dist/cache/hangul-worker-ci"
