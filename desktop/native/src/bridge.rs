@@ -84,6 +84,14 @@ pub(crate) fn decode_canvas_preview(value: &Value) -> Result<Option<PageImage>, 
     {
         return Err("한글 프레임과 편집 좌표의 버전이 일치하지 않습니다.".into());
     }
+    let generation = value["draft_generation"].as_u64();
+    if generation != frame["draft_generation"].as_u64()
+        || generation == Some(0)
+        || !value["draft_generation"].is_null() && generation.is_none()
+        || !frame["draft_generation"].is_null() && generation.is_none()
+    {
+        return Err("한글 프레임과 편집 좌표의 입력 세대가 일치하지 않습니다.".into());
+    }
     let dimension = |name| {
         frame[name].as_u64().filter(|value| (1..=4096).contains(value))
             .map(|value| value as usize).ok_or("한글 프레임 크기를 확인할 수 없습니다.")
@@ -319,6 +327,54 @@ fn writer_preview_batches_stop_at_the_next_command_or_session() {
     assert_eq!(next.unwrap().scope, 3);
 }
 
+fn latest_hangul_draft(mut draft: Message, input: &Receiver<Message>) -> (Message, Option<Message>) {
+    // Read only a bounded batch and leave commit, page and save commands in order.
+    for _ in 0..31 {
+        let Ok(next) = input.try_recv() else { break };
+        if next.op != draft.op || next.scope != draft.scope
+            || next.params["revision"] != draft.params["revision"]
+        {
+            return (draft, Some(next));
+        }
+        if next.params["draft_generation"].as_u64() >= draft.params["draft_generation"].as_u64() {
+            draft = next;
+        }
+    }
+    (draft, None)
+}
+
+#[cfg(test)]
+#[test]
+fn hangul_drafts_coalesce_by_generation_until_a_commit() {
+    let (send, input) = mpsc::channel();
+    let draft = |generation| Message {
+        op: "deck_hangul_draft", scope: 1, params: json!({
+            "revision": "base", "draft_generation": generation,
+        }),
+    };
+    send.send(draft(4)).unwrap();
+    send.send(draft(3)).unwrap();
+    send.send(Message {op: "deck_page", scope: 1, params: json!({})}).unwrap();
+    send.send(draft(5)).unwrap();
+    let (ready, barrier) = latest_hangul_draft(draft(2), &input);
+    assert_eq!(ready.params["draft_generation"], 4);
+    assert_eq!(barrier.unwrap().op, "deck_page");
+    assert_eq!(input.try_recv().unwrap().params["draft_generation"], 5);
+}
+
+#[cfg(test)]
+#[test]
+fn native_canvas_rejects_pixels_from_another_draft_generation() {
+    let revision = "a".repeat(64);
+    let mut value = json!({
+        "page": 1, "edit_digest": revision, "draft_generation": 7,
+        "native_frame": {"page": 1, "revision": revision, "draft_generation": 6},
+    });
+    let generation_error = decode_canvas_preview(&value).unwrap_err();
+    value["native_frame"]["draft_generation"] = json!(7);
+    assert_ne!(decode_canvas_preview(&value).unwrap_err(), generation_error);
+}
+
 impl Bridge {
     /// A bridge backed by plain channels, for tests that answer requests themselves.
     #[cfg(test)]
@@ -426,6 +482,9 @@ impl Bridge {
                 if owned.closing() {
                     break;
                 }
+                if request.op == "deck_hangul_draft" {
+                    (request, pending) = latest_hangul_draft(request, &input);
+                }
                 if matches!(request.op, "deck_open" | "deck_close" | "deck_save") {
                     editor_image = None;
                 }
@@ -460,7 +519,11 @@ impl Bridge {
                     let _ = call("deck_previews", &params);
                     continue;
                 }
-                if matches!(request.op, "deck_open" | "deck_page" | "deck_save" | "deck_close" | "hangul_page_preview") {
+                if matches!(
+                    request.op,
+                    "deck_open" | "deck_page" | "deck_save" | "deck_close"
+                        | "hangul_page_preview" | "deck_hangul_draft"
+                ) {
                     request.params["generation"] = json!(request.scope);
                 }
                 let mut images = Vec::new();
@@ -505,6 +568,20 @@ impl Bridge {
                             Ok(value)
                         })
                     }
+                    "deck_hangul_draft" => call(request.op, &request.params).and_then(|value| {
+                        if value["edit_digest"] != request.params["revision"]
+                            || value["draft_generation"] != request.params["draft_generation"]
+                        {
+                            return Err("한글 초안 응답의 버전이 일치하지 않습니다.".into());
+                        }
+                        if value["draft_rejected"] != true {
+                            if !value["native_frame"].is_object() {
+                                return Err("한글 초안 프레임이 없습니다.".into());
+                            }
+                            images.push(decode_canvas_preview(&value)?);
+                        }
+                        Ok(value)
+                    }),
                     "deck_save" => call(request.op, &request.params).map(|mut value| {
                         if let Some(frame) = value.as_object_mut().and_then(|v| v.remove("committed_frame")) {
                             images.push(decode_canvas_preview(&frame).ok().flatten());

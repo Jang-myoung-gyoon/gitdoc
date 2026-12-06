@@ -1,5 +1,8 @@
 //! Private, single-document worker. stdout is exclusively the framed protocol.
+mod draft;
 mod font_catalog;
+
+use draft::{Draft, TextEdit};
 
 use font_catalog::FontCatalog;
 use rhwp::DocumentCore;
@@ -15,9 +18,10 @@ use rhwp::renderer::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     error::Error,
     io::{self, BufRead, BufReader, BufWriter, Cursor, Read, Write},
+    ops::Range,
     path::PathBuf,
     time::Instant,
 };
@@ -130,6 +134,8 @@ struct Session {
     families: HashMap<String, Vec<i32>>,
     checkpoint: Vec<u8>,
     active_page: u32,
+    draft: Option<Draft>,
+    draft_generation: u64,
 }
 
 fn integer(request: &Value, key: &str) -> Outcome<u64> {
@@ -161,11 +167,13 @@ impl Session {
             families: HashMap::new(),
             checkpoint: if hwp { bytes.to_vec() } else { vec![] },
             active_page: 0,
+            draft: None,
+            draft_generation: 0,
         })
     }
 
     /// Validates the next revision and a body paragraph whose text still matches the caller.
-    fn target(&self, request: &Value, empty: bool) -> Outcome<(u64, usize, usize, usize, usize)> {
+    fn target(&self, request: &Value) -> Outcome<(u64, usize, usize, usize, usize)> {
         let next = integer(request, "next")?;
         if self.edits >= MAX_EDITS || self.revision.checked_add(1) != Some(next) {
             return Err("revision or edit limit".into());
@@ -184,7 +192,7 @@ impl Session {
         let count = original.text.chars().count();
         if original.text != request["text"].as_str().ok_or("missing target text")?
             || first > last
-            || (first == last && !empty)
+            || first == last
             || last > count
         {
             return Err("stale selection".into());
@@ -234,7 +242,8 @@ impl Session {
 
     /// Character format on a body range: `font` (family), `size` (pt) or `color` (RRGGBB).
     fn format(&mut self, request: &Value, fonts: &mut FontCatalog) -> Outcome<Vec<u8>> {
-        let (next, section, paragraph, first, last) = self.target(request, false)?;
+        self.discard_draft()?;
+        let (next, section, paragraph, first, last) = self.target(request)?;
         let property = if request["op"] == "font" {
             "font"
         } else {
@@ -288,43 +297,16 @@ impl Session {
 
     /// Replaces scalar range `[first, last)` of one body paragraph with single-line text.
     fn text(&mut self, request: &Value) -> Outcome<Vec<u8>> {
-        let (next, section, paragraph, first, last) = self.target(request, true)?;
-        let insert = request["insert"].as_str().ok_or("missing inserted text")?;
-        if insert.chars().count() > 20_000 || insert.chars().any(char::is_control) {
-            return Err("unsupported inserted text".into());
+        let next = integer(request, "next")?;
+        if self.edits >= MAX_EDITS || self.revision.checked_add(1) != Some(next) {
+            return Err("revision or edit limit".into());
         }
-        let original = request["text"].as_str().ok_or("missing target text")?;
-        let expected: String = original
-            .chars()
-            .take(first)
-            .chain(insert.chars())
-            .chain(original.chars().skip(last))
-            .collect();
-        if first == last && insert.is_empty() {
+        let edit = TextEdit::parse(request)?;
+        if edit.first == edit.last && edit.inserted.is_empty() {
             return Err("empty text edit".into());
         }
-        if last > first {
-            self.doc
-                .delete_text_native(section, paragraph, first, last - first)?;
-        }
-        if !insert.is_empty() {
-            self.doc
-                .insert_text_native(section, paragraph, first, insert)?;
-        }
-        let changed = self
-            .doc
-            .document()
-            .sections
-            .get(section)
-            .and_then(|s| s.paragraphs.get(paragraph))
-            .is_some_and(|p| p.text == expected);
-        if !changed {
-            // The session no longer matches the caller; it is discarded by the error exit.
-            return Err("native text edit diverged".into());
-        }
-        if !(1..=128).contains(&self.doc.page_count()) {
-            return Err("page limit".into());
-        }
+        let section = edit.section;
+        self.apply_committed_text(edit)?;
         self.commit(next, section, false)
     }
 
@@ -363,17 +345,9 @@ impl Session {
         };
         let mut output = Vec::new();
         if first == last {
-            // A collapsed caret sits on the leading edge of the next glyph, else after the previous.
-            let edge = if first < count {
-                rects(first, first + 1)?.into_iter().next().map(|r| (r, false))
-            } else if first > 0 {
-                rects(first - 1, first)?.into_iter().last().map(|r| (r, true))
-            } else {
-                None
-            };
-            if let Some((rect, trailing)) = edge.filter(|(rect, _)| rect.page == page) {
-                let x = rect.bounds.x + if trailing { rect.bounds.width } else { 0.0 };
-                output.push(json!([x, rect.bounds.y, x, rect.bounds.y + rect.bounds.height]));
+            let caret = self.doc.native_caret_rect(&at(first))?;
+            if caret.page == page {
+                output.push(json!([caret.x, caret.y, caret.x, caret.y + caret.height]));
             }
         } else {
             for rect in rects(first, last)? {
@@ -468,7 +442,7 @@ impl Session {
         };
         let reply = json!({
             "geometry": geometry, "glyphs": glyphs, "cell_rows": cell_rows,
-            "tables": tables, "revision": self.revision,
+            "tables": tables, "revision": self.revision, "draftProtocol": 1,
             "page_sizes": page_sizes,
             "width": raster.width, "height": raster.height, "caret": caret,
             "treeBuilds": rhwp::diagnostics::perf_counters::thread_page_tree_builds() - before,
@@ -481,7 +455,7 @@ impl Session {
         Ok((reply, xml, raster.bytes))
     }
 
-    fn visual_text(&self, page: u32, mut at: NativeTextPosition, text: &str)
+    fn visual_text(&self, page: u32, mut at: NativeTextPosition, text: &str, span: Range<usize>)
         -> Outcome<(Vec<Value>, Vec<Value>)>
     {
         let mut rows = Vec::new();
@@ -494,7 +468,8 @@ impl Session {
                 x: caret.x, y: caret.y, width: 0.0, height: caret.height,
             })
         };
-        for (offset, ch) in text.chars().enumerate() {
+        let end_offset = span.end;
+        for (offset, ch) in text.chars().enumerate().skip(span.start).take(span.len()) {
             at.scalar_offset = offset as u32;
             if matches!(ch, '\n' | '\u{b}') {
                 if let Some(line) = row.take().or_else(|| caret_bounds(&at).map(|b| VisualRow::new(offset, b))) {
@@ -511,7 +486,13 @@ impl Session {
             })?;
             let measured = rects.iter().find(|rect| rect.page == page).map(|rect| rect.bounds);
             let Some(bounds) = measured.or_else(|| caret_bounds(&at)) else {
-                return Ok((Vec::new(), Vec::new()));
+                if !at.cell_path.is_empty() {
+                    return Ok((Vec::new(), Vec::new()));
+                }
+                if let Some(line) = row.take() {
+                    rows.push(line.packed());
+                }
+                continue;
             };
             if let Some(line) = row.take_if(|line| !line.overlaps(bounds)) {
                 rows.push(line.packed());
@@ -525,7 +506,7 @@ impl Session {
         if let Some(line) = row {
             rows.push(line.packed());
         } else if text.is_empty() || hard_break {
-            at.scalar_offset = text.chars().count() as u32;
+            at.scalar_offset = end_offset as u32;
             if let Some(bounds) = caret_bounds(&at) {
                 rows.push(VisualRow::new(at.scalar_offset as usize, bounds).packed());
             }
@@ -560,7 +541,7 @@ impl Session {
                         section: section as u32, paragraph: paragraph as u32, scalar_offset: 0,
                         cell_path: vec![NativeCellPathEntry { control: control as u32, cell: index as u32, paragraph: 0 }],
                     };
-                    let Ok((rows, _)) = self.visual_text(page, position, &leaf.text) else { continue };
+                    let Ok((rows, _)) = self.visual_text(page, position, &leaf.text, 0..count) else { continue };
                     if !rows.is_empty() {
                         output.push(json!({"address":[section, paragraph, control],
                             "coordinate":[cell.row, cell.col], "text":leaf.text, "rows":rows}));
@@ -579,71 +560,85 @@ impl Session {
         budget: &mut usize,
     ) -> Outcome<Value> {
         let section = integer(placement, "section")? as u32;
-        let mut ids = HashSet::new();
-        let mut output = Vec::new();
+        let mut placed = BTreeMap::<u32, Range<usize>>::new();
         for column in placement["columns"].as_array().ok_or("missing columns")? {
             for item in column["items"].as_array().ok_or("missing items")? {
-                if item["kind"] != "fullParagraph" || item["isEndnote"] == true {
+                let lines = match item["kind"].as_str() {
+                    Some("fullParagraph") => 0..usize::MAX,
+                    Some("partialParagraph") => integer(item, "startLine")?.try_into()?
+                        ..integer(item, "endLine")?.try_into()?,
+                    _ => continue,
+                };
+                if item["isEndnote"] == true {
                     continue;
                 }
-                let paragraph = integer(item, "paraIndex")? as u32;
-                if !ids.insert(paragraph) {
-                    continue;
-                }
-                let Some(model) = self
-                    .doc
-                    .document()
-                    .sections
-                    .get(section as usize)
-                    .and_then(|s| s.paragraphs.get(paragraph as usize))
-                else {
-                    continue;
-                };
-                let count = model.text.chars().count();
-                *budget = budget.checked_sub(count.max(1)).ok_or("page glyph limit")?;
-                let position = NativeTextPosition {
-                    section,
-                    paragraph,
-                    scalar_offset: 0,
-                    cell_path: vec![],
-                };
-                if self
-                    .doc
-                    .check_native_interaction_support(&position)
-                    .is_err()
+                let paragraph = integer(item, "paraIndex")?.try_into()?;
+                placed.entry(paragraph).and_modify(|span| {
+                    span.start = span.start.min(lines.start);
+                    span.end = span.end.max(lines.end);
+                }).or_insert(lines);
+            }
+        }
+        let mut output = Vec::new();
+        for (paragraph, lines) in placed {
+            let Some(model) = self
+                .doc
+                .document()
+                .sections
+                .get(section as usize)
+                .and_then(|s| s.paragraphs.get(paragraph as usize))
+            else {
+                continue;
+            };
+            let count = model.text.chars().count();
+            let scalar = |line| model.line_segs.get(line).map_or(count,
+                |segment: &rhwp::model::paragraph::LineSeg| model.char_offsets.partition_point(
+                    |offset| *offset < segment.text_start));
+            let span = if lines.end == usize::MAX { 0..count } else { scalar(lines.start)..scalar(lines.end) };
+            *budget = budget.checked_sub(span.len().max(1)).ok_or("page glyph limit")?;
+            let position = NativeTextPosition {
+                section,
+                paragraph,
+                scalar_offset: 0,
+                cell_path: vec![],
+            };
+            if self
+                .doc
+                .check_native_interaction_support(&position)
+                .is_err()
+            {
+                continue;
+            }
+            let (rows, boxes) = self.visual_text(page, position, &model.text, span.clone())?;
+            let mut styles = Vec::new();
+            let info = &self.doc.document().doc_info;
+            let mut previous_style = None;
+            for (offset, ch) in model.text.chars().enumerate() {
+                if let Some(style) = model
+                    .char_shape_id_at(offset)
+                    .and_then(|id| info.char_shapes.get(id as usize))
                 {
-                    continue;
-                }
-                let (rows, boxes) = self.visual_text(page, position, &model.text)?;
-                let mut styles = Vec::new();
-                let info = &self.doc.document().doc_info;
-                let mut previous_style = None;
-                for (offset, ch) in model.text.chars().enumerate() {
-                    if let Some(style) = model
-                        .char_shape_id_at(offset)
-                        .and_then(|id| info.char_shapes.get(id as usize))
-                    {
-                        let relative = style.relative_sizes[detect_lang_category(ch)];
-                        let size = f64::from(style.base_size) * f64::from(relative) / 10_000.0;
-                        let color = style.text_color;
-                        if previous_style != Some((size, color)) {
-                            styles.push((
-                                offset,
-                                size,
-                                [color as u8, (color >> 8) as u8, (color >> 16) as u8],
-                            ));
-                            previous_style = Some((size, color));
-                        }
+                    let relative = style.relative_sizes[detect_lang_category(ch)];
+                    let size = f64::from(style.base_size) * f64::from(relative) / 10_000.0;
+                    let color = style.text_color;
+                    if previous_style != Some((size, color)) {
+                        styles.push((
+                            offset,
+                            size,
+                            [color as u8, (color >> 8) as u8, (color >> 16) as u8],
+                        ));
+                        previous_style = Some((size, color));
                     }
                 }
-                let mut baselines = baselines.remove(&(paragraph as usize)).unwrap_or_default();
-                baselines.sort_by_key(|(index, _, _)| *index);
-                baselines.dedup_by_key(|(index, _, _)| *index);
-                output.push(json!({
-                    "paragraph":paragraph, "text":model.text, "boxes":boxes,
-                    "styles":styles, "baselines":baselines, "rows":rows,
-                }));
             }
+            let mut baselines = baselines.remove(&(paragraph as usize)).unwrap_or_default();
+            baselines.sort_by_key(|(index, _, _)| *index);
+            baselines.dedup_by_key(|(index, _, _)| *index);
+            output.push(json!({
+                "paragraph":paragraph, "text":model.text, "boxes":boxes,
+                "styles":styles, "baselines":baselines, "rows":rows,
+                "first":span.start, "last":span.end,
+            }));
         }
         Ok(json!(output))
     }
@@ -695,13 +690,34 @@ fn main() -> Outcome<()> {
             let edited = match request["op"].as_str() {
                 Some("font" | "format") => current.format(&request, &mut fonts)?,
                 Some("text") => current.text(&request)?,
+                Some("renderDraft") => return current.render_draft(&request),
                 Some("render") => {
-                    return current.render(
-                        integer(&request, "page")?.try_into()?,
-                        request["catalog"] == true,
-                        &request["caret"],
-                        request["passive"] == true,
-                    );
+                    let requested = integer(&request, "page")?.try_into()?;
+                    let catalog = request["catalog"] == true;
+                    let caret = &request["caret"];
+                    if request["passive"] == true {
+                        return current.render_committed_preview(requested, catalog, caret);
+                    }
+                    current.discard_draft()?;
+                    let destination = if request["followCaret"] == true {
+                        (|| -> Outcome<u32> {
+                            let position = NativeTextPosition {
+                                section: integer(caret, "section")?.try_into()?,
+                                paragraph: integer(caret, "paragraph")?.try_into()?,
+                                scalar_offset: integer(caret, "last")?.try_into()?,
+                                cell_path: vec![],
+                            };
+                            Ok(current.doc.native_caret_rect(&position)?.page)
+                        })().ok()
+                    } else {
+                        None
+                    };
+                    let (mut frame, xml, pixels) =
+                        current.render(destination.unwrap_or(requested), catalog, caret, false)?;
+                    if let Some(page) = destination {
+                        frame["caretPage"] = json!(page);
+                    }
+                    return Ok((frame, xml, pixels));
                 }
                 _ => return Err("unsupported command".into()),
             };
