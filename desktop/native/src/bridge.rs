@@ -375,6 +375,43 @@ fn native_canvas_rejects_pixels_from_another_draft_generation() {
     assert_ne!(decode_canvas_preview(&value).unwrap_err(), generation_error);
 }
 
+pub(crate) fn engine_command(
+    root: &std::path::Path,
+    executable: OsString,
+    shared_checkout: Option<&std::path::Path>,
+) -> Command {
+    let mut command = Command::new(executable);
+    // A release package ignores the user's own Python settings and packages, and writes no bytecode.
+    if root.join("PACKAGED").is_file() {
+        command.args(["-E", "-s", "-B"]);
+        #[cfg(target_os = "macos")]
+        command.env("DOCVERS_REQUIRE_NATIVE_HANGUL", "1");
+    }
+    if let Some(checkout) = shared_checkout {
+        command.env("DOCVERS_SHARED_CHECKOUT", checkout);
+    }
+    command.current_dir(root).args(["-m", "desktop.bridge"]);
+    if std::env::var_os("DOCVERS_PDF_EDITOR").is_none()
+        && let Ok(executable) = std::env::current_exe()
+    {
+        let mut editor = executable.with_file_name("gitdoc-pdf");
+        editor.set_extension(std::env::consts::EXE_EXTENSION);
+        if editor.is_file() {
+            command.env("DOCVERS_PDF_EDITOR", editor);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_none()
+        && let Ok(executable) = std::env::current_exe()
+    {
+        let worker = executable.with_file_name("gitdoc-hangul-native");
+        if worker.is_file() {
+            command.env("DOCVERS_NATIVE_HANGUL_WORKER", worker);
+        }
+    }
+    command
+}
+
 impl Bridge {
     /// A bridge backed by plain channels, for tests that answer requests themselves.
     #[cfg(test)]
@@ -408,38 +445,8 @@ impl Bridge {
         let owner = Owner::default();
         let owned = owner.0.clone();
         let worker = std::thread::spawn(move || {
-            let mut command = Command::new(executable);
-            // A release package ignores the user's own Python settings and packages, and writes no bytecode.
-            if root.join("PACKAGED").is_file() {
-                command.args(["-E", "-s", "-B"]);
-            }
-            if let Some(checkout) = shared_checkout {
-                command.env("DOCVERS_SHARED_CHECKOUT", checkout);
-            }
-            command
-                .current_dir(&root)
-                .args(["-m", "desktop.bridge"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit());
-            if std::env::var_os("DOCVERS_PDF_EDITOR").is_none()
-                && let Ok(executable) = std::env::current_exe()
-            {
-                let mut editor = executable.with_file_name("gitdoc-pdf");
-                editor.set_extension(std::env::consts::EXE_EXTENSION);
-                if editor.is_file() {
-                    command.env("DOCVERS_PDF_EDITOR", editor);
-                }
-            }
-            #[cfg(target_os = "macos")]
-            if std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_none()
-                && let Ok(executable) = std::env::current_exe()
-            {
-                let worker = executable.with_file_name("gitdoc-hangul-native");
-                if worker.is_file() {
-                    command.env("DOCVERS_NATIVE_HANGUL_WORKER", worker);
-                }
-            }
+            let mut command = engine_command(&root, executable, shared_checkout.as_deref());
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;

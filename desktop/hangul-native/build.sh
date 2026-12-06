@@ -1,8 +1,8 @@
 #!/bin/sh
 # Compile this private binary in a copy of the pinned rhwp Cargo workspace.
 set -eu
-if [ "$#" -ne 2 ]; then
-    echo "usage: $0 /path/to/rhwp-v0.9.0-source /path/to/gitdoc-hangul-native" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    echo "usage: $0 /path/to/rhwp-v0.9.0-source /path/to/gitdoc-hangul-native [/absolute/path/to/Skia-archive]" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -34,7 +34,14 @@ with (workspace / "Cargo.toml").open("a") as manifest:
     manifest.write('\n[[bin]]\nname = "gitdoc-hangul-native"\npath = "src/bin/gitdoc-hangul-native.rs"\n')
 PY
 target=aarch64-apple-darwin
-CARGO_TARGET_DIR="$stage/target" CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
+build_target="${GITDOC_HANGUL_TARGET_DIR:-$stage/target}"
+features=native-skia
+if [ "$#" -eq 3 ]; then
+    # Packaging supplies a verified archive. Fail if Skia cannot consume it.
+    export SKIA_BINARIES_URL="file://$3"
+    features="$features,skia-safe/no-compile"
+fi
+CARGO_TARGET_DIR="$build_target" CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \
     "${CARGO:-cargo}" build --manifest-path "$stage/source/Cargo.toml" --locked --release \
-    --target "$target" --features native-skia --bin gitdoc-hangul-native
-install -m 0755 "$stage/target/$target/release/gitdoc-hangul-native" "$output"
+    --target "$target" --features "$features" --bin gitdoc-hangul-native
+install -m 0755 "$build_target/$target/release/gitdoc-hangul-native" "$output"

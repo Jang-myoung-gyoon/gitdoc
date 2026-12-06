@@ -1,10 +1,11 @@
 # macOS native Hangul canvas worker
 
-The worker builds inside the rhwp v0.9.0 Cargo workspace with its lockfile and the native Skia feature. Use a local copy of the v0.9.0 source release. The build copies the source before adding the worker binary and cached page-geometry entry point.
+The macOS arm64 package builds the worker inside the rhwp v0.9.0 Cargo workspace with its lockfile and the native Skia feature. `packaging/macos.sh` verifies the official source and rust-skia 0.156.0 static library archives against the pinned SHA-256 digests. It stores both archives and the worker Cargo target in `dist/cache`. Use `GITDOC_RHWP_SOURCE_ARCHIVE` and `GITDOC_SKIA_ARCHIVE` to supply local copies of the same inputs. The package carries the rhwp notices under `Contents/Resources/licenses/rhwp` and the Skia notice at `Contents/Resources/licenses/LICENSE_SKIA`.
+
+For a standalone development build, use an extracted copy of the v0.9.0 source release. The build copies the source before adding the worker binary and cached page-geometry entry point.
 
 ```sh
 sh desktop/hangul-native/build.sh /path/to/rhwp-v0.9.0 /absolute/path/gitdoc-hangul-native
-GITDOC_HANGUL_NATIVE=/absolute/path/gitdoc-hangul-native sh packaging/macos.sh --assemble-only
 ```
 
 The Rust app discovers an executable named `gitdoc-hangul-native` beside it. For a development run or an isolated test, point `DOCVERS_NATIVE_HANGUL_WORKER` to the worker's absolute path. The legacy canvas also needs its usual document converters for fallback operations.
@@ -51,7 +52,7 @@ The reply uses the committed digest in `edit_digest` and `native_frame.revision`
 
 Draft commands hold one in-memory snapshot for rollback. A matching authoritative text edit promotes the current layout and exports one checkpoint. Cancellation, a different draft, or a committed read restores the base when needed. rhwp rebuilds derived layout during snapshot restoration. Only explicit authoritative edits enter editor history. Only saving writes a document version. Draft metrics include `draftMs`, layout, glyph geometry, Skia raster and round-trip time, with zero catalog or checkpoint exports.
 
-The path uses the macOS native worker and its scalar-coordinate support. Inline-control affinity, table-cell drafts, multi-line control insertion, protected documents, and documents outside the worker limits require their existing paths. A Windows package or a macOS package without this binary uses its existing converter. Font fidelity depends on the renderer and available font faces. The draft bridge is the engine entry point for the native editor integration.
+The path uses the macOS native worker and its scalar-coordinate support. Inline-control affinity, table-cell drafts, multi-line control insertion, protected documents, and documents outside the worker limits require their existing paths. Windows uses the existing converter. Font fidelity depends on the renderer and available font faces. The draft bridge is the engine entry point for the native editor integration.
 
 With the built worker and rhwp v0.9.0 on the environment, run the synthetic buffer, checkpoint, and persistence check.
 

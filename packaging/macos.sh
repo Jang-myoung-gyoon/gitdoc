@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the self-contained GitDoc.app and its disk image for Apple Silicon.
 #   GITDOC_NATIVE_DIR      folder with prebuilt gitdoc-desktop and gitdoc-pdf (skips Cargo)
-#   GITDOC_HANGUL_NATIVE  optional prebuilt gitdoc-hangul-native (also discovered in GITDOC_NATIVE_DIR)
+#   GITDOC_RHWP_SOURCE_ARCHIVE  local copy of the pinned rhwp source archive
+#   GITDOC_SKIA_ARCHIVE         local copy of the pinned rust-skia binary archive
 #   GITDOC_PYTHON_ARCHIVE  local copy of the pinned Python archive (skips the download)
 #   GITDOC_RHWP_ARCHIVE     local copy of the pinned rhwp CLI archive
 # Use --assemble-only and --package-only to separate dependency installation from signing.
@@ -19,11 +20,66 @@ out="dist/macos"
 bundle="$out/GitDoc.app"
 image="dist/GitDoc-$version-macos-arm64.dmg"
 
+verified_input() (
+    override=$1 name=$2 sha256=$3 url=$4
+    archive="${override:-dist/cache/$name}"
+    if [ ! -f "$archive" ] && [ -z "$override" ]; then
+        download=$(mktemp "dist/cache/.$name.XXXXXX")
+        trap 'rm -f "$download"' 0
+        printf 'Downloading pinned build input %s\n' "$name" >&2
+        /usr/bin/curl -q --fail --location --retry 3 --silent --show-error --proto '=https' \
+            --connect-timeout 15 --max-time 120 --output "$download" "$url/$name"
+        printf '%s  %s\n' "$sha256" "$download" | shasum -a 256 --check --status || {
+            echo "SHA-256 mismatch for downloaded archive: $name" >&2
+            exit 1
+        }
+        mv "$download" "$archive"
+    fi
+    printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 --check --status || {
+        echo "missing or invalid pinned archive: $archive" >&2
+        exit 1
+    }
+    case "$archive" in
+        /*) printf '%s\n' "$archive" ;;
+        *) printf '%s\n' "$PWD/$archive" ;;
+    esac
+)
+
+build_hangul_worker() (
+    source_archive=$(verified_input "${GITDOC_RHWP_SOURCE_ARCHIVE:-}" rhwp-source-0.9.0-amo.zip \
+        cb210f0ad6f54fe579cade87fa99fae87c85577dc87c8558e49cf1aa23236eea \
+        https://github.com/edwardkim/rhwp/releases/download/v0.9.0)
+    # Matches the features selected by the upstream Cargo.lock and native-skia feature.
+    skia_archive=$(verified_input "${GITDOC_SKIA_ARCHIVE:-}" \
+        skia-binaries-ce6727ef251518df37bc-aarch64-apple-darwin-jpegd-jpege-pdf-textlayout.tar.gz \
+        114639340a6c2111a2f154129af0a951a323b5feaae0b56465f0d7d37fbbf82b \
+        https://github.com/rust-skia/skia-binaries/releases/download/0.156.0)
+    source_stage=$(mktemp -d dist/cache/.rhwp-source.XXXXXX)
+    trap 'rm -rf "$source_stage"' 0
+    ditto -x -k "$source_archive" "$source_stage"
+    tar -xOf "$skia_archive" skia-binaries/LICENSE_SKIA > "$bundle/Contents/Resources/licenses/LICENSE_SKIA"
+    unset DOCS_RS FORCE_SKIA_BINARIES_DOWNLOAD FORCE_SKIA_BUILD SKIA_SOURCE_DIR SKIA_LIBRARY_SEARCH_PATH
+    CARGO="$cargo_bin" GITDOC_HANGUL_TARGET_DIR="$PWD/dist/cache/hangul-target" \
+        SKIA_DEBUG=0 MACOSX_DEPLOYMENT_TARGET=13.0 \
+        sh desktop/hangul-native/build.sh "$source_stage/rhwp-source" \
+        "$bundle/Contents/MacOS/gitdoc-hangul-native" "$skia_archive"
+)
+
+verify_hangul_worker() {
+    worker="$1/Contents/MacOS/gitdoc-hangul-native"
+    if [ ! -f "$worker" ] || [ -L "$worker" ] || [ ! -x "$worker" ] ||
+        [ "$(lipo -archs "$worker")" != arm64 ] ||
+        [ ! -s "$1/Contents/Resources/licenses/LICENSE_SKIA" ]; then
+        echo "missing arm64 Hangul worker or Skia license in $1" >&2
+        exit 1
+    fi
+}
+
 assemble() {
+    cargo_bin=$(command -v cargo || true)
+    if [ -z "$cargo_bin" ]; then cargo_bin="$HOME/.cargo/bin/cargo"; fi
     native="${GITDOC_NATIVE_DIR:-}"
     if [ -z "$native" ]; then
-        cargo_bin=$(command -v cargo || true)
-        if [ -z "$cargo_bin" ]; then cargo_bin="$HOME/.cargo/bin/cargo"; fi
         "$cargo_bin" build --release --locked --target aarch64-apple-darwin --manifest-path "$project/Cargo.toml"
         native="${CARGO_TARGET_DIR:-$project/target}/aarch64-apple-darwin/release"
     fi
@@ -62,13 +118,9 @@ print(base64.b64encode(key).decode("ascii"))
     fi
 
     cp "$native/gitdoc-desktop" "$native/gitdoc-pdf" "$bundle/Contents/MacOS/"
-    worker="${GITDOC_HANGUL_NATIVE:-$native/gitdoc-hangul-native}"
-    if [ -f "$worker" ]; then
-        install -m 0755 "$worker" "$bundle/Contents/MacOS/gitdoc-hangul-native"
-    elif [ -n "${GITDOC_HANGUL_NATIVE:-}" ]; then
-        echo "native Hangul worker is missing: $worker" >&2
-        exit 1
-    fi
+    mkdir -p "$bundle/Contents/Resources/licenses"
+    build_hangul_worker
+    verify_hangul_worker "$bundle"
     swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -O -framework AppKit \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
         desktop/GitDoc.swift -o "$bundle/Contents/MacOS/GitDoc"
@@ -172,10 +224,12 @@ package() {
     mkdir "$stage/image"
     staged_bundle="$stage/image/GitDoc.app"
     ditto "$bundle" "$staged_bundle"
+    verify_hangul_worker "$staged_bundle"
     /usr/bin/python3 -B packaging/bundle-rhwp.py macos-arm64 "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources/licenses/rhwp" --verify-stage
     # Keep the verified upstream bytes in the assembled app until packaging succeeds.
     sign_bundle "$staged_bundle"
     codesign --verify --strict "$staged_bundle/Contents/MacOS/rhwp"
+    codesign --verify --strict "$staged_bundle/Contents/MacOS/gitdoc-hangul-native"
     ln -s /Applications "$stage/image/Applications"
     # Hosted runners sometimes report the staging folder as busy.
     attempt=1

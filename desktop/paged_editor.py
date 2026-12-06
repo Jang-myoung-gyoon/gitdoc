@@ -61,7 +61,7 @@ from desktop.hangul_paragraphs import (
 )
 from desktop.hangul_native import (
     NativeHangul, draft_page_frame, hwp_id, native_body_text, native_fonts, native_frame_rects,
-    native_glyph_lines, native_text_replacement, native_visual_rows, native_worker,
+    native_glyph_lines, native_text_replacement, native_visual_rows, native_worker, supported_source,
 )
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
@@ -949,6 +949,9 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
     return result
 
 
+NATIVE_HANGUL_REQUIRED = "한글 문서를 편집하려면 macOS 네이티브 렌더러가 필요합니다. GitDoc을 다시 시작하거나 설치하세요."
+
+
 class PagedEditor:
     def __init__(self, extension, data):
         self.extension = extension
@@ -1023,6 +1026,9 @@ class PagedEditor:
             with olefile.OleFileIO(io.BytesIO(data)) as document:
                 header = document.openstream("FileHeader").read(40)
                 self.hwp_shapes_allowed = len(header) == 40 and not int.from_bytes(header[36:40], "little") & HWP_READ_ONLY
+        self.native_required = (sys.platform == "darwin" and os.environ.get("DOCVERS_REQUIRE_NATIVE_HANGUL") == "1"
+                                and extension in HANGUL_EXTENSIONS and self.hwp_shapes_allowed
+                                and supported_source(extension, data))
 
     def doc_object_check(self):
         state = self.states[self.position]
@@ -1089,11 +1095,14 @@ class PagedEditor:
                 pass
 
     def disable_native(self, phase, error):
-        self.native_fallback = f"{phase}: {type(error).__name__}"
-        print(f"GitDoc native Hangul fallback ({self.native_fallback})", file=sys.stderr)
         if self.native:
             self.native.close()
             self.native = None
+        if self.native_required:
+            print(f"GitDoc native Hangul {phase} failed: {type(error).__name__}", file=sys.stderr)
+            raise PreviewError(NATIVE_HANGUL_REQUIRED) from error
+        self.native_fallback = f"{phase}: {type(error).__name__}"
+        print(f"GitDoc native Hangul fallback ({self.native_fallback})", file=sys.stderr)
         self.native_executable = None
 
     def native_frame(self, data, number, key, follow_hangul=None):
@@ -1379,6 +1388,8 @@ class PagedEditor:
                 number = geometry["page"] + 1
                 width, height = (render_bounds[axis] * .75 for axis in ("w", "h"))
             elif not passive:
+                if self.native_required:
+                    raise PreviewError(NATIVE_HANGUL_REQUIRED)
                 try:
                     pdf = preview_path(extension, key, lambda: data, hangul_editor=True)
                 except PreviewError:
@@ -2466,6 +2477,8 @@ class PagedEditor:
         sizes = valid_size_runs(ranges, edited, 7, 72)
         if sizes and not self.hwp_shapes_allowed:
             raise ValueError("보호된 한글 문서의 글자 크기를 바꿀 수 없습니다.")
+        if self.native_required and self.native is None:
+            raise PreviewError(NATIVE_HANGUL_REQUIRED)
         if not sizes and self.native and (native := self.native_text(source, identity, original, edited, replacement)):
             return native
         section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
