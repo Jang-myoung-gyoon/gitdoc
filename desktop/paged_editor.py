@@ -752,16 +752,41 @@ def edit_native_table(document, output, address, command, args, *, message, allo
     return target, updated[index], updated
 
 
-def verify_hwp_streams(source, output, section, message=GRID_MISMATCH, *, doc_info=False):
-    # The writer may change the target BodyText section. Keep every other OLE stream verbatim.
+def regenerated_hwp_preview(source, before, after):
+    # rhwp fills a blank preview from body paragraphs, excluding cell text.
+    # Python's strip also removes four control characters that rhwp's trim keeps.
+    placeholder = before.decode("utf-16le", errors="replace")
+    if placeholder.strip() or any(char in placeholder for char in "\x1c\x1d\x1e\x1f"):
+        return False
+    # Serialize the pre-edit checkpoint independently. The verified conversion
+    # supplies only the reference preview, so its other streams are never saved.
+    reference = source.parent / "preview-reference.hwp"
+    try:
+        rhwp(["convert", str(source), str(reference), "--verify"], source.parent)
+        with olefile.OleFileIO(reference) as document:
+            return after == document.openstream("PrvText").read()
+    except (OSError, PreviewError):
+        return False
+
+
+def verify_hwp_streams(source, output, section, message=GRID_MISMATCH, *, doc_info=False,
+                       inline_cell_source=None):
+    # Keep unrelated OLE streams verbatim, including the preview by default.
     with olefile.OleFileIO(io.BytesIO(source)) as old, olefile.OleFileIO(output) as new:
         if old.listdir(streams=True, storages=True) != new.listdir(streams=True, storages=True):
             raise ValueError(message)
         excluded = {("BodyText", f"Section{section}")}
         if doc_info:
             excluded.add(("DocInfo",))
-        if any(old.openstream(path).read() != new.openstream(path).read()
-               for path in old.listdir() if tuple(path) not in excluded):
+        for path in old.listdir():
+            if tuple(path) in excluded:
+                continue
+            before, after = old.openstream(path).read(), new.openstream(path).read()
+            if before == after:
+                continue
+            if (path == ["PrvText"] and inline_cell_source is not None
+                    and regenerated_hwp_preview(inline_cell_source, before, after)):
+                continue
             raise ValueError(message)
 
 
@@ -2711,7 +2736,7 @@ class PagedEditor:
                           "--offset", str(start+len(inserted)), "--count", str(end-start),
                           "-o", str(out)], folder)
                     current = out
-            verify_hwp_streams(source, current, native["section"], UNSAFE_CELL)
+            verify_hwp_streams(source, current, native["section"], UNSAFE_CELL, inline_cell_source=document)
             verify_cell(expected, hangul_xml(current), native, tuple(coordinate), inline=True)
             return current.read_bytes()
 
