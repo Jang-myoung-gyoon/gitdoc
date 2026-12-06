@@ -3452,6 +3452,51 @@
       }
     },
     {
+      "id": "editor.slides.odp-native-text",
+      "surface": [
+        "desktop",
+        "mcp"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "odp"
+      ],
+      "entry_point": "편집 화면 찾기·바꾸기 → 새 버전 저장",
+      "fixture": "숨김 슬라이드와 서식이 같은 텍스트 한 곳, 다른 서식 경계를 넘는 문구를 담은 합성 ODP",
+      "steps": [
+        "빈 캐시로 합성 ODP 열기",
+        "서식이 같은 텍스트 한 곳의 문구를 찾아 바꾸고 새 ODP 버전 저장",
+        "캐시를 비우고 저장한 버전을 다시 열기",
+        "서식 경계를 넘는 문구도 바꿔 기존 변환 경로 또는 원본 보존 오류로 이어지는지 확인"
+      ],
+      "expected_target": "content.xml의 해당 텍스트 노드만 바뀐 유효한 ODP를 외부 변환기 호출 없이 저장",
+      "expected_unchanged_neighbor": "다른 패키지 항목의 바이트·항목 순서, 슬라이드 순서·이름·숨김 속성, 대상 밖 화면과 원본 버전 해시",
+      "evidence": [
+        "조작 전후 로그 또는 화면",
+        "원본 및 인접 대조 결과",
+        "외부 변환기 미호출 기록"
+      ],
+      "source_evidence": [
+        "odp_edit.py#replace_odp_text",
+        "editing.py#modify_document",
+        "packaging/check-installed-text-qa.py#REQUIRED_CASES"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_odp_native_edit.py"
+      ],
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "macOS와 Windows 설치본에서 odp/native-text-replace 결과를 설치본 QA 보고서에 기록한다."
+      }
+    },
+    {
       "id": "editor.grid.add-sheet",
       "surface": [
         "desktop"

@@ -34,6 +34,7 @@ from formats import (
     DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS,
     WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS,
 )
+from odp_edit import replace_odp_text
 from odt_edit import edit_odt, inspect_odt
 from pdf_edit import edit_pdf_bytes
 from pdf_objects import edit_objects
@@ -1648,6 +1649,17 @@ def modify_document(extension, data, fields, max_file, *, worksheet_pilot=False,
         if kind not in ("replace", "cell"):
             raise ValueError("이 형식의 내장 편집을 지원하지 않습니다.")
         target = OFFICE_EDIT_FORMATS.get(extension, extension)
+        if extension == "odp" and fields.get("operation") in (None, "replace_text") and "occurrence" not in fields:
+            find = valid_text(fields.get("find", ""), 300)
+            replacement = valid_text(fields.get("replacement", ""), 2000)
+            if not find or find == replacement:
+                raise ValueError("찾을 문구와 바꿀 문구를 확인하세요.")
+            native = replace_odp_text(data, find, replacement, open_package, parse_part, rewrite_package,
+                                      max_file, metrics)
+            if native is not None:
+                return native
+            if metrics is not None:
+                metrics.update({"odp_backend": "converter", "converter_called": True})
         if extension == "doc":
             data = open_doc(data)
             if tracking_enabled(data):
