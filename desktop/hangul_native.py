@@ -233,7 +233,7 @@ class NativeHangul:
 
 def native_body_text(text):
     return len(text) <= 20_000 and all(
-        ord(char) >= 32 and not 127 <= ord(char) <= 159 and char not in "\ufffe\uffff"
+        char == "\n" or ord(char) >= 32 and not 127 <= ord(char) <= 159 and char not in "\ufffe\uffff"
         for char in text
     )
 
@@ -331,6 +331,20 @@ def native_fonts(objects, glyphs, declared_fonts, width, height, directory):
     for item in objects:
         text = item["text"]
         geometry = by_paragraph.get((item["id"] & 0xffffffff) - 1)
+        fragment = item.get("hangul_fragment")
+        if fragment and geometry is not None:
+            first, last = fragment
+            if (first, last) == (geometry.get("first"), geometry.get("last")):
+                styles = geometry.get("styles", [])
+                initial_style = next((span for span in reversed(styles) if span[0] <= first), None)
+                geometry = dict(
+                    geometry, text=geometry["text"][first:last],
+                    rows=[[start - first, *row] for start, *row in geometry["rows"] if start >= first],
+                    boxes=[[index - first, box] for index, box in geometry["boxes"] if first <= index < last],
+                    baselines=[[index - first, x, y] for index, x, y in geometry["baselines"] if first <= index < last],
+                    styles=([[0, *initial_style[1:]]] if initial_style else [])
+                    + [[index - first, size, color] for index, size, color in styles if first < index < last],
+                )
         if geometry is not None and text != geometry["text"]:
             geometry = None
         declared = declared_fonts(item["id"], text) if declared_fonts else ()

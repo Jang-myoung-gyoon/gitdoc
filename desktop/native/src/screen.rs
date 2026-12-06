@@ -733,7 +733,7 @@ impl GitDoc {
             return;
         }
         let wanted = match reply.op {
-            "deck_open" | "deck_page" | "deck_save" | "deck_font_preview" | "hangul_page_preview" => {
+            "deck_open" | "deck_page" | "deck_save" | "deck_font_preview" | "deck_hangul_draft" | "hangul_page_preview" => {
                 reply.scope == self.canvas_generation
             }
             "deck_close" => return,
@@ -787,6 +787,12 @@ impl GitDoc {
                     }
                     Err(error) => form.error = Some(error),
                 }
+            }
+            return;
+        }
+        if reply.op == "deck_hangul_draft" {
+            if let (Some(deck), Ok(value)) = (&mut self.deck, reply.result) {
+                deck.apply_hangul_draft(ctx, &value, reply.images.into_iter().next().flatten());
             }
             return;
         }
@@ -2498,7 +2504,11 @@ impl GitDoc {
                         }
                     }
                     None => {
-                        if let Some(params) = deck.hangul_preview_request() {
+                        if let Some(params) = deck.hangul_draft_request(ui.ctx()) {
+                            let _ = self.bridge.send.send(Message {
+                                op: "deck_hangul_draft", scope: self.canvas_generation, params,
+                            });
+                        } else if let Some(params) = deck.hangul_preview_request() {
                             let _ = self.bridge.send.send(Message {
                                 op: "hangul_page_preview", scope: self.canvas_generation, params,
                             });

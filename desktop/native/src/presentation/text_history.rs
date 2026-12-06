@@ -9,6 +9,7 @@ pub(super) struct Snapshot {
     pub value: String,
     pub cursor: CCursorRange,
     pub sizes: Vec<Option<u16>>,
+    pub replacement: Option<[usize; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,10 @@ impl History {
 
     pub fn composing(&self) -> bool {
         self.composition.is_some()
+    }
+
+    pub(super) fn cancel_composition(&mut self) -> Option<Snapshot> {
+        self.composition.take()
     }
 
     pub fn break_group(&mut self) {

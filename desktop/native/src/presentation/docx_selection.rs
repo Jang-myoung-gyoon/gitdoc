@@ -40,19 +40,21 @@ impl Row {
         }).min_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
     }
 
+    pub(super) fn cursor_rect(rows: &[Self], canvas: Rect, cursor: text::CCursor) -> Option<Rect> {
+        let row = &rows[current_row_index(rows, cursor)?];
+        let point = canvas.min + vec2(row.2[cursor.index - row.0], row.1) * canvas.size();
+        let half = vec2(0.0, (row.3 * canvas.height() * 0.5).max(4.0));
+        Some(Rect::from_min_max(point - half, point + half))
+    }
+
     pub(super) fn paint(rows: &[Self], ui: &Ui, painter: &Painter, canvas: Rect,
                         range: text::CCursorRange, elapsed: Option<f64>, raster: Option<TextureId>) {
         let [first, last] = range.sorted_cursors();
         if first.index == last.index {
             if let Some(elapsed) = elapsed
-                && let Some(index) = current_row_index(rows, range.primary)
+                && let Some(rect) = Self::cursor_rect(rows, canvas, range.primary)
             {
-                let row = &rows[index];
-                let point = canvas.min + vec2(row.2[first.index - row.0], row.1) * canvas.size();
-                let half = vec2(0.0, (row.3 * canvas.height() * 0.5).max(4.0));
-                text_selection::visuals::paint_text_cursor(
-                    ui, painter, Rect::from_min_max(point - half, point + half), elapsed,
-                );
+                text_selection::visuals::paint_text_cursor(ui, painter, rect, elapsed);
             }
         } else if ui.visuals().selection.bg_fill != Color32::TRANSPARENT {
             for row in rows {
@@ -732,7 +734,7 @@ impl Editor {
                     return None;
                 }
                 let nearest_row = |candidate: &Object| {
-                    let rows = hangul_rows(candidate);
+                    let rows = self.hangul_text_rows(candidate);
                     let row = if down { rows.first() } else { rows.last() }?;
                     Some((candidate.target, row.caret(x)?))
                 };

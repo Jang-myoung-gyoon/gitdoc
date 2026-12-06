@@ -2213,6 +2213,244 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert_eq!(editor.text_edit().unwrap()["text"], value);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs synthetic mixed.hwp/mixed.hwpx, the native draft worker and macOS CGL"]
+    fn native_hangul_input_draft_uses_one_canvas() {
+        use std::time::Duration;
+        let artifacts = std::path::PathBuf::from(std::env::var_os("DOCVERS_QA_ARTIFACTS").unwrap());
+        let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
+        assert!(db.is_absolute() && !db.exists());
+        let format = std::env::var("DOCVERS_QA_FORMAT").unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        super::super::pixel_qa::Offscreen::hide_caret(&ctx);
+        let (bridge, worker) = crate::bridge::Bridge::start_worker(
+            root.clone(), crate::python(&root, None), None, ctx.clone(),
+        );
+        let call = |op, params| {
+            bridge.send.send(crate::bridge::Message { op, params, scope: 0 }).unwrap();
+            let reply = bridge.read.recv_timeout(Duration::from_secs(45)).unwrap();
+            assert_eq!(reply.op, op);
+            (reply.result.unwrap_or_else(|error| panic!("{op}: {error}")),
+             reply.images.into_iter().next().flatten())
+        };
+        call("desktop_review", json!({"enabled": false}));
+        let (doc, _) = call("register", json!({"file": artifacts.join(format!("mixed.{format}")),
+            "title": "Mixed lower-line format"}));
+        let (detail, _) = call("detail", json!({"doc":doc,"branch":"main"}));
+        let (opened, pixels) = call("deck_open", json!({"doc":doc,"branch":"main",
+            "base":detail["branch"]["head_id"], "number":1}));
+        assert_eq!(opened["count"], 4);
+        let mut editor = Editor::new(1, Id::new("mixed-format"), Format::Hangul, format);
+        editor.update_background(&ctx, &opened, pixels).unwrap();
+        let object = editor.objects.iter().find(|o| o.font_reference.starts_with("가B1")).unwrap();
+        assert!(object.native_body, "{opened}");
+        let target = object.target;
+        let bounds = object.bounds;
+        editor.start_text(target, Some(4));
+        let size = vec2(1200.0, 960.0);
+        let (before, _) = frame(&ctx, &mut editor, size, vec![]);
+        let texture = editor.image.as_ref().unwrap().id();
+        let (canvas, clip) = before.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some((mesh.calc_bounds(), entry.clip_rect)),
+            _ => None,
+        }).unwrap();
+        let [left, top, right, bottom] = pixel_region(super::super::project(canvas, bounds).intersect(clip));
+        let lower_top = top + (bottom - top) * 64 / 100;
+        let mut raster = super::super::pixel_qa::Offscreen::new([1200, 960]);
+        let initial = raster.render(&ctx, before);
+        let compare = |before: &image::RgbaImage, after: &image::RgbaImage, y0, y1| {
+            let crop = |src: &image::RgbaImage| image::imageops::crop_imm(src, left, y0, right-left, y1-y0).to_image();
+            let (a, b) = (crop(before), crop(after));
+            a.pixels().zip(b.pixels()).filter(|(a,b)| a.0[..3] != b.0[..3]).count()
+        };
+        let (waiting, command) = frame(&ctx, &mut editor, size, vec![Event::Text("X".into())]);
+        assert!(command.is_none());
+        let waiting = raster.render(&ctx, waiting);
+        assert_eq!(compare(&initial, &waiting, top, bottom), 0);
+        let request = editor.hangul_draft_request(&ctx).unwrap();
+        assert_eq!(request["replacement"], json!([4, 4]));
+        let sent = std::time::Instant::now();
+        let (draft, pixels) = call("deck_hangul_draft", request.clone());
+        assert_eq!(draft["edit_digest"], opened["edit_digest"]);
+        assert_eq!(draft["native_frame"]["draft_generation"], request["draft_generation"]);
+        assert!(draft["native_frame"]["timings"]["draftMs"].is_number());
+        let mut stale = draft.clone();
+        stale["target"] = json!({"id": target.id + 1});
+        editor.apply_hangul_draft(&ctx, &stale, pixels.clone());
+        assert!(editor.native_hangul_geometry(target).is_none());
+        stale = draft.clone();
+        stale["native_frame"]["worker_revision"] = json!(u64::MAX);
+        editor.apply_hangul_draft(&ctx, &stale, pixels.clone());
+        assert!(editor.native_hangul_geometry(target).is_none());
+        stale = draft.clone();
+        stale["request_page"] = json!(2);
+        editor.apply_hangul_draft(&ctx, &stale, pixels.clone());
+        assert!(editor.native_hangul_geometry(target).is_none());
+        editor.apply_hangul_draft(&ctx, &draft, pixels);
+        assert!(editor.native_hangul_geometry(target).unwrap().0.contains('X'));
+        let (typed, _) = frame(&ctx, &mut editor, size, vec![]);
+        let draft_texture = editor.canvas_texture().unwrap();
+        assert_ne!(draft_texture, texture);
+        assert!(typed.shapes.iter().any(|entry| matches!(
+            &entry.shape, Shape::Mesh(mesh) if mesh.texture_id == draft_texture
+        )));
+        let paragraph = super::super::project(canvas, bounds);
+        let painted_text = typed.shapes.iter().filter_map(|entry| match &entry.shape {
+            Shape::Text(text) if text.galley.job.text.contains("가B1")
+                && text.visual_bounding_rect().intersect(entry.clip_rect).intersects(paragraph) =>
+                Some((text.galley.job.text.as_str(), text.pos)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert!(painted_text.is_empty(), "independent glyphs on native canvas: {painted_text:?}");
+        let edited = raster.render(&ctx, typed);
+        let protected = compare(&initial, &edited, lower_top, bottom);
+        let changed = compare(&initial, &edited, top, lower_top);
+        initial.save(artifacts.join("canvas-before.png")).unwrap();
+        edited.save(artifacts.join("canvas-native-typing.png")).unwrap();
+        eprintln!("native generation {} presented after {:?}; protected RGB diff={protected}, input RGB diff={changed}",
+                  draft["draft_generation"], sent.elapsed());
+        assert_eq!(protected, 0);
+        assert!(changed > 0);
+
+        let plain = editor.text.as_ref().unwrap().value.clone();
+        for event in [ImeEvent::Enabled, ImeEvent::Preedit("ㅎ".into())] {
+            let (frame_output, _) = frame(&ctx, &mut editor, size, vec![Event::Ime(event)]);
+            raster.render(&ctx, frame_output);
+        }
+        let preedit = editor.hangul_draft_request(&ctx).unwrap();
+        assert!(preedit["composition"].is_array());
+        let (candidate, candidate_pixels) = call("deck_hangul_draft", preedit);
+        assert!(candidate["native_frame"]["composition"]["rects"].is_array());
+        editor.apply_hangul_draft(&ctx, &candidate, candidate_pixels.clone());
+        let composed = editor.native_hangul_geometry(target).unwrap().0.to_owned();
+        assert!(composed.contains('ㅎ'));
+        let (shown, _) = frame(&ctx, &mut editor, size, vec![]);
+        let shown = raster.render(&ctx, shown);
+        assert_eq!(compare(&edited, &shown, lower_top, bottom), 0);
+        assert!(compare(&edited, &shown, top, lower_top) > 0);
+        shown.save(artifacts.join("canvas-native-ime-preedit.png")).unwrap();
+        let (_, _) = frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Commit("한".into()))]);
+        let commit = editor.hangul_draft_request(&ctx).unwrap();
+        assert!(commit["composition"].is_null());
+        editor.apply_hangul_draft(&ctx, &candidate, candidate_pixels);
+        assert_eq!(editor.native_hangul_geometry(target).unwrap().0, composed);
+        let (confirmed, pixels) = call("deck_hangul_draft", commit);
+        editor.apply_hangul_draft(&ctx, &confirmed, pixels);
+        let committed = editor.native_hangul_geometry(target).unwrap().0.to_owned();
+        assert_eq!(committed, format!("{}한{}", &plain[..plain.find('X').unwrap()+1],
+            &plain[plain.find('X').unwrap()+1..]));
+        let (confirmed, _) = frame(&ctx, &mut editor, size, vec![]);
+        let confirmed = raster.render(&ctx, confirmed);
+        assert_eq!(compare(&edited, &confirmed, lower_top, bottom), 0);
+        confirmed.save(artifacts.join("canvas-native-ime-commit.png")).unwrap();
+
+        frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("취소".into()))]);
+        assert!(editor.text.as_ref().unwrap().history.composing());
+        let cancelled = editor.hangul_draft_request(&ctx).unwrap();
+        frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Preedit("".into())),
+            Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!(editor.text.as_ref().unwrap().value, committed);
+        let restored = editor.hangul_draft_request(&ctx).unwrap();
+        assert!(restored["draft_generation"].as_u64() > cancelled["draft_generation"].as_u64());
+        assert!(restored["composition"].is_null());
+        let (restored_frame, restored_pixels) = call("deck_hangul_draft", restored);
+        editor.apply_hangul_draft(&ctx, &restored_frame, restored_pixels);
+
+        frame(&ctx, &mut editor, size, vec![Event::Paste("붙임".into())]);
+        let superseded = editor.hangul_draft_request(&ctx).unwrap();
+        let (superseded_frame, superseded_pixels) = call("deck_hangul_draft", superseded);
+        frame(&ctx, &mut editor, size, vec![Event::Text("끝".into())]);
+        let newest = editor.hangul_draft_request(&ctx).unwrap();
+        let (newest_frame, newest_pixels) = call("deck_hangul_draft", newest);
+        editor.apply_hangul_draft(&ctx, &newest_frame, newest_pixels);
+        let latest_texture = editor.canvas_texture().unwrap();
+        assert!(editor.native_hangul_geometry(target).unwrap().0.contains("붙임끝"));
+        editor.apply_hangul_draft(&ctx, &superseded_frame, superseded_pixels);
+        assert_eq!(editor.canvas_texture(), Some(latest_texture));
+        for _ in 0..2 {
+            assert!(editor.can_step_history(false));
+            assert!(editor.step_history(&ctx, false).is_none());
+        }
+        assert_eq!(editor.text.as_ref().unwrap().value, committed);
+        assert!(editor.can_step_history(true));
+        assert!(editor.step_history(&ctx, true).is_none());
+        assert!(editor.text.as_ref().unwrap().value.contains("붙임"));
+        assert!(editor.step_history(&ctx, false).is_none());
+        frame(&ctx, &mut editor, size, vec![]);
+        let restored = editor.hangul_draft_request(&ctx).unwrap();
+        let (restored_frame, restored_pixels) = call("deck_hangul_draft", restored);
+        editor.apply_hangul_draft(&ctx, &restored_frame, restored_pixels);
+
+        let (_, rows) = editor.native_hangul_geometry(target).unwrap();
+        let point = canvas.min + vec2(rows[0].2[4], rows[0].1) * canvas.size();
+        let drag_start = canvas.min + vec2(rows[0].2[1], rows[0].1) * canvas.size();
+        assert_eq!(editor.hangul_hit(editor.objects.iter().find(|object| object.target == target).unwrap(),
+            canvas, point, true).unwrap().1.index, 4);
+        let button = |pos, pressed| Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(drag_start), button(drag_start, true)]);
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(point)]);
+        frame(&ctx, &mut editor, size, vec![button(point, false)]);
+        assert_eq!(editor.selection(&ctx), Some([1, 4]));
+        assert!(click(&ctx, &mut editor, size, point).is_none());
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.selection(&ctx), Some([4, 4]));
+        frame(&ctx, &mut editor, size, doc_key(Key::ArrowDown, Modifiers::NONE));
+        frame(&ctx, &mut editor, size, vec![]);
+        assert!(editor.selection(&ctx).unwrap()[0] > 4);
+        frame(&ctx, &mut editor, size, doc_key(Key::ArrowUp, Modifiers::NONE));
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.selection(&ctx), Some([4, 4]));
+
+        let (_, Some(Command::Page(switch))) = frame(
+            &ctx, &mut editor, size, doc_key(Key::Enter, Modifiers::NONE)
+        ) else { panic!("expected authoritative Hangul Enter") };
+        assert_eq!(switch["operation"], "hangul_text_break");
+        assert_eq!(switch["text_edit"]["text"], json!(committed));
+        // Save the current native draft without the structural break, then
+        // reopen the persisted revision through the desktop bridge.
+        let saved = call("deck_save", json!({"number": 1, "reason": "Native canvas QA",
+            "text_edit": switch["text_edit"]})).0;
+        let (reopened, pixels) = call("deck_open", json!({"doc":doc, "branch":"main",
+            "base":saved["id"], "number":1}));
+        assert_ne!(reopened["edit_digest"], opened["edit_digest"]);
+        assert!(reopened["objects"].as_array().unwrap().iter().any(|obj| obj["text"] == committed));
+        editor.update_background(&ctx, &reopened, pixels).unwrap();
+        let reopened = raster.render(&ctx, frame(&ctx, &mut editor, size, vec![]).0);
+        assert_eq!(compare(&confirmed, &reopened, top, bottom), 0);
+        reopened.save(artifacts.join("canvas-native-reopened.png")).unwrap();
+        call("deck_close", json!({}));
+        bridge.shutdown();
+        drop(bridge);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn native_hangul_repeated_glyph_edits_keep_the_original_insertion_offset() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 870.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.3, 0.8, 0.34], "text": "가가가가",
+            "native_body": true, "size": 10,
+        })).unwrap();
+        editor.start_text(editor.objects[0].target, Some(1));
+        frame(&ctx, &mut editor, size, vec![]);
+        for _ in 0..2 {
+            frame(&ctx, &mut editor, size, vec![Event::Text("가".into())]);
+            assert_eq!(editor.text_edit().unwrap()["hangul_replacement"], json!([1, 1]));
+        }
+        assert!(editor.step_history(&ctx, false).is_none());
+        assert!(editor.text_edit().is_none());
+        assert!(editor.step_history(&ctx, true).is_none());
+        assert_eq!(editor.text_edit().unwrap()["hangul_replacement"], json!([1, 1]));
+    }
+
     #[test]
     fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
         let ctx = Context::default();
@@ -6242,6 +6480,18 @@ for extension in sys.argv[2:]:
     #[test]
     #[ignore = "requires macOS offscreen rendering, rhwp and a new synthetic DOCVERS_DB"]
     fn hangul_continuous_widget_edits_later_text_and_cells_and_reopens() {
+        check_hangul_continuous_widget(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires macOS offscreen rendering, the native Hangul worker and a new synthetic DOCVERS_DB"]
+    fn native_hangul_continuous_body_drafts_save_and_reopen() {
+        check_hangul_continuous_widget(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_hangul_continuous_widget(test_cells: bool) {
         use std::{path::{Path, PathBuf}, process::Command as Process, time::Duration};
         let db = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
@@ -6357,9 +6607,30 @@ continuous_hangul_sample(Path(sys.argv[1]))
                 let draft = editor.text_edit().unwrap();
                 assert_eq!(draft["target"]["id"], item.target.id);
                 assert_eq!(draft["text"], format!("새본문 {number} 가나다"));
+                let rendered_draft = editor.hangul_draft_request(&ctx).map(|request| {
+                    let (draft_frame, pixels) = call("deck_hangul_draft", request);
+                    editor.apply_hangul_draft(&ctx, &draft_frame, pixels.clone());
+                    let texture = editor.native_input_frame
+                        .texture(editor.page, &editor.edit_digest, editor.text.as_ref().unwrap())
+                        .expect("active native draft texture");
+                    let (visible, edited, _) = paint(&mut editor, &mut raster, vec![]);
+                    assert!(visible.iter().any(|(id, _, _)| *id == texture));
+                    edited.save(directory.join(format!("{extension}-page-{number}-native-draft.png"))).unwrap();
+                    (draft_frame, pixels)
+                });
+                if !test_cells {
+                    assert!(rendered_draft.is_some(), "expected a native body draft on page {number}");
+                }
                 let apply = editor.request(&ctx, "page", json!(1));
                 page_command(&mut editor, Some(apply));
+                if let Some((frame, pixels)) = rendered_draft {
+                    editor.apply_hangul_draft(&ctx, &frame, pixels);
+                    assert!(editor.native_hangul_geometry(item.target).is_none());
+                }
 
+                if !test_cells {
+                    continue;
+                }
                 paint(&mut editor, &mut raster, vec![]);
                 let frames = fill(&mut editor);
                 let cell_page = frames.iter().find(|frame| frame["page"] == number).unwrap();
@@ -6389,8 +6660,8 @@ continuous_hangul_sample(Path(sys.argv[1]))
             paint(&mut editor, &mut raster, vec![]);
             fill(&mut editor);
             assert_eq!(editor.viewport_page(), 4);
-            assert_eq!(editor.page, 3);
-            let save = editor.sequence_request(json!({"number": 3, "reason": "Continuous Hangul QA"}));
+            assert_eq!(editor.page, if test_cells { 3 } else { 1 });
+            let save = editor.sequence_request(json!({"number": editor.page, "reason": "Continuous Hangul QA"}));
             let saved = call("deck_save", save).0;
             let (first, _) = open(saved["id"].clone(), 1);
             assert!(first["objects"].as_array().unwrap().iter().any(|item| item["text"] == "원본 첫 문단"));
@@ -6399,7 +6670,7 @@ continuous_hangul_sample(Path(sys.argv[1]))
                 assert!(frame["objects"].as_array().unwrap().iter()
                     .any(|item| item["text"] == format!("새본문 {number} 가나다")));
                 let text = frame["tables"][0]["cells"][0]["inline"]["text"].as_str().unwrap();
-                assert_eq!(text.matches('Q').count(), 1);
+                assert_eq!(text.matches('Q').count(), usize::from(test_cells));
             }
             call("deck_close", json!({}));
             editor.release_fonts(&ctx);

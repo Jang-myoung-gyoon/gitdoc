@@ -35,8 +35,9 @@ impl TextEdit {
             || edit
                 .original
                 .chars()
-                .chain(edit.inserted.chars())
-                .any(char::is_control)
+                .any(|ch| ch.is_control() && ch != '\n')
+            || edit.original.chars().skip(edit.first).take(edit.last - edit.first).any(char::is_control)
+            || edit.inserted.chars().any(char::is_control)
         {
             return Err("unsupported body text edit".into());
         }
@@ -258,7 +259,7 @@ impl Session {
         }
         let edit_ms = started.elapsed().as_secs_f64() * 1000.0;
         let damage = draft.damage.clone();
-        let (mut frame, xml, pixels) = self.render(page, false, &selection, false)?;
+        let (mut frame, xml, pixels) = self.render(page, false, &selection, true)?;
         let page = integer(&frame["geometry"], "page")?.try_into()?;
         frame["generation"] = json!(generation);
         frame["damage"] = damage;
