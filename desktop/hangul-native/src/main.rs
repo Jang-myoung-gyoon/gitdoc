@@ -442,7 +442,7 @@ impl Session {
         };
         let reply = json!({
             "geometry": geometry, "glyphs": glyphs, "cell_rows": cell_rows,
-            "tables": tables, "revision": self.revision, "draftProtocol": 1,
+            "tables": tables, "revision": self.revision, "draftProtocol": 1, "draftPreservesSoftBreaks": true,
             "page_sizes": page_sizes,
             "width": raster.width, "height": raster.height, "caret": caret,
             "treeBuilds": rhwp::diagnostics::perf_counters::thread_page_tree_builds() - before,

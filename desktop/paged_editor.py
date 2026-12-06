@@ -49,9 +49,10 @@ from desktop.hangul_cells import (
     subdivision_axes, subdivision_children,
     verify_cell, verify_cell_layout, verify_grid, verify_span, verify_subdivision,
 )
-from desktop.hangul_cells import grid_cells
+from desktop.hangul_cells import grid_cells, xml_signature
 from desktop.hangul_format import (
-    CHARACTER, OPERATIONS as HANGUL_FORMATS, PARAGRAPH, PARTIAL_CHARACTER, declared_character_readers,
+    CHARACTER, HEADER as HANGUL_HEADER, HH, OPERATIONS as HANGUL_FORMATS, PARAGRAPH,
+    PARTIAL_CHARACTER, declared_character_readers,
     format_paragraph, formatting_catalog, language_font_catalog, text_with_breaks, verify_partial_character_format,
 )
 from desktop import legacy_word_text
@@ -1101,15 +1102,34 @@ class PagedEditor:
         if self.extension == "hwp":
             verify_hwp_streams(source, io.BytesIO(data), section, doc_info=doc_info)
         else:
-            mutable = {f"Contents/section{section}.xml"} | ({"Contents/header.xml"} if doc_info else set())
+            changed_section = f"Contents/section{section}.xml"
+            mutable = {changed_section, HANGUL_HEADER}
             with open_package(source) as before, open_package(data) as after:
                 entries = set(before.namelist())
                 if entries != set(after.namelist()) or any(
                         before.read(name) != after.read(name) for name in entries - mutable):
                     raise ValueError("native HWPX checkpoint changed unrelated parts")
+                if not doc_info and before.read(HANGUL_HEADER) != after.read(HANGUL_HEADER):
+                    def header_signature(package):
+                        header = parse_part(package, HANGUL_HEADER)
+                        effects = {HH + name for name in ("bold", "italic", "underline")}
+                        for props in header.findall(f"{HH}refList/{HH}charProperties/{HH}charPr"):
+                            markers = [(i, node) for i, node in enumerate(props) if node.tag in effects]
+                            if (markers and len({node.tag for _, node in markers}) == len(markers)
+                                    and markers[-1][0] - markers[0][0] + 1 == len(markers)):
+                                first = markers[0][0]
+                                nodes = sorted((node for _, node in markers), key=lambda node: node.tag)
+                                props[first:first + len(nodes)] = nodes
+                        return xml_signature(header)
+
+                    # rhwp may serialize adjacent independent character effects in a
+                    # different order. Keep the exact source header for text edits.
+                    if header_signature(before) != header_signature(after):
+                        raise ValueError("native HWPX text edit changed the header")
+                    data = rewrite_package(before, {changed_section: after.read(changed_section)})
         key = hashlib.sha256(data).hexdigest()
         self.native.digest = key
-        return key
+        return data, key
 
     def native_format(self, number, source, target, operation, value, selection):
         selected = self.native_selected(target, source)
@@ -1130,7 +1150,7 @@ class PagedEditor:
             span = [0, len(selected["text"])]
         identity = selected["id"]
         data = self.native.format(identity, selected["text"], operation, value, span)
-        key = self.native_checkpoint(source, data, identity >> 32, doc_info=True)
+        data, key = self.native_checkpoint(source, data, identity >> 32, doc_info=True)
         self.native_expected = {key: dict(self.texts)}
         self.native_caret = {"section": identity >> 32, "paragraph": (identity & 0xffffffff) - 1,
                              "first": span[0], "last": span[1]}
@@ -1144,11 +1164,13 @@ class PagedEditor:
                 or not native_body_text(original) or not native_body_text(edited)):
             return None
         first, last, inserted = native_text_replacement(original, edited, replacement)
+        if "\n" in original[first:last] or "\n" in inserted:
+            return None
         try:
             data = self.native.text(identity, original, first, last, inserted)
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
-            key = self.native_checkpoint(source, data, section, doc_info=False)
-        except (OSError, ValueError, KeyError, BadZipFile) as error:
+            data, key = self.native_checkpoint(source, data, section, doc_info=False)
+        except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
             self.disable_native("text", error)
             return None
         self.native_expected = {key: {**self.texts, (section, paragraph): edited}}
@@ -1161,7 +1183,7 @@ class PagedEditor:
                      composition=None, follow_caret=True, replacement=None):
         """Render a body draft against the active revision without changing editor history."""
         rejected = {"draft_rejected": True, "draft_generation": draft_generation,
-                    "edit_digest": revision}
+                    "edit_digest": revision, "request_page": number, "target": target}
         if (not isinstance(target, dict) or target.get("cell") is not None
                 or revision != self.current_key or type(number) is not int or number != self.current_page
                 or type(follow_caret) is not bool
@@ -1195,6 +1217,8 @@ class PagedEditor:
             replacement = [first_offset + offset for offset in replacement]
         try:
             first, last, inserted = native_text_replacement(original, edited, replacement)
+            if "\n" in original[first:last] or "\n" in inserted:
+                return rejected
         except ValueError:
             return rejected
         selection = [first_offset + offset for offset in selection]
@@ -1220,7 +1244,8 @@ class PagedEditor:
         if self.native_draft_path is not None and self.native_draft_path != raw:
             self.native_draft_path.unlink(missing_ok=True)
         self.native_draft_path = raw
-        return draft_page_frame(frame, raw, revision, draft_generation)
+        return dict(draft_page_frame(frame, raw, revision, draft_generation),
+                    request_page=number, target={"id": identity})
 
     def cached_preview_image(self, pdf, number):
         revision_key = pdf, number
@@ -1671,12 +1696,15 @@ class PagedEditor:
                     item["hangul_character_effects"] = True
         font_directory = Path(self.directory.name) / "fonts"
         if native_frame:
-            editable_paragraphs = {item["paragraph"] for item in native["glyphs"]
-                                   if item["rows"] and native_body_text(item["text"])}
+            editable_paragraphs = {glyph["paragraph"]: glyph for glyph in native["glyphs"]
+                                   if glyph["rows"] and native_body_text(glyph["text"])
+                                   and ("\n" not in glyph["text"] or native.get("draftPreservesSoftBreaks"))}
             for item in objects:
                 address = item["id"] >> 32, (item["id"] & 0xffffffff) - 1
-                if (native.get("draftProtocol") == 1 and address in formatting
-                        and address[1] in editable_paragraphs):
+                glyph = editable_paragraphs.get(address[1])
+                if (native.get("draftProtocol") == 1 and address in formatting and glyph
+                        and glyph["text"] == texts.get(address)
+                        and item["text"] == glyph["text"][glyph["first"]:glyph["last"]]):
                     item["native_body"] = True
             fonts = native_fonts(objects, native["glyphs"], declared_fonts,
                                  render_bounds["w"], render_bounds["h"], font_directory)

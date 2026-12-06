@@ -467,7 +467,7 @@ impl Editor {
                 .or_else(|| click.and_then(|click| self.begin_hangul_click(ui.ctx(), click)))
             {
                 self.defer_hangul_input(ui.ctx());
-                self.paint_paper(ui, active, self.image.as_ref().map(TextureHandle::id));
+                self.paint_paper(ui, active, self.canvas_texture());
                 return Some(command);
             }
             // Keep the active text widget alive, including when it is clipped by

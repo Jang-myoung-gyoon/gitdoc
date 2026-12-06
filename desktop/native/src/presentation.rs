@@ -4,6 +4,7 @@ mod docx_selection;
 pub(crate) mod find_replace;
 mod hangul_pages;
 mod hangul_ribbon;
+mod hangul_input_frame;
 mod object_move;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod pixel_qa;
@@ -70,6 +71,8 @@ struct Object {
     word_order: Option<usize>,
     word_rows: Vec<docx_selection::Row>,
     hangul_rows: Vec<docx_selection::Row>,
+    native_body: bool,
+    hangul_fragment_start: usize,
     hangul_format: bool,
     hangul_paragraph_format: bool,
     hangul_fragment: bool,
@@ -104,6 +107,8 @@ impl Object {
             word_order: value["word_order"].as_u64().map(|order| order as usize),
             word_rows: serde_json::from_value(value["word_rows"].clone()).unwrap_or_default(),
             hangul_rows: serde_json::from_value(value["hangul_rows"].clone()).unwrap_or_default(),
+            native_body: value["native_body"] == true,
+            hangul_fragment_start: value["hangul_fragment"][0].as_u64().unwrap_or_default() as usize,
             hangul_format: value["hangul_format"] == true,
             hangul_paragraph_format: value["hangul_paragraph_format"] == true,
             hangul_fragment: value["hangul_fragment"].is_array(),
@@ -153,6 +158,7 @@ struct Text {
     font_selection: Option<text::CCursorRange>,
     sizes: Vec<Option<u16>>,
     typing_size: Option<u16>,
+    hangul_replacement: Option<[usize; 2]>,
     history: text_history::History,
 }
 
@@ -162,8 +168,7 @@ impl Text {
     }
 
     fn source_range(&self, selection: [usize; 2]) -> [usize; 2] {
-        let (prefix, old_suffix, new_suffix) =
-            crate::editor_fonts::change_bounds(&self.original, &self.value);
+        let (prefix, old_suffix, new_suffix) = hangul_input_frame::replacement_bounds(self);
         selection.map(|index| {
             if index <= prefix {
                 index
@@ -183,6 +188,7 @@ impl Text {
         json!({
             "sizes": text_sizes::runs(&self.sizes),
             "target": self.target.json(), "text": self.value,
+            "hangul_replacement": hangul_input_frame::replacement(self),
             "undo": self.history.committed_steps(&self.original),
         })
     }
@@ -367,9 +373,11 @@ pub struct Editor {
     /// Trace event to write when the next frame starts, after the traced frame was painted.
     frame_trace: Option<(u64, Value)>,
     draft_trace: Option<(u64, Value)>,
+    native_draft_trace: Option<(u64, Value)>,
     preview_enabled: bool,
     edit_sequence: u64,
     hangul_draft_layout: Option<HangulDraftLayout>,
+    native_input_frame: hangul_input_frame::NativeInputFrame,
     hangul_requested_page: Option<usize>,
     preview_snapshot: Option<Value>,
 }
@@ -471,9 +479,11 @@ impl Editor {
             closing: false,
             frame_trace: None,
             draft_trace: None,
+            native_draft_trace: None,
             preview_enabled: matches!(std::env::var("GITDOC_DOCX_PREVIEWS").as_deref(), Ok("all" | "merge")),
             edit_sequence: 0,
             hangul_draft_layout: None,
+            native_input_frame: Default::default(),
             hangul_requested_page: None,
             preview_snapshot: None,
         }
@@ -535,6 +545,7 @@ impl Editor {
             item.align = serde_json::from_value(result["patch"]["align"].clone()).unwrap_or_default();
             item.text = result["patch"]["text"].as_str().map(str::to_owned);
             if let Some(edit) = self.text.as_mut().filter(|edit| edit.target == target) {
+                edit.hangul_replacement = None;
                 if let Some(pending) = self.pending_input.take() {
                     edit.original = item.text.clone().unwrap_or(pending.submitted);
                 } else {
@@ -585,6 +596,7 @@ impl Editor {
         {
             if let Some(pending) = self.pending_input.take() {
                 edit.original = pending.submitted;
+                edit.hangul_replacement = None;
             }
             if let Some(saved) = self.pending_paragraph.take()
                 && let Some(item) = self
@@ -669,6 +681,7 @@ impl Editor {
         self.width = result["width"].as_f64().unwrap_or(720.0) as f32;
         self.height = result["height"].as_f64().unwrap_or(405.0) as f32;
         self.hangul_body_bottom = result["hangul_body_bottom"].as_f64().map(|y| y as f32);
+        self.native_input_frame.reset_for_page(result);
         self.objects = objects;
         self.docx_selection.neighbors =
             serde_json::from_value(result["word_neighbors"].clone()).unwrap_or_default();
@@ -755,6 +768,7 @@ impl Editor {
                 .and_then(|item| item.text.as_deref())
                 .unwrap();
             edit.original = baseline.replace('\u{000b}', "\n");
+            edit.hangul_replacement = None;
             self.selected = Some(edit.target);
             self.text = Some(edit);
         } else if let Some(TextResume {
@@ -1392,6 +1406,7 @@ impl Editor {
         self.selected = Some(target);
         self.docx_selection.draft_rows.clear();
         self.hangul_draft_layout = None;
+        self.native_input_frame.begin_target();
         self.text = Some(Text {
             target,
             original: value.clone(),
@@ -1403,6 +1418,7 @@ impl Editor {
             font_selection: None,
             sizes: Vec::new(),
             typing_size: None,
+            hangul_replacement: None,
             history: text_history::History::default(),
         });
     }
@@ -1414,20 +1430,33 @@ impl Editor {
     }
 
     fn hangul_text_rows(&self, object: &Object) -> std::borrow::Cow<'_, [docx_selection::Row]> {
+        if let Some((_, rows)) = self.native_hangul_geometry(object.target) {
+            return std::borrow::Cow::Borrowed(rows);
+        }
         match self.hangul_draft(object.target) {
             Some(layout) => std::borrow::Cow::Borrowed(&layout.rows),
             None => std::borrow::Cow::Owned(docx_selection::hangul_rows(object)),
         }
     }
 
+    fn native_hangul_geometry(&self, target: Target) -> Option<(&str, &[docx_selection::Row])> {
+        let object = self.objects.iter().find(|object| object.target == target)?;
+        let edit = self.pending_paragraph.as_ref().or(self.text.as_ref())?;
+        self.native_input_frame.geometry(self.page, &self.edit_digest, edit, object)
+    }
+
     fn hangul_input_cursor(&self, object: &Object, cursor: text::CCursor) -> text::CCursor {
-        let visible = self.hangul_draft(object.target).map_or(object.font_reference.as_str(), |draft| &draft.text);
+        let visible = self.native_hangul_geometry(object.target).map(|(visible, _)| visible)
+            .or_else(|| self.hangul_draft(object.target).map(|draft| draft.text.as_str()))
+            .unwrap_or(&object.font_reference);
         self.text.as_ref().filter(|edit| edit.target == object.target)
             .map_or(cursor, |edit| remap_visible_cursor(visible, &edit.value, cursor))
     }
 
     fn hangul_visual_range(&self, object: &Object, range: text::CCursorRange) -> text::CCursorRange {
-        let visible = self.hangul_draft(object.target).map_or(object.font_reference.as_str(), |draft| &draft.text);
+        let visible = self.native_hangul_geometry(object.target).map(|(visible, _)| visible)
+            .or_else(|| self.hangul_draft(object.target).map(|draft| draft.text.as_str()))
+            .unwrap_or(&object.font_reference);
         self.text.as_ref().filter(|edit| edit.target == object.target).map_or(range, |edit| {
             text::CCursorRange::two(
                 remap_visible_cursor(&edit.value, visible, range.secondary),
@@ -1754,6 +1783,7 @@ impl Editor {
         for (name, pending) in [
             ("shell_next_frame", &mut self.frame_trace),
             ("draft_next_frame", &mut self.draft_trace),
+            ("native_draft_next_frame", &mut self.native_draft_trace),
         ] {
             if pending.as_ref().is_some_and(|(queued, _)| *queued != current)
                 && let Some((_, frame)) = pending.take()
@@ -2125,8 +2155,7 @@ impl Editor {
                 let index = if edit.original == edit.value {
                     index
                 } else {
-                    let (prefix, old_end, new_end) =
-                        crate::editor_fonts::change_bounds(&edit.original, &edit.value);
+                    let (prefix, old_end, new_end) = hangul_input_frame::replacement_bounds(edit);
                     if index >= new_end { old_end + index - new_end } else { index.min(prefix) }
                 };
                 item.hangul_character_sizes.iter().rev().find(|span| span.0 <= index)
@@ -2151,11 +2180,13 @@ impl Editor {
             } else {
                 let before = text_history::Snapshot {
                     value: edit.value.clone(), cursor: range, sizes: edit.sizes.clone(),
+                    replacement: edit.hangul_replacement,
                 };
                 edit.sizes.resize(edit.sizes.len().max(last), None);
                 edit.sizes[first.index..last].fill(Some(size));
                 edit.history.record(before, text_history::Snapshot {
                     value: edit.value.clone(), cursor: range, sizes: edit.sizes.clone(),
+                    replacement: edit.hangul_replacement,
                 }, &[]);
             }
         }
@@ -2213,6 +2244,7 @@ impl Editor {
             let id = text_id(self.session, self.history_page, edit.target);
             edit.value = snapshot.value;
             edit.sizes = snapshot.sizes;
+            edit.hangul_replacement = snapshot.replacement;
             edit.rendered_range = Some(snapshot.cursor);
             edit.cursor = None;
             edit.focus = true;
@@ -2405,8 +2437,19 @@ impl Editor {
         }
     }
 
+    fn canvas_texture(&self) -> Option<TextureId> {
+        self.pending_paragraph.as_ref().or(self.text.as_ref())
+            .and_then(|edit| self.native_input_frame.texture(self.page, &self.edit_digest, edit))
+            .or_else(|| self.image.as_ref().map(TextureHandle::id))
+    }
+
     fn canvas_at(&mut self, ui: &mut Ui, canvas: Rect) -> Option<Command> {
-        let texture = self.image.as_ref()?.id();
+        let texture = self.canvas_texture()?;
+        if ui.is_rect_visible(canvas)
+            && let Some(trace) = self.native_input_frame.trace_display(texture)
+        {
+            self.native_draft_trace = Some((ui.ctx().cumulative_frame_nr(), trace));
+        }
         self.ruler(ui, canvas);
         if !self.waiting && let Some(y) = self.docx_selection.reveal_y.take() {
             let position = Rect::from_center_size(pos2(canvas.center().x, canvas.top() + y * canvas.height()), vec2(1.0, 16.0));
@@ -2605,6 +2648,9 @@ impl Editor {
                 .text
                 .as_ref()
                 .is_some_and(|edit| edit.target == object.target)
+                || self.pending_paragraph.as_ref().is_some_and(|edit| {
+                    edit.target == object.target && hangul_input_frame::NativeInputFrame::accepts(edit, object)
+                })
             {
                 continue;
             }
@@ -2717,10 +2763,34 @@ impl Editor {
                 state.store(&ctx, id);
                 edit.rendered_range = Some(caret);
             }
+            if track_history && object.native_body && edit.history.composing()
+                && ctx.input(|input| hangul_input_frame::ime_cancelled(&input.events))
+                && let Some(snapshot) = edit.history.cancel_composition()
+            {
+                edit.value = snapshot.value;
+                edit.sizes = snapshot.sizes;
+                edit.hangul_replacement = snapshot.replacement;
+                edit.rendered_range = Some(snapshot.cursor);
+                let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
+                state.cursor.set_char_range(Some(snapshot.cursor));
+                state.store(&ctx, id);
+                ctx.input_mut(|input| {
+                    let disabled = input.events.iter().any(|event| matches!(event,
+                        Event::Ime(ImeEvent::Disabled) | Event::Ime(ImeEvent::Commit(_))));
+                    for event in &mut input.events {
+                        if matches!(event, Event::Ime(ImeEvent::Preedit(value) | ImeEvent::Commit(value))
+                            if value.is_empty())
+                        {
+                            *event = Event::Ime(if disabled { ImeEvent::Disabled } else { ImeEvent::Enabled });
+                        }
+                    }
+                });
+            }
             let before = (track_history || !edit.sizes.is_empty() || edit.typing_size.is_some())
                 .then(|| text_history::Snapshot {
                 value: edit.value.clone(),
                 sizes: edit.sizes.clone(),
+                    replacement: edit.hangul_replacement,
                 cursor: TextEdit::load_state(&ctx, id)
                     .and_then(|state| state.cursor.char_range())
                     .or(edit.rendered_range)
@@ -2733,6 +2803,8 @@ impl Editor {
                 let font = input.font.as_ref()?;
                 Some((font.reference.as_str(), font.spans.as_deref()?))
             });
+            let native_input = !localized && preview.is_none()
+                && hangul_input_frame::NativeInputFrame::accepts(edit, object);
             let typing_size = edit.typing_size;
             let sized_draft = !edit.sizes.is_empty();
             let last_sizes = &edit.sizes;
@@ -2763,6 +2835,10 @@ impl Editor {
             let mut layout = |ui: &Ui, input: &dyn TextBuffer, wrap: f32| {
                 layout_width.set(wrap);
                 let value = input.as_str();
+                if native_input {
+                    return ui.painter().layout(value.to_owned(), FontId::proportional(font_size),
+                        Color32::TRANSPARENT, f32::INFINITY);
+                }
                 let sizes = draft.map_or_else(Vec::new, |previous| {
                     text_sizes::remap(previous, value, last_sizes, draft_selection, typing_size)
                 });
@@ -2835,6 +2911,9 @@ impl Editor {
                     .layout(Layout::top_down(Align::Min)),
             );
             child.set_clip_rect(editor_visible.intersect(ui.clip_rect()));
+            if native_input {
+                child.set_opacity(0.0);
+            }
             let raster_text_visible = !localized && preview.is_none() && !sized_draft && edit.value == edit.original;
             let exact_geometry = raster_text_visible && !object.glyph_boxes.is_empty();
             // The canvas draws both kinds of caret so a mapped click restarts the blink.
@@ -2875,7 +2954,7 @@ impl Editor {
             let flow_bottom = self.hangul_body_bottom.map(|y| canvas.top() + y * canvas.height());
             let awaiting_reflow = self.pending_input.as_ref().is_some_and(|pending| pending.reflow);
             let layer = child.layer_id();
-            let first_shape = (hangul || flow_bottom.is_some()).then(|| {
+            let first_shape = (!native_input && (hangul || flow_bottom.is_some())).then(|| {
                 ctx.graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0))
             });
             let widget = TextEdit::multiline(&mut edit.value);
@@ -2896,7 +2975,7 @@ impl Editor {
             if hangul && can_type && !mapped_pointer && !picking {
                 hangul_pages::keep_ime_on_clipped_page(ui, &rendered);
             }
-            if std::mem::take(&mut self.hangul_reveal_caret)
+            if !native_input && std::mem::take(&mut self.hangul_reveal_caret)
                 && let Some(range) = rendered.cursor_range
                 && !ctx.input(|input| input.raw_scroll_delta.y != 0.0)
             {
@@ -2906,7 +2985,7 @@ impl Editor {
                     ui.scroll_to_rect(caret, Some(Align::Center));
                 }
             }
-            if hangul && rendered.cursor_range.is_some_and(|range| !range.is_empty())
+            if !native_input && hangul && rendered.cursor_range.is_some_and(|range| !range.is_empty())
                 && let Some(first_shape) = first_shape
             {
                 let clean = layout(&child, &edit.value, layout_width.get());
@@ -2915,7 +2994,7 @@ impl Editor {
             if docx && edit.changed() {
                 self.docx_selection.remember_draft(&rendered.galley, rendered.galley_pos, canvas);
             }
-            if let Some(hit) = find_hit
+            if !native_input && let Some(hit) = find_hit
                 && hit.id == edit.target.id && edit.changed() && !rendered.response.changed()
             {
                 self.word_find.paint_match(
@@ -2935,6 +3014,10 @@ impl Editor {
                     &before.value, &edit.value, &before.sizes, draft_selection, typing_size,
                 );
                 if track_history && let Some(cursor) = rendered.cursor_range {
+                    if object.native_body && before.value != edit.value {
+                        edit.hangul_replacement =
+                            hangul_input_frame::track_replacement(edit, &before, cursor);
+                    }
                     if before.value == edit.value && before.cursor != cursor {
                         edit.typing_size = None;
                     }
@@ -2942,6 +3025,7 @@ impl Editor {
                         value: edit.value.clone(),
                         cursor,
                         sizes: edit.sizes.clone(),
+                        replacement: edit.hangul_replacement,
                     }, &input.events));
                 }
             }
@@ -2956,215 +3040,242 @@ impl Editor {
                 }
                 edit.rendered_range = Some(range);
             }
-            let needs_reflow = flow_bottom.is_some_and(|bottom| {
-                let draft_bottom = rendered.galley_pos.y + rendered.galley.rect.bottom();
-                let line_break_changed = edit.value.bytes().filter(|&byte| byte == b'\n').count()
-                    != edit.original.bytes().filter(|&byte| byte == b'\n').count();
-                let height_changed = (draft_bottom - ink_area.bottom()).abs() > font_size * 0.8;
-                !self.waiting && (self.error.is_none() || rendered.response.changed())
-                    && !self.saving && !self.closing
-                    && !edit.history.composing()
+            if native_input {
+                let elapsed = focused.then_some(now - edit.caret_since);
+                let reveal = std::mem::take(&mut self.hangul_reveal_caret)
+                    && !ctx.input(|input| input.raw_scroll_delta.y != 0.0);
+                if self.pending_paragraph.is_none() {
+                    self.native_input_frame.paint(ui, canvas, texture, self.page, &self.edit_digest,
+                        edit, object, elapsed, reveal, self.show_paragraph_marks);
+                }
+                if !self.waiting && !self.saving && !self.closing && !edit.history.composing()
                     && edit.changed()
-                    && (object.hangul_fragment || draft_bottom >= bottom
-                        || (line_break_changed || height_changed)
-                            && (self.page < self.count
-                                || self.objects.iter().any(|other| {
-                                    other.target.id > object.target.id && other.text.is_some()
-                                })
-                                || self.page_tables.iter().any(|table| {
-                                    table.bounds.is_some_and(|bounds| bounds[1] > object.bounds[1])
-                                })))
-            });
-            // A draft that keeps its line breaks stays inside the paragraph's
-            // clip, so keep painting it while the engine paginates. Otherwise the
-            // confirmed input would show the previous raster's blank paper until
-            // a later frame, such as the one after Enter, replaced the page.
-            let draft_visible = !reflowing && !localized && preview.is_none()
-                && edit.value.bytes().filter(|&byte| byte == b'\n').count()
-                    == edit.original.bytes().filter(|&byte| byte == b'\n').count();
-            if (awaiting_reflow || needs_reflow) && draft_visible {
-                if needs_reflow {
+                    && (self.native_input_frame.focus_left_page(edit)
+                        || !hangul_input_frame::native_replacement(edit))
+                {
                     let mut request = edit.request();
-                    if let Some(range) = rendered.cursor_range {
+                    if let Some(range) = edit.rendered_range {
                         request["hangul_caret"] = json!(range.primary.index);
                     }
-                    let params = json!({"number": self.page, "text_edit": request});
-                    // Install the pending reflow after painting this frame, which still
-                    // borrows the current font preview state.
-                    reflow_command = Some((params, PendingInput {
-                        submitted: edit.value.clone(),
-                        sizes: edit.sizes.clone(),
-                        font: None,
-                        history: Some(std::mem::take(&mut edit.history)),
-                        reflow: true,
-                    }));
-                }
-            } else if awaiting_reflow || needs_reflow {
-                self.hangul_draft_layout = None;
-                // Keep the last complete page while pagination runs. The local galley
-                // cannot place later paragraphs or paint across a page boundary.
-                if let Some(first) = first_shape {
-                    ctx.graphics_mut(|layers| {
-                        if let Some(list) = layers.get_mut(layer) {
-                            for index in first..list.next_idx().0 {
-                                list.reset_shape(layers::ShapeIdx(index));
-                            }
-                        }
-                    });
-                }
-                let saved = docx_selection::hangul_rows(object);
-                if let Some(range) = edit.rendered_range {
-                    let visual_range = text::CCursorRange::two(
-                        remap_visible_cursor(&edit.value, &object.font_reference, range.secondary),
-                        remap_visible_cursor(&edit.value, &object.font_reference, range.primary),
-                    );
-                    docx_selection::Row::paint(&saved, ui, &ui.painter().with_clip_rect(editor_visible),
-                                               canvas, visual_range, Some(now - edit.caret_since), Some(texture));
-                }
-                if needs_reflow {
-                    let mut request = edit.request();
-                    if let Some(range) = rendered.cursor_range {
-                        request["hangul_caret"] = json!(range.primary.index);
-                    }
-                    let params = json!({"number": self.page, "text_edit": request});
                     self.pending_input = Some(PendingInput {
-                        submitted: edit.value.clone(),
-                        sizes: edit.sizes.clone(),
-                        font: None,
-                        history: Some(std::mem::take(&mut edit.history)),
-                        reflow: true,
+                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), font: None,
+                        history: Some(std::mem::take(&mut edit.history)), reflow: true,
                     });
                     self.waiting = true;
-                    self.error = None;
-                    return Some(Command::Page(params));
+                    return Some(Command::Page(json!({"number": self.page, "text_edit": request})));
                 }
-                return None;
-            }
-            let caret_elapsed = if mapped_pointer {
-                Some(0.0)
-            } else if focused {
-                Some(now - edit.caret_since)
             } else {
-                (self.format == Format::Hangul && viewport_focused
-                    && !self.waiting && !self.saving && !self.closing).then_some(0.0)
-            };
-            let prefix = if !localized && preview.is_none() && edit.sizes.is_empty() {
-                object.raster_prefix(&edit.value, hangul)
-            } else {
-                0
-            };
-            if prefix > 0 {
-                object.paint_raster_prefix(ui, canvas, ink_area, texture, prefix);
-                if !hangul && let Some([first, last]) = rendered.cursor_range.map(|range| range.sorted_cursors())
-                    && first.index < prefix && first.index < last.index
-                {
-                    let last = text::CCursor::new(last.index.min(prefix));
-                    object.paint_rendered_selection(
-                        ui, canvas, text::CCursorRange::two(first, last), None, Some(texture),
-                    );
-                }
-            }
-            if hangul {
-                let saved = docx_selection::hangul_rows(object);
-                let raster = !localized && preview.is_none() && !edit.changed() && !saved.is_empty();
-                let rows = if raster {
-                    self.hangul_draft_layout = None;
-                    &saved[..]
-                } else {
-                    let clip = editor_visible;
-                    let mut rows = docx_selection::Selection::galley_rows(
-                        &rendered.galley, rendered.galley_pos, canvas,
-                    );
-                    let raster_end = if edit.value == edit.original {
-                        protected_size_prefix.map_or(prefix, |(start, _, _)| start)
-                    } else {
-                        prefix
-                    };
-                    keep_raster_boundaries(&mut rows, &saved, raster_end);
-                    rows.retain(|row| {
-                        let y = canvas.top() + row.1 * canvas.height();
-                        let half = row.3 * canvas.height() * 0.5;
-                        y + half > clip.top() && y - half < clip.bottom()
-                    });
-                    &self.hangul_draft_layout.insert(HangulDraftLayout {
-                        page: self.page, revision: self.edit_digest.clone(), target: edit.target,
-                        text: edit.value.clone(), rows,
-                    }).rows[..]
-                };
-                if let Some(range) = edit.rendered_range.or(rendered.cursor_range) {
-                    docx_selection::Row::paint(rows, ui, &ui.painter().with_clip_rect(editor_visible),
-                                              canvas, range, caret_elapsed, raster.then_some(texture));
-                }
-            } else if exact_geometry && !edit.changed() {
-                if let Some(range) = edit.rendered_range {
-                    object.paint_rendered_selection(ui, canvas, range, caret_elapsed, Some(texture));
-                }
-            } else if let (Some(range), Some(elapsed)) =
-                (rendered.cursor_range.or(edit.rendered_range), caret_elapsed)
-            {
-                let rect = text_selection::text_cursor_state::cursor_rect(
-                    &rendered.galley, &range.primary, font_size,
-                ).translate(rendered.galley_pos.to_vec2());
-                let painter = ui.painter().with_clip_rect(
-                    editor_visible.intersect(rendered.text_clip_rect.expand(1.0)),
-                );
-                text_selection::visuals::paint_text_cursor(ui, &painter, rect, elapsed);
-            }
-            if self.show_paragraph_marks {
-                let painter = ui.painter().with_clip_rect(editor_visible);
-                let breaks = edit.value.chars().enumerate().filter_map(|(index, ch)| {
-                    (ch == '\n').then_some((index, "↵"))
+                let needs_reflow = flow_bottom.is_some_and(|bottom| {
+                    let draft_bottom = rendered.galley_pos.y + rendered.galley.rect.bottom();
+                    let line_break_changed = edit.value.bytes().filter(|&byte| byte == b'\n').count()
+                        != edit.original.bytes().filter(|&byte| byte == b'\n').count();
+                    let height_changed = (draft_bottom - ink_area.bottom()).abs() > font_size * 0.8;
+                    !self.waiting && (self.error.is_none() || rendered.response.changed())
+                        && !self.saving && !self.closing
+                        && !edit.history.composing()
+                        && edit.changed()
+                        && (object.hangul_fragment || draft_bottom >= bottom
+                            || (line_break_changed || height_changed)
+                                && (self.page < self.count
+                                    || self.objects.iter().any(|other| {
+                                        other.target.id > object.target.id && other.text.is_some()
+                                    })
+                                    || self.page_tables.iter().any(|table| {
+                                        table.bounds.is_some_and(|bounds| bounds[1] > object.bounds[1])
+                                    })))
                 });
-                for (index, symbol) in breaks.chain([(edit.value.chars().count(), "¶")]) {
+                // A draft that keeps its line breaks stays inside the paragraph's
+                // clip, so keep painting it while the engine paginates. Otherwise the
+                // confirmed input would show the previous raster's blank paper until
+                // a later frame, such as the one after Enter, replaced the page.
+                let draft_visible = !reflowing && !localized && preview.is_none()
+                    && edit.value.bytes().filter(|&byte| byte == b'\n').count()
+                        == edit.original.bytes().filter(|&byte| byte == b'\n').count();
+                if (awaiting_reflow || needs_reflow) && draft_visible {
+                    if needs_reflow {
+                        let mut request = edit.request();
+                        if let Some(range) = rendered.cursor_range {
+                            request["hangul_caret"] = json!(range.primary.index);
+                        }
+                        let params = json!({"number": self.page, "text_edit": request});
+                        // Install the pending reflow after painting this frame, which still
+                        // borrows the current font preview state.
+                        reflow_command = Some((params, PendingInput {
+                            submitted: edit.value.clone(),
+                            sizes: edit.sizes.clone(),
+                            font: None,
+                            history: Some(std::mem::take(&mut edit.history)),
+                            reflow: true,
+                        }));
+                    }
+                } else if awaiting_reflow || needs_reflow {
+                    self.hangul_draft_layout = None;
+                    // Keep the last complete page while pagination runs. The local galley
+                    // cannot place later paragraphs or paint across a page boundary.
+                    if let Some(first) = first_shape {
+                        ctx.graphics_mut(|layers| {
+                            if let Some(list) = layers.get_mut(layer) {
+                                for index in first..list.next_idx().0 {
+                                    list.reset_shape(layers::ShapeIdx(index));
+                                }
+                            }
+                        });
+                    }
+                    let saved = docx_selection::hangul_rows(object);
+                    if let Some(range) = edit.rendered_range {
+                        let visual_range = text::CCursorRange::two(
+                            remap_visible_cursor(&edit.value, &object.font_reference, range.secondary),
+                            remap_visible_cursor(&edit.value, &object.font_reference, range.primary),
+                        );
+                        docx_selection::Row::paint(&saved, ui, &ui.painter().with_clip_rect(editor_visible),
+                                                   canvas, visual_range, Some(now - edit.caret_since), Some(texture));
+                    }
+                    if needs_reflow {
+                        let mut request = edit.request();
+                        if let Some(range) = rendered.cursor_range {
+                            request["hangul_caret"] = json!(range.primary.index);
+                        }
+                        let params = json!({"number": self.page, "text_edit": request});
+                        self.pending_input = Some(PendingInput {
+                            submitted: edit.value.clone(),
+                            sizes: edit.sizes.clone(),
+                            font: None,
+                            history: Some(std::mem::take(&mut edit.history)),
+                            reflow: true,
+                        });
+                        self.waiting = true;
+                        self.error = None;
+                        return Some(Command::Page(params));
+                    }
+                    return None;
+                }
+                let caret_elapsed = if mapped_pointer {
+                    Some(0.0)
+                } else if focused {
+                    Some(now - edit.caret_since)
+                } else {
+                    (self.format == Format::Hangul && viewport_focused
+                        && !self.waiting && !self.saving && !self.closing).then_some(0.0)
+                };
+                let prefix = if !localized && preview.is_none() && edit.sizes.is_empty() {
+                    object.raster_prefix(&edit.value, hangul)
+                } else {
+                    0
+                };
+                if prefix > 0 {
+                    object.paint_raster_prefix(ui, canvas, ink_area, texture, prefix);
+                    if !hangul && let Some([first, last]) = rendered.cursor_range.map(|range| range.sorted_cursors())
+                        && first.index < prefix && first.index < last.index
+                    {
+                        let last = text::CCursor::new(last.index.min(prefix));
+                        object.paint_rendered_selection(
+                            ui, canvas, text::CCursorRange::two(first, last), None, Some(texture),
+                        );
+                    }
+                }
+                if hangul {
+                    let saved = docx_selection::hangul_rows(object);
+                    let raster = !localized && preview.is_none() && !edit.changed() && !saved.is_empty();
+                    let rows = if raster {
+                        self.hangul_draft_layout = None;
+                        &saved[..]
+                    } else {
+                        let clip = editor_visible;
+                        let mut rows = docx_selection::Selection::galley_rows(
+                            &rendered.galley, rendered.galley_pos, canvas,
+                        );
+                        let raster_end = if edit.value == edit.original {
+                            protected_size_prefix.map_or(prefix, |(start, _, _)| start)
+                        } else {
+                            prefix
+                        };
+                        keep_raster_boundaries(&mut rows, &saved, raster_end);
+                        rows.retain(|row| {
+                            let y = canvas.top() + row.1 * canvas.height();
+                            let half = row.3 * canvas.height() * 0.5;
+                            y + half > clip.top() && y - half < clip.bottom()
+                        });
+                        &self.hangul_draft_layout.insert(HangulDraftLayout {
+                            page: self.page, revision: self.edit_digest.clone(), target: edit.target,
+                            text: edit.value.clone(), rows,
+                        }).rows[..]
+                    };
+                    if let Some(range) = edit.rendered_range.or(rendered.cursor_range) {
+                        docx_selection::Row::paint(rows, ui, &ui.painter().with_clip_rect(editor_visible),
+                                                  canvas, range, caret_elapsed, raster.then_some(texture));
+                    }
+                } else if exact_geometry && !edit.changed() {
+                    if let Some(range) = edit.rendered_range {
+                        object.paint_rendered_selection(ui, canvas, range, caret_elapsed, Some(texture));
+                    }
+                } else if let (Some(range), Some(elapsed)) =
+                    (rendered.cursor_range.or(edit.rendered_range), caret_elapsed)
+                {
                     let rect = text_selection::text_cursor_state::cursor_rect(
-                        &rendered.galley, &text::CCursor::new(index), font_size,
+                        &rendered.galley, &range.primary, font_size,
                     ).translate(rendered.galley_pos.to_vec2());
-                    paint_paragraph_mark(&painter, rect.right_center(), symbol);
+                    let painter = ui.painter().with_clip_rect(
+                        editor_visible.intersect(rendered.text_clip_rect.expand(1.0)),
+                    );
+                    text_selection::visuals::paint_text_cursor(ui, &painter, rect, elapsed);
                 }
-            }
-            if localized || preview.is_some() || edit.changed() {
-                let mut erase = ink_area;
-                if edit.value == edit.original && let Some((_, top, _)) = protected_size_prefix {
-                    erase.min.y = erase.min.y.max(top);
+                if self.show_paragraph_marks {
+                    let painter = ui.painter().with_clip_rect(editor_visible);
+                    let breaks = edit.value.chars().enumerate().filter_map(|(index, ch)| {
+                        (ch == '\n').then_some((index, "↵"))
+                    });
+                    for (index, symbol) in breaks.chain([(edit.value.chars().count(), "¶")]) {
+                        let rect = text_selection::text_cursor_state::cursor_rect(
+                            &rendered.galley, &text::CCursor::new(index), font_size,
+                        ).translate(rendered.galley_pos.to_vec2());
+                        paint_paragraph_mark(&painter, rect.right_center(), symbol);
+                    }
                 }
-                ui.painter()
-                    .set(background, Shape::rect_filled(erase, 0.0, color));
-            }
-            if edit.changed() {
-                if self.format == Format::Slides && object.grow_text && object.target.cell.is_none() {
-                    let ink_bottom = rendered.galley_pos.y + rendered.galley.mesh_bounds.bottom();
-                    grown_text_box = Some((object.target, (ink_bottom + 3.0).min(editor_visible.bottom())));
+                if localized || preview.is_some() || edit.changed() {
+                    let mut erase = ink_area;
+                    if edit.value == edit.original && let Some((_, top, _)) = protected_size_prefix {
+                        erase.min.y = erase.min.y.max(top);
+                    }
+                    ui.painter()
+                        .set(background, Shape::rect_filled(erase, 0.0, color));
                 }
-                if !hangul && let Some(point) = picker_click
-                    && editor_visible.contains(point)
-                    && rendered.galley.rows.iter().any(|row| {
-                        let y = point.y - rendered.galley_pos.y;
-                        row.min_y() <= y && y <= row.max_y()
-                    })
-                {
-                    draft_insertion = Some((edit.target,
-                        rendered.galley.cursor_from_pos(point - rendered.galley_pos)));
-                }
-                if !hangul && rendered.response.clicked()
-                    && !rendered.response.double_clicked()
-                    && !rendered.response.triple_clicked()
-                    && !ctx.input(|input| input.modifiers.shift)
-                    && let Some(point) = rendered.response.interact_pointer_pos()
-                    && let Some(cursor) = draft_whitespace_caret(&rendered.galley, point - rendered.galley_pos)
-                {
-                    edit.cursor = Some(cursor);
-                    edit.focus = true;
-                    ctx.request_repaint();
-                }
-                if !hangul && let Some(point) = pointer
-                    && !rendered.response.rect.contains(point)
-                    && point.y <= editor_visible.bottom()
-                    && let Some(cursor) = draft_whitespace_caret(&rendered.galley, point - rendered.galley_pos)
-                {
-                    draft_cursor = Some((edit.target, cursor));
+                if edit.changed() {
+                    if self.format == Format::Slides && object.grow_text && object.target.cell.is_none() {
+                        let ink_bottom = rendered.galley_pos.y + rendered.galley.mesh_bounds.bottom();
+                        grown_text_box = Some((object.target, (ink_bottom + 3.0).min(editor_visible.bottom())));
+                    }
+                    if !hangul && let Some(point) = picker_click
+                        && editor_visible.contains(point)
+                        && rendered.galley.rows.iter().any(|row| {
+                            let y = point.y - rendered.galley_pos.y;
+                            row.min_y() <= y && y <= row.max_y()
+                        })
+                    {
+                        draft_insertion = Some((edit.target,
+                            rendered.galley.cursor_from_pos(point - rendered.galley_pos)));
+                    }
+                    if !hangul && rendered.response.clicked()
+                        && !rendered.response.double_clicked()
+                        && !rendered.response.triple_clicked()
+                        && !ctx.input(|input| input.modifiers.shift)
+                        && let Some(point) = rendered.response.interact_pointer_pos()
+                        && let Some(cursor) = draft_whitespace_caret(&rendered.galley, point - rendered.galley_pos)
+                    {
+                        edit.cursor = Some(cursor);
+                        edit.focus = true;
+                        ctx.request_repaint();
+                    }
+                    if !hangul && let Some(point) = pointer
+                        && !rendered.response.rect.contains(point)
+                        && point.y <= editor_visible.bottom()
+                        && let Some(cursor) = draft_whitespace_caret(&rendered.galley, point - rendered.galley_pos)
+                    {
+                        draft_cursor = Some((edit.target, cursor));
+                    }
                 }
             }
             if allow_escape && !self.waiting && self.failed_paragraph.is_none()
+                && (!native_input || !edit.history.composing())
                 && (!doc || ctx.memory(|memory|
                     memory.has_focus(id) || memory.had_focus_last_frame(id)))
                 && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
