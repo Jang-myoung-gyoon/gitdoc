@@ -122,6 +122,7 @@ class NativeDraftFrames(unittest.TestCase):
         passive = canvas.hangul_page_preview(12, 1, revision)
         self.assertEqual(capture("passive", passive).tobytes(), before.tobytes())
         self.assertEqual(worker.calls["passive_render"], 1)
+        self.assertEqual(canvas.working.current_key, revision)
         final_text = original[:2] + "한A7" + original[2:]
         confirmed = canvas.page(number=1, text_edit={
             "target": target, "text": final_text, "hangul_replacement": [2, 2],
