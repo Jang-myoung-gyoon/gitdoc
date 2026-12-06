@@ -21,6 +21,13 @@ out="dist/macos"
 bundle="$out/GitDoc.app"
 image="dist/GitDoc-$version-macos-arm64.dmg"
 
+build_hangul_worker() (
+    worker_dir=${GITDOC_HANGUL_WORKER_DIR:-"$PWD/dist/cache/hangul-worker"}
+    sh packaging/macos-hangul-worker.sh --prepare "$worker_dir"
+    install -m 0755 "$worker_dir/gitdoc-hangul-native" "$bundle/Contents/MacOS/gitdoc-hangul-native"
+    install -m 0644 "$worker_dir/LICENSE_SKIA" "$bundle/Contents/Resources/licenses/LICENSE_SKIA"
+)
+
 verify_hangul_worker() {
     worker="$1/Contents/MacOS/gitdoc-hangul-native"
     if [ ! -f "$worker" ] || [ -L "$worker" ] || [ ! -x "$worker" ] ||
@@ -75,10 +82,7 @@ print(base64.b64encode(key).decode("ascii"))
 
     cp "$native/gitdoc-desktop" "$native/gitdoc-pdf" "$bundle/Contents/MacOS/"
     mkdir -p "$bundle/Contents/Resources/licenses"
-    worker_dir=${GITDOC_HANGUL_WORKER_DIR:-"$PWD/dist/cache/hangul-worker"}
-    sh packaging/macos-hangul-worker.sh --prepare "$worker_dir"
-    install -m 0755 "$worker_dir/gitdoc-hangul-native" "$bundle/Contents/MacOS/gitdoc-hangul-native"
-    install -m 0644 "$worker_dir/LICENSE_SKIA" "$bundle/Contents/Resources/licenses/LICENSE_SKIA"
+    build_hangul_worker
     verify_hangul_worker "$bundle"
     swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -O -framework AppKit \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
