@@ -10,7 +10,9 @@ import subprocess
 SUITES = ("core", "office", "hangul", "pdf")
 CHECKS = (*SUITES, "desktop", "native_pdf", "browser", "graph")
 OFFICE_GROUPS = ("word", "slides", "spreadsheet", "shared")
-WORD_GROUPS = ("word-objects", "word-docx", "word-formats", "word-pixels")
+WORD_GROUPS = (
+    "word-objects-tables-shapes", "word-objects-bridge", "word-docx", "word-formats", "word-pixels",
+)
 OFFICE_EXCLUSIVE_PATHS = {
     "word": ("tests/test_docx_*.py", "tests/test_office_blocks.py"),
     "slides": ("desktop/presentation.py", "tests/test_presentation_edit.py"),

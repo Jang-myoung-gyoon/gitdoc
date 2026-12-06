@@ -26,6 +26,11 @@ jobs:
             requirements-desktop.txt
             requirements-mcp.txt
       - run: python -m pip install -r requirements.txt -r requirements-desktop.txt -r requirements-mcp.txt
+      - name: Check packaging shell script syntax
+        run: |
+          for script in packaging/*.sh; do
+            sh -n "$script" || exit 1
+          done
       - name: Check catalog coverage and release gate contracts
         run: python -B -m unittest discover -s qa/release -p 'test_*.py'
 
@@ -39,6 +44,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check packaging PowerShell script syntax
+        shell: pwsh
+        run: |
+          $scripts = @(Get-ChildItem packaging -Filter '*.ps1') + @(Get-Item desktop/windows-update.ps1)
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              $script.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors) { throw "$($script.Name): $errors" }
+          }
       - name: Verify cleanup of an isolated Windows process tree
         run: python -B -m unittest discover -s tests -p test_web_qa_cleanup.py -v
 
@@ -71,7 +87,8 @@ jobs:
     runs-on: ubuntu-24.04
     # Matrix outputs merge by name. Each Word job supplies only its own output.
     outputs:
-      word_objects: ${{ steps.word-complete.outputs.word_objects }}
+      word_objects_tables_shapes: ${{ steps.word-complete.outputs.word_objects_tables_shapes }}
+      word_objects_bridge: ${{ steps.word-complete.outputs.word_objects_bridge }}
       word_docx: ${{ steps.word-complete.outputs.word_docx }}
       word_formats: ${{ steps.word-complete.outputs.word_formats }}
       word_pixels: ${{ steps.word-complete.outputs.word_pixels }}
@@ -420,16 +437,19 @@ jobs:
 
   required-regression:
     if: ${{ always() }}
-    needs: [scope, document-objects, desktop-toolbar, browser-reader, development-graph]
+    needs: [scope, release-catalog, windows-web-qa-cleanup, document-objects, desktop-toolbar, browser-reader, development-graph]
     runs-on: ubuntu-24.04
     steps:
       - name: Verify every selected regression
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
+          RELEASE_CATALOG_RESULT: ${{ needs.release-catalog.result }}
+          WINDOWS_QA_RESULT: ${{ needs.windows-web-qa-cleanup.result }}
           ENGINE: ${{ needs.scope.outputs.engine }}
           ENGINE_RESULT: ${{ needs.document-objects.result }}
           WORD: ${{ needs.scope.outputs.word }}
-          WORD_OBJECTS: ${{ needs.document-objects.outputs.word_objects }}
+          WORD_OBJECTS_TABLES_SHAPES: ${{ needs.document-objects.outputs.word_objects_tables_shapes }}
+          WORD_OBJECTS_BRIDGE: ${{ needs.document-objects.outputs.word_objects_bridge }}
           WORD_DOCX: ${{ needs.document-objects.outputs.word_docx }}
           WORD_FORMATS: ${{ needs.document-objects.outputs.word_formats }}
           WORD_PIXELS: ${{ needs.document-objects.outputs.word_pixels }}
@@ -448,8 +468,11 @@ jobs:
               *) printf '%s expected=%s result=%s\n' "$3" "$1" "$2" >&2; return 1 ;;
             esac
           }
+          verify true "$RELEASE_CATALOG_RESULT" release-catalog
+          verify true "$WINDOWS_QA_RESULT" windows-web-qa-cleanup
           verify "$ENGINE" "$ENGINE_RESULT" document-objects
-          verify "$WORD" "${WORD_OBJECTS:-skipped}" word-objects
+          verify "$WORD" "${WORD_OBJECTS_TABLES_SHAPES:-skipped}" word-objects-tables-shapes
+          verify "$WORD" "${WORD_OBJECTS_BRIDGE:-skipped}" word-objects-bridge
           verify "$WORD" "${WORD_DOCX:-skipped}" word-docx
           verify "$WORD" "${WORD_FORMATS:-skipped}" word-formats
           verify "$WORD" "${WORD_PIXELS:-skipped}" word-pixels

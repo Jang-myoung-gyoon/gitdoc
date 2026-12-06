@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-suite=${1:?expected word-objects, word-docx, word-formats, word-pixels, slides, spreadsheet or shared}
+suite=${1:?expected word-objects-tables-shapes, word-objects-bridge, word-docx, word-formats, word-pixels, slides, spreadsheet or shared}
 case "$suite" in
-  word-objects)
-    python -m unittest discover -s tests -p test_document_objects.py -k WordDocumentObjectTests -v
+  word-objects-tables-shapes)
+    PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python -m unittest -v \
+      test_document_objects.WordDocumentObjectTests.test_adjacent_tables_stay_distinct_in_saved_doc \
+      test_document_objects.WordDocumentObjectTests.test_docx_table_width_options_round_trip_as_native_properties \
+      test_document_objects.WordDocumentObjectTests.test_existing_adjacent_shapes_are_edited_by_source_address \
+      test_document_objects.WordDocumentObjectTests.test_native_objects_save_reopen_and_render
+    ;;
+  word-objects-bridge)
+    PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python -m unittest -v \
+      test_document_objects.WordDocumentObjectTests.test_delete_selected_existing_table \
+      test_document_objects.WordDocumentObjectTests.test_move_existing_objects_to_text_and_resize_through_the_bridge \
+      test_document_objects.WordDocumentObjectTests.test_move_existing_page_objects_through_the_bridge \
+      test_document_objects.WordDocumentObjectTests.test_paged_canvas_find_and_replace_keep_pending_text_and_undo
     ;;
   word-docx)
     python -m unittest discover -s tests -p 'test_docx_*.py' -v

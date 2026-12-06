@@ -1,7 +1,9 @@
+import ast
 import functools
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import unittest
@@ -14,6 +16,7 @@ spec = importlib.util.spec_from_file_location("ci_scope", ROOT / ".github/script
 scope = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scope)
 WORKFLOW = (ROOT / ".github/workflows/document-objects.yml").read_text(encoding="utf-8")
+RELEASE_WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 OFFICE_RUNNER = (ROOT / ".github/ci/run_office_tests.sh").read_text(encoding="utf-8")
 
 
@@ -28,8 +31,8 @@ def office_suite_commands():
         if current and "python -m unittest" in line:
             command = line.split("python -m unittest", 1)[1].rstrip(" \\")
             arms[current].append(command.split("||")[0].strip())
-        elif current and arms[current] and line.strip().startswith("-k "):
-            arms[current][-1] += " " + line.strip().split("||")[0].strip()
+        elif current and arms[current] and line.strip().startswith(("-k ", "test_document_objects.")):
+            arms[current][-1] += " " + line.split("||")[0].strip().rstrip(" \\")
     return arms
 
 
@@ -77,7 +80,8 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(scope.document_matrix(["core", "office"], ["word", "slides", "spreadsheet"]), {
             "include": [
                 {"suite": "core", "group": "", "cache_writer": False},
-                {"suite": "office", "group": "word-objects", "cache_writer": True},
+                {"suite": "office", "group": "word-objects-tables-shapes", "cache_writer": True},
+                {"suite": "office", "group": "word-objects-bridge", "cache_writer": False},
                 {"suite": "office", "group": "word-docx", "cache_writer": False},
                 {"suite": "office", "group": "word-formats", "cache_writer": False},
                 {"suite": "office", "group": "word-pixels", "cache_writer": False},
@@ -88,7 +92,9 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(scope.document_matrix([], []), {"include": []})
 
     def test_office_matrix_keeps_all_word_jobs_in_scope_and_has_one_cache_writer(self):
-        word_jobs = ("word-objects", "word-docx", "word-formats", "word-pixels")
+        word_jobs = (
+            "word-objects-tables-shapes", "word-objects-bridge", "word-docx", "word-formats", "word-pixels",
+        )
         for paths, expected_jobs in (
             ({"tests/test_docx_tracked_changes.py"}, word_jobs),
             ({"tests/test_office_blocks.py", "desktop/presentation.py"}, (*word_jobs, "slides")),
@@ -96,6 +102,9 @@ class CIScopeTests(unittest.TestCase):
             ({"workbook.py"}, ("spreadsheet", "shared")),
             ({"tests/test_hangul_cells.py"}, ()),
             ({"desktop/document_objects.py"}, (*word_jobs, "slides", "spreadsheet", "shared")),
+            ({"tests/test_document_objects.py"}, (*word_jobs, "slides", "spreadsheet", "shared")),
+            ({".github/ci/run_office_tests.sh"}, (*word_jobs, "slides", "spreadsheet", "shared")),
+            ({".github/workflows/release.yml"}, (*word_jobs, "slides", "spreadsheet", "shared")),
             (None, (*word_jobs, "slides", "spreadsheet", "shared")),
         ):
             with self.subTest(paths=paths):
@@ -107,10 +116,30 @@ class CIScopeTests(unittest.TestCase):
     def test_word_jobs_run_each_former_word_case_exactly_once(self):
         arms = office_suite_commands()
         self.assertEqual(tuple(arm for arm in arms if arm.startswith("word-")), scope.WORD_GROUPS)
-        word = [command for group in scope.WORD_GROUPS for command in arms[group]]
-        # The former single Word job: objects, DOCX, Office formats and two rendered pixel checks.
+        object_groups = [group for group in scope.WORD_GROUPS if group.startswith("word-objects-")]
+        self.assertEqual(len(object_groups), 2)
+        module = ast.parse((ROOT / "tests/test_document_objects.py").read_text(encoding="utf-8"))
+        classes = {node.name: node for node in module.body if isinstance(node, ast.ClassDef)}
+        word_class = classes["WordDocumentObjectTests"]
+        sources = [classes[base.id] for base in word_class.bases if isinstance(base, ast.Name)]
+        expected_cases = [
+            f"test_document_objects.{word_class.name}.{method.name}"
+            for cls in [word_class, *sources] for method in cls.body
+            if isinstance(method, ast.FunctionDef) and method.name.startswith("test_")
+        ]
+        self.assertEqual(len(expected_cases), 8)
+        actual_cases = []
+        for group in object_groups:
+            command, = arms[group]
+            verbose, *cases = shlex.split(command)
+            self.assertEqual(verbose, "-v")
+            self.assertTrue(cases)
+            actual_cases.extend(cases)
+        self.assertCountEqual(actual_cases, expected_cases)
+
+        word = [command for group in scope.WORD_GROUPS if group not in object_groups for command in arms[group]]
+        # Keep the separate DOCX, Office formats and rendered pixel checks.
         expected = [
-            "discover -s tests -p test_document_objects.py -k WordDocumentObjectTests -v",
             "discover -s tests -p 'test_docx_*.py' -v",
             "discover -s tests -p 'test_office_*.py' -v",
             "discover -s tests -p test_office_text_edit_style_ranges.py "
@@ -130,6 +159,7 @@ class CIScopeTests(unittest.TestCase):
             self.assertFalse(any("test_docx_" in command or "Word" in command for command in arms[group]))
 
     def test_word_jobs_keep_isolation_unique_artifacts_and_single_cache_writer(self):
+        self.assertIn("fail-fast: false", WORKFLOW.split("  document-objects:\n", 1)[1].split("    steps:", 1)[0])
         self.assertIn("name: document-objects (${{ matrix.group || matrix.suite }})", WORKFLOW)
         self.assertIn("docker run --rm --network none", WORKFLOW.split("id: office-regression", 1)[1].split("- name:", 1)[0])
         self.assertIn("name: document-text-pixels-${{ matrix.group || matrix.suite }}-${{ github.sha }}", WORKFLOW)
@@ -150,6 +180,7 @@ class CIScopeTests(unittest.TestCase):
         word_keys = [group.replace("-", "_").upper() for group in scope.WORD_GROUPS]
         passing = {
             "SCOPE_RESULT": "success", "ENGINE": "true", "ENGINE_RESULT": "success", "WORD": "true",
+            "RELEASE_CATALOG_RESULT": "success", "WINDOWS_QA_RESULT": "success",
             **dict.fromkeys(word_keys, "success"),
             "DESKTOP": "false", "DESKTOP_RESULT": "skipped", "BROWSER": "false", "BROWSER_RESULT": "skipped",
             "GRAPH": "false", "GRAPH_RESULT": "skipped",
@@ -161,10 +192,17 @@ class CIScopeTests(unittest.TestCase):
 
         self.assertEqual(gate().returncode, 0, gate().stderr)
         self.assertEqual(gate(WORD="false", **dict.fromkeys(word_keys, "")).returncode, 0)
+        for setting in ("RELEASE_CATALOG_RESULT", "WINDOWS_QA_RESULT"):
+            with self.subTest(setting=setting):
+                self.assertNotEqual(gate(**{setting: "failure"}).returncode, 0)
+                self.assertNotEqual(gate(**{setting: "skipped"}).returncode, 0)
         for key, group in zip(word_keys, scope.WORD_GROUPS):
             with self.subTest(group=group, case="failed"):
                 result = gate(ENGINE_RESULT="failure", **{key: ""})
                 self.assertNotEqual(result.returncode, 0)
+                result = gate(**{key: "failure"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{group} expected=true result=failure", result.stderr)
             with self.subTest(group=group, case="missing"):
                 # The matrix may succeed overall while one selected Word job never reported completion.
                 result = gate(**{key: ""})
@@ -173,6 +211,22 @@ class CIScopeTests(unittest.TestCase):
             with self.subTest(group=group, case="unexpected"):
                 unexpected = {**dict.fromkeys(word_keys, ""), key: "success"}
                 self.assertNotEqual(gate(WORD="false", **unexpected).returncode, 0)
+
+    def test_release_packages_are_tag_only_and_prs_keep_read_only_checks(self):
+        self.assertEqual(RELEASE_WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0].strip(),
+                         'push:\n    tags: ["v*"]')
+        for workflow in (RELEASE_WORKFLOW, WORKFLOW):
+            self.assertEqual(workflow.split("\npermissions:\n", 1)[1].split("\njobs:", 1)[0].strip(),
+                             "contents: read")
+        self.assertNotIn("installed_qa_rehearsal", RELEASE_WORKFLOW)
+        self.assertIn("uses: ./.github/workflows/desktop-updates.yml", RELEASE_WORKFLOW)
+        self.assertIn("needs: [macos, windows]\n", RELEASE_WORKFLOW)
+        self.assertIn("needs: [macos, windows, desktop-updates, installed-qa]", RELEASE_WORKFLOW)
+        self.assertIn('test "$UPDATER_RESULT" = success', RELEASE_WORKFLOW)
+        self.assertIn("python qa/release/verify.py --mode candidate", RELEASE_WORKFLOW)
+        self.assertIn("\n  pull_request:\n", WORKFLOW)
+        self.assertIn('sh -n "$script"', WORKFLOW)
+        self.assertIn("System.Management.Automation.Language.Parser]::ParseFile", WORKFLOW)
 
     def test_office_groups_preserve_shared_consumers(self):
         for paths, expected in (

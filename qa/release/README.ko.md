@@ -46,7 +46,7 @@ python -B -m unittest discover -s qa/release -p 'test_*.py'
 
 ## 후보 빌드와 격리 리허설
 
-태그 빌드에 연결된 `release-assets-ready`는 기존 패키지 스모크와 업데이트 회귀에 추가로 두 플랫폼의 설치 QA 결과를 검사한다. 수동 워크플로에서 `installed_qa_rehearsal`을 체크하면 출판하지 않는 ad-hoc DMG로도 같은 검사 구조를 실행할 수 있다. 모드, 서명 정책, 워크플로 참조, 실행·시도 번호, 패키지 아티팩트 ID, 커밋, 버전, 파일명과 SHA-256이 결과와 일치해야 한다. 부분 재실행에서 이전 빌드 시도의 패키지 또는 보고서가 남아 있으면 전체 작업을 새 시도에서 함께 실행해야 한다.
+태그 빌드에 연결된 `release-assets-ready`는 기존 패키지 스모크와 업데이트 회귀에 추가로 두 플랫폼의 설치 QA 결과를 검사한다. GitHub Actions의 설치본 빌드와 설치 QA는 `v*` 태그를 푸시할 때만 실행된다. 격리된 로컬 설치본은 `installed.py run --mode rehearsal`로 시험할 수 있다. 모드, 서명 정책, 워크플로 참조, 실행·시도 번호, 패키지 아티팩트 ID, 커밋, 버전, 파일명과 SHA-256이 결과와 일치해야 한다. 부분 재실행에서 이전 빌드 시도의 패키지 또는 보고서가 남아 있으면 전체 작업을 새 시도에서 함께 실행해야 한다.
 
 macOS 후보는 Developer ID 서명 및 스테이플 결과를 검증한 DMG에서 앱을 복사한다. Windows 후보는 현재 출시 정책의 unsigned Inno Setup EXE를 격리된 Actions 실행기에서 설치한다. 앱 버전과 내장 Python·엔진 경로를 확인하고 Windows 테스트 설치를 제거한다. 각 플랫폼에 다음 네 케이스가 있어야 한다.
 

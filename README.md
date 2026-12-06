@@ -78,7 +78,7 @@ The bottom-right status bar shows the running app version. **Settings → Check 
 
 ### Cutting a release
 
-The [release workflow](.github/workflows/release.yml) builds both packages with `packaging/macos.sh` and `packaging/windows.ps1`, installs each one on a clean runner, and checks it with `packaging/smoke.py` and `packaging/smoke-hangul.py`. It runs on packaging and release-related pull requests, on manual dispatch, and on version tags. Ordinary pull requests and pushes to main select regression jobs by changed files. Desktop updater regression jobs run on version-tag pushes as part of the release workflow.
+The [release workflow](.github/workflows/release.yml) builds both packages with `packaging/macos.sh` and `packaging/windows.ps1`, installs each one on a clean runner, and checks it with `packaging/smoke.py` and `packaging/smoke-hangul.py`. Pushes of `v*` tags run packaging, installed QA and desktop updater regression. Pull requests and pushes to main check packaging script syntax and release contracts, and select regression jobs by changed files.
 
 1. Set the new `version` in `desktop/native/Cargo.toml`, refresh `Cargo.lock` with `cargo update --manifest-path desktop/native/Cargo.toml --package gitdoc-desktop`, and merge the change. The packages take their version from this file.
 2. Tag that commit `vX.Y.Z` and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
