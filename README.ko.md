@@ -90,6 +90,8 @@ macOS 서명 및 공증 단계는 원본 저장소의 버전 태그 푸시에서
 
 Apple Silicon 패키지는 고정된 rhwp 릴리스 소스와 Skia 라이브러리로 [한글 캔버스용 네이티브 워커](desktop/hangul-native/README.md)를 빌드하고 서명합니다. GitDoc은 앱 번들에서 워커를 자동으로 찾아 지원되는 HWP·HWPX 본문 입력, 글자 크기 변경과 선택 영역의 글자색 변경에 사용합니다. 지원하는 본문 문단에서는 일반 입력과 한글 IME 조합 중에도 확정 본문과 같은 네이티브 렌더러와 캐럿 좌표를 사용합니다. macOS 앱에서 지원되는 HWP·HWPX 파일을 편집하려면 네이티브 렌더러가 필요합니다. Windows와 워커가 지원하지 않는 문서 구조는 기존 rhwp 편집 경로를 사용합니다. macOS 패키지 검사는 창을 열지 않고 번들에 포함된 데스크톱 실행 파일에서 합성 문서로 입력 프레임과 다중 페이지 표 셀 편집을 확인합니다.
 
+기존 줄바꿈이 있는 지원 대상 본문 문단에서 줄 중간에 일반 글자를 입력하고 원래 형식으로 저장하면 줄바꿈과 주변 글자의 서식이 보존됩니다.
+
 웹 헤더와 파비콘, 데스크톱 앱과 설치 패키지는 [제품 아이콘 SVG](static/gitdoc.svg)를 공유합니다. PNG, ICO, ICNS를 다시 만들려면 macOS에 `resvg` 0.45.1을 설치하고 Pillow가 있는 프로젝트 환경에서 `python packaging/generate-icons.py`를 실행하세요.
 
 ## 버그 신고
@@ -138,7 +140,8 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 | --- | --- |
 | PDF | 원본 페이지를 렌더링해 나란히 표시 |
 | HWP, HWPX | rhwp에서 PDF로 변환 |
-| DOC, DOCX, DOCM, ODT, PPT, PPTX, PPTM, ODP | LibreOffice에서 PDF로 변환 |
+| DOCX | 지원 범위의 데스크톱 본문은 Rust 조판으로 미리 보기. 나머지 DOCX 미리보기는 LibreOffice 사용 |
+| DOC, DOCM, ODT, PPT, PPTX, PPTM, ODP | LibreOffice에서 PDF로 변환 |
 | XLS, XLSX, XLSM, ODS | 시트 이름과 셀 주소로 값·병합·일부 서식 대조. PDF 페이지 보기 제공 |
 | CSV, TSV | 셀 내용을 텍스트로 표시하고 비교합니다. 행 번호로 비교하거나 데스크톱 또는 `--row-key`에서 공통 고유 열을 지정할 수 있습니다. |
 
@@ -295,6 +298,8 @@ HWP·HWPX 페이지에 표가 있으면 **표 레이아웃** 탭이 표시됩니
 여러 쪽에 걸친 HWP·HWPX 표를 선택한 뒤 **표 레이아웃**에서 이미 지정된 제목 줄을 다음 쪽에 반복할지 설정할 수 있습니다.
 
 DOC는 LibreOffice에서 DOCX로 변환해 편집한 뒤 DOC로 다시 저장합니다. HWP·HWPX는 표와 도형 삽입을 지원하는 rhwp를 사용합니다. HWP의 삼각형과 오른쪽 화살표는 HWPX에서 편집 가능한 닫힌 다각형으로 기록한 뒤 rhwp로 HWP에 저장합니다. 구형 형식의 변환 과정에서 기존 배치나 서식이 달라질 수 있습니다. 화면에서 글자를 직접 입력할 때는 미리보기의 글꼴·크기·색을 사용하며, 사용할 수 없는 글꼴에는 문서 글꼴 대체 규칙을 적용합니다.
+
+데스크톱 캔버스는 지원 범위의 단일 구역 DOCX 본문에 내장 Rust 조판을 사용합니다. 한글·영문과 직접 지정한 런 서식, 기본 정렬·줄간격, 줄바꿈과 문단 나누기를 지원합니다. 쪽 이미지와 캐럿·드래그는 같은 조판 좌표를 사용합니다. 표, 머리글, 변경 추적 및 지원 범위 밖 서식이 있는 문서는 LibreOffice 미리보기로 표시합니다. [DOCX 본문 조판 및 검증](docs/qa/docx-rust-layout.ko.md)을 참고하세요.
 
 HWP·HWPX의 문자 종류별 글꼴을 바꾸려면 본문 범위를 선택한 뒤 **서식 → 문자별 글꼴**에서 문자 종류와 문서에 등록된 글꼴을 선택합니다. 선택 범위의 다른 문자 종류에는 기존 글꼴이 적용됩니다. 형식별 지원 범위는 [HWP·HWPX 편집 기능표](docs/hangul-editor-feature-inventory.ko.md)에 있습니다.
 

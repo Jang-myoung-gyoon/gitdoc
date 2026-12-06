@@ -90,6 +90,8 @@ To build locally, run `sh packaging/macos.sh` on an Apple Silicon Mac or `./pack
 
 Apple Silicon packages build and sign the [native Hangul canvas worker](desktop/hangul-native/README.md) from the pinned rhwp release source and Skia libraries. GitDoc discovers it in the app bundle and uses it for supported HWP and HWPX input, character size changes, and selection color changes. In supported body paragraphs, ordinary typing and Hangul IME composition use the same native renderer and caret geometry as confirmed text. Opening a supported HWP or HWPX file for editing requires the native renderer in the macOS app. Windows and document structures outside the worker's supported range use the existing rhwp editing path. The macOS package check runs the bundled desktop executable without opening a window and checks draft frames and multi-page table cell edits with synthetic files.
 
+In supported body paragraphs with an existing soft line break, inserting plain text within a line preserves the break and surrounding character formatting when saved in the original format.
+
 The [product icon source](static/gitdoc.svg) is shared by the web header and favicon, native app, and desktop packages. To regenerate the checked-in PNG, ICO, and ICNS, install `resvg` 0.45.1 on macOS and run `python packaging/generate-icons.py` in the project environment with Pillow installed.
 
 ## Reporting a bug
@@ -134,7 +136,8 @@ In the browser, select text on a rendered page or click a spreadsheet cell, then
 | --- | --- |
 | PDF | Render and compare pages side by side |
 | HWP, HWPX | Convert to PDF with rhwp |
-| DOC, DOCX, DOCM, ODT, PPT, PPTX, PPTM, ODP | Convert to PDF with LibreOffice |
+| DOCX | Rust layout for supported desktop body previews. LibreOffice for other DOCX previews |
+| DOC, DOCM, ODT, PPT, PPTX, PPTM, ODP | Convert to PDF with LibreOffice |
 | XLS, XLSX, XLSM, ODS | Compare cell values, merges, and some formatting by sheet and address. Print-layout preview is also available. |
 | CSV, TSV | View and compare literal cell values. Compare by row number or by a shared unique header selected in the desktop app or passed as `--row-key`. |
 
@@ -291,6 +294,8 @@ Select a single regular cell and use **행·열로 나누기** to create up to s
 Use **셀 테두리** to set a solid line or remove the line on one or all four sides of each selected cell. **셀 배경** sets or clears a solid color. These actions support a single cell or a rectangle that fully covers any merged cells it touches. An adjoining cell's border can still draw a visible line along a shared edge. The commands leave protected or nested cells and unsupported styles unchanged. HWP changes are limited to 100 cells per action.
 
 DOC uses LibreOffice to convert to DOCX for editing and back to DOC when saving. HWP and HWPX use rhwp with table and shape insertion support. HWP triangles and right arrows use editable, closed HWPX polygons that rhwp saves back to HWP. Legacy format conversions can change existing layout or formatting. For direct text entry, the canvas uses the font, size, and color from the preview. Unavailable fonts follow the document font substitution rules.
+
+The desktop canvas uses bundled Rust layout for supported single-section DOCX bodies. It supports English and Korean text, direct run formatting, basic paragraph alignment and spacing, and soft and paragraph breaks. The editor uses the same layout for the page, caret, and drag selection. Documents with tables, headers, tracked changes, or typography outside this range use the labeled LibreOffice preview. See [DOCX body layout and verification](docs/qa/docx-rust-layout.ko.md).
 
 To change the font for one script in HWP or HWPX, select body text, open **서식 → 문자별 글꼴**, and choose the script and a font declared for it in the document. The selected range keeps its other script fonts. See the [HWP and HWPX editing inventory](docs/hangul-editor-feature-inventory.ko.md) for format coverage.
 

@@ -160,7 +160,8 @@ class PageRasterTests(unittest.TestCase):
             paragraph = document.find(f"{w}body/{w}p")
             etree.SubElement(etree.SubElement(paragraph, w + "r"), w + "t").text = "Synthetic change"
             after = rewrite_package(package, {part: document})
-        with tempfile.TemporaryDirectory() as folder, closing(PagedEditor("docx", before)) as editor:
+        with patch("desktop.paged_editor.docx_layout_worker", return_value=None), \
+                tempfile.TemporaryDirectory() as folder, closing(PagedEditor("docx", before)) as editor:
             pdf = Path(folder) / "two-pages.pdf"
             writer = PdfWriter()
             for _ in range(2):
@@ -176,6 +177,8 @@ class PageRasterTests(unittest.TestCase):
                     self.assertNotIn("immutable_image", cold)
                 first = editor.render(before, 1)
                 self.assertTrue(first["immutable_image"])
+                self.assertEqual(first["docx_layout_backend"], "libreoffice")
+                self.assertTrue(first["docx_layout_fallback"])
                 second = editor.render(before, 2)
                 returned = editor.render(before, 1)
                 self.assertEqual(returned["image"], first["image"])

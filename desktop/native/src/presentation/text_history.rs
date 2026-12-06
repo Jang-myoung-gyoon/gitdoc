@@ -61,6 +61,10 @@ impl History {
         self.composition.is_some()
     }
 
+    pub(super) fn composition(&self) -> Option<&Snapshot> {
+        self.composition.as_ref()
+    }
+
     pub(super) fn cancel_composition(&mut self) -> Option<Snapshot> {
         self.composition.take()
     }

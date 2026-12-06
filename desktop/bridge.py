@@ -32,7 +32,7 @@ from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
-from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
+from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
 import render_trace
 from store import (
     VERSION_FIELDS, branch_list, create_document, database, desktop_review_enabled, find_branch,
@@ -155,7 +155,11 @@ def view(doc, ids, mode="auto", row_key=None):
 
 def inspect_preview(record):
     try:
-        path = page_path(record)
+        def load():
+            return content(record["document_id"], record["id"])
+
+        native = docx_reader_preview(record["sha256"], load) if record["extension"] == "docx" else None
+        path = native or page_path(record)
         dimensions = page_dimensions(path)
         ratios = [height / width if width > 0 and 0 < height / width < 100 else 1.4
                   for width, height in dimensions]
@@ -176,18 +180,22 @@ def font_raster_folder():
     return tempfile.TemporaryDirectory(prefix="gitdoc-font-raster-")
 
 
+def cached_preview_pdf(path):
+    return path.suffix == ".pdf" and path.parent in (CACHE.resolve(), CACHE.resolve() / "docx-rust")
+
+
 def font_raster(path, number):
     source = Path(path).resolve()
-    if source.parent != CACHE.resolve() or source.suffix != ".pdf":
+    if not cached_preview_pdf(source):
         raise ValueError("미리보기 파일 경로를 확인하세요.")
     output = Path(font_raster_folder().name) / "page.png"
-    output.write_bytes(preview_png(source, number))
+    output.write_bytes(preview_png(source, number, prefer_pdfium=source.parent != CACHE.resolve()))
     return str(output)
 
 
 def pdf_changes(paths, pages, footer=None):
     sources = tuple(Path(path).resolve() for path in paths)
-    if len(sources) != 2 or any(path.parent != CACHE.resolve() or path.suffix != ".pdf" for path in sources):
+    if len(sources) != 2 or not all(map(cached_preview_pdf, sources)):
         raise ValueError("미리보기 파일 경로를 확인하세요.")
     if len(pages) != 2 or any(type(page) is not int or page < 1 for page in pages):
         raise ValueError("비교 페이지 번호를 확인하세요.")
