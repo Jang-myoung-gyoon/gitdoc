@@ -3,6 +3,12 @@ name: Release packages
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/actions/macos-hangul-worker/**"
+      - "packaging/macos-hangul-worker.sh"
+      - "desktop/hangul-native/**"
   workflow_dispatch:
     inputs:
       installed_qa_rehearsal:
@@ -14,6 +20,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "packaging/**"
+      - ".github/actions/macos-hangul-worker/**"
       - "desktop/GitDoc.swift"
       - "desktop/OCR.swift"
       - "desktop/Info.plist"
@@ -38,7 +45,18 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     uses: ./.github/workflows/desktop-updates.yml
 
+  warm-hangul-worker:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/macos-hangul-worker
+
   macos:
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     outputs:
       artifact_id: ${{ steps.package.outputs.artifact-id }}
       build: ${{ steps.identity.outputs.build }}
@@ -59,14 +77,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/native
-          cache-directories: dist/cache/hangul-target
-          key: aarch64-apple-darwin-${{ hashFiles('packaging/macos.sh', 'desktop/hangul-native/build.sh') }}
-      - uses: actions/cache@v4
-        with:
-          path: |
-            dist/cache/rhwp-source-0.9.0-amo.zip
-            dist/cache/skia-binaries-*.tar.gz
-          key: macos-hangul-inputs-${{ hashFiles('packaging/macos.sh') }}
+          key: aarch64-apple-darwin
+      - uses: ./.github/actions/macos-hangul-worker
       - name: Check the release updater key configuration
         if: env.GITDOC_DISTRIBUTION == 'true'
         env:
@@ -88,6 +100,7 @@ jobs:
           printf '%s\n' 'Sparkle release key configuration verified.'
       - name: Assemble the macOS app
         env:
+          GITDOC_HANGUL_WORKER_DIR: ${{ github.workspace }}/dist/cache/hangul-worker-ci
           GITDOC_SPARKLE_PUBLIC_KEY: ${{ vars.GITDOC_SPARKLE_PUBLIC_KEY || vars.SPARKLE_PUBLIC_KEY || secrets.GITDOC_SPARKLE_PUBLIC_KEY || secrets.SPARKLE_PUBLIC_KEY }}
         run: sh packaging/macos.sh --assemble-only
       - name: Build the ad-hoc disk image
@@ -196,6 +209,7 @@ jobs:
           python qa/release/installed.py build --target macos --mode $QA_MODE --version "$version" --packages dist --artifact-id $PACKAGE_ID
 
   windows:
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     outputs:
       artifact_id: ${{ steps.package.outputs.artifact-id }}
       build: ${{ steps.identity.outputs.build }}
