@@ -222,6 +222,8 @@ The Home controls copy, paste, clear, undo, redo, and save. Paste uses tab-delim
 
 Set `DOCVERS_XLSX_RUST_CELLS=1` when launching the desktop app to try the office_oxide pilot. It covers one rectangular range of existing text or number cells in a verified plain, single-sheet XLSX. Other edits use the established workbook path. See the [pilot verification report](qa/release/xlsx-rust-cell-pilot.ko.md).
 
+Set `DOCVERS_PPTX_NATIVE_SLIDE=1` to try the slide frame pilot. GitDoc then draws the active PPTX slide without LibreOffice when the slide uses only plain text boxes, rectangles, and ellipses with explicit colors and installed fonts. Hidden slides, placeholders, theme styles or fonts, missing fonts, pictures, and tables keep the existing renderer. Installed-app checks on macOS and Windows are still pending. See the [slide pilot contract](docs/pptx-rust-slide-pilot.ko.md#6-libreoffice-없는-활성-슬라이드-편집-프레임-i1-후속).
+
 | Format | In-app edits |
 | --- | --- |
 | HWP, HWPX | Type in body paragraphs, insert tables and shapes, or find and replace text in the body and tables |
