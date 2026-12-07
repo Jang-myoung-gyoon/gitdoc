@@ -3402,7 +3402,9 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let ctx = Context::default();
         crate::configure(&ctx);
         super::super::pixel_qa::Offscreen::hide_caret(&ctx);
-        let (bridge, worker) = crate::bridge::Bridge::start_worker(root, python, None, ctx.clone());
+        let (bridge, worker) = crate::bridge::Bridge::start_worker(
+            root.clone(), python.clone(), None, ctx.clone(),
+        );
         let reply = |op, params| {
             bridge.send.send(crate::bridge::Message { op, scope: 1, params }).unwrap();
             let mut reply = bridge.read.recv_timeout(Duration::from_secs(45)).unwrap();
@@ -3532,6 +3534,56 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let Some(Command::Page(params)) = command else { panic!("IME commit did not request Rust layout") };
         let ime = activate(&mut editor, reply("deck_page", params));
         assert_eq!(item(&ime, 1)["text"], "작업 Edited한 123");
+        reply("deck_close", json!({}));
+
+        let kept_file = output.join("keep-next.docx");
+        assert!(std::process::Command::new(&python).current_dir(&root)
+            .args(["tests/test_docx_rust_layout.py", "--keep-next"]).arg(&kept_file)
+            .env("PYTHONPATH", &root).status().unwrap().success());
+        let (kept_doc, _) = reply("register", json!({"file":kept_file,"title":"Synthetic kept pair"}));
+        let kept_base = reply("detail", json!({"doc":kept_doc,"branch":"main"})).0["branch"]["head_id"].clone();
+        let open_kept = |base, number| reply("deck_open", json!({
+            "doc":kept_doc, "branch":"main", "base":base, "number":number,
+        }));
+        let mut kept_editor = Editor::new(2, Id::new("rust-docx-kept"), Format::Word, "DOCX".into());
+        let kept = activate(&mut kept_editor, open_kept(kept_base, 2));
+        assert_eq!(kept["count"], 3);
+        let kept_target = item(&kept, 4);
+        let (screen, _) = frame(&ctx, &mut kept_editor, size, vec![]);
+        let bounds = paper(&kept_editor, &screen);
+        let row = &kept_target["word_rows"][0];
+        let caret = bounds.min + bounds.size() * vec2(
+            row[2][7].as_f64().unwrap() as f32, row[1].as_f64().unwrap() as f32,
+        );
+        assert!(click(&ctx, &mut kept_editor, size, caret).is_none());
+        assert_eq!(kept_editor.selection(&ctx), Some([7, 7]));
+        let key = |editor: &mut Editor, key, mods| {
+            let Some(Command::Page(params)) = frame(&ctx, editor, size, doc_key(key, mods)).1
+            else { panic!("{key:?} {mods:?} did not request a DOCX frame") };
+            let page = activate(editor, reply("deck_page", params));
+            // The focus for a moved paragraph is requested by its first frame.
+            frame(&ctx, editor, size, vec![]);
+            page
+        };
+        let reflowed = key(&mut kept_editor, Key::Enter, Modifiers::SHIFT);
+        assert_eq!(reflowed["page"], 3);
+        assert_eq!(reflowed["count"], 4);
+        assert_eq!(item(&reflowed, 4)["text"], "작업 Targ\net 123");
+        assert_eq!(kept_editor.selection(&ctx), Some([8, 8]));
+        let (screen, _) = frame(&ctx, &mut kept_editor, size, vec![]);
+        let reflow_pixels = raster.render(&ctx, screen);
+        reflow_pixels.save(output.join("keep-next-reflowed.png")).unwrap();
+        assert_eq!(key(&mut kept_editor, Key::Z, Modifiers::COMMAND)["page"], 2);
+        assert_eq!(kept_editor.selection(&ctx), Some([7, 7]));
+        assert_eq!(key(&mut kept_editor, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)["page"], 3);
+        assert_eq!(kept_editor.selection(&ctx), Some([8, 8]));
+        let (kept_saved, _) = reply("deck_save", json!({"number":3,"reason":"Synthetic kept pair"}));
+        reply("deck_close", json!({}));
+        let kept_reopened = activate(&mut kept_editor, open_kept(kept_saved["id"].clone(), 3));
+        assert_eq!(kept_reopened["objects"], reflowed["objects"]);
+        assert_eq!(kept_reopened["image"], reflowed["image"]);
+        let (screen, _) = frame(&ctx, &mut kept_editor, size, vec![]);
+        raster.render(&ctx, screen).save(output.join("keep-next-reopened.png")).unwrap();
         reply("deck_close", json!({}));
         bridge.shutdown();
         drop(bridge);
