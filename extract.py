@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 import olefile
 import xlrd
@@ -172,12 +172,122 @@ def odf_lines(data, *, native_text=False):
             yield "".join(pieces)
 
 
+ODF = "{{urn:oasis:names:tc:opendocument:xmlns:{}:1.0}}"
+ODF_DRAW, ODF_PRESENTATION, ODF_STYLE, ODF_OFFICE, ODF_TABLE = map(
+    ODF.format, ("drawing", "presentation", "style", "office", "table"))
+ODP_HIDDEN_MARKER = "[숨김 슬라이드]"
+ODP_PARAGRAPHS = (ODF_TEXT + "p", ODF_TEXT + "h")
+ODP_LISTS = (ODF_TEXT + "list", ODF_TEXT + "list-item", ODF_TEXT + "list-header")
+# Embedded objects, tables, controls and comments need the existing conversion path.
+ODP_UNSUPPORTED = {ODF_DRAW + name for name in (
+    "object", "object-ole", "plugin", "applet", "floating-frame", "control")} | {ODF_OFFICE + "annotation"}
+
+
+class UnsupportedOdp(ValueError):
+    """The ODP is outside the native reading scope; callers keep the existing path."""
+
+
+def odp_paragraph(paragraph):
+    for node in paragraph.iter():
+        if not node.tag.startswith(ODF_TEXT) or node.tag == ODF_TEXT + "note":
+            raise UnsupportedOdp("슬라이드 문단에 텍스트 밖의 개체가 있습니다.")
+    text = "".join(odt_paragraph_text(paragraph))
+    if len(text) > 200000:
+        raise UnsupportedOdp("슬라이드 문단이 판독 한도를 초과했습니다.")
+    return text
+
+
+def odp_page_paragraphs(node, paragraphs, in_text):
+    for child in node:
+        tag = child.tag
+        if tag == ODF_PRESENTATION + "notes":
+            continue
+        if tag.startswith(ODF_TABLE) or tag in ODP_UNSUPPORTED or tag == ODF_OFFICE + "forms" and len(child):
+            raise UnsupportedOdp("표·개체·양식이 포함된 슬라이드입니다.")
+        if tag in ODP_PARAGRAPHS:
+            if not in_text:
+                raise UnsupportedOdp("텍스트 상자 밖에 문단이 있습니다.")
+            paragraphs.append(odp_paragraph(child))
+        elif tag in ODP_LISTS:
+            if not in_text:
+                raise UnsupportedOdp("텍스트 상자 밖에 목록이 있습니다.")
+            odp_page_paragraphs(child, paragraphs, True)
+        elif tag in (ODF_DRAW + "text-box", ODF_DRAW + "custom-shape"):
+            count = len(paragraphs)
+            odp_page_paragraphs(child, paragraphs, True)
+            if tag == ODF_DRAW + "text-box" and len(paragraphs) == count:
+                # An empty text box is one empty caret target, like an empty PPTX text body.
+                paragraphs.append("")
+        elif tag.startswith(ODF_TEXT):
+            raise UnsupportedOdp("지원하지 않는 텍스트 구조입니다.")
+        else:
+            odp_page_paragraphs(child, paragraphs, False)
+
+
+def odp_slides(data):
+    """Slides of a simple ODP in stored order with hidden state and text paragraphs.
+
+    Raises UnsupportedOdp for packages outside the native reading scope so callers
+    can keep their existing handling without touching the original bytes.
+    """
+    try:
+        if not matches_format("odp", data):
+            raise UnsupportedOdp("ODP 형식이 아닙니다.")
+        with ZipFile(io.BytesIO(data)) as package:
+            names = package.namelist()
+            if any(name.startswith(("Basic/", "Scripts/")) or
+                   name.lower().startswith("meta-inf/") and "signatures" in name.lower() for name in names):
+                raise UnsupportedOdp("매크로 또는 서명이 포함된 ODP입니다.")
+            if "META-INF/manifest.xml" in names and read_xml(
+                    package, "META-INF/manifest.xml").find(".//{*}encryption-data") is not None:
+                raise UnsupportedOdp("암호화된 ODP입니다.")
+            content = read_xml(package, "content.xml")
+            styles = read_xml(package, "styles.xml") if "styles.xml" in names else None
+        visibility = {}
+        for root in (content, styles):
+            for style in () if root is None else root.iter(ODF_STYLE + "style"):
+                if style.get(ODF_STYLE + "family") != "drawing-page":
+                    continue
+                properties = style.find(ODF_STYLE + "drawing-page-properties")
+                visibility.setdefault(style.get(ODF_STYLE + "name"), None if properties is None
+                                      else properties.get(ODF_PRESENTATION + "visibility"))
+        presentation = content.find(f"{ODF_OFFICE}body/{ODF_OFFICE}presentation")
+        pages = [] if presentation is None else presentation.findall(ODF_DRAW + "page")
+        if not 1 <= len(pages) <= 1000:
+            raise UnsupportedOdp("슬라이드를 찾을 수 없습니다.")
+        slides = []
+        for number, page in enumerate(pages, 1):
+            state = visibility.get(page.get(ODF_DRAW + "style-name"))
+            if state not in (None, "visible", "hidden"):
+                raise UnsupportedOdp("슬라이드 표시 상태를 읽을 수 없습니다.")
+            paragraphs = []
+            odp_page_paragraphs(page, paragraphs, False)
+            slides.append({"number": number, "name": page.get(ODF_DRAW + "name") or "",
+                           "hidden": state == "hidden", "paragraphs": paragraphs})
+        return slides
+    except UnsupportedOdp:
+        raise
+    except (KeyError, ValueError, OSError, RecursionError, xml.ParseError, DefusedXmlException,
+            BadZipFile) as error:
+        raise UnsupportedOdp("ODP 구조를 읽을 수 없습니다.") from error
+
+
+def odp_lines(slides):
+    for slide in slides:
+        yield f"[슬라이드 {slide['number']}]"
+        if slide["hidden"]:
+            # Naming the slide keeps a hidden-state toggle visible in a line diff after reordering.
+            label = next((text for text in slide["paragraphs"] if text.strip()), slide["name"])
+            yield f"{ODP_HIDDEN_MARKER} {' '.join(label.split())[:80]}".strip()
+        yield from slide["paragraphs"]
+
+
 def comparison_text(version):
     text = version["extracted"]
     extension = version["extension"]
     if extension == "ppt" and (aligned := aligned_comparison_text(text)) is not None:
         return aligned
-    tag = "페이지" if extension == "pdf" else "슬라이드" if extension in ("pptx", "pptm") else None
+    tag = "페이지" if extension == "pdf" else "슬라이드" if extension in ("pptx", "pptm", "odp") else None
     if tag is None:
         return text
     marker = re.compile(rf"\[{tag} \d+\]")
@@ -193,6 +303,13 @@ def extract(extension, data):
         yield from office_lines(extension, data)
     elif extension in DELIMITED_EXTENSIONS:
         yield from table_lines(records(extension, data))
+    elif extension == "odp":
+        try:
+            slides = odp_slides(data)
+        except UnsupportedOdp:
+            yield from odf_lines(data)
+        else:
+            yield from odp_lines(slides)
     elif extension in ODF_MIMETYPES:
         yield from odf_lines(data, native_text=extension == "odt")
     elif extension == "pdf":

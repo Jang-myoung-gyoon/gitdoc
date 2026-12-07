@@ -147,6 +147,7 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 | DOCX | 지원 범위의 데스크톱 본문은 Rust 조판으로 미리 보기. 나머지 DOCX 미리보기는 LibreOffice 사용 |
 | DOC, DOCM, ODT, PPT, PPTX, PPTM, ODP | LibreOffice에서 PDF로 변환 |
 | PPT(암호화하지 않은 PowerPoint 97–2003) | 데스크톱 앱에서 LibreOffice 없이 슬라이드 텍스트·표시 순서·숨김 상태를 직접 읽습니다. 비교는 슬라이드 ID로 맞추므로 이동하거나 숨긴 슬라이드도 같은 슬라이드끼리 대조합니다. 그 밖의 PPT는 위 LibreOffice 경로를 사용합니다. |
+| 텍스트 슬라이드로 된 ODP | 데스크톱 앱에서 LibreOffice 없이 슬라이드 텍스트, 저장된 순서, 숨김 상태를 직접 읽습니다. 비교 화면에서 숨긴 슬라이드를 표시합니다. 표·포함 개체·매크로·서명이 있으면 LibreOffice로 변환합니다. |
 | XLS, XLSX, XLSM, ODS | 시트 이름과 셀 주소로 값·병합·일부 서식 대조. PDF 페이지 보기 제공 |
 | CSV, TSV | 셀 내용을 텍스트로 표시하고 비교합니다. 행 번호로 비교하거나 데스크톱 또는 `--row-key`에서 공통 고유 열을 지정할 수 있습니다. |
 

@@ -786,6 +786,50 @@
       }
     },
     {
+      "id": "compare.odp-native",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "formats": [
+        "odp"
+      ],
+      "entry_point": "ODP 버전 열기 / 두 버전 비교 / 텍스트 수정 열기",
+      "fixture": "텍스트 수정·슬라이드 이동·숨김 전환이 있는 합성 ODP 두 버전과 표가 포함된 범위 밖 ODP",
+      "steps": [
+        "LibreOffice 실행 기록을 켠 상태로 두 버전 열기",
+        "두 버전 비교",
+        "텍스트 수정 창에서 슬라이드 구역 확인",
+        "범위 밖 ODP 열기 후 원본 해시 대조"
+      ],
+      "expected_target": "저장된 슬라이드 순서·숨김 상태·텍스트가 보기와 비교에 같게 나타나고 외부 변환기가 실행되지 않음",
+      "expected_unchanged_neighbor": "범위 밖 ODP는 기존 변환 또는 안내로 이어지고 원본 해시가 유지됨",
+      "evidence": [
+        "프로세스 실행 기록",
+        "보기·비교 화면과 원본 해시"
+      ],
+      "source_evidence": [
+        "extract.py",
+        "editing.py",
+        "desktop/bridge.py"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_odp_native.py"
+      ],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "설치 앱에서 합성 ODP 두 버전을 열고 비교해 슬라이드 순서·숨김·텍스트와 변환기 미실행을 단언한 뒤 증거를 보관한다."
+      }
+    },
+    {
       "id": "compare.workbook",
       "surface": [
         "desktop",
