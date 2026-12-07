@@ -496,6 +496,7 @@ def traced(operation):
 class CanvasSession:
     working = None
     saved_preview = None
+    saved_docx_frames = None
     frame = None
     generation = None
     preview_sequence = 0
@@ -524,6 +525,13 @@ class CanvasSession:
             working = PagedEditor(extension, original["content"])
         else:
             raise ValueError("캔버스 편집을 지원하는 문서를 선택하세요.")
+        if self.saved_docx_frames is not None:
+            saved_doc, digest, frames = self.saved_docx_frames
+            self.saved_docx_frames = None
+            if extension == "docx" and doc == saved_doc and original["sha256"] == digest:
+                working.docx_frames = frames
+            else:
+                frames.close()
         try:
             result = working.page(number)
         except BaseException:
@@ -633,6 +641,8 @@ class CanvasSession:
         version = save_proposal(*self.destination, upload, reason.strip() or label, use_workspace_policy=True)
         if self.extension == "docx":
             working.publish_warmed_preview(upload[3])
+            if frames := working.take_saved_docx_frames(upload[3]):
+                self.saved_docx_frames = self.destination[0], upload[3], frames
         result = saved_version(self.destination[0], version)
         if include_preview and self.frame is not None and self.frame["edit_digest"] == upload[3]:
             # Keep the frame file alive until the desktop bridge copies it.
@@ -657,6 +667,13 @@ class CanvasSession:
         if self.working is not None:
             self.working.close()
             self.working = None
+
+    def shutdown(self):
+        self.close()
+        if self.saved_docx_frames is not None:
+            _, _, frames = self.saved_docx_frames
+            frames.close()
+            self.saved_docx_frames = None
 
 
 canvas_editor = CanvasSession()
@@ -709,7 +726,7 @@ def main():
     finally:
         if clean_writer_shutdown:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        canvas_editor.close()
+        canvas_editor.shutdown()
 
 
 if __name__ == "__main__":
