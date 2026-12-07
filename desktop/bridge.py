@@ -28,7 +28,7 @@ from editing import (
     docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, office_macro_status, open_package,
     paste_cells, read_pdf_notes, rust_sheet_scope,
 )
-from extract import comparison_text
+from extract import UnsupportedOdp, comparison_text, odp_lines, odp_slides
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
@@ -108,10 +108,30 @@ def page_path(record):
                         lambda: content(record["document_id"], record["id"]))
 
 
+def native_decks(doc, records):
+    """Slides of simple ODP versions read without a converter, or None for the existing path."""
+    if not all(row["extension"] == "odp" for row in records):
+        return None
+    try:
+        return [odp_slides(content(doc, row["id"])) for row in records]
+    except UnsupportedOdp:
+        return None
+
+
+def deck_text(slides):
+    return comparison_text({"extension": "odp", "extracted": "\n".join(
+        line.strip() for line in odp_lines(slides) if line.strip())})
+
+
 def view(doc, ids, mode="auto", row_key=None):
     records = versions(doc, ids, text=True)
     before, selected = records[0], records[-1]
-    left, right = comparison_text(before), comparison_text(selected)
+    odp_decks = native_decks(doc, records) if mode == "auto" else None
+    if odp_decks is not None:
+        # The view and the comparison read the same stored slide order and hidden state.
+        left, right = deck_text(odp_decks[0]), deck_text(odp_decks[-1])
+    else:
+        left, right = comparison_text(before), comparison_text(selected)
     result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
               "save_as": export_formats(selected["extension"]),
               "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
@@ -132,11 +152,16 @@ def view(doc, ids, mode="auto", row_key=None):
     result["diff"] = "\n".join(diff)
     if result.get("delimited"):
         return result
-    decks = legacy_slide_decks(doc, records) if mode == "auto" else None
-    if decks is not None:
+    if odp_decks is not None:
+        # Supported ODPs open without page previews, so no converter is discovered or started.
+        slides = [[{"number": slide["number"], "name": slide["name"], "hidden": slide["hidden"],
+                    "text": "\n".join(slide["paragraphs"])} for slide in deck] for deck in odp_decks]
+        return dict(result, slides=slides, pages=0)
+    ppt_decks = legacy_slide_decks(doc, records) if mode == "auto" else None
+    if ppt_decks is not None:
         # Supported binary PPT opens from its slide records without a converter.
-        slides, pairs = slide_view(decks)
-        return dict(result, pages=0, slides=slides, slide_pairs=pairs, counts=[len(deck) for deck in decks],
+        slides, pairs = slide_view(ppt_decks)
+        return dict(result, pages=0, slides=slides, slide_pairs=pairs, counts=[len(deck) for deck in ppt_decks],
                     faults=[])
     if mode == "auto" and all(row["extension"] in WORKBOOK_EXTENSIONS for row in records):
         try:
