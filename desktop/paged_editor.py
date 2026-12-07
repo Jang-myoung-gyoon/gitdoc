@@ -19,7 +19,7 @@ import olefile
 from lxml import etree
 from pypdfium2 import PdfiumError
 
-from desktop import docx_layout, docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move, table_clipboard
+from desktop import docx_frames, docx_layout, docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move, table_clipboard
 from desktop.cell_text import UNSAFE_CELL, validate_edits
 from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
@@ -81,7 +81,7 @@ from editing import (
 import render_trace
 from page_text import embedded_text, spread
 from preview import (
-    MAX_PREVIEW, WORKERS, PreviewError, WriterPreviewSession, convert, render_docx_layout, docx_layout_worker,
+    MAX_PREVIEW, WORKERS, PreviewError, WriterPreviewSession, convert, docx_layout_worker,
     page_dimensions, preview_cache_path,
     preview_path, preview_png, preview_raster, preview_with_cache_state, publish_preview, rhwp_command, run_converter,
 )
@@ -982,7 +982,7 @@ class PagedEditor:
         self.warmed_preview = None
         self.docx_worker = docx_layout_worker() if extension == "docx" else None
         self.docx_layout_active = False
-        self.docx_layout_images = []
+        self.docx_frames = None
         self.current_key = None
         self.current_preview = None
         self.rendered_pages = OrderedDict()
@@ -1064,7 +1064,16 @@ class PagedEditor:
         self.close_writer()
         if self.native:
             self.native.close()
+        if self.docx_frames is not None:
+            self.docx_frames.close()
+            self.docx_frames = None
         self.directory.cleanup()
+
+    def take_saved_docx_frames(self, digest):
+        if self.docx_layout_active and self.current_key == digest and self.docx_frames is not None:
+            frames, self.docx_frames = self.docx_frames, None
+            frames.keep_revision(digest)
+            return frames
 
     def close_writer(self):
         if self.writer is not None:
@@ -1327,30 +1336,26 @@ class PagedEditor:
             evicted.unlink(missing_ok=True)
         return png
 
-    def docx_frame(self, data, number, follow_word=None, follow_order=None):
-        model, items = docx_layout.model(data)
-        if follow_order is None and follow_word is not None:
-            follow_order = next((order for order, item in enumerate(items) if item["id"] == follow_word), None)
-        image = Path(self.directory.name) / f"docx-{uuid4().hex}.png"
-        try:
-            layout = render_docx_layout(self.docx_worker, dict(model, number=number, follow_order=follow_order), image)
-            by_id = {item["id"]: item for item in items}
-            locations = [[by_id[placement["id"]] | placement for placement in page] for page in layout["pages"]]
-            number = layout["page"]
-            if not 1 <= number <= len(locations):
-                raise PreviewError("DOCX 조판 쪽 번호가 올바르지 않습니다.")
-        except BaseException:
-            image.unlink(missing_ok=True)
-            raise
-        return model, locations, number, image
+    def docx_revision(self, data, digest):
+        if self.docx_frames is None:
+            self.docx_frames = docx_frames.DocxFrames(PAGE_CACHE_SIZE)
+        return self.docx_frames.revision(self.docx_worker, data, digest)
+
+    def docx_frame(self, data, digest, number, follow_word=None, follow_order=None):
+        revision = self.docx_revision(data, digest)
+        locations = revision.locations
+        number = max(1, min(len(locations), number))
+        if follow_order is not None or follow_word is not None:
+            number = next((page for page, items in enumerate(locations, 1)
+                           if any((item["word_order"] == follow_order if follow_order is not None
+                                   else item["id"] == follow_word) for item in items)), number)
+        return revision, number, self.docx_frames.page(self.docx_worker, revision, number)
 
     def rust_docx_result(self, data, key, frame):
-        model, locations, number, image = frame
-        width, height = model["width"], model["height"]
-        changed = key != self.current_key or not self.docx_layout_active
-        self.docx_layout_images.append(image)
-        if len(self.docx_layout_images) > PAGE_CACHE_SIZE:
-            self.docx_layout_images.pop(0).unlink(missing_ok=True)
+        revision, number, image = frame
+        locations = revision.locations
+        width, height = revision.size
+        changed = locations is not self.locations or not self.docx_layout_active
         self.docx_layout_active = True
         self.close_writer()
         self.current_source, self.current_key, self.current_preview = data, key, None
@@ -1385,7 +1390,7 @@ class PagedEditor:
         if self.extension == "docx":
             if self.docx_worker and not tracking:
                 try:
-                    frame = self.docx_frame(data, number, follow_word, follow_word_order)
+                    frame = self.docx_frame(data, key, number, follow_word, follow_word_order)
                 except (docx_layout.UnsupportedDocx, PreviewError, OSError, subprocess.SubprocessError,
                         json.JSONDecodeError, KeyError) as error:
                     docx_fallback = str(error) if isinstance(error, (docx_layout.UnsupportedDocx, PreviewError)) else (
@@ -2518,13 +2523,12 @@ class PagedEditor:
                 draft = None
                 if self.docx_layout_active and not self.track_changes:
                     try:
-                        draft = self.docx_frame(data, number)
+                        draft = self.docx_revision(data, digest)
                     except (docx_layout.UnsupportedDocx, PreviewError, OSError, subprocess.SubprocessError,
                             json.JSONDecodeError, KeyError):
                         pass
                 if draft is not None:
-                    _, locations, _, image = draft
-                    image.unlink(missing_ok=True)
+                    locations = draft.locations
                 else:
                     pdf = preview_path(self.source_extension, digest, lambda: data)
                     locations = word_locations(data, pdf, len(page_dimensions(pdf)), self.source_extension)

@@ -388,11 +388,15 @@ def docx_layout_worker():
     return candidate.resolve() if candidate.is_file() else None
 
 
-def render_docx_layout(worker, model, destination):
+def render_docx_layout(worker, model, destination, *, page_plan=None):
     """Run the compositor against a validated OOXML layout model."""
-    with WORKERS, render_trace.span("docx_rust_layout", extension="docx") as trace:
+    event = "docx_rust_paint" if page_plan is not None else "docx_rust_layout"
+    args = [str(worker), "--layout-docx", str(destination)]
+    if page_plan is not None:
+        args.append(str(page_plan))
+    with WORKERS, render_trace.span(event, extension="docx") as trace:
         process = subprocess.run(
-            [str(worker), "--layout-docx", str(destination)],
+            args,
             input=json.dumps(model, ensure_ascii=False).encode("utf-8"),
             capture_output=True, timeout=12, check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
