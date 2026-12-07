@@ -196,7 +196,20 @@ def read(db, sha256, *, expected_depth=None, expected_size=None):
     return data
 
 
-def put(db, data, sha256, base=None):
+def pack_snapshot(data, compress_snapshot):
+    if compress_snapshot is not None:
+        packed = compress_snapshot(data)
+        # Treat bytes from an external encoder as untrusted before using them for storage.
+        if packed is not None:
+            try:
+                if inflated(packed, len(data)) == data:
+                    return packed
+            except (CorruptVersion, zlib.error):
+                pass
+    return zlib.compress(data, level=3)
+
+
+def put(db, data, sha256, base=None, *, compress_snapshot=None):
     verify(data, len(data), sha256)
     if len(data) > MAX_OBJECT_SIZE:
         raise ValueError("저장할 문서가 100MiB를 초과합니다.")
@@ -205,7 +218,7 @@ def put(db, data, sha256, base=None):
             raise CorruptVersion("SHA-256이 같은 기존 객체의 바이트가 일치하지 않습니다.")
         return sha256
     codec, parent, depth, payload = "raw", None, 0, data
-    packed = zlib.compress(data, level=3)
+    packed = pack_snapshot(data, compress_snapshot)
     if len(packed)+32 < len(payload):
         codec, payload = "zlib", packed
     if base and len(data) >= MIN_MATCH:
