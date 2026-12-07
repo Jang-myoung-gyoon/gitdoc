@@ -9,7 +9,7 @@ Contract, identical for both adapters:
   columns and order.
 
 The Rust adapter (``desktop/version_reader``, rusqlite) is opt-in with ``GITDOC_VERSION_READER=rust``.
-It only opens the SQLite file read-only; schema, blob, compression and deduplication rules stay in
+It only opens the SQLite file read-only; schema, codec selection and deduplication rules stay in
 ``store.py``/``version_objects.py``. Any other outcome (no binary, process or SQLite error, lock
 timeout, stale branch head, unexpected column type, malformed output) re-runs the same request
 through the Python reader, so the Python path stays the reference and the bypass.
@@ -21,12 +21,10 @@ Writes and reads that must share a write transaction (restore, merge, review, ap
 import json
 import os
 import subprocess
-from pathlib import Path
 
 import store
 from version_objects import CorruptVersion
 
-BINARY = "gitdoc-version-reader"
 MISSING, CORRUPT = 3, 4
 TIMEOUT = 60
 # Adapter that served the most recent request; used by tests and measurements as evidence.
@@ -38,13 +36,7 @@ def selected():
 
 
 def binary():
-    configured = os.environ.get("GITDOC_VERSION_READER_BIN")
-    if configured:
-        return Path(configured)
-    packaged = store.packaged_tool(BINARY)
-    if packaged:
-        return packaged
-    return store.ROOT / "desktop/version_reader/target/release" / (BINARY + (".exe" if os.name == "nt" else ""))
+    return store.version_tool_binary()
 
 
 def rust(*args):
