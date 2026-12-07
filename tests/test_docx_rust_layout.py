@@ -1,5 +1,6 @@
 """Synthetic database and raster evidence for the default Rust DOCX canvas."""
 
+import io
 import json
 import math
 import os
@@ -13,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
+from zipfile import ZipFile, ZipInfo
 
 from PIL import Image, ImageChops
 
@@ -54,6 +56,42 @@ def fixture(*, table=False, short=False, extra=""):
     return pack(parts)
 
 
+KEEP_TARGET = TARGET
+KEEP_CARET = 7
+KEEP_EDITED = KEEP_TARGET[:KEEP_CARET] + "\n" + KEEP_TARGET[KEEP_CARET:]
+
+
+def keep_next_fixture():
+    """Three short pages with a directly formatted heading kept with its body."""
+    def para(text, *, keep=False, style="", continuation=""):
+        props = PARAGRAPH.replace("</w:pPr>", "<w:keepNext/></w:pPr>") if keep else PARAGRAPH
+        return (f"<w:p>{props}<w:r><w:rPr>{FONT}{style}</w:rPr>"
+                f"<w:t>{text}</w:t>{continuation}</w:r></w:p>")
+
+    arial = ('<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="NanumMyeongjo"/>'
+             '<w:color w:val="8C2020"/>')
+    parts = members(blank_bytes("docx"))
+    body = para(ABOVE, style='<w:b/><w:color w:val="215A83"/>',
+                continuation="<w:br/><w:t>Protected second line</w:t>")
+    body += para("Protected end")
+    body += para("Before heading")
+    body += para("Heading", keep=True, style='<w:b/><w:i/>')
+    together = PARAGRAPH.replace("</w:pPr>", "<w:keepLines/></w:pPr>")
+    body += (f'<w:p>{together}<w:r><w:rPr>{FONT}<w:i/></w:rPr>'
+             '<w:t xml:space="preserve">작업 </w:t></w:r>'
+             f'<w:r><w:rPr>{arial}</w:rPr><w:t>Target 123</w:t></w:r></w:p>')
+    body += para(BELOW) + para("Tail one") + para("Tail two")
+    page = PAGE.replace('w:h="15840"', 'w:h="3600"')
+    parts[WORD_PART] = xml("document", f"<w:body>{body}<w:sectPr>{page}</w:sectPr></w:body>")
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        for name, content in parts.items():
+            info = ZipInfo(name)
+            info.create_system = 3  # Make the same ZIP headers on macOS and Windows.
+            archive.writestr(info, content)
+    return output.getvalue()
+
+
 def canvas_item(frame, text):
     return next(item for item in frame["objects"] if item["text"] == text)
 
@@ -76,6 +114,9 @@ class EligibilityTests(unittest.TestCase):
         self.assertEqual(model["paragraphs"][0]["line"], 26)
         self.assertEqual(model["paragraphs"][1]["runs"][0]["color"], (140, 32, 32))
         for data in (fixture(table=True), fixture(extra="<w:p><w:r><w:tab/></w:r></w:p>"),
+                     fixture(extra='<w:p><w:fldSimple w:instr="PAGE"/></w:p>'),
+                     fixture(extra='<w:p><w:r><w:rPr><w:rFonts w:ascii="Missing Synthetic Face"/>'
+                                   '</w:rPr><w:t>Text</w:t></w:r></w:p>'),
                      fixture(extra='<w:p><w:ins w:id="42"><w:r><w:t>x</w:t></w:r></w:ins></w:p>'),
                      fixture(extra='<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>')):
             with self.subTest(data=len(data)), self.assertRaises(docx_layout.UnsupportedDocx):
@@ -108,7 +149,7 @@ class RustRoundTripTests(unittest.TestCase):
             sentinel.chmod(0o700)
         self.enterContext(patch.dict(os.environ, {"DOCVERS_SOFFICE": str(sentinel)}))
         self.canvas = bridge.CanvasSession()
-        self.addCleanup(self.canvas.close)
+        self.addCleanup(self.canvas.shutdown)
         self.timings = []
         self.calls = []
         run = subprocess.run
@@ -123,7 +164,7 @@ class RustRoundTripTests(unittest.TestCase):
                 if os.name == "nt":
                     paths = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(sentinel)]
             elif "--layout-docx" in paths:
-                self.calls.append("rust-layout")
+                self.calls.append("rust-paint" if len(paths) == 4 else "rust-layout")
             return run(paths, *positional, **kwargs)
 
         self.enterContext(patch.object(subprocess, "run", observe))
@@ -284,6 +325,101 @@ class RustRoundTripTests(unittest.TestCase):
         self.assertEqual(body.findall(".//" + W + "br"), [])
         self.assertEqual(preview.conversion_log(), [])
 
+    def test_kept_pair_reflows_downstream_and_reuses_saved_frame(self):
+        data = keep_next_fixture()
+        doc, base = self.register("kept.docx", data)
+        with patch.object(preview.WriterPreviewSession, "convert", side_effect=AssertionError("Writer")), \
+                patch.dict(os.environ, {"GITDOC_DOCX_REUSE_WRITER": "1"}):
+            first = self.frame("kept-open", self.canvas.open, doc, "main", base, 1)
+            second = self.frame("kept-page2", self.canvas.page, number=2)
+            third = self.frame("kept-page3", self.canvas.page, number=3)
+            self.assertEqual(first[0]["count"], 3)
+            self.assertEqual(len(canvas_item(first[0], ABOVE + "\nProtected second line")["word_rows"]), 2)
+            self.assertEqual(canvas_item(second[0], KEEP_TARGET)["font_names"], [[0, "NanumMyeongjo"], [3, "Arial"]])
+            self.assertEqual(self.calls.count("rust-layout"), 1)
+            self.assertEqual(self.canvas.page(number=2)["image"], second[0]["image"])
+            target = {"id": canvas_item(second[0], KEEP_TARGET)["id"]}
+            edited = self.frame("kept-break", self.canvas.page, number=2,
+                                operation="docx_text_break", target=target, selection=[KEEP_CARET] * 2,
+                                value={"digest": second[0]["edit_digest"], "soft": True})
+            self.assertEqual((edited[0]["page"], edited[0]["count"]), (3, 4))
+            self.assertEqual(edited[0]["text_selection"], [KEEP_CARET + 1] * 2)
+            moved = canvas_item(edited[0], KEEP_EDITED)
+            self.assertEqual(moved["word_rows"][1][0], KEEP_CARET + 1)
+            canvas_item(edited[0], "Heading")
+            emptied = self.frame("kept-previous-page", self.canvas.page, number=2)
+            self.assertEqual([item["text"] for item in emptied[0]["objects"]], ["Before heading"])
+            self.assertTrue(self.assert_neighbors(second, emptied, ("Before heading",)).getbbox())
+            downstream = self.frame("kept-page4", self.canvas.page, number=4)
+            self.assertEqual(canvas_item(third[0], BELOW)["word_rows"],
+                             canvas_item(downstream[0], BELOW)["word_rows"])
+            self.assertTrue(ImageChops.difference(third[1], edited[1]).getbbox())
+            unchanged = self.frame("kept-protected", self.canvas.page, number=1)
+            self.assertEqual(unchanged[0]["image"], first[0]["image"])
+            self.assertEqual(unchanged[0]["objects"], first[0]["objects"])
+            self.assertIsNone(ImageChops.difference(unchanged[1], first[1]).getbbox())
+            undone = self.canvas.page(number=1, operation="undo")
+            self.assertEqual((undone["page"], undone["text_selection"]), (2, [KEEP_CARET] * 2))
+            self.assertEqual(undone["image"], second[0]["image"])
+            redone = self.canvas.page(number=2, operation="redo")
+            self.assertEqual(redone["image"], edited[0]["image"])
+
+            started = time.perf_counter()
+            saved = self.canvas.save("Synthetic kept pair", 3, include_preview=True)["id"]
+            self.timings.append(["kept-save", (time.perf_counter() - started) * 1000])
+            self.canvas.close()
+            reopened = self.frame("kept-reopen", self.canvas.open, doc, "main", saved, 3)
+            self.assertEqual(reopened[0]["image"], edited[0]["image"])
+            self.assertEqual(reopened[0]["objects"], edited[0]["objects"])
+            self.assertEqual(self.calls.count("rust-layout"), 2)
+            self.assertEqual(self.calls.count("rust-paint"), 6)
+            self.assertEqual(preview.conversion_log(), [])
+
+        saved_item = version(doc, saved)
+        self.assertEqual((saved_item["filename"], saved_item["extension"]), ("kept.docx", "docx"))
+        self.assertEqual(version(doc, base)["content"], data)
+        before, after = independent_body(data), independent_body(saved_item["content"])
+        for index in (0, 1, 2, 3, 5, 6, 7, 8):
+            self.assertEqual(ET.tostring(before[index]), ET.tostring(after[index]))
+        self.assertEqual(len(after[4].findall(".//" + W + "br")), 1)
+        self.assertTrue(any(run.find(f"{W}rPr/{W}rFonts").get(W + "ascii") == "Arial"
+                            for run in after[4].findall(W + "r")))
+        rendered = bridge.view(doc, [saved])
+        self.assertEqual(rendered["pages"], 4, rendered["faults"])
+        self.assertEqual(Path(rendered["paths"][0]).parent, self.cache / "docx-rust")
+        self.assertNotIn("soffice", self.calls)
+        (self.root / "keep-next-timings.json").write_text(json.dumps(self.timings), encoding="utf-8")
+
+    def test_reopen_rebuilds_when_saved_bytes_or_font_policy_differ(self):
+        for changed_policy in (False, True):
+            with self.subTest(changed_policy=changed_policy):
+                doc, base = self.register("policy.docx", fixture())
+                alternate = bridge.create_branch(doc, "alternate", base)
+                opened = self.canvas.open(doc, "main", base, 1)
+                target = {"id": canvas_item(opened, TARGET)["id"]}
+                edited = self.canvas.page(number=1, text_edit={"target": target, "text": EDITED})
+                saved = self.canvas.save("Synthetic policy check", 1)["id"]
+                self.calls.clear()
+                if changed_policy:
+                    with patch("desktop.docx_frames.policy_key", return_value="different-font-policy"):
+                        reopened = self.canvas.open(doc, "main", saved, 1)
+                    self.assertEqual(reopened["objects"], edited["objects"])
+                else:
+                    reopened = self.canvas.open(doc, alternate, base, 1)
+                    self.assertEqual(reopened["objects"], opened["objects"])
+                self.assertNotEqual(reopened["image"], edited["image"])
+                self.assertEqual(self.calls, ["rust-layout", "rust-paint"])
+
+    def test_font_policy_refreshes_page_locations_and_search_index(self):
+        doc, base = self.register("font-policy.docx", fixture())
+        first = self.canvas.open(doc, "main", base, 1)
+        with patch("desktop.docx_frames.policy_key", return_value="different-font-policy"):
+            refreshed = self.canvas.page(number=1)
+        self.assertEqual(first["edit_digest"], refreshed["edit_digest"])
+        self.assertNotEqual(first["image"], refreshed["image"])
+        self.assertEqual(first["word_search_pages"], refreshed["word_search_pages"])
+        self.assertEqual(self.calls, ["rust-layout", "rust-paint"] * 2)
+
     def test_exact_font_variant_and_paragraph_alignment_use_rust_geometry(self):
         fonts = ("Arial", "Liberation Sans", "DejaVu Sans")
         for family in fonts:
@@ -353,9 +489,20 @@ class RustRoundTripTests(unittest.TestCase):
         self.assertEqual(self.sentinel_log.read_text().strip(), "called")
         self.assertFalse(preview.conversion_log()[-1]["ok"])
 
+    def test_kept_chain_uses_existing_converter(self):
+        parts = members(keep_next_fixture())
+        parts[WORD_PART] = parts[WORD_PART].replace(b"<w:keepLines/>", b"<w:keepLines/><w:keepNext/>")
+        doc, base = self.register("kept-chain.docx", pack(parts))
+        with self.assertRaises(preview.PreviewError):
+            self.canvas.open(doc, "main", base, 1)
+        self.assertEqual(self.calls, ["rust-layout", "soffice"])
+        self.assertEqual(self.sentinel_log.read_text().strip(), "called")
+
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2:
+    if len(sys.argv) == 3 and sys.argv[1] == "--keep-next":
+        Path(sys.argv[2]).write_bytes(keep_next_fixture())
+    elif len(sys.argv) == 2:
         Path(sys.argv[1]).write_bytes(fixture())
     else:
         unittest.main()

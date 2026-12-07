@@ -396,7 +396,7 @@ impl Session {
             &mut baselines,
         );
         let mut budget = MAX_GLYPHS;
-        let glyphs = self.glyphs(page, placement, &mut baselines, &mut budget)?;
+        let (glyphs, fragments) = self.glyphs(page, placement, &mut baselines, &mut budget)?;
         let cell_rows = self.cell_rows(page, placement, &mut budget)?;
         // Caret geometry is advisory; an unsupported position must not end the session.
         let caret = if caret.is_object() {
@@ -442,7 +442,7 @@ impl Session {
             Vec::new()
         };
         let reply = json!({
-            "geometry": geometry, "glyphs": glyphs, "cell_rows": cell_rows,
+            "geometry": geometry, "glyphs": glyphs, "fragments": fragments, "cell_rows": cell_rows,
             "tables": tables, "revision": self.revision, "draftProtocol": 1, "draftPreservesSoftBreaks": true,
             "page_sizes": page_sizes,
             "width": raster.width, "height": raster.height, "caret": caret,
@@ -559,7 +559,7 @@ impl Session {
         placement: &Value,
         baselines: &mut ParagraphBaselines,
         budget: &mut usize,
-    ) -> Outcome<Value> {
+    ) -> Outcome<(Value, Value)> {
         let section = integer(placement, "section")? as u32;
         let mut placed = BTreeMap::<u32, Range<usize>>::new();
         for column in placement["columns"].as_array().ok_or("missing columns")? {
@@ -581,6 +581,7 @@ impl Session {
             }
         }
         let mut output = Vec::new();
+        let mut fragments = Vec::new();
         for (paragraph, lines) in placed {
             let Some(model) = self
                 .doc
@@ -597,6 +598,17 @@ impl Session {
                     |offset| *offset < segment.text_start));
             let span = if lines.end == usize::MAX { 0..count } else { scalar(lines.start)..scalar(lines.end) };
             *budget = budget.checked_sub(span.len().max(1)).ok_or("page glyph limit")?;
+            if lines.start < lines.end && lines.start < model.line_segs.len()
+                && lines.end != usize::MAX
+                && span.start <= span.end && span.end <= count
+            {
+                // Placement is useful even when scalar interaction is unsupported
+                // or this page contains only blank lines of a split paragraph.
+                let text: String = model.text.chars().skip(span.start).take(span.len()).collect();
+                fragments.push(json!({
+                    "paragraph": paragraph, "first": span.start, "last": span.end, "text": text,
+                }));
+            }
             let position = NativeTextPosition {
                 section,
                 paragraph,
@@ -642,7 +654,7 @@ impl Session {
                 "softBreakAddresses": model.text.contains('\n') && body_insert::has_scalar_addresses(model),
             }));
         }
-        Ok(json!(output))
+        Ok((json!(output), json!(fragments)))
     }
 }
 

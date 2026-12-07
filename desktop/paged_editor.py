@@ -19,7 +19,7 @@ import olefile
 from lxml import etree
 from pypdfium2 import PdfiumError
 
-from desktop import docx_layout, docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move, table_clipboard
+from desktop import docx_frames, docx_layout, docx_table_cells, legacy_word_pictures, legacy_word_tables, object_move, table_clipboard
 from desktop.cell_text import UNSAFE_CELL, validate_edits
 from desktop.document_objects import (
     HANGUL, HANGUL_SHAPES, SHAPE_SIZE, close_hangul_polygon, delete_word_table, insert_word_object,
@@ -81,7 +81,7 @@ from editing import (
 import render_trace
 from page_text import embedded_text, spread
 from preview import (
-    MAX_PREVIEW, WORKERS, PreviewError, WriterPreviewSession, convert, render_docx_layout, docx_layout_worker,
+    MAX_PREVIEW, WORKERS, PreviewError, WriterPreviewSession, convert, docx_layout_worker,
     page_dimensions, preview_cache_path,
     preview_path, preview_png, preview_raster, preview_with_cache_state, publish_preview, rhwp_command, run_converter,
 )
@@ -564,7 +564,8 @@ def hwp_paragraphs(data):
 
 
 def rhwp(args, folder):
-    return run_converter([rhwp_command(), *args], folder, env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
+    with render_trace.span("hangul_cli", command=args[0]):
+        return run_converter([rhwp_command(), *args], folder, env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
 
 
 def hangul_line_runs(tree):
@@ -624,6 +625,41 @@ def hangul_fragments(source, pages, texts):
         if len(spans) == len(parts):
             resolved[address] = spans
     return resolved
+
+
+def native_hangul_fragments(frame, texts):
+    """Check worker ranges against source and the body runs in the same frame."""
+    geometry = frame["geometry"]
+    placement = geometry["placement"]
+    section, number = placement["section"], geometry["page"] + 1
+    partial = {item["paraIndex"] for column in placement["columns"] for item in column["items"]
+               if item["kind"] == "partialParagraph" and not item.get("isEndnote")}
+    fragments = {}
+    for item in frame["glyphs"]:
+        paragraph = item["paragraph"]
+        address = section, paragraph
+        if (paragraph in partial and "first" in item
+                and item["text"] == texts.get(address) and item["rows"]
+                and 0 <= item["first"] <= item["last"] <= len(item["text"])):
+            fragments[address] = {number: (item["first"], item["last"])}
+    remaining = partial - {paragraph for _, paragraph in fragments}
+    if remaining:
+        visible = defaultdict(list)
+        for paragraph, runs in hangul_line_runs(geometry["tree"]):
+            if paragraph in remaining:
+                visible[paragraph].extend(run["text"] for run in runs)
+        for item in frame.get("fragments", ()):
+            paragraph, first, last = item["paragraph"], item["first"], item["last"]
+            if paragraph not in remaining:
+                continue
+            address = section, paragraph
+            source = texts.get(address)
+            if (source is not None and 0 <= first <= last <= len(source)
+                    and source[first:last] == item["text"]
+                    and normalized(item["text"]) == normalized("".join(visible[paragraph]))):
+                fragments[address] = {number: (first, last)}
+                remaining.remove(paragraph)
+    return fragments, remaining
 
 
 def hwp_locations(source, page, placement, text, *, rendered=None, fragments=None, blank=()):
@@ -982,7 +1018,7 @@ class PagedEditor:
         self.warmed_preview = None
         self.docx_worker = docx_layout_worker() if extension == "docx" else None
         self.docx_layout_active = False
-        self.docx_layout_images = []
+        self.docx_frames = None
         self.current_key = None
         self.current_preview = None
         self.rendered_pages = OrderedDict()
@@ -1064,7 +1100,16 @@ class PagedEditor:
         self.close_writer()
         if self.native:
             self.native.close()
+        if self.docx_frames is not None:
+            self.docx_frames.close()
+            self.docx_frames = None
         self.directory.cleanup()
+
+    def take_saved_docx_frames(self, digest):
+        if self.docx_layout_active and self.current_key == digest and self.docx_frames is not None:
+            frames, self.docx_frames = self.docx_frames, None
+            frames.keep_revision(digest)
+            return frames
 
     def close_writer(self):
         if self.writer is not None:
@@ -1327,30 +1372,26 @@ class PagedEditor:
             evicted.unlink(missing_ok=True)
         return png
 
-    def docx_frame(self, data, number, follow_word=None, follow_order=None):
-        model, items = docx_layout.model(data)
-        if follow_order is None and follow_word is not None:
-            follow_order = next((order for order, item in enumerate(items) if item["id"] == follow_word), None)
-        image = Path(self.directory.name) / f"docx-{uuid4().hex}.png"
-        try:
-            layout = render_docx_layout(self.docx_worker, dict(model, number=number, follow_order=follow_order), image)
-            by_id = {item["id"]: item for item in items}
-            locations = [[by_id[placement["id"]] | placement for placement in page] for page in layout["pages"]]
-            number = layout["page"]
-            if not 1 <= number <= len(locations):
-                raise PreviewError("DOCX 조판 쪽 번호가 올바르지 않습니다.")
-        except BaseException:
-            image.unlink(missing_ok=True)
-            raise
-        return model, locations, number, image
+    def docx_revision(self, data, digest):
+        if self.docx_frames is None:
+            self.docx_frames = docx_frames.DocxFrames(PAGE_CACHE_SIZE)
+        return self.docx_frames.revision(self.docx_worker, data, digest)
+
+    def docx_frame(self, data, digest, number, follow_word=None, follow_order=None):
+        revision = self.docx_revision(data, digest)
+        locations = revision.locations
+        number = max(1, min(len(locations), number))
+        if follow_order is not None or follow_word is not None:
+            number = next((page for page, items in enumerate(locations, 1)
+                           if any((item["word_order"] == follow_order if follow_order is not None
+                                   else item["id"] == follow_word) for item in items)), number)
+        return revision, number, self.docx_frames.page(self.docx_worker, revision, number)
 
     def rust_docx_result(self, data, key, frame):
-        model, locations, number, image = frame
-        width, height = model["width"], model["height"]
-        changed = key != self.current_key or not self.docx_layout_active
-        self.docx_layout_images.append(image)
-        if len(self.docx_layout_images) > PAGE_CACHE_SIZE:
-            self.docx_layout_images.pop(0).unlink(missing_ok=True)
+        revision, number, image = frame
+        locations = revision.locations
+        width, height = revision.size
+        changed = locations is not self.locations or not self.docx_layout_active
         self.docx_layout_active = True
         self.close_writer()
         self.current_source, self.current_key, self.current_preview = data, key, None
@@ -1385,7 +1426,7 @@ class PagedEditor:
         if self.extension == "docx":
             if self.docx_worker and not tracking:
                 try:
-                    frame = self.docx_frame(data, number, follow_word, follow_word_order)
+                    frame = self.docx_frame(data, key, number, follow_word, follow_word_order)
                 except (docx_layout.UnsupportedDocx, PreviewError, OSError, subprocess.SubprocessError,
                         json.JSONDecodeError, KeyError) as error:
                     docx_fallback = str(error) if isinstance(error, (docx_layout.UnsupportedDocx, PreviewError)) else (
@@ -1457,6 +1498,7 @@ class PagedEditor:
         extension = self.source_extension
         direct_hangul_layout = True
         native_frame = None
+        geometry_fallback = None
         sizes = None
         if extension in HANGUL_EXTENSIONS:
             if passive:
@@ -1547,17 +1589,21 @@ class PagedEditor:
                         layout = json.loads(rhwp(
                             ["dump-pages", str(source), "-p", str(number-1), "--json"], folder))
                     placement = layout["pages"][0]
-                fragments = {}
-                partial = {item["paraIndex"] for column in placement["columns"] for item in column["items"]
-                           if item["kind"] == "partialParagraph" and not item.get("isEndnote")}
                 if native_frame:
-                    for item in native["glyphs"]:
-                        address = placement["section"], item["paragraph"]
-                        if (item["paragraph"] in partial and "first" in item
-                                and item["text"] == texts.get(address) and item["rows"]):
-                            fragments[address] = {number: (item["first"], item["last"])}
+                    fragments, unresolved = native_hangul_fragments(native, texts)
+                else:
+                    fragments = {}
+                    unresolved = any(item["kind"] == "partialParagraph" and not item.get("isEndnote")
+                                     for column in placement["columns"] for item in column["items"])
                 needs_legacy_follow = follow_hangul and (not native_frame or "caretPage" not in native)
-                if needs_legacy_follow or partial - {paragraph for _, paragraph in fragments}:
+                if needs_legacy_follow or unresolved:
+                    if native_frame:
+                        geometry_fallback = (
+                            "caret and fragment geometry" if needs_legacy_follow and unresolved else
+                            "caret geometry" if needs_legacy_follow else "unverified fragment range"
+                        )
+                        render_trace.record("hangul_geometry_fallback", 0, reason=geometry_fallback,
+                                            page=number, version=render_trace.version(key))
                     if self.hangul_fragment_cache is None or self.hangul_fragment_cache[0] != key:
                         if native_frame:
                             source.write_bytes(data)
@@ -1566,11 +1612,12 @@ class PagedEditor:
                             raise ValueError("Hangul pagination differs between the renderers")
                         pages = layout["pages"]
                         self.hangul_fragment_cache = key, pages, hangul_fragments(source, pages, texts)
-                    _, pages, fragments = self.hangul_fragment_cache
+                    _, pages, legacy_fragments = self.hangul_fragment_cache
+                    fragments = {**legacy_fragments, **fragments}
                     if needs_legacy_follow:
                         identity, offset = follow_hangul
                         address = identity >> 32, (identity & 0xffffffff) - 1
-                        spans = fragments.get(address, {})
+                        spans = legacy_fragments.get(address, {})
                         destination = next((page for page, (first, last) in spans.items()
                                             if first <= offset < last), None)
                         if destination is None and spans and offset == len(texts.get(address, "")):
@@ -1592,6 +1639,8 @@ class PagedEditor:
                                 geometry = native["geometry"]
                                 placement, rendered = geometry["placement"], geometry["tree"]
                                 width, height = (geometry["tree"]["bbox"][axis] * .75 for axis in ("w", "h"))
+                                resident_fragments, _ = native_hangul_fragments(native, texts)
+                                fragments = {**legacy_fragments, **resident_fragments}
                             else:
                                 placement = pages[number - 1]
                                 width, height = sizes[number - 1]
@@ -1843,6 +1892,10 @@ class PagedEditor:
                                            "timings": native.get("timings", {}),
                                            "edit": self.native.last_edit if self.native else None,
                                            "calls": dict(self.native.calls) if self.native else {}}}
+            if geometry_fallback is not None:
+                background["native_frame"]["geometry_fallback"] = geometry_fallback
+            if "caretPage" in native:
+                background["native_frame"]["caret_page"] = native["caretPage"] + 1
             caret = native.get("caret")
             if caret and caret.get("rects"):
                 # Caret and selection come from the same layout revision as these pixels.
@@ -1872,7 +1925,7 @@ class PagedEditor:
         if passive:
             if number != requested_page or count != self.page_count:
                 raise ValueError("한글 미리보기 쪽과 편집 조판이 일치하지 않습니다.")
-            return {"page": number, "edit_digest": key, "width": width, "height": height,
+            return {"page": number, "count": count, "edit_digest": key, "width": width, "height": height,
                     "objects": objects, "tables": tables, **background}
         hangul_sizes = {}
         if extension in HANGUL_EXTENSIONS:
@@ -2518,13 +2571,12 @@ class PagedEditor:
                 draft = None
                 if self.docx_layout_active and not self.track_changes:
                     try:
-                        draft = self.docx_frame(data, number)
+                        draft = self.docx_revision(data, digest)
                     except (docx_layout.UnsupportedDocx, PreviewError, OSError, subprocess.SubprocessError,
                             json.JSONDecodeError, KeyError):
                         pass
                 if draft is not None:
-                    _, locations, _, image = draft
-                    image.unlink(missing_ok=True)
+                    locations = draft.locations
                 else:
                     pdf = preview_path(self.source_extension, digest, lambda: data)
                     locations = word_locations(data, pdf, len(page_dimensions(pdf)), self.source_extension)
