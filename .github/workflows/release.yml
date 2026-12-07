@@ -3,60 +3,15 @@ name: Release packages
 on:
   push:
     tags: ["v*"]
-    branches: [main]
-    paths:
-      - ".github/workflows/release.yml"
-      - ".github/actions/macos-hangul-worker/**"
-      - "packaging/macos-hangul-worker.sh"
-      - "desktop/hangul-native/**"
-  workflow_dispatch:
-    inputs:
-      installed_qa_rehearsal:
-        description: Run installed QA with disposable, unpublished rehearsal packages
-        type: boolean
-        default: false
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
-    paths:
-      - ".github/workflows/release.yml"
-      - "packaging/**"
-      - ".github/actions/macos-hangul-worker/**"
-      - "desktop/GitDoc.swift"
-      - "desktop/OCR.swift"
-      - "desktop/Info.plist"
-      - "desktop/icons/**"
-      - "desktop/hangul-native/**"
-      - "desktop/bridge.py"
-      - "desktop/hangul_native.py"
-      - "desktop/paged_editor.py"
-      - "desktop/native/Cargo.toml"
-      - "desktop/native/Cargo.lock"
-      - "desktop/native/src/bridge.rs"
-      - "desktop/native/src/main.rs"
-      - "tests/test_hangul_continuous_pages.py"
-      - "tests/test_hangul_native_draft.py"
-      - "tests/test_hangul_text_edit_preservation.py"
 
 permissions:
   contents: read
 
 jobs:
   desktop-updates:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
     uses: ./.github/workflows/desktop-updates.yml
 
-  warm-hangul-worker:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-15
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/macos-hangul-worker
-
   macos:
-    if: github.event_name != 'push' || github.ref_type == 'tag'
     outputs:
       artifact_id: ${{ steps.package.outputs.artifact-id }}
       build: ${{ steps.identity.outputs.build }}
@@ -195,21 +150,19 @@ jobs:
             dist/gitdoc-macos-arm64-appcast.xml
           if-no-files-found: error
       - uses: actions/setup-python@v5
-        if: env.GITDOC_DISTRIBUTION == 'true' || inputs.installed_qa_rehearsal
+        if: env.GITDOC_DISTRIBUTION == 'true'
         with:
           python-version: "3.12"
       - name: Record the exact uploaded package identity
         id: identity
-        if: env.GITDOC_DISTRIBUTION == 'true' || inputs.installed_qa_rehearsal
+        if: env.GITDOC_DISTRIBUTION == 'true'
         env:
-          QA_MODE: ${{ env.GITDOC_DISTRIBUTION == 'true' && 'candidate' || 'rehearsal' }}
           PACKAGE_ID: ${{ steps.package.outputs.artifact-id }}
         run: |
           version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
-          python qa/release/installed.py build --target macos --mode $QA_MODE --version "$version" --packages dist --artifact-id $PACKAGE_ID
+          python qa/release/installed.py build --target macos --mode candidate --version "$version" --packages dist --artifact-id $PACKAGE_ID
 
   windows:
-    if: github.event_name != 'push' || github.ref_type == 'tag'
     outputs:
       artifact_id: ${{ steps.package.outputs.artifact-id }}
       build: ${{ steps.identity.outputs.build }}
@@ -297,21 +250,19 @@ jobs:
           path: dist/GitDoc-*-windows-x64-setup.exe
           if-no-files-found: error
       - uses: actions/setup-python@v5
-        if: env.GITDOC_DISTRIBUTION == 'true' || inputs.installed_qa_rehearsal
+        if: env.GITDOC_DISTRIBUTION == 'true'
         with:
           python-version: "3.12"
       - name: Record the exact uploaded package identity
         id: identity
-        if: env.GITDOC_DISTRIBUTION == 'true' || inputs.installed_qa_rehearsal
+        if: env.GITDOC_DISTRIBUTION == 'true'
         env:
-          QA_MODE: ${{ env.GITDOC_DISTRIBUTION == 'true' && 'candidate' || 'rehearsal' }}
           PACKAGE_ID: ${{ steps.package.outputs.artifact-id }}
         run: |
           $version = python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])'
-          python qa/release/installed.py build --target windows --mode $env:QA_MODE --version "$version" --packages dist --artifact-id $env:PACKAGE_ID
+          python qa/release/installed.py build --target windows --mode candidate --version "$version" --packages dist --artifact-id $env:PACKAGE_ID
 
   installed-qa:
-    if: (github.event_name == 'push' && github.ref_type == 'tag') || inputs.installed_qa_rehearsal
     needs: [macos, windows]
     strategy:
       fail-fast: false
@@ -327,7 +278,6 @@ jobs:
       run:
         shell: bash
     env:
-      QA_MODE: ${{ github.event_name == 'push' && 'candidate' || 'rehearsal' }}
       PACKAGE_ID: ${{ needs[matrix.target].outputs.artifact_id }}
       QA_BUILD: ${{ needs[matrix.target].outputs.build }}
     steps:
@@ -372,7 +322,7 @@ jobs:
           QA_SOFFICE: ${{ steps.office-macos.outputs.soffice || steps.office-windows.outputs.soffice }}
         run: |
           version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
-          python qa/release/installed.py run --target "$QA_TARGET" --mode "$QA_MODE" --version "$version" \
+          python qa/release/installed.py run --target "$QA_TARGET" --mode candidate --version "$version" \
             --packages qa-package --artifact-id "$PACKAGE_ID" --output qa-result
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -385,12 +335,11 @@ jobs:
         run: exit 1
 
   release-assets-ready:
-    if: ${{ always() && ((github.event_name == 'push' && github.ref_type == 'tag') || inputs.installed_qa_rehearsal) }}
+    if: ${{ always() }}
     needs: [macos, windows, desktop-updates, installed-qa]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      QA_MODE: ${{ github.event_name == 'push' && 'candidate' || 'rehearsal' }}
       MACOS_ID: ${{ needs.macos.outputs.artifact_id }}
       WINDOWS_ID: ${{ needs.windows.outputs.artifact_id }}
     steps:
@@ -403,9 +352,7 @@ jobs:
         run: |
           set -eu
           test "$MACOS_RESULT:$WINDOWS_RESULT:$QA_RESULT" = success:success:success
-          if [ "$QA_MODE" = candidate ]; then
-            test "$UPDATER_RESULT" = success
-          fi
+          test "$UPDATER_RESULT" = success
           test -n "$MACOS_ID"
           test -n "$WINDOWS_ID"
       - uses: actions/checkout@v4
@@ -440,7 +387,7 @@ jobs:
           version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
           printf '%s\n' "$MACOS_BUILD" > macos-build.json
           printf '%s\n' "$WINDOWS_BUILD" > windows-build.json
-          python qa/release/verify.py --mode "$QA_MODE" --version "$version" \
+          python qa/release/verify.py --mode candidate --version "$version" \
             --macos-artifact-id "$MACOS_ID" --macos-build macos-build.json \
             --macos-package "qa-packages/macos/GitDoc-$version-macos-arm64.dmg" \
             --macos-report qa-results/macos/report.json \

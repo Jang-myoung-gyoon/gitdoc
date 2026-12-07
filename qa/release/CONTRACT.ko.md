@@ -29,4 +29,4 @@
 
 `evidence.path`는 `output` 기준의 상대 경로로 `/`를 구분자로 사용한다. 데스크톱 통과에는 화면 이미지와 판정 로그를, 웹 비교에는 화면 이미지와 Playwright 트레이스 ZIP을 남긴다. stdio에는 초기화·열거·편집·재조회·오류 응답의 판정 로그를 남긴다. 한 파일 안에 여러 케이스의 결과를 담는다면 해당 케이스의 위치를 `observed`에 기록한다. 합성 값만 증거에 포함한다.
 
-공통 보고서 외피는 `schema_version: 1`, `build`, `cases`다. `build`에는 `repository`, `workflow_ref`, `workflow_sha`, `run_id`, `run_attempt`, `artifact_id`, `commit`, `version`, `package_name`, `package_sha256`, `target`, `signing`, `mode`가 모두 필요하다. 실행·시도·아티팩트 ID는 문자열이다. 후보와 리허설의 모드는 각각 `candidate`, `rehearsal`이다. 검증기는 빌드 작업의 출력과 같은 ID로 받은 패키지에서 기대 식별값을 따로 계산하고, 각 증거 파일의 해시를 읽는다. 보고서 시각은 24시간 이내여야 하며 최대 2분의 미래 시각 오차를 허용한다.
+공통 보고서 외피는 `schema_version: 1`, `build`, `cases`다. `build`에는 `repository`, `workflow_ref`, `workflow_sha`, `run_id`, `run_attempt`, `artifact_id`, `commit`, `version`, `package_name`, `package_sha256`, `target`, `signing`, `mode`가 모두 필요하다. 실행·시도·아티팩트 ID는 문자열이다. `v*` 태그에서 시작한 GitHub Actions는 `candidate`를 사용한다. 격리된 로컬 리허설은 `rehearsal`을 사용한다. 검증기는 빌드 작업의 출력과 같은 ID로 받은 패키지에서 기대 식별값을 따로 계산하고, 각 증거 파일의 해시를 읽는다. 보고서 시각은 24시간 이내여야 하며 최대 2분의 미래 시각 오차를 허용한다.
