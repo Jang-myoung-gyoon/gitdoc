@@ -88,6 +88,7 @@ class Paragraph:
     align: str = "left"
     new_page: bool = False
     keep_lines: bool = False
+    keep_next: bool = False
 
 
 def character_format(node, base):
@@ -123,11 +124,12 @@ def character_format(node, base):
     return replace(base, **changes)
 
 
-def paragraph_format(node, base, *, style_id=None):
+def paragraph_format(node, base, *, style_id=None, allow_keep_next=False):
     if node is None:
         return base, None
     attributes(node)
-    props = children(node, "pStyle", "spacing", "jc", "pageBreakBefore", "keepLines", "rPr", "widowControl")
+    props = children(node, "pStyle", "spacing", "jc", "pageBreakBefore", "keepLines",
+                     "keepNext", "rPr", "widowControl")
     changes = {}
     if "pStyle" in props:
         require(style_id is not None and leaf(props["pStyle"], "val").get("val") == style_id,
@@ -151,6 +153,9 @@ def paragraph_format(node, base, *, style_id=None):
         changes["new_page"] = toggle(props["pageBreakBefore"])
     if "keepLines" in props:
         changes["keep_lines"] = toggle(props["keepLines"])
+    if "keepNext" in props:
+        require(allow_keep_next, "기본 스타일의 다음 문단과 함께 유지")
+        changes["keep_next"] = toggle(props["keepNext"])
     if "widowControl" in props:
         toggle(props["widowControl"])
     return replace(base, **changes), props.get("rPr")
@@ -364,7 +369,7 @@ def model(data):
                 require(all(name.startswith(W + "rsid") or name in (W14 + "paraId", W14 + "textId")
                             for name in paragraph.attrib), "복합 문단 속성")
                 props, mark = paragraph_format(paragraph.find(W + "pPr"), default_paragraph,
-                                               style_id=style_id)
+                                               style_id=style_id, allow_keep_next=True)
                 runs, spans, names = run_content(paragraph, default, mark, register)
                 value = "".join(run["text"] for run in runs)
                 total += len(value)

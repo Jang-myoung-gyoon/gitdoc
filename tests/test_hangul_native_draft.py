@@ -1,6 +1,7 @@
 """Exercise draft and confirmed frames on the same resident HWP/HWPX worker."""
 
 from contextlib import closing
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,13 @@ from unittest.mock import patch
 
 from PIL import Image, ImageChops
 
-from desktop.bridge import CanvasSession, detail, register, save_file
-from desktop.hangul_format import format_paragraph, property_signature
+from blank_documents import blank_hangul
+from desktop import paged_editor
+from desktop.bridge import CanvasSession, content, detail, register, save_file
+from desktop.hangul_format import HANGUL, format_paragraph, property_signature, set_text_with_breaks
 from desktop.hangul_native import native_worker
-from test_hangul_text_edit_preservation import character_properties, native_pixels, rendered_sample
+from editing import open_package, parse_part, rewrite_package
+from test_hangul_text_edit_preservation import SECTION, character_properties, native_pixels, rendered_sample
 import store
 
 
@@ -48,6 +52,124 @@ def make_fixtures(folder, rhwp, original="가A12  mixed 한글 Z89", style_start
 @unittest.skipUnless(native_worker() and os.environ.get("DOCVERS_RHWP"),
                      "requires the macOS native Hangul worker and rhwp v0.9.0")
 class NativeDraftFrames(unittest.TestCase):
+    def test_reflow_with_inline_table_host_uses_resident_fragments(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "seed.hwpx"
+            source.write_bytes(rendered_sample(blank_hangul("hwpx"), "기준편집", page_height=32000))
+            converter = os.environ["DOCVERS_RHWP"]
+
+            def run(*args):
+                subprocess.run([converter, *map(str, args)], cwd=folder, check=True, capture_output=True,
+                               env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"), timeout=30)
+
+            table_path = folder / "table.hwpx"
+            run("edit", "insert-table", source, "--para", "1", "--rows", "2", "--cols", "2", "-o", table_path)
+            protected = "보호 시작\n" + "보호문단\n" * 5
+            with open_package(table_path.read_bytes()) as archive:
+                section = parse_part(archive, SECTION)
+                _, host, empty, target, guard = section.findall(HANGUL + "p")
+                table = host.find(".//" + HANGUL + "tbl")
+                table.find(HANGUL + "pos").set("treatAsChar", "1")
+                for cell in table.findall(".//" + HANGUL + "cellSz"):
+                    cell.set("height", "1000")
+                guard.find(HANGUL + "run").append(table)
+                set_text_with_breaks(guard.find(".//" + HANGUL + "t"), protected)
+                section.remove(host)
+                section.remove(empty)
+                for index in (10, 11):
+                    appendix = deepcopy(target)
+                    appendix.attrib.update({"id": str(index), "pageBreak": "1"})
+                    appendix.find(".//" + HANGUL + "t").text = f"부록 {index}"
+                    section.append(appendix)
+                shape_host = deepcopy(target)
+                shape_host.set("id", "12")
+                shape_host.find(".//" + HANGUL + "t").text = "도형 보호"
+                section.append(shape_host)
+                source.write_bytes(rewrite_package(archive, {SECTION: section}))
+
+            with_shape = folder / "form-shape.hwpx"
+            run("edit", "insert-shape", source, "--para", "5", "--offset", "2", "--width", "3000",
+                "--height", "1800", "--treat-as-char", "-o", with_shape)
+            hwp, hwpx = folder / "form.hwp", folder / "form.hwpx"
+            run("convert", with_shape, hwp)
+            run("export-hwpx", hwp, hwpx)
+            with patch.object(store, "DATABASE", folder / "synthetic.sqlite3"):
+                store.initialize()
+                for path in (hwp, hwpx):
+                    with self.subTest(format=path.suffix), closing(CanvasSession()) as canvas:
+                        doc = register(str(path), path.name)
+                        base = detail(doc, "main")["branch"]["head_id"]
+                        with patch.object(paged_editor, "rhwp", wraps=paged_editor.rhwp) as cli:
+                            opened = canvas.open(doc, "main", base, 1, generation=1)
+                            original_appendix = canvas.page(number=opened["count"])
+                            self.assertTrue(any(shape["kind"] == "rectangle"
+                                                for shape in original_appendix["shapes"]))
+                            shape_boxes = {tuple(move["address"]): move["box"]
+                                           for move in original_appendix["object_moves"] if move["kind"] == "shape"}
+                            self.assertTrue(shape_boxes)
+                            appendix_pixels = native_pixels(original_appendix)
+                            canvas.page(number=1)
+                            item = next(obj for obj in opened["objects"] if obj["text"] == "기준편집")
+                            target = {"id": item["id"]}
+                            self.assertGreaterEqual(opened["count"], 3)
+                            edited = item["text"] + "추가나다 A1 " * 57
+                            frame = canvas.page(number=1, generation=1, sequence=1, text_edit={
+                                "target": target, "text": edited, "hangul_caret": len(edited),
+                            })
+                            self.assertEqual((frame["page"], frame["count"]), (2, opened["count"] + 1))
+                            self.assertEqual(frame["text_backend"], "native-rhwp")
+                            self.assertEqual(frame["native_frame"]["caret_page"], frame["page"])
+                            self.assertEqual(frame["native_frame"]["revision"], frame["edit_digest"])
+                            self.assertNotIn("geometry_fallback", frame["native_frame"])
+                            self.assertTrue(frame["native_frame"]["caret"]["rects"])
+                            tail = next(obj for obj in frame["objects"] if obj["id"] == target["id"])
+                            first, last = tail["hangul_fragment"]
+                            self.assertEqual(tail["text"], edited[first:last])
+                            self.assertEqual(frame["hangul_selection"], [last - first] * 2)
+                            self.assertTrue(tail["glyph_boxes"])
+                            self.assertTrue(all(0 <= index < last - first for index, _ in tail["glyph_boxes"]))
+                            guard = next(obj for obj in frame["objects"] if obj["text"] == protected)
+                            self.assertEqual(guard["hangul_fragment"], (0, len(protected)))
+                            self.assertFalse(guard.get("native_body"))
+                            self.assertTrue(frame["tables"])
+                            exact = native_pixels(frame)
+
+                            with self.assertRaises(ValueError):
+                                canvas.hangul_page_preview(1, 1, opened["edit_digest"])
+                            with self.assertRaises(ValueError):
+                                canvas.page(number=1, generation=1, sequence=1)
+                            start = canvas.hangul_page_preview(1, 1, frame["edit_digest"])
+                            prefix = next(obj for obj in start["objects"] if obj["id"] == target["id"])
+                            self.assertEqual(prefix["hangul_fragment"], (0, first))
+                            self.assertEqual(prefix["text"] + tail["text"], edited)
+                            self.assertFalse({call.args[0][0] for call in cli.call_args_list}
+                                             & {"dump-pages", "export-render-tree"})
+                            undo = canvas.page(number=1, operation="undo")
+                            self.assertEqual(undo["edit_digest"], opened["edit_digest"])
+                            redo = canvas.page(number=2, operation="redo")
+                            self.assertEqual(native_pixels(redo).tobytes(), exact.tobytes())
+                            worker = canvas.working.native
+                            saved = canvas.save("Synthetic resident page reflow", 2)
+                            self.assertIsNotNone(worker.process.poll())
+                            reopened = canvas.open(doc, "main", saved["id"], 2)
+                            self.assertEqual(reopened["edit_digest"], frame["edit_digest"])
+                            self.assertEqual(native_pixels(reopened).tobytes(), exact.tobytes())
+                            self.assertEqual(reopened["tables"], frame["tables"])
+                            appendix = canvas.page(number=reopened["count"])
+                            self.assertEqual(appendix["shapes"], original_appendix["shapes"])
+                            self.assertEqual({tuple(move["address"]): move["box"]
+                                              for move in appendix["object_moves"] if move["kind"] == "shape"},
+                                             shape_boxes)
+                            self.assertEqual(native_pixels(appendix).tobytes(), appendix_pixels.tobytes())
+                            if evidence := os.environ.get("DOCVERS_NATIVE_HANGUL_QA_OUTPUT"):
+                                output = Path(evidence) / f"page-reflow-{path.suffix[1:]}"
+                                output.mkdir(parents=True, exist_ok=True)
+                                exact.save(output / "confirmed.png")
+                                appendix_pixels.save(output / "appendix-before.png")
+                                native_pixels(appendix).save(output / "appendix-reopened.png")
+                            self.assertEqual(content(doc, base), path.read_bytes())
+
     def test_existing_breaks_use_resident_renderer_until_reopen(self):
         original = "가B12 mixed\n다E34 서식"
         with TemporaryDirectory() as directory:
