@@ -246,7 +246,10 @@ class NativeHangul:
     def validate_frame(result, pixels, number):
         geometry = result["geometry"]
         width, height = result["width"], result["height"]
-        if (geometry["schemaVersion"] != 1 or geometry["page"] != min(number, geometry["pageCount"]) - 1
+        page, count = geometry["page"], geometry["pageCount"]
+        if (geometry["schemaVersion"] != 1 or not 0 <= page < count <= 128
+                or page != min(number, count) - 1 or page != geometry["placement"]["pageIndex"]
+                or ("caretPage" in result and result["caretPage"] != page)
                 or not (1 <= width <= 4096 and 1 <= height <= 4096)
                 or not (1 <= width * height <= PIXEL_LIMIT)
                 or len(pixels) != width * height * 4):
