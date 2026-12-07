@@ -29,7 +29,7 @@ from desktop.exporting import convert_for_edit
 from desktop.legacy_word import (
     OPERATION as LEGACY_WORD_OPERATION, edit_doc, open_doc, preserve_review, tracking_enabled, verified_roundtrip,
 )
-from extract import ZIP_MARKERS, ordered_parts
+from extract import ZIP_MARKERS, UnsupportedOdp, odp_slides, ordered_parts
 from formats import (
     DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS, OFFICE_TEXT_EXTENSIONS,
     WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS,
@@ -793,9 +793,52 @@ def odt_edit_targets(data):
         raise ValueError("ODT 문서 구조를 읽을 수 없습니다.") from error
 
 
+# Native ODP block IDs live above converted PPTX numbering so a stale ID can never
+# address a different paragraph of the converted copy.
+ODP_NATIVE_BLOCK = 1 << 40
+
+
+def odp_native_blocks(data):
+    """Read a simple ODP without conversion; raises UnsupportedOdp outside scope."""
+    blocks = []
+    for slide in odp_slides(data):
+        section = f"슬라이드 {slide['number']}" + (" · 숨김" if slide["hidden"] else "")
+        for text in slide["paragraphs"]:
+            blocks.append({"id": ODP_NATIVE_BLOCK + len(blocks) + 1, "section": section,
+                           "text": text, "hidden": slide["hidden"]})
+    return blocks
+
+
+def odp_converted_changes(native, converted, changes):
+    """Map native ODP block IDs to the converted PPTX paragraphs with the same text."""
+    try:
+        with open_package(converted) as archive:
+            targets = [(number, "".join(map(office_run_text, runs)))
+                       for number, *_, runs in office_blocks(archive, "pptx", include_empty=True)]
+    except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError) as error:
+        raise ValueError("ODP 변환본을 읽을 수 없습니다. 원본은 바뀌지 않았습니다.") from error
+    if [block["text"] for block in native] == [text for _, text in targets]:
+        pairs = zip(native, targets)
+    else:
+        filled = [block for block in native if block["text"]]
+        matches = [target for target in targets if target[1]]
+        if [block["text"] for block in filled] != [text for _, text in matches]:
+            raise ValueError("ODP 변환본의 슬라이드 텍스트가 원본과 달라 편집할 수 없습니다. 원본은 바뀌지 않았습니다.")
+        pairs = zip(filled, matches)
+    mapping = {block["id"]: number for block, (number, _) in pairs}
+    if any(change.get("id") not in mapping for change in changes):
+        raise ValueError("편집할 단락 또는 변경 내용을 확인하세요.")
+    return [dict(change, id=mapping[change["id"]]) for change in changes]
+
+
 def editable_office_blocks(extension, data):
     if extension == "odt":
         return odt_edit_targets(data)["blocks"]
+    if extension == "odp":
+        try:
+            return odp_native_blocks(data)
+        except UnsupportedOdp:
+            pass  # The existing conversion path keeps handling ODPs outside the reading scope.
     target = OFFICE_EDIT_FORMATS.get(extension, extension)
     if target != extension:
         data = convert_for_edit(extension, target, data)
@@ -1665,7 +1708,19 @@ def modify_document(extension, data, fields, max_file, *, worksheet_pilot=False,
             if tracking_enabled(data):
                 raise ValueError("변경 추적이 켜진 DOC의 텍스트는 캔버스에서 편집하세요.")
         elif target != extension:
+            changes = fields.get("changes")
+            native = (extension == "odp" and fields.get("operation") == "edit_blocks" and isinstance(changes, list)
+                      and all(isinstance(change, dict) for change in changes) and any(
+                          type(change.get("id")) is int and change["id"] > ODP_NATIVE_BLOCK for change in changes))
+            if native:
+                try:
+                    blocks = odp_native_blocks(data)
+                except UnsupportedOdp as error:
+                    raise ValueError("ODP 문서를 다시 열어 편집할 단락을 선택하세요.") from error
             data = convert_for_edit(extension, target, data)
+            if native:
+                # Writing ODP directly is separate work; the native view reuses the existing converted save.
+                fields = dict(fields, changes=odp_converted_changes(blocks, data, changes))
         if kind == "replace":
             if fields.get("operation") == "edit_blocks":
                 updated = replace_office_blocks(target, data, fields.get("changes"),

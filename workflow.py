@@ -1,84 +1,48 @@
 """Write operations shared by the web, desktop and MCP interfaces."""
 
+from datetime import datetime, timezone
+
+import revision_use_cases
+from revision_domain import MissingEntity, reason_for, require
 from editing import MODES, edit_pdf, modify_document
 from store import (
-    ANCESTORS, UPLOAD_FIELDS, VERSION_FIELDS, append_version, database, desktop_review_enabled, find_branch, find_version, first_parent_ids,
-    detached_branch_document, merge_state, move_head, new_branch, pack_legacy_version, split_origin,
+    ANCESTORS, UPLOAD_FIELDS, append_version, database, detached_branch_document, find_branch,
+    find_version, first_parent_ids, merge_state, move_head, new_branch, pack_legacy_version,
+    revision_transaction, split_origin,
 )
 from uploads import MAX_FILE, prepare_upload
 from versioning import next_label
 
 
-class MissingEntity(LookupError):
-    pass
+class EditingAdapter:
+    def mode(self, extension):
+        return MODES.get(extension)
+
+    def edit(self, extension, content, fields, source, *, worksheet_pilot):
+        if extension == "pdf":
+            return edit_pdf(content, fields, source)
+        return modify_document(extension, content, fields, MAX_FILE, worksheet_pilot=worksheet_pilot), None
 
 
-def require(row, kind):
-    if row is None:
-        raise MissingEntity(f"{kind}을 찾을 수 없습니다.")
-    return row
-
-
-def reason_for(value, kind="변경"):
-    reason = value.strip()
-    if not 1 <= len(reason) <= 500:
-        raise ValueError(f"{kind} 사유를 1~500자로 입력하세요.")
-    return reason
+def utc_timestamp():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def save_proposal(document_id, name, base, upload, reason, *, page_edit=None, use_workspace_policy=False):
-    reason = reason_for(reason)
-    with database(write=True) as db:
-        active = require(find_branch(db, document_id, name), "브랜치")
-        if active["head_id"] != base:
-            raise ValueError("확정본이 변경되었습니다. 새 확정본을 기준으로 다시 제출하세요.")
-        current = require(find_version(db, document_id, base), "버전")
-        if current["extension"] != upload[1]:
-            raise ValueError("확정본과 같은 확장자의 파일을 선택하세요.")
-        if current["sha256"] == upload[3]:
-            raise ValueError("확정본과 같은 파일입니다.")
-        status = "approved" if use_workspace_policy and not desktop_review_enabled(db) else "pending"
-        return append_version(db, active, upload, reason, status, page_edit=page_edit)
+    return revision_use_cases.propose(revision_transaction, document_id, name, base, upload, reason,
+                                      page_edit=page_edit, use_workspace_policy=use_workspace_policy)
 
 
 def save_document_edit(document_id, name, base, fields, reason, expected_mode=None, *,
                        source=None, use_workspace_policy=False, worksheet_pilot=False):
-    reason = reason_for(reason.strip() or "문서 편집")
-    with database() as db:
-        active = require(find_branch(db, document_id, name), "브랜치")
-        if active["head_id"] != base:
-            raise ValueError("확정본이 변경되었습니다. 새 확정본에서 다시 편집하세요.")
-        item = require(find_version(db, document_id, base, VERSION_FIELDS + ", content"), "버전")
-    if expected_mode is not None and MODES.get(item["extension"]) != expected_mode:
-        raise ValueError("편집 작업이 이 문서 형식과 맞지 않습니다.")
-    if source is not None and (item["extension"] != "pdf" or fields.get("operation") != "insert" or source[1] != "pdf"):
-        raise ValueError("페이지 삽입 작업에서 PDF 파일을 선택하세요.")
-    page_edit = None
-    if item["extension"] == "pdf":
-        updated, page_edit = edit_pdf(item["content"], fields, source[-1] if source else None)
-    else:
-        updated = modify_document(item["extension"], item["content"], fields, MAX_FILE,
-                                  worksheet_pilot=worksheet_pilot)
-    return save_proposal(document_id, name, base, prepare_upload(item["filename"], updated), reason,
-                         page_edit=page_edit, use_workspace_policy=use_workspace_policy)
+    return revision_use_cases.save_edit(revision_transaction, EditingAdapter(), prepare_upload,
+                                        document_id, name, base, fields, reason, expected_mode,
+                                        source=source, use_workspace_policy=use_workspace_policy,
+                                        worksheet_pilot=worksheet_pilot)
 
 
 def review_revision(document_id, version_id, action, base, note=""):
-    note = note.strip()
-    if action not in ("approve", "reject") or len(note) > 500:
-        raise ValueError("승인 또는 반려와 함께 500자 이하의 의견을 입력하세요.")
-    with database(write=True) as db:
-        draft = require(find_version(db, document_id, version_id), "버전")
-        active = require(find_branch(db, document_id, draft["branch_name"]), "브랜치")
-        if draft["status"] != "pending":
-            raise ValueError("이미 검토가 끝난 버전입니다.")
-        approved = action == "approve"
-        if approved and (draft["base_id"] != active["head_id"] or draft["base_id"] != base):
-            raise ValueError("확정본이 변경되었습니다. 새 확정본을 기준으로 다시 제출하세요.")
-        db.execute("""UPDATE versions SET status = ?, review_note = ?, reviewed_at = CURRENT_TIMESTAMP
-                      WHERE id = ?""", ("approved" if approved else "rejected", note, version_id))
-        if approved:
-            move_head(db, active, version_id)
+    return revision_use_cases.review(revision_transaction, utc_timestamp, document_id, version_id, action, base, note)
 
 
 def merge_revision(document_id, target_name, source_name, target_head, source_head, reason, resolution=None):

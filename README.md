@@ -70,6 +70,8 @@ GitDoc stores identical files once per SQLite repository using SHA-256. New vers
 - `python docvers.py optimize-storage` converts older inline versions in batches of up to eight. Rerun it to resume after an interruption.
 - `python docvers.py optimize-storage --vacuum` also returns free pages to the filesystem. Close other GitDoc sessions first and allow temporary disk space for SQLite to rebuild the database.
 
+Developers can build the [experimental Rust snapshot compressor](docs/version-reader-rusqlite.ko.md#실험용-rust-스냅샷-압축) for synthetic storage tests. Python compression is the default.
+
 Back up the repository before upgrading. An older GitDoc build needs a pre-upgrade copy of the database. Savings depend on the files and their revision history. [Implementation and benchmark report (Korean)](docs/version-storage-report.ko.html).
 
 ### Desktop updates
@@ -141,6 +143,7 @@ In the browser, select text on a rendered page or click a spreadsheet cell, then
 | DOCX | Rust layout for supported desktop body previews. LibreOffice for other DOCX previews |
 | DOC, DOCM, ODT, PPT, PPTX, PPTM, ODP | Convert to PDF with LibreOffice |
 | PPT (unencrypted PowerPoint 97–2003) | In the desktop app, read slide text, display order, and hidden state directly without LibreOffice. Comparisons match slides by slide ID, so a moved or hidden slide still lines up with itself. Other PPT files use the LibreOffice path above. |
+| ODP with text-only slides | In the desktop app, read slide text, stored order, and hidden state directly without LibreOffice. Hidden slides are marked in the comparison. Slides with tables, embedded objects, macros, or signatures use LibreOffice conversion. |
 | XLS, XLSX, XLSM, ODS | Compare cell values, merges, and some formatting by sheet and address. Print-layout preview is also available. |
 | CSV, TSV | View and compare literal cell values. Compare by row number or by a shared unique header selected in the desktop app or passed as `--row-key`. |
 
