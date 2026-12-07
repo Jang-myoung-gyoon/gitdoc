@@ -70,6 +70,8 @@ GitDoc은 SHA-256으로 동일한 파일을 찾아 SQLite 저장소마다 한 �
 - `python docvers.py optimize-storage`로 기존 인라인 버전을 한 번에 최대 8개씩 변환합니다. 중단되면 같은 명령으로 이어서 변환합니다.
 - `python docvers.py optimize-storage --vacuum`은 빈 페이지를 파일시스템에 반환합니다. 다른 GitDoc 세션을 먼저 닫고 SQLite가 DB를 다시 작성할 임시 공간을 확보하세요.
 
+개발자는 합성 데이터로 저장을 검증할 때 [실험용 Rust 스냅샷 압축기](docs/version-reader-rusqlite.ko.md#실험용-rust-스냅샷-압축)를 빌드해 사용할 수 있습니다. 기본 압축 경로는 Python입니다.
+
 업그레이드 전에 저장소를 백업하세요. 이전 GitDoc 빌드에는 업그레이드 전 DB 사본이 필요합니다. 절감량은 파일과 버전 이력에 따라 달라집니다. [구현 및 벤치마크 보고서](docs/version-storage-report.ko.html).
 
 ### 데스크톱 업데이트
@@ -145,6 +147,7 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 | DOCX | 지원 범위의 데스크톱 본문은 Rust 조판으로 미리 보기. 나머지 DOCX 미리보기는 LibreOffice 사용 |
 | DOC, DOCM, ODT, PPT, PPTX, PPTM, ODP | LibreOffice에서 PDF로 변환 |
 | PPT(암호화하지 않은 PowerPoint 97–2003) | 데스크톱 앱에서 LibreOffice 없이 슬라이드 텍스트·표시 순서·숨김 상태를 직접 읽습니다. 비교는 슬라이드 ID로 맞추므로 이동하거나 숨긴 슬라이드도 같은 슬라이드끼리 대조합니다. 그 밖의 PPT는 위 LibreOffice 경로를 사용합니다. |
+| 텍스트 슬라이드로 된 ODP | 데스크톱 앱에서 LibreOffice 없이 슬라이드 텍스트, 저장된 순서, 숨김 상태를 직접 읽습니다. 비교 화면에서 숨긴 슬라이드를 표시합니다. 표·포함 개체·매크로·서명이 있으면 LibreOffice로 변환합니다. |
 | XLS, XLSX, XLSM, ODS | 시트 이름과 셀 주소로 값·병합·일부 서식 대조. PDF 페이지 보기 제공 |
 | CSV, TSV | 셀 내용을 텍스트로 표시하고 비교합니다. 행 번호로 비교하거나 데스크톱 또는 `--row-key`에서 공통 고유 열을 지정할 수 있습니다. |
 
