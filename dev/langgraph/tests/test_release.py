@@ -59,7 +59,7 @@ class ReleaseFixture:
             return {"commit":{"sha":MERGE}}
         if path.startswith("/actions/runs?"):
             if "event=pull_request" in path:
-                sha, event, status, names = HEAD, "pull_request", self.review_ci, (*gh.REQUIRED, gh.PACKAGING)
+                sha, event, status, names = HEAD, "pull_request", self.review_ci, gh.REQUIRED
             elif f"branch={TAG}" in path:
                 sha, event, status, names = MERGE, "push", "success", (gh.PACKAGING,)
             else:
