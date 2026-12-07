@@ -83,13 +83,14 @@
         "docx"
       ],
       "entry_point": "버전 보기 → 본문 편집 → 수정안 저장 → 새 세션에서 본문 편집",
-      "fixture": "한글·영문·숫자, 직접 런 서식과 보호 문단이 있는 일반 본문 DOCX, 개행·쪽 이동 및 표 폴백 대조군",
+      "fixture": "한글·영문·숫자와 직접 런 서식이 있는 일반 본문 DOCX, NanumMyeongjo·Arial 혼용 및 직접 지정 keepNext 두 문단의 다중 쪽 DOCX, 표와 세 문단 연쇄 폴백 대조군",
       "steps": [
         "빈 미리보기 캐시와 실패하는 soffice 센티널을 둔 격리 앱에서 첫 열기",
         "캐럿과 드래그로 부분 입력·서식을 적용하고 즉시·확정 화면 및 좌표 비교",
         "Undo/Redo 후 DOCX 새 버전을 저장하고 새 세션에서 재열기",
         "별도 합성 파일에서 Enter·Shift+Enter와 실제 쪽 이동 확인",
-        "복합 표의 폴백과 센티널 호출 검출 확인"
+        "다중 쪽 파일에서 Shift+Enter로 keepNext 문단 쌍과 후속 쪽을 이동시키고, 보호 쪽 및 저장본 프레임 재사용 확인",
+        "복합 표와 세 문단 keepNext 연쇄의 폴백 및 센티널 호출 확인"
       ],
       "expected_target": "지원 사례의 LibreOffice 호출 0회. 대상 픽셀·선택·OOXML 서식과 개행 구조가 조작과 일치. 폴백 문서는 LibreOffice 미리보기 표시",
       "expected_unchanged_neighbor": "보호 문단의 RGB 차이와 좌표 차이 0. 기준 버전 및 대상 외 OOXML 보존",
@@ -101,6 +102,7 @@
       "source_evidence": [
         "desktop/test-text-pixels.sh",
         "tests/test_docx_rust_layout.py",
+        "qa/perf/docx_keep_next.py",
         "desktop/native/src/presentation/workspace.rs",
         "desktop/bridge.py#OPERATIONS:deck_open",
         "desktop/bridge.py#OPERATIONS:deck_page",

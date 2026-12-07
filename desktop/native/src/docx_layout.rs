@@ -27,7 +27,7 @@ struct Request {
     follow_order: Option<usize>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Font {
     path: PathBuf,
     index: u32,
@@ -45,6 +45,8 @@ struct Paragraph {
     align: Align,
     new_page: bool,
     keep_lines: bool,
+    #[serde(default)]
+    keep_next: bool,
 }
 
 #[derive(Deserialize)]
@@ -66,18 +68,26 @@ enum Align {
 #[derive(Deserialize)]
 struct Run {
     text: String,
+    #[serde(flatten)]
+    style: RunStyle,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct RunStyle {
     font: usize,
     size: f32,
     color: [u8; 3],
     underline: bool,
 }
 
+#[derive(Deserialize, Serialize)]
 struct Glyph {
-    id: GlyphId,
+    id: u16,
     x: f32,
     y: f32,
 }
 
+#[derive(Deserialize, Serialize)]
 struct Shaped {
     glyphs: Vec<Glyph>,
     edges: Vec<f32>,
@@ -102,7 +112,7 @@ fn shape(face: &Face<'_>, text: &str, size: f32) -> Result<Shaped> {
         }
         let advance = pos.x_advance as f32 * scale;
         glyphs.push(Glyph {
-            id,
+            id: id.0,
             x: pen + pos.x_offset as f32 * scale,
             y: pos.y_offset as f32 * scale,
         });
@@ -180,7 +190,7 @@ fn paragraph_lines<'a>(
         for segment in overlapping(&segments, first, end) {
             let run = segment.run;
             let piece = &text[first.max(segment.first)..end.min(segment.end)];
-            let shaped = shape(&faces[run.font], piece, run.size)?;
+            let shaped = shape(&faces[run.style.font], piece, run.style.size)?;
             advances.extend(shaped.edges.windows(2).map(|pair| pair[1] - pair[0]));
         }
         let mut allowed = linebreaks(hard_line).map(|(at, _)| at).peekable();
@@ -265,8 +275,8 @@ fn make_line<'a>(
     };
     let mut gap: f32 = 0.0;
     let mut metrics = |run: &Run| {
-        let face = &faces[run.font];
-        let scale = run.size / face.units_per_em() as f32;
+        let face = &faces[run.style.font];
+        let scale = run.style.size / face.units_per_em() as f32;
         line.ascent = line.ascent.max(face.ascender() as f32 * scale);
         line.descent = line.descent.max(-face.descender() as f32 * scale);
         gap = gap.max(face.line_gap() as f32 * scale);
@@ -283,9 +293,9 @@ fn make_line<'a>(
             let run = segment.run;
             metrics(run);
             let shaped = shape(
-                &faces[run.font],
+                &faces[run.style.font],
                 &text[first.max(segment.first)..end.min(segment.end)],
-                run.size,
+                run.style.size,
             )?;
             line.width += shaped.edges.last().unwrap();
             line.parts.push((run, shaped));
@@ -316,96 +326,153 @@ struct Placement {
     baselines: Vec<(usize, f32, f32)>,
 }
 
-struct PlacedLine<'a> {
-    line: Line<'a>,
+#[derive(Deserialize, Serialize)]
+struct PlacedLine {
     left: f32,
     baseline: f32,
+    parts: Vec<(RunStyle, Shaped)>,
 }
 
-type Page<'a> = Vec<(Placement, Vec<PlacedLine<'a>>)>;
+#[derive(Default)]
+struct Page {
+    placements: Vec<Placement>,
+    lines: Vec<PlacedLine>,
+}
 
-fn layout<'a>(request: &'a Request, faces: &[Face<'_>]) -> Result<Vec<Page<'a>>> {
+fn layout(request: &Request, faces: &[Face<'_>]) -> Result<Vec<Page>> {
     let [left, top, right, bottom] = request.margins;
     let limit = request.width - left - right;
     let bottom = request.height - bottom;
-    let mut pages = vec![Vec::new()];
+    let mut pages = vec![Page::default()];
     let mut y = top;
     let mut after: f32 = 0.0;
-    for (order, paragraph) in request.paragraphs.iter().enumerate() {
-        let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
-        let lines = paragraph_lines(paragraph, &text, faces, limit)?;
-        let height: f32 = lines.iter().map(|line| line.height).sum();
-        let mut space = after.max(paragraph.before);
-        let page = pages.last().unwrap();
-        let needs_page = y + space + height > bottom;
-        if (paragraph.new_page || needs_page) && !page.is_empty() {
-            if needs_page && !paragraph.new_page && !paragraph.keep_lines && lines.len() > 1 {
+    let mut order = 0;
+    for group in request
+        .paragraphs
+        .chunk_by(|previous, _| previous.keep_next)
+    {
+        // A directly formatted pair fits on one page. Longer groups, forced
+        // breaks inside a pair, and groups requiring a split use Writer.
+        if group.len() > 2 || group[1..].iter().any(|paragraph| paragraph.new_page) {
+            return Err(UNSUPPORTED.into());
+        }
+        let mut shaped = Vec::new();
+        let mut group_height = 0.0;
+        let mut previous_after: f32 = 0.0;
+        for paragraph in group {
+            let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+            let lines = paragraph_lines(paragraph, &text, faces, limit)?;
+            if group.len() == 2 && lines.len() > 1 && !paragraph.keep_lines {
+                return Err(UNSUPPORTED.into());
+            }
+            let height: f32 = lines.iter().map(|line| line.height).sum();
+            let space = if shaped.is_empty() {
+                0.0
+            } else {
+                previous_after.max(paragraph.before)
+            };
+            group_height += space + height;
+            previous_after = paragraph.after;
+            shaped.push((lines, height, space));
+        }
+        let first = &group[0];
+        let mut space = after.max(first.before);
+        let needs_page = y + space + group_height > bottom;
+        if (first.new_page || needs_page) && !pages.last().unwrap().placements.is_empty() {
+            if group.len() == 1
+                && needs_page
+                && !first.new_page
+                && !first.keep_lines
+                && shaped[0].0.len() > 1
+            {
                 return Err("A DOCX paragraph can span a page boundary".into());
             }
-            pages.push(Vec::new());
+            pages.push(Page::default());
             y = top;
             space = 0.0;
         }
-        if y + space + height > bottom || pages.len() > 100 {
+        if y + space + group_height > bottom || pages.len() > 100 {
             return Err(UNSUPPORTED.into());
         }
         y += space;
-        let mut placement = Placement {
-            id: paragraph.id,
-            word_order: order,
-            bounds: [left, y, left + limit, y + height],
-            ink: [left + limit, y, left, y + height],
-            word_rows: Vec::new(),
-            glyph_boxes: Vec::new(),
-            baselines: Vec::new(),
-        };
-        let mut placed = Vec::new();
-        let w = request.width;
-        let h = request.height;
-        for line in lines {
-            let x = left
-                + match paragraph.align {
-                    Align::Left => 0.0,
-                    Align::Center => (limit - line.width) / 2.0,
-                    Align::Right => limit - line.width,
-                };
-            placement.ink[0] = placement.ink[0].min(x);
-            placement.ink[2] = placement.ink[2].max(x + line.width);
-            let baseline = y + (line.height + line.ascent - line.descent) / 2.0;
-            let mut pen = x;
-            let mut edges = vec![x / w];
-            for (_, shape) in &line.parts {
-                edges.extend(shape.edges[1..].iter().map(|edge| (pen + edge) / w));
-                pen += shape.edges.last().unwrap();
-            }
-            placement
-                .glyph_boxes
-                .extend(edges.windows(2).enumerate().map(|(column, pair)| {
-                    (
-                        line.start + column,
-                        [pair[0], y / h, pair[1], (y + line.height) / h],
-                    )
-                }));
-            placement.word_rows.push((
-                line.start,
-                (y + line.height / 2.0) / h,
-                edges,
-                line.height / h,
-            ));
-            placement.baselines.push((line.start, x / w, baseline / h));
-            y += line.height;
-            placed.push(PlacedLine {
-                left: x,
-                baseline,
-                line,
-            });
+        let page = pages.last_mut().unwrap();
+        for (paragraph, (lines, height, space)) in group.iter().zip(shaped) {
+            y = place_paragraph(request, page, paragraph, order, lines, y + space, height);
+            order += 1;
         }
-        normalize_box(&mut placement.bounds, w, h);
-        normalize_box(&mut placement.ink, w, h);
-        pages.last_mut().unwrap().push((placement, placed));
-        after = paragraph.after;
+        after = previous_after;
     }
     Ok(pages)
+}
+
+fn place_paragraph(
+    request: &Request,
+    page: &mut Page,
+    paragraph: &Paragraph,
+    order: usize,
+    lines: Vec<Line<'_>>,
+    mut y: f32,
+    height: f32,
+) -> f32 {
+    let [left, _, right, _] = request.margins;
+    let limit = request.width - left - right;
+    let mut placement = Placement {
+        id: paragraph.id,
+        word_order: order,
+        bounds: [left, y, left + limit, y + height],
+        ink: [left + limit, y, left, y + height],
+        word_rows: Vec::new(),
+        glyph_boxes: Vec::new(),
+        baselines: Vec::new(),
+    };
+    let w = request.width;
+    let h = request.height;
+    for line in lines {
+        let x = left
+            + match paragraph.align {
+                Align::Left => 0.0,
+                Align::Center => (limit - line.width) / 2.0,
+                Align::Right => limit - line.width,
+            };
+        placement.ink[0] = placement.ink[0].min(x);
+        placement.ink[2] = placement.ink[2].max(x + line.width);
+        let baseline = y + (line.height + line.ascent - line.descent) / 2.0;
+        let mut pen = x;
+        let mut edges = vec![x / w];
+        for (_, shape) in &line.parts {
+            edges.extend(shape.edges[1..].iter().map(|edge| (pen + edge) / w));
+            pen += shape.edges.last().unwrap();
+        }
+        placement
+            .glyph_boxes
+            .extend(edges.windows(2).enumerate().map(|(column, pair)| {
+                (
+                    line.start + column,
+                    [pair[0], y / h, pair[1], (y + line.height) / h],
+                )
+            }));
+        placement.word_rows.push((
+            line.start,
+            (y + line.height / 2.0) / h,
+            edges,
+            line.height / h,
+        ));
+        placement.baselines.push((line.start, x / w, baseline / h));
+        y += line.height;
+        page.lines.push(PlacedLine {
+            left: x,
+            baseline,
+            parts: line
+                .parts
+                .into_iter()
+                .map(|(run, shape)| (run.style, shape))
+                .collect(),
+        });
+    }
+    normalize_box(&mut placement.bounds, w, h);
+    normalize_box(&mut placement.ink, w, h);
+    page.placements.push(placement);
+    y
 }
 
 fn normalize_box(b: &mut [f32; 4], w: f32, h: f32) {
@@ -435,65 +502,68 @@ impl OutlineBuilder for Outline {
     }
 }
 
-fn paint(page: &Page<'_>, request: &Request, faces: &[Face<'_>]) -> Result<Pixmap> {
+fn paint(
+    lines: &[PlacedLine],
+    width: f32,
+    height: f32,
+    fonts: &[Font],
+    faces: &[Face<'_>],
+) -> Result<Pixmap> {
     let mut image = Pixmap::new(
-        (request.width * SCALE).ceil() as u32,
-        (request.height * SCALE).ceil() as u32,
+        (width * SCALE).ceil() as u32,
+        (height * SCALE).ceil() as u32,
     )
     .ok_or(UNSUPPORTED)?;
     image.fill(tiny_skia::Color::WHITE);
     let mut outlines = HashMap::new();
-    for (_, lines) in page {
-        for placed in lines {
-            let mut pen = placed.left;
-            for (run, shape) in &placed.line.parts {
-                let face = &faces[run.font];
-                let font_scale = run.size / face.units_per_em() as f32;
-                let pixels = font_scale * SCALE;
-                let slant = if request.fonts[run.font].slant {
-                    pixels * 0.22
-                } else {
-                    0.0
-                };
-                let [r, g, b] = run.color;
-                let mut brush = Paint::default();
-                brush.set_color_rgba8(r, g, b, 255);
-                for glyph in &shape.glyphs {
-                    let path = outlines.entry((run.font, glyph.id)).or_insert_with(|| {
-                        let mut outline = Outline(PathBuilder::new());
-                        face.outline_glyph(glyph.id, &mut outline)?;
-                        outline.0.finish()
-                    });
-                    if let Some(path) = path {
-                        let transform = Transform::from_row(
-                            pixels,
-                            0.0,
-                            slant,
-                            -pixels,
-                            SCALE * (pen + glyph.x),
-                            SCALE * (placed.baseline - glyph.y),
-                        );
-                        image.fill_path(path, &brush, FillRule::Winding, transform, None);
-                    }
+    for placed in lines {
+        let mut pen = placed.left;
+        for (run, shape) in &placed.parts {
+            let face = &faces[run.font];
+            let font_scale = run.size / face.units_per_em() as f32;
+            let pixels = font_scale * SCALE;
+            let slant = if fonts[run.font].slant {
+                pixels * 0.22
+            } else {
+                0.0
+            };
+            let [r, g, b] = run.color;
+            let mut brush = Paint::default();
+            brush.set_color_rgba8(r, g, b, 255);
+            for glyph in &shape.glyphs {
+                let path = outlines.entry((run.font, glyph.id)).or_insert_with(|| {
+                    let mut outline = Outline(PathBuilder::new());
+                    face.outline_glyph(GlyphId(glyph.id), &mut outline)?;
+                    outline.0.finish()
+                });
+                if let Some(path) = path {
+                    let transform = Transform::from_row(
+                        pixels,
+                        0.0,
+                        slant,
+                        -pixels,
+                        SCALE * (pen + glyph.x),
+                        SCALE * (placed.baseline - glyph.y),
+                    );
+                    image.fill_path(path, &brush, FillRule::Winding, transform, None);
                 }
-                let width = *shape.edges.last().unwrap();
-                if run.underline && width > 0.0 {
-                    let metrics = face.underline_metrics();
-                    let y = placed.baseline
-                        - metrics.map_or(-run.size * 0.1, |m| m.position as f32 * font_scale);
-                    let stroke =
-                        metrics.map_or(run.size * 0.05, |m| m.thickness as f32 * font_scale);
-                    if let Some(rect) = Rect::from_xywh(
-                        pen * SCALE,
-                        y * SCALE,
-                        width * SCALE,
-                        (stroke * SCALE).max(1.0),
-                    ) {
-                        image.fill_rect(rect, &brush, Transform::identity(), None);
-                    }
-                }
-                pen += width;
             }
+            let width = *shape.edges.last().unwrap();
+            if run.underline && width > 0.0 {
+                let metrics = face.underline_metrics();
+                let y = placed.baseline
+                    - metrics.map_or(-run.size * 0.1, |m| m.position as f32 * font_scale);
+                let stroke = metrics.map_or(run.size * 0.05, |m| m.thickness as f32 * font_scale);
+                if let Some(rect) = Rect::from_xywh(
+                    pen * SCALE,
+                    y * SCALE,
+                    width * SCALE,
+                    (stroke * SCALE).max(1.0),
+                ) {
+                    image.fill_rect(rect, &brush, Transform::identity(), None);
+                }
+            }
+            pen += width;
         }
     }
     Ok(image)
@@ -503,7 +573,7 @@ fn paint(page: &Page<'_>, request: &Request, faces: &[Face<'_>]) -> Result<Pixma
 /// with a searchable PDF made from the same layout as the editing canvas.
 fn write_reader_pdf(
     output: &std::ffi::OsStr,
-    pages: &[Page<'_>],
+    pages: &[Page],
     request: &Request,
     faces: &[Face<'_>],
 ) -> Result<()> {
@@ -565,7 +635,13 @@ fn write_reader_pdf(
     }
 
     for page in pages {
-        let image = paint(page, request, faces)?;
+        let image = paint(
+            &page.lines,
+            request.width,
+            request.height,
+            &request.fonts,
+            faces,
+        )?;
         let rgb = image
             .data()
             .chunks_exact(4)
@@ -584,7 +660,7 @@ fn write_reader_pdf(
             "q {} 0 0 {} 0 0 cm /Body Do Q\n/Invisible gs BT 3 Tr\n",
             request.width, request.height
         );
-        for (placement, _) in page {
+        for placement in &page.placements {
             let chars: Vec<_> = request.paragraphs[placement.word_order]
                 .runs
                 .iter()
@@ -627,43 +703,34 @@ fn write_reader_pdf(
     Ok(())
 }
 
-pub(crate) fn run() -> Result<Value> {
-    let output = env::args_os().nth(2).ok_or(UNSUPPORTED)?;
-    let request: Request = serde_json::from_reader(io::stdin().lock())?;
-    let mut font_data = HashMap::new();
-    for font in &request.fonts {
-        if !font_data.contains_key(&font.path) {
-            font_data.insert(&font.path, fs::read(&font.path)?);
+fn read_fonts(fonts: &[Font]) -> Result<HashMap<PathBuf, Vec<u8>>> {
+    let mut data = HashMap::new();
+    for font in fonts {
+        if !data.contains_key(&font.path) {
+            data.insert(font.path.clone(), fs::read(&font.path)?);
         }
     }
-    let faces = request
-        .fonts
+    Ok(data)
+}
+
+fn font_faces<'a>(fonts: &[Font], data: &'a HashMap<PathBuf, Vec<u8>>) -> Result<Vec<Face<'a>>> {
+    fonts
         .iter()
         .map(|font| {
-            Face::from_slice(&font_data[&font.path], font.index).ok_or("Unsupported DOCX font")
+            Face::from_slice(&data[&font.path], font.index)
+                .ok_or_else(|| "Unsupported DOCX font".into())
         })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let pages = layout(&request, &faces)?;
-    if PathBuf::from(&output)
-        .extension()
-        .is_some_and(|extension| extension == "pdf")
-    {
-        write_reader_pdf(&output, &pages, &request, &faces)?;
-        return Ok(json!({"count": pages.len()}));
-    }
-    let number = request
-        .follow_order
-        .and_then(|order| {
-            pages
-                .iter()
-                .position(|page| {
-                    page.iter()
-                        .any(|(placement, _)| placement.word_order == order)
-                })
-                .map(|index| index + 1)
-        })
-        .unwrap_or_else(|| request.number.clamp(1, pages.len()));
-    let image = paint(&pages[number - 1], &request, &faces)?;
+        .collect()
+}
+
+#[derive(Deserialize, Serialize)]
+struct PagePlan {
+    width: f32,
+    height: f32,
+    lines: Vec<PlacedLine>,
+}
+
+fn write_png(output: PathBuf, image: Pixmap) -> Result<()> {
     PngEncoder::new_with_quality(
         io::BufWriter::new(fs::File::create(output)?),
         CompressionType::Fast,
@@ -675,9 +742,79 @@ pub(crate) fn run() -> Result<Value> {
         image.height(),
         ExtendedColorType::Rgba8,
     )?;
-    let placements: Vec<Vec<_>> = pages
-        .iter()
-        .map(|page| page.iter().map(|(value, _)| value).collect())
-        .collect();
-    Ok(json!({"page": number, "pages": placements}))
+    Ok(())
+}
+
+pub(crate) fn run() -> Result<Value> {
+    let mut args = env::args_os().skip(2).map(PathBuf::from);
+    let output = args.next().ok_or(UNSUPPORTED)?;
+    if let Some(plan) = args.next() {
+        let fonts: Vec<Font> = serde_json::from_reader(io::stdin().lock())?;
+        let page: PagePlan = serde_json::from_reader(io::BufReader::new(fs::File::open(plan)?))?;
+        let font_data = read_fonts(&fonts)?;
+        let faces = font_faces(&fonts, &font_data)?;
+        write_png(
+            output,
+            paint(&page.lines, page.width, page.height, &fonts, &faces)?,
+        )?;
+        return Ok(json!({}));
+    }
+
+    let request: Request = serde_json::from_reader(io::stdin().lock())?;
+    let font_data = read_fonts(&request.fonts)?;
+    let faces = font_faces(&request.fonts, &font_data)?;
+    let pages = layout(&request, &faces)?;
+    match output.extension().and_then(|ext| ext.to_str()) {
+        Some("pdf") => {
+            write_reader_pdf(output.as_os_str(), &pages, &request, &faces)?;
+            Ok(json!({"count": pages.len()}))
+        }
+        Some("json") => {
+            // The canvas owns this revision directory. A page plan contains
+            // all paint coordinates, so visiting it never reshapes the body.
+            let mut locations = Vec::new();
+            for (index, page) in pages.into_iter().enumerate() {
+                let path = output.with_file_name(format!("{}.json", index + 1));
+                let mut file = io::BufWriter::new(fs::File::create(path)?);
+                serde_json::to_writer(
+                    &mut file,
+                    &PagePlan {
+                        width: request.width,
+                        height: request.height,
+                        lines: page.lines,
+                    },
+                )?;
+                io::Write::flush(&mut file)?;
+                locations.push(page.placements);
+            }
+            serde_json::to_writer(fs::File::create(output)?, &locations)?;
+            Ok(json!({"count": locations.len()}))
+        }
+        _ => {
+            let number = request
+                .follow_order
+                .and_then(|order| {
+                    pages
+                        .iter()
+                        .position(|page| {
+                            page.placements.iter().any(|item| item.word_order == order)
+                        })
+                        .map(|index| index + 1)
+                })
+                .unwrap_or_else(|| request.number.clamp(1, pages.len()));
+            write_png(
+                output,
+                paint(
+                    &pages[number - 1].lines,
+                    request.width,
+                    request.height,
+                    &request.fonts,
+                    &faces,
+                )?,
+            )?;
+            Ok(
+                json!({"page": number, "pages": pages.into_iter().map(|page| page.placements).collect::<Vec<_>>()}),
+            )
+        }
+    }
 }
