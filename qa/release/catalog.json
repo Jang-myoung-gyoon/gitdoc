@@ -806,7 +806,7 @@
         "tsv"
       ],
       "entry_point": "시트 → 변경 셀 / 공통 행 키",
-      "fixture": "시트 순서가 바뀐 워크북과 BOM/CP949 구분 텍스트",
+      "fixture": "시트 순서가 바뀐 워크북과 BOM/CP949 구분 텍스트, 반복 행·열과 병합 직후 값이 있는 단순 ODS(GITDOC_ODS_DIRECT_READ=1일 때 LibreOffice 없이 직접 읽기) 및 수식·셀 서식 ODS(기존 변환기 경로)",
       "steps": [
         "시트·셀 선택",
         "값·수식·병합·서식 비교",
@@ -822,7 +822,11 @@
         "static/workbook.js",
         "delimited.py",
         "mcp_server.py#inspect_workbook",
-        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/workbook"
+        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/workbook",
+        "workbook.py#ods_sheets"
+      ],
+      "regression_sources": [
+        "tests/test_ods_direct_read.py#OdsDirectReadTests"
       ],
       "automation": "manual",
       "current_execution": "unverified",
