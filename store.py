@@ -2,10 +2,12 @@ import difflib
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+import revision_use_cases
 import version_objects
 from versioning import classify_change, next_label
 
@@ -27,6 +29,30 @@ def packaged_tool(name):
         return None
     path = ROOT.parent / f"{name}.exe" if os.name == "nt" else ROOT.parents[1] / "MacOS" / name
     return path if path.is_file() else None
+
+
+def version_tool_binary():
+    name = "gitdoc-version-reader"
+    configured = os.environ.get("GITDOC_VERSION_READER_BIN")
+    if configured:
+        return Path(configured)
+    return packaged_tool(name) or ROOT / "desktop/version_reader/target/release" / (
+        name + (".exe" if os.name == "nt" else "")
+    )
+
+
+def rust_snapshot(data):
+    """Try the experimental stateless codec in the existing version tool."""
+    path = version_tool_binary()
+    if not path.is_file():
+        return None
+    try:
+        result = subprocess.run([str(path), "pack-snapshot"], input=data, capture_output=True,
+                                timeout=60, check=False,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
 
 
 DATA = user_data() if PACKAGED else ROOT / "data"
@@ -164,12 +190,7 @@ def label_existing_versions(db):
 
 
 def create_document(db, title, upload):
-    if not 1 <= len(title) <= 120:
-        raise ValueError("문서 제목을 1~120자로 입력하세요.")
-    document_id = db.execute("INSERT INTO documents (title) VALUES (?)", (title,)).lastrowid
-    db.execute("INSERT INTO branches (document_id, name) VALUES (?, 'main')", (document_id,))
-    append_version(db, find_branch(db, document_id, "main"), upload, "최초 등록")
-    return document_id
+    return revision_use_cases.register(SQLiteRevisions(db), title, upload)
 
 
 def search_documents(db, query, limit=-1, offset=0):
@@ -235,7 +256,8 @@ def store_content(db, branch_id, extension, data, sha256, *, before_id=None, hea
     if row is None and head_id is not None:
         row = db.execute("SELECT content_object FROM versions WHERE id = ? AND extension = ?",
                          (head_id, extension)).fetchone()
-    return version_objects.put(db, data, sha256, row[0] if row else None)
+    compressor = rust_snapshot if os.environ.get("GITDOC_SNAPSHOT_CODEC") == "rust" else None
+    return version_objects.put(db, data, sha256, row[0] if row else None, compress_snapshot=compressor)
 
 
 def storage_stats():
@@ -370,31 +392,62 @@ def move_head(db, branch, version_id):
 
 def append_version(db, branch, upload, reason, status="approved", restored_from=None, merge_parent_id=None, *,
                    page_edit=None):
-    document_id = branch["document_id"]
-    last = db.execute("SELECT number, version_label FROM versions WHERE document_id = ? ORDER BY number DESC LIMIT 1",
-                      (document_id,)).fetchone()
-    number = last["number"] + 1 if last else 1
-    parent = find_version(db, document_id, branch["head_id"], "sha256, extracted")
-    if last:
-        scale, basis = classify_change(upload[1], parent["extracted"] if parent else None, upload[5],
-                                      identical=bool(parent and parent["sha256"] == upload[3]))
-    else:
-        scale, basis = "initial", "initial"
-    label = next_label(last["version_label"] if last else None, scale)
-    if len(upload[6]) != upload[2]:
-        raise ValueError("저장할 문서의 파일 크기가 일치하지 않습니다.")
-    reference = store_content(db, branch["id"], upload[1], upload[6], upload[3], head_id=branch["head_id"])
-    cursor = db.execute("""
-        INSERT INTO versions (document_id, number, version_label, change_scale, change_basis,
-            reason, status, base_id, restored_from, branch_id, merge_parent_id, filename, extension,
-            size, sha256, extraction_note, extracted, legacy_content, content_object, page_base_count, page_insert_before, page_insert_count,
-            page_delete_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, X'', ?, ?, ?, ?, ?)
-    """, (document_id, number, label, scale, basis, reason, status, branch["head_id"], restored_from,
-          branch["id"], merge_parent_id, *upload[:6], reference, *(page_edit or (None, None, None, None))))
-    if status == "approved":
-        move_head(db, branch, cursor.lastrowid)
-    return cursor.lastrowid
+    return revision_use_cases.append(SQLiteRevisions(db), branch, upload, reason, status,
+                                     restored_from, merge_parent_id, page_edit=page_edit)
+
+
+class SQLiteRevisions:
+    """Revision persistence using the caller's SQLite transaction."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def create(self, title):
+        document_id = self.db.execute("INSERT INTO documents (title) VALUES (?)", (title,)).lastrowid
+        self.db.execute("INSERT INTO branches (document_id, name) VALUES (?, 'main')", (document_id,))
+        return document_id
+
+    def branch(self, document_id, name):
+        return find_branch(self.db, document_id, name)
+
+    def version(self, document_id, version_id, *, content=False):
+        return find_version(self.db, document_id, version_id, VERSION_FIELDS + ", content" if content else VERSION_FIELDS)
+
+    def review_enabled(self):
+        return desktop_review_enabled(self.db)
+
+    def last_version(self, document_id):
+        return self.db.execute("""
+            SELECT number, version_label FROM versions WHERE document_id = ? ORDER BY number DESC LIMIT 1
+        """, (document_id,)).fetchone()
+
+    def parent_summary(self, document_id, version_id):
+        return find_version(self.db, document_id, version_id, "sha256, extracted")
+
+    def insert_version(self, branch, upload, number, reason, status, *, restored_from, merge_parent_id, page_edit):
+        reference = store_content(self.db, branch["id"], upload[1], upload[6], upload[3], head_id=branch["head_id"])
+        return self.db.execute("""
+            INSERT INTO versions (document_id, number, version_label, change_scale, change_basis,
+                reason, status, base_id, restored_from, branch_id, merge_parent_id, filename, extension,
+                size, sha256, extraction_note, extracted, legacy_content, content_object, page_base_count,
+                page_insert_before, page_insert_count, page_delete_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, X'', ?, ?, ?, ?, ?)
+        """, (branch["document_id"], number.number, number.label, number.scale, number.basis,
+              reason, status, branch["head_id"], restored_from, branch["id"], merge_parent_id,
+              *upload[:6], reference, *(page_edit or (None, None, None, None)))).lastrowid
+
+    def record_review(self, version_id, status, note, reviewed_at):
+        self.db.execute("""UPDATE versions SET status = ?, review_note = ?, reviewed_at = ? WHERE id = ?""",
+                        (status, note, reviewed_at, version_id))
+
+    def move_head(self, branch, version_id):
+        move_head(self.db, branch, version_id)
+
+
+@contextmanager
+def revision_transaction(*, write=False):
+    with database(write=write) as db:
+        yield SQLiteRevisions(db)
 
 
 def merge_state(db, target, source):

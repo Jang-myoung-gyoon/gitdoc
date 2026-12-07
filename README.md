@@ -70,6 +70,8 @@ GitDoc stores identical files once per SQLite repository using SHA-256. New vers
 - `python docvers.py optimize-storage` converts older inline versions in batches of up to eight. Rerun it to resume after an interruption.
 - `python docvers.py optimize-storage --vacuum` also returns free pages to the filesystem. Close other GitDoc sessions first and allow temporary disk space for SQLite to rebuild the database.
 
+Developers can build the [experimental Rust snapshot compressor](docs/version-reader-rusqlite.ko.md#실험용-rust-스냅샷-압축) for synthetic storage tests. Python compression is the default.
+
 Back up the repository before upgrading. An older GitDoc build needs a pre-upgrade copy of the database. Savings depend on the files and their revision history. [Implementation and benchmark report (Korean)](docs/version-storage-report.ko.html).
 
 ### Desktop updates

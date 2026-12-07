@@ -70,6 +70,8 @@ GitDoc은 SHA-256으로 동일한 파일을 찾아 SQLite 저장소마다 한 �
 - `python docvers.py optimize-storage`로 기존 인라인 버전을 한 번에 최대 8개씩 변환합니다. 중단되면 같은 명령으로 이어서 변환합니다.
 - `python docvers.py optimize-storage --vacuum`은 빈 페이지를 파일시스템에 반환합니다. 다른 GitDoc 세션을 먼저 닫고 SQLite가 DB를 다시 작성할 임시 공간을 확보하세요.
 
+개발자는 합성 데이터로 저장을 검증할 때 [실험용 Rust 스냅샷 압축기](docs/version-reader-rusqlite.ko.md#실험용-rust-스냅샷-압축)를 빌드해 사용할 수 있습니다. 기본 압축 경로는 Python입니다.
+
 업그레이드 전에 저장소를 백업하세요. 이전 GitDoc 빌드에는 업그레이드 전 DB 사본이 필요합니다. 절감량은 파일과 버전 이력에 따라 달라집니다. [구현 및 벤치마크 보고서](docs/version-storage-report.ko.html).
 
 ### 데스크톱 업데이트

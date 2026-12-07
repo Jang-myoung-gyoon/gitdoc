@@ -1,4 +1,4 @@
-//! Read-only GitDoc version reader.
+//! Read-only GitDoc version reader and standalone snapshot codec.
 //!
 //! Mirrors `store.read_version_content`, `version_objects.read` and `store.branch_history`
 //! byte-for-byte and message-for-message. It never writes, migrates or creates schema.
@@ -6,6 +6,7 @@
 //! Usage:
 //!   gitdoc-version-reader content <database> <document_id> <version_id>   -> raw bytes on stdout
 //!   gitdoc-version-reader history <database> <branch_id> <head_id|null>   -> {"columns": [...], "rows": [[...]]}
+//!   gitdoc-version-reader pack-snapshot                                  -> zlib bytes from raw stdin
 //!   gitdoc-version-reader sqlite-version                                  -> linked SQLite version
 //!
 //! Exit codes: 0 success, 3 version not in document, 4 stored data failed the integrity contract
@@ -13,7 +14,7 @@
 //! must re-run the request through the Python reader.
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -318,10 +319,27 @@ fn number(value: Option<&OsString>) -> Result<i64, Failure> {
         .ok_or_else(|| Failure::Unavailable("invalid number argument".into()))
 }
 
+fn pack_snapshot(input: impl Read) -> Result<Vec<u8>, Failure> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(3));
+    let count = std::io::copy(&mut input.take(MAX_OBJECT_SIZE as u64 + 1), &mut encoder)
+        .map_err(|error| Failure::Unavailable(error.to_string()))?;
+    if count > MAX_OBJECT_SIZE as u64 {
+        return Err(Failure::Unavailable(
+            "snapshot exceeds the object size limit".into(),
+        ));
+    }
+    encoder
+        .finish()
+        .map_err(|error| Failure::Unavailable(error.to_string()))
+}
+
 fn run(args: &[OsString]) -> Result<Vec<u8>, Failure> {
     let command = args.first().and_then(|value| value.to_str()).unwrap_or("");
     if command == "sqlite-version" && args.len() == 1 {
         return Ok(rusqlite::version().as_bytes().to_vec());
+    }
+    if command == "pack-snapshot" && args.len() == 1 {
+        return pack_snapshot(std::io::stdin().lock());
     }
     if args.len() != 4 {
         return Err(Failure::Unavailable("usage".into()));
@@ -383,6 +401,19 @@ mod tests {
         encoder.write_all(&zero_length).unwrap();
         let payload = encoder.finish().unwrap();
         assert!(matches!(apply_delta(b"abcd", &payload, 4), Err(Failure::Corrupt(LENGTH))));
+    }
+
+    #[test]
+    fn snapshot_is_readable_by_the_existing_inflater() {
+        for data in [b"".as_slice(), b"a synthetic document"] {
+            let Ok(packed) = pack_snapshot(data) else {
+                panic!("snapshot compression failed");
+            };
+            let Ok(restored) = inflated(&packed, data.len()) else {
+                panic!("snapshot inflation failed");
+            };
+            assert_eq!(restored, data);
+        }
     }
 
     #[test]
