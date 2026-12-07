@@ -1,6 +1,7 @@
 """Read sparse worksheet previews while keeping the original file untouched."""
 
 import io
+import os
 from zipfile import BadZipFile, ZipFile
 
 import xlrd
@@ -9,7 +10,7 @@ from defusedxml import DefusedXmlException
 from delimited import sheet as delimited_sheet, table_rows
 from desktop.exporting import convert_for_edit, convert_format
 from extract import ZIP_MARKERS, ordered_parts, read_xml
-from formats import DELIMITED_EXTENSIONS
+from formats import DELIMITED_EXTENSIONS, ODF_MIMETYPES
 from preview import PreviewError
 
 MAX_CELLS = 25000
@@ -161,6 +162,176 @@ def xls_sheets(data):
         book.release_resources()
 
 
+ODS_DIRECT_READ_ENV = "GITDOC_ODS_DIRECT_READ"
+ODF_TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+ODF_OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+ODF_TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+ODS_MAX_ROWS, ODS_MAX_COLUMNS = 1048576, 16384
+ODS_ROW_CONTAINERS = {ODF_TABLE + name for name in ("table-rows", "table-row-group", "table-header-rows")}
+ODS_COLUMN_CONTAINERS = {ODF_TABLE + name for name in ("table-columns", "table-column-group",
+                                                       "table-header-columns")}
+ODS_IGNORED_SHEET_PARTS = {ODF_TABLE + "shapes", ODF_TABLE + "named-expressions", ODF_OFFICE + "forms",
+                           ODF_TABLE + "title", ODF_TABLE + "desc"}
+
+
+class UnsupportedSpreadsheet(Exception):
+    """The direct reader cannot represent this input exactly; use the existing converter."""
+
+
+def ods_direct_read_enabled():
+    """Opt-in until installed macOS and Windows builds both pass the open→view acceptance."""
+    return os.environ.get(ODS_DIRECT_READ_ENV) == "1"
+
+
+def ods_count(node, name):
+    try:
+        count = int(node.get(ODF_TABLE + name, "1"))
+    except ValueError as error:
+        raise UnsupportedSpreadsheet(name) from error
+    if count < 1:
+        raise UnsupportedSpreadsheet(name)
+    return count
+
+
+def ods_unstyled(node, attribute="style-name"):
+    if node.get(ODF_TABLE + attribute, "Default") != "Default":
+        raise UnsupportedSpreadsheet("cell style")
+
+
+def ods_inline_text(node):
+    parts = [node.text or ""]
+    for child in node:
+        tag = child.tag
+        if tag in (ODF_TEXT + "span", ODF_TEXT + "a"):
+            parts.append(ods_inline_text(child))
+        elif tag == ODF_TEXT + "s":
+            try:
+                parts.append(" " * int(child.get(ODF_TEXT + "c", "1")))
+            except ValueError as error:
+                raise UnsupportedSpreadsheet("space count") from error
+        elif tag == ODF_TEXT + "tab":
+            parts.append("\t")
+        elif tag == ODF_TEXT + "line-break":
+            parts.append("\n")
+        else:
+            raise UnsupportedSpreadsheet(tag)
+        parts.append(child.tail or "")
+    return "".join(parts)
+
+
+def ods_cell_value(cell):
+    """Return (value, kind) for a simple cell, None for an empty one."""
+    if cell.get(ODF_TABLE + "formula") is not None:
+        raise UnsupportedSpreadsheet("formula")
+    paragraphs = []
+    for child in cell:
+        if child.tag == ODF_TEXT + "p":
+            paragraphs.append(ods_inline_text(child))
+        elif child.tag in (ODF_TABLE + "table", ODF_TEXT + "h", ODF_TEXT + "list"):
+            raise UnsupportedSpreadsheet(child.tag)
+    kind = cell.get(ODF_OFFICE + "value-type")
+    if kind is None:
+        if paragraphs:
+            raise UnsupportedSpreadsheet("untyped text")
+        return None
+    if kind == "string":
+        value = cell.get(ODF_OFFICE + "string-value")
+        return ("\n".join(paragraphs) if value is None else value), "text"
+    if kind == "float":
+        value = cell.get(ODF_OFFICE + "value")
+        try:
+            float(value)
+        except (TypeError, ValueError) as error:
+            raise UnsupportedSpreadsheet("number") from error
+        return value, "number"
+    if kind == "boolean":
+        value = cell.get(ODF_OFFICE + "boolean-value")
+        if value not in ("true", "false"):
+            raise UnsupportedSpreadsheet("boolean")
+        return value.upper(), "text"
+    raise UnsupportedSpreadsheet(kind)
+
+
+def ods_rows(parent):
+    for child in parent:
+        if child.tag == ODF_TABLE + "table-row":
+            yield child
+        elif child.tag in ODS_ROW_CONTAINERS:
+            yield from ods_rows(child)
+
+
+def ods_table(table):
+    for child in table:
+        tag = child.tag
+        if tag == ODF_TABLE + "table-column" or tag in ODS_COLUMN_CONTAINERS:
+            columns = [child] if tag == ODF_TABLE + "table-column" else child.iter(ODF_TABLE + "table-column")
+            for column in columns:
+                ods_unstyled(column, "default-cell-style-name")
+        elif not (tag == ODF_TABLE + "table-row" or tag in ODS_ROW_CONTAINERS or tag in ODS_IGNORED_SHEET_PARTS):
+            raise UnsupportedSpreadsheet(tag)
+    cells, merges, row = {}, [], 0
+    for node in ods_rows(table):
+        ods_unstyled(node, "default-cell-style-name")
+        row_repeat = ods_count(node, "number-rows-repeated")
+        entries, merged, column = [], [], 0
+        for cell in node:
+            if cell.tag not in (ODF_TABLE + "table-cell", ODF_TABLE + "covered-table-cell"):
+                raise UnsupportedSpreadsheet(cell.tag)
+            repeat = ods_count(cell, "number-columns-repeated")
+            ods_unstyled(cell)
+            value = ods_cell_value(cell)
+            if cell.tag == ODF_TABLE + "covered-table-cell":
+                if value is not None:
+                    raise UnsupportedSpreadsheet("covered value")
+            else:
+                spans = ods_count(cell, "number-rows-spanned"), ods_count(cell, "number-columns-spanned")
+                if spans != (1, 1):
+                    if repeat > 1 or row_repeat > 1:
+                        raise UnsupportedSpreadsheet("repeated merge")
+                    merged.append((column, *spans))
+                if value is not None:
+                    if len(entries) + repeat > MAX_CELLS:
+                        raise ValueError("시트 미리보기의 셀 한도를 초과했습니다.")
+                    entries.extend((column + offset, value) for offset in range(repeat))
+            column += repeat
+        if entries or merged:
+            last_column = max([col for col, _ in entries] + [col + width - 1 for col, _, width in merged])
+            last_row = max([row + row_repeat - 1] + [row + height - 1 for _, height, _ in merged])
+            if last_column >= ODS_MAX_COLUMNS or last_row >= ODS_MAX_ROWS:
+                raise UnsupportedSpreadsheet("cell range")
+            if len(cells) + len(entries) * row_repeat > MAX_CELLS:
+                raise ValueError("시트 미리보기의 셀 한도를 초과했습니다.")
+            for offset in range(row_repeat if entries else 0):
+                for col, (value, kind) in entries:
+                    cells[xlrd.cellname(row + offset, col)] = [value, None, {}, kind]
+            merges.extend(f"{xlrd.cellname(row, col)}:{xlrd.cellname(row + height - 1, col + width - 1)}"
+                          for col, height, width in merged)
+        row += row_repeat
+    return {"name": table.get(ODF_TABLE + "name"), "cells": cells, "merges": merges}
+
+
+def ods_sheets(data):
+    """Read simple ODS sheets, values and merges directly into the workbook contract.
+
+    Formulas, cell styles and other content the direct reader cannot represent raise
+    UnsupportedSpreadsheet so the caller keeps using the existing converter.
+    """
+    try:
+        with ZipFile(io.BytesIO(data)) as package:
+            if package.read("mimetype").strip() != ODF_MIMETYPES["ods"]:
+                raise UnsupportedSpreadsheet("mimetype")
+            root = read_xml(package, "content.xml")
+    except (OSError, KeyError, ValueError, SyntaxError, DefusedXmlException, BadZipFile) as error:
+        raise UnsupportedSpreadsheet("package") from error
+    spreadsheet = root.find(f"./{ODF_OFFICE}body/{ODF_OFFICE}spreadsheet")
+    if spreadsheet is None:
+        raise UnsupportedSpreadsheet("body")
+    tables = spreadsheet.findall(ODF_TABLE + "table")
+    if not tables:
+        raise UnsupportedSpreadsheet("tables")
+    return [ods_table(table) for table in tables]
+
+
 def read_workbook(extension, data, *, for_edit=False, visible_only=False):
     if extension in DELIMITED_EXTENSIONS:
         return [delimited_sheet(table_rows(extension, data))]
@@ -168,13 +339,20 @@ def read_workbook(extension, data, *, for_edit=False, visible_only=False):
     if for_edit and extension in ("xls", "ods"):
         data = convert_for_edit(extension, "xlsx", data)
         extension = "xlsx"
+    source = None
     if extension == "ods":
         try:
-            data = convert_format("ods", "xlsx", data)
-        except PreviewError as error:
-            raise ValueError("ODS를 셀 보기로 열 수 없습니다. LibreOffice 설치와 원본 파일을 확인하세요.") from error
-    source = (xls_sheets(data) if extension == "xls"
-              else xlsx_sheets(data, for_edit=for_edit, visible_only=visible_only))
+            if not ods_direct_read_enabled():
+                raise UnsupportedSpreadsheet("direct read disabled")
+            source = ods_sheets(data)
+        except UnsupportedSpreadsheet:
+            try:
+                data = convert_format("ods", "xlsx", data)
+            except PreviewError as error:
+                raise ValueError("ODS를 셀 보기로 열 수 없습니다. LibreOffice 설치와 원본 파일을 확인하세요.") from error
+    if source is None:
+        source = (xls_sheets(data) if extension == "xls"
+                  else xlsx_sheets(data, for_edit=for_edit, visible_only=visible_only))
     sheets = []
     budget = MAX_CELLS
     for sheet in source:
