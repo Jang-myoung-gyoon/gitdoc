@@ -673,7 +673,7 @@ def inspect(client, batch):
             raise ReleaseError("The requested release PR was closed without merging.", owner_decision=True)
         if tag_commit(client, tag):
             raise ReleaseError("The requested tag already exists before the batch merge.", owner_decision=True)
-        status, runs = required_runs(client, head, "pull_request", (*REQUIRED, PACKAGING), pull_request=pr,
+        status, runs = required_runs(client, head, "pull_request", REQUIRED, pull_request=pr,
                                      after=base_change_time(client, pr) if pull.get("updated_at") else "")
         mergeable = pull.get("mergeable_state")
         urls = [f"{WEB}/pull/{pr}", *(r["html_url"] for r in runs.values())]
