@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 from store import PACKAGED, packaged_tool
 
 ROOT = Path(__file__).resolve().parents[4]
-PROJECT = ROOT / "desktop" / "native"
+# engines/pdf-tools is built as the gitdoc-pdf target of the desktop app's locked manifest.
+PROJECT = ROOT / "apps" / "desktop" / "native"
 INVALID = "PDF 구조를 읽을 수 없습니다. 원본을 확인하세요."
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

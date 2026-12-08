@@ -8,7 +8,7 @@ on:
       - ".github/workflows/release.yml"
       - ".github/actions/macos-hangul-worker/**"
       - "packaging/macos-hangul-worker.sh"
-      - "desktop/hangul-native/**"
+      - "engines/hangul-native/**"
   workflow_dispatch:
 
 permissions:

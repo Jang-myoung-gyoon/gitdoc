@@ -3292,7 +3292,7 @@ mod tests {
     fn create_blank_in_the_app_then_click_type_save_and_reopen() {
         let database = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
         assert!(database.is_absolute() && !database.exists());
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let root = root.canonicalize().unwrap();
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
