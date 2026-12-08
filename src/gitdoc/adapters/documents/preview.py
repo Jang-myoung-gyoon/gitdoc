@@ -10,7 +10,7 @@ import time
 from collections import deque
 from contextlib import suppress
 from functools import lru_cache
-from hashlib import md5, sha256
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
@@ -24,22 +24,21 @@ from delimited import SEPARATORS, normalized_table
 from font_policy import font_directories, font_environment, generic_fallback, office_replacements, policy_key
 from gitdoc.adapters.documents.docx_worker import docx_layout_worker, render_docx_layout
 from gitdoc.adapters.documents.external_tools import (
-    CONVERTER_TIMEOUT, MACOS_CONVERTER_SANDBOX, MACOS_OFFICE_BIND, MAX_PREVIEW, WORKERS,
-    PreviewError, converter_args, executable, office_profile, run_converter,
+    BUNDLED_BIN, CONVERTER_TIMEOUT, MACOS_CONVERTER_SANDBOX, MACOS_OFFICE_BIND, MAX_PREVIEW, WORKERS,
+    PreviewError, converter_args, executable, macos_office_socket, office_profile, run_converter, run_office_converter,
 )
+from gitdoc.adapters.documents.rhwp import RHWP_CURRENT, rhwp_command, rhwp_version
 from gitdoc.application.use_cases.formats import render_preview
 from gitdoc.domain.formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
-from store import DATA, DATABASE, PACKAGED, packaged_tool, user_data
+from store import DATABASE
 
 CACHE = DATABASE.parent / "previews-v2"
-BUNDLED_BIN = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override"
 OFFICE_FILTERS = {
     **dict.fromkeys(("doc", "docx", "docm", "odt"), "writer_pdf_Export"),
     **dict.fromkeys(("ppt", "pptx", "pptm", "odp"), "impress_pdf_Export"),
     **dict.fromkeys(WORKBOOK_EXTENSIONS, "calc_pdf_Export"),
 }
 PDFIUM_LOCK = Lock()
-RHWP_CURRENT = (0, 9, 0)
 
 
 # Recent converter calls for local performance evidence. Entries hold only the
@@ -54,25 +53,6 @@ def conversion_log(clear=False):
         if clear:
             CONVERSIONS.clear()
     return entries
-
-
-def macos_office_socket(profile_url):
-    # LibreOffice's generateOfficePipeId hashes the canonical profile URL
-    # as native UTF-16 and formats each digest byte without zero padding.
-    digest = md5(profile_url.encode("utf-16-le"), usedforsecurity=False).digest()
-    pipe_id = "".join(format(byte, "x") for byte in digest)
-    return f"/private/tmp/OSL_PIPE_{os.getuid()}_SingleOfficeIPC_{pipe_id}"
-
-
-def run_office_converter(command, args, profile, cwd, env=None, *, timeout=CONVERTER_TIMEOUT):
-    if sys.platform == "darwin":
-        profile_url = profile.resolve().as_uri()
-        macos_socket = macos_office_socket(profile_url)
-    else:
-        profile_url = profile.as_uri()
-        macos_socket = None
-    return run_converter([command, f"-env:UserInstallation={profile_url}", *args],
-                         cwd, env, timeout=timeout, macos_socket=macos_socket)
 
 
 class WriterPreviewSession:
@@ -167,71 +147,6 @@ class WriterPreviewSession:
             ok = True
         finally:
             record_conversion("docx", None, started, ok, reused=True)
-
-
-@lru_cache(maxsize=16)
-def rhwp_version(command, _fingerprint):
-    with tempfile.TemporaryDirectory(prefix="gitdoc-rhwp-version-") as directory:
-        output = run_converter([command, "--version"], Path(directory),
-                               env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
-    match = re.fullmatch(rb"rhwp v(\d+)\.(\d+)\.(\d+)(?:\+[\w.-]+)?", output.strip())
-    if not match:
-        raise PreviewError("rhwp 버전을 확인할 수 없습니다.")
-    return tuple(map(int, match.groups()))
-
-
-def rhwp_command(*, require_current=False):
-    override = os.environ.get("DOCVERS_RHWP")
-    if override:
-        if not require_current:
-            return override
-        candidates = [override]
-    else:
-        # Resolve from the installed engine, independent of the launcher, cwd, and PATH.
-        bundled = packaged_tool("rhwp")
-        if bundled and not require_current:
-            return str(bundled)
-        if bundled:
-            # Installed apps trust only their own engine; DOCVERS_RHWP stays the explicit escape hatch.
-            try:
-                stat = bundled.stat()
-                version = rhwp_version(str(bundled), (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size))
-            except OSError as error:
-                raise PreviewError("설치본에 포함된 rhwp를 실행할 수 없습니다.") from error
-            if version < RHWP_CURRENT:
-                raise PreviewError("설치본에 포함된 rhwp가 지원 버전보다 오래되었습니다.")
-            return str(bundled)
-        candidates = []
-        try:
-            candidates.append(executable("rhwp", "DOCVERS_RHWP", DATA / "tools/rhwp/rhwp"))
-        except PreviewError:
-            pass
-        name = "rhwp.exe" if os.name == "nt" else "rhwp"
-        roots = [DATA, user_data()]
-        if not PACKAGED and (shared := os.environ.get("DOCVERS_SHARED_CHECKOUT")):
-            roots.append(Path(shared) / "data")
-        for root in roots:
-            path = root / "tools" / "rhwp" / name
-            if path.is_file():
-                candidates.append(str(path))
-    candidates = list(dict.fromkeys(candidates))
-    if len(candidates) == 1 and not require_current:
-        return candidates[0]
-    for command in candidates:
-        path = Path(shutil.which(command) or command).absolute()
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
-        stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
-        try:
-            if rhwp_version(str(path), stamp) >= RHWP_CURRENT:
-                return str(path)
-        except PreviewError:
-            continue
-    if candidates and not require_current:
-        return candidates[0]
-    raise PreviewError("지원되는 rhwp를 찾을 수 없습니다.")
 
 
 def convert(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):

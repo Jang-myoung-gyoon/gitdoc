@@ -4,11 +4,13 @@ import os
 import shutil
 import subprocess
 import sys
+from hashlib import md5
 from pathlib import Path
 from threading import BoundedSemaphore
 from xml.etree import ElementTree as ET
 
 
+BUNDLED_BIN = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override"
 WORKERS = BoundedSemaphore(2)
 MAX_PREVIEW = 100 * 1024 * 1024
 CONVERTER_TIMEOUT = 45
@@ -61,6 +63,25 @@ def run_converter(args, cwd, env=None, *, timeout=CONVERTER_TIMEOUT, macos_socke
         raise PreviewError("미리보기 변환 시간이 초과되었습니다.") from error
     except (OSError, subprocess.CalledProcessError) as error:
         raise PreviewError("문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.") from error
+
+
+def macos_office_socket(profile_url):
+    # LibreOffice's generateOfficePipeId hashes the canonical profile URL
+    # as native UTF-16 and formats each digest byte without zero padding.
+    digest = md5(profile_url.encode("utf-16-le"), usedforsecurity=False).digest()
+    pipe_id = "".join(format(byte, "x") for byte in digest)
+    return f"/private/tmp/OSL_PIPE_{os.getuid()}_SingleOfficeIPC_{pipe_id}"
+
+
+def run_office_converter(command, args, profile, cwd, env=None, *, timeout=CONVERTER_TIMEOUT):
+    if sys.platform == "darwin":
+        profile_url = profile.resolve().as_uri()
+        macos_socket = macos_office_socket(profile_url)
+    else:
+        profile_url = profile.as_uri()
+        macos_socket = None
+    return run_converter([command, f"-env:UserInstallation={profile_url}", *args],
+                         cwd, env, timeout=timeout, macos_socket=macos_socket)
 
 
 def office_profile(folder, replacements=None, *, recalculate_xlsx=False):

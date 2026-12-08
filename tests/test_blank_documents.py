@@ -19,6 +19,7 @@ from blank_documents import WORD_CONTENT_TYPE, blank_bytes
 from desktop.bridge import OPERATIONS, CanvasSession, content, create_blank, edit, library, save_file, view
 from editing import OPC_REL, OPC_TYPE, WORD, open_package, parse_part, rewrite_package
 from extract import extract
+from gitdoc.adapters.documents import rhwp as rhwp_engine
 from mcp_server import create_blank_document, get_preview_info, list_branches, render_document_page
 from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command, rhwp_version
 
@@ -209,9 +210,9 @@ class BlankDocumentTests(unittest.TestCase):
     def test_missing_or_old_rhwp_does_not_register_a_document(self):
         root = store.DATABASE.parent
         with patch.dict(os.environ, {"DOCVERS_RHWP": "", "DOCVERS_SHARED_CHECKOUT": ""}), \
-                patch("preview.DATA", root/"source"), \
-                patch("preview.user_data", return_value=root/"installed"), \
-                patch("preview.executable", side_effect=PreviewError("missing")):
+                patch.object(rhwp_engine, "DATA", root/"source"), \
+                patch.object(rhwp_engine, "user_data", return_value=root/"installed"), \
+                patch.object(rhwp_engine, "executable", side_effect=PreviewError("missing")):
             for extension in ("hwp", "hwpx"):
                 with self.assertRaisesRegex(ValueError, r"rhwp 0\.9\.0.*tools/rhwp/rhwp"):
                     create_blank("새 한글", extension)
@@ -234,9 +235,9 @@ class BlankDocumentTests(unittest.TestCase):
                 raise PreviewError("missing")
             return versions[args[0]]
 
-        with patch("preview.DATA", root/"source"), patch("preview.user_data", return_value=installed), \
-                patch("preview.executable", return_value=str(on_path)), patch.dict(os.environ, {"DOCVERS_RHWP": ""}), \
-                patch("preview.run_converter", side_effect=probe) as run:
+        with patch.object(rhwp_engine, "DATA", root/"source"), patch.object(rhwp_engine, "user_data", return_value=installed), \
+                patch.object(rhwp_engine, "executable", return_value=str(on_path)), patch.dict(os.environ, {"DOCVERS_RHWP": ""}), \
+                patch.object(rhwp_engine, "run_converter", side_effect=probe) as run:
             self.assertEqual(rhwp_command(require_current=True), str(fallback))
             self.assertEqual(rhwp_command(), str(fallback))
             self.assertEqual([item.args[0][0] for item in run.call_args_list], [str(on_path), str(fallback)])
@@ -268,13 +269,13 @@ class BlankDocumentTests(unittest.TestCase):
         old.touch()
         versions = {str(old): b"rhwp v0.8.7\n", str(rhwp): b"rhwp v0.9.0\n"}
         self.addCleanup(rhwp_version.cache_clear)
-        with patch("preview.DATA", root / "linked"), patch("preview.user_data", return_value=root / "installed"), \
-                patch("preview.executable", return_value=str(old)), patch("preview.PACKAGED", False), \
+        with patch.object(rhwp_engine, "DATA", root / "linked"), patch.object(rhwp_engine, "user_data", return_value=root / "installed"), \
+                patch.object(rhwp_engine, "executable", return_value=str(old)), patch.object(rhwp_engine, "PACKAGED", False), \
                 patch.dict(os.environ, {"DOCVERS_RHWP": "", "DOCVERS_SHARED_CHECKOUT": str(shared)}), \
-                patch("preview.run_converter", side_effect=lambda args, _folder, env: versions[args[0]]):
+                patch.object(rhwp_engine, "run_converter", side_effect=lambda args, _folder, env: versions[args[0]]):
             self.assertEqual(rhwp_command(require_current=True), str(rhwp))
             self.assertEqual(rhwp_command(), str(rhwp))
-            with patch("preview.PACKAGED", True):
+            with patch.object(rhwp_engine, "PACKAGED", True):
                 with self.assertRaises(PreviewError):
                     rhwp_command(require_current=True)
 
@@ -293,8 +294,8 @@ class BlankDocumentTests(unittest.TestCase):
             return reported[args[0]]
 
         with patch.object(store, "ROOT", engine), patch.object(store, "PACKAGED", True), \
-                patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch("preview.executable") as fallback, \
-                patch("preview.run_converter", side_effect=probe) as run:
+                patch.dict(os.environ, {"DOCVERS_RHWP": ""}), patch.object(rhwp_engine, "executable") as fallback, \
+                patch.object(rhwp_engine, "run_converter", side_effect=probe) as run:
             self.assertEqual(rhwp_command(), str(binary))
             run.assert_not_called()
             self.assertEqual(rhwp_command(require_current=True), str(binary))

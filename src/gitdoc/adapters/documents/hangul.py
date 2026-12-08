@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from gitdoc.adapters.documents.external_tools import PreviewError, run_converter
-from gitdoc.adapters.documents.preview import rhwp_command
+from gitdoc.adapters.documents.rhwp import rhwp_command
 from gitdoc.domain.editing import MAX_REPLACEMENTS
 
 

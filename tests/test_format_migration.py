@@ -3,6 +3,10 @@
 Set GITDOC_FORMAT_BASELINE to a source tree exported from the reference commit
 to compare both engines and require all supported formats to run. Each replay
 gets its own SQLite repository and temporary output directory.
+
+In an already sandboxed macOS test process that cannot nest sandbox-exec,
+GITDOC_FORMAT_TEST_DIRECT_RENDER=1 runs the real converters directly on these
+synthetic fixtures. Run the converter sandbox contract tests separately.
 """
 
 import io
@@ -11,6 +15,7 @@ import os
 import subprocess
 import sys
 import unittest
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,7 +28,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.annotations import Text
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from desktop.exporting import convert_format
+from desktop.exporting import convert_format, export_formats
 from editing import WORD, modify_document, open_package, parse_part, rewrite_package
 from formats import EXTENSIONS, MACRO_CONTENT_TYPES, WORKBOOK_EXTENSIONS
 from extract import ZIP_MARKERS
@@ -38,6 +43,23 @@ CONVERTED = {
     "odp": ("pptx",), "xls": ("xlsx", "ods"), "xlsx": ("xls", "ods"), "ods": ("xlsx",), "pdf": ("txt",),
 }
 LEGACY = {"doc": "docx", "odt": "docx", "ppt": "pptx", "odp": "pptx", "xls": "xlsx", "ods": "xlsx"}
+
+
+@contextmanager
+def converter_launch():
+    import preview
+
+    with ExitStack() as stack:
+        if sys.platform == "darwin" and os.environ.get("GITDOC_FORMAT_TEST_DIRECT_RENDER") == "1":
+            # The archived implementation defines the wrapper in preview itself.
+            modules = [preview]
+            if preview.__name__ != "preview":
+                from gitdoc.adapters.documents import external_tools
+
+                modules.append(external_tools)
+            for module in modules:
+                stack.enter_context(patch.object(module, "converter_args", lambda args, macos_socket=None: args))
+        yield
 
 
 def office_fixture(extension, folder):
@@ -251,8 +273,10 @@ def replay(source, output):
         images.append(sha256(image.data).hexdigest())
     assert images
 
+    targets = CONVERTED.get(extension, ())
+    assert set(export_formats(extension)) == {extension, "pdf", *targets}
     compatible_text = {}
-    for target in CONVERTED.get(extension, ()):
+    for target in targets:
         compatible = output / f"compatible.{target}"
         export_document(reopened, reopened_version, str(compatible))
         if target == "txt":
@@ -263,7 +287,7 @@ def replay(source, output):
             if (extension, target) in (("doc", "docx"), ("hwp", "hwpx"), ("ppt", "pptx")):
                 assert_bold_keep(target, exported)
             compatible_text[target] = "\n".join(extract(target, exported))
-    return dict(text=text, notes=notes, page_edit=page_edit, preview_text=preview_text, images=images,
+    return dict(supported=EXTENSIONS, text=text, notes=notes, page_edit=page_edit, preview_text=preview_text, images=images,
                 compatible_text=compatible_text)
 
 
@@ -279,7 +303,8 @@ import sys
 from pathlib import Path
 
 test = runpy.run_path(sys.argv[1])
-print(json.dumps(test["replay"](*map(Path, sys.argv[2:]))))
+with test["converter_launch"]():
+    print(json.dumps(test["replay"](*map(Path, sys.argv[2:]))))
 """
     script = str(Path(__file__).resolve())
     result = subprocess.run([sys.executable, "-B", "-c", code, script, str(source), str(output)],
@@ -295,7 +320,14 @@ class FormatMigrationTests(unittest.TestCase):
             baseline = Path(baseline).resolve()
             self.assertNotEqual(baseline, ROOT)
             self.assertTrue((baseline / "app.py").is_file(), f"Missing baseline source tree: {baseline}")
-        with TemporaryDirectory(prefix="gitdoc-format-migration-") as directory:
+        elif sys.platform == "darwin" and os.environ.get("GITDOC_FORMAT_TEST_DIRECT_RENDER") != "1":
+            probe = subprocess.run(
+                ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", "/usr/bin/true"],
+                capture_output=True, timeout=10,
+            )
+            if probe.returncode:
+                self.skipTest("Nested converter sandbox unavailable. See GITDOC_FORMAT_TEST_DIRECT_RENDER.")
+        with TemporaryDirectory(prefix="gitdoc-format-migration-") as directory, converter_launch():
             root = Path(directory).resolve()
             try:
                 command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
@@ -343,6 +375,33 @@ class FormatMigrationTests(unittest.TestCase):
             render_preview(renderers, extension, b"edited", destination, hangul_editor=False, writer=None)
             renderers[family].assert_called_once_with(extension, b"edited", destination,
                                                      hangul_editor=False, writer=None)
+
+    def test_compatible_exports_use_the_format_engine(self):
+        from gitdoc.adapters.documents.conversion import CONVERSION_ENGINES
+        from gitdoc.domain.formats import FORMAT_FAMILY
+        from gitdoc.entrypoints.formats import export_version
+
+        def write_converted(source, target, *, recalculate_xlsx):
+            assert source.read_bytes() == b"before"
+            assert not recalculate_xlsx
+            target.write_bytes(b"converted")
+
+        with TemporaryDirectory() as directory:
+            for source, targets in CONVERTED.items():
+                for target in targets:
+                    if target == "txt":
+                        continue
+                    with self.subTest(source=source, target=target):
+                        family = FORMAT_FAMILY[source]
+                        converter = Mock(side_effect=write_converted)
+                        output = Path(directory) / f"converted.{target}"
+                        with patch.dict(CONVERSION_ENGINES, {family: converter}), \
+                                patch("gitdoc.adapters.documents.conversion.matches_format", return_value=True):
+                            assert export_version(source, target, output, lambda: b"before", Mock(),
+                                                  overwrite=True) == target
+                        converter.assert_called_once()
+                        assert [path.suffix for path in converter.call_args.args] == [f".{source}", f".{target}"]
+                        assert output.read_bytes() == b"converted"
 
     def test_special_edits_use_format_ports(self):
         from gitdoc.adapters.documents.editing import FORMAT_EDITORS, LEGACY_WORD_OPERATION
