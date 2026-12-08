@@ -17,7 +17,7 @@ from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions
 from page_text import page_text
-from preview import PreviewError, page_dimensions, preview_path, preview_png, requires_poppler
+from preview import PreviewError, page_dimensions, preview_png, requires_poppler
 from workbook import read_workbook
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled,
@@ -30,6 +30,7 @@ from gitdoc.bootstrap import (
     read_original, resolve_view_branch, review_revision, save_document_edit,
 )
 from gitdoc.domain.revisions import MissingEntity
+from gitdoc.entrypoints.formats import preview_version
 from version_objects import CorruptVersion
 
 app = Flask(__name__)
@@ -346,7 +347,7 @@ def document_preview(document_id, version_id):
         with database(readonly=True) as db:
             return version(db, document_id, version_id, "content")["content"]
 
-    return item, preview_path(item["extension"], item["sha256"], original_content)
+    return item, preview_version(item["extension"], item["sha256"], original_content)
 
 
 @app.get("/documents/<int:document_id>/page-alignment")

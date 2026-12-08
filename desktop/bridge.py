@@ -21,9 +21,9 @@ from desktop_link import document_path
 from document_render import use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
 from desktop.bug_report import reporter
-from desktop.exporting import convert_format, export_formats, write_export
+from desktop.exporting import export_formats, write_export
 from desktop.legacy_word import open_doc, read_structure
-from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets, plain_text
+from desktop.pdf_exports import annotation_summary, embedded_image_png, image_targets
 from editing import (
     docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, office_macro_status, open_package,
     paste_cells, read_pdf_notes, rust_sheet_scope,
@@ -38,10 +38,11 @@ from gitdoc.bootstrap import (
     split_branch,
 )
 from gitdoc.domain.revisions import require
+from gitdoc.entrypoints.formats import export_version, preview_version
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
-from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
+from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, page_sizes, poppler_available, preview_png, unembedded_fonts
 import render_trace
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled, find_branch,
@@ -111,8 +112,8 @@ def macro_status(doc, version):
 
 
 def page_path(record):
-    return preview_path(record["extension"], record["sha256"],
-                        lambda: content(record["document_id"], record["id"]))
+    return preview_version(record["extension"], record["sha256"],
+                           lambda: content(record["document_id"], record["id"]))
 
 
 def native_decks(doc, records):
@@ -298,19 +299,8 @@ def open_browser_view(doc=None, ids=(), branch=None, page=None, change=None, she
 
 def save_file(doc, version, path, format, overwrite=True):
     record = versions(doc, [version])[0]
-    source = record["extension"]
-    if format not in export_formats(source) or Path(path).suffix.lower() != f".{format}":
-        raise ValueError("저장 형식과 파일 확장자를 확인하세요.")
-    if format == source:
-        data = content(doc, version)
-    elif format == "pdf":
-        data = page_path(record).read_bytes()
-    elif format == "txt" and source == "pdf":
-        data = plain_text(content(doc, version))
-    else:
-        data = convert_format(source, format, content(doc, version))
-    write_export(path, data, overwrite=overwrite)
-    return format
+    return export_version(record["extension"], format, path, lambda: content(doc, version),
+                          lambda: page_path(record), overwrite=overwrite)
 
 
 def save_pdf_pages(doc, version, pages, path):

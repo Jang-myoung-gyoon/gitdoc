@@ -1,0 +1,334 @@
+"""Exercise the same synthetic files against the current and optional baseline engines.
+
+Set GITDOC_FORMAT_BASELINE to a source tree exported from the reference commit.
+Each replay gets its own SQLite repository and writes only to pytest's temp directory.
+"""
+
+import io
+import json
+import os
+import subprocess
+import sys
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from office_oxide import XlsxWriter, create_from_markdown
+from pptx import Presentation
+from pptx.util import Inches
+from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import Text
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from desktop.exporting import convert_format
+from editing import WORD, modify_document, open_package, parse_part, rewrite_package
+from formats import EXTENSIONS, MACRO_CONTENT_TYPES, WORKBOOK_EXTENSIONS
+from extract import ZIP_MARKERS
+from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command, run_converter
+from uploads import MAX_FILE
+
+ROOT = Path(__file__).resolve().parents[1]
+BEFORE, AFTER, KEEP = "수정전", "수정후", "유지"
+CONVERTED = {
+    "doc": "docx", "docx": "odt", "odt": "docx", "hwp": "hwpx", "hwpx": "hwp",
+    "ppt": "pptx", "pptx": "odp", "odp": "pptx", "xls": "xlsx", "xlsx": "ods", "ods": "xlsx",
+    "pdf": "txt",
+}
+LEGACY = {"doc": "docx", "odt": "docx", "ppt": "pptx", "odp": "pptx", "xls": "xlsx", "ods": "xlsx"}
+
+
+def office_fixture(extension, folder):
+    base = LEGACY.get(extension, extension)
+    if base in MACRO_CONTENT_TYPES:
+        base = base[:3] + "x"
+    if base == "docx":
+        document = folder / "source.docx"
+        create_from_markdown(f"{BEFORE}\n\n**{KEEP}**", "docx", str(document))
+        data = document.read_bytes()
+    elif base == "pptx":
+        slides = Presentation()
+        slide = slides.slides.add_slide(slides.slide_layouts[6])
+        paragraph = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(1)).text_frame.paragraphs[0]
+        paragraph.add_run().text = BEFORE + " "
+        kept = paragraph.add_run()
+        kept.text, kept.font.bold = KEEP, True
+        output = io.BytesIO()
+        slides.save(output)
+        data = output.getvalue()
+    else:
+        book = XlsxWriter()
+        sheet = book.add_sheet("Sheet1")
+        book.set_cell(sheet, 0, 0, BEFORE)
+        book.set_cell_styled(sheet, 0, 1, KEEP, True)
+        data = book.to_bytes()
+
+    if extension in MACRO_CONTENT_TYPES:
+        with open_package(data) as package:
+            manifest = parse_part(package, "[Content_Types].xml")
+            part = manifest.find(f"./{{*}}Override[@PartName='/{ZIP_MARKERS[base]}']")
+            part.set("ContentType", MACRO_CONTENT_TYPES[extension])
+            return rewrite_package(package, {"[Content_Types].xml": manifest})
+    return convert_format(base, extension, data) if base != extension else data
+
+
+def pdf_fixture():
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 300)
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica-Bold")})
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})})
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 18 Tf 45 80 Td (Keep) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    writer.add_annotation(0, Text(rect=(10, 10, 30, 30), text=BEFORE))
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def hangul_fixture(extension, folder):
+    from blank_documents import blank_bytes
+    from desktop.hangul_format import format_paragraph
+
+    source = folder / "blank.hwpx"
+    source.write_bytes(blank_bytes("hwpx"))
+    target = folder / "filled.hwpx"
+    run_converter([rhwp_command(), "edit", "insert-text", str(source), "--text", f"{BEFORE} {KEEP}",
+                   "-o", str(target)], folder, env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
+    data = format_paragraph(target.read_bytes(), 0, 0, "bold", None, selection=[4, 6],
+                            original=f"{BEFORE} {KEEP}")
+    return convert_format("hwpx", "hwp", data) if extension == "hwp" else data
+
+
+def sample(extension, folder):
+    if extension == "pdf":
+        return pdf_fixture()
+    if extension in ("hwp", "hwpx"):
+        return hangul_fixture(extension, folder)
+    if extension in ("csv", "tsv"):
+        separator = "," if extension == "csv" else "\t"
+        return f"edit{separator}keep\r\n{BEFORE}{separator}{KEEP}\r\n".encode()
+    return office_fixture(extension, folder)
+
+
+def assert_bold_keep(extension, data):
+    with open_package(data) as package:
+        if extension in ("docx", "docm"):
+            body = parse_part(package, "word/document.xml")
+            assert KEEP in body.xpath("//w:r[w:rPr/w:b]/w:t/text()", namespaces={"w": WORD})
+        elif extension in ("pptx", "pptm"):
+            slide = parse_part(package, "ppt/slides/slide1.xml")
+            assert KEEP in slide.xpath('//*[local-name()="r"][*/@b="1"]/*[local-name()="t"]/text()')
+        elif extension == "hwpx":
+            section = parse_part(package, "Contents/section0.xml")
+            header = parse_part(package, "Contents/header.xml")
+            styles = section.xpath('//*[text()=$keep]/../@charPrIDRef', keep=KEEP)
+            assert styles
+            assert all(header.xpath('//*[@id=$style]/*[local-name()="bold"]', style=style) for style in styles)
+        else:
+            content = parse_part(package, "content.xml")
+            styles = content.xpath('//*[text()=$keep]/@*[local-name()="style-name"]', keep=KEEP)
+            assert styles
+            assert all(content.xpath(
+                '//*[@*[local-name()="name"]=$style]/*/@*[local-name()="font-weight" and .="bold"]',
+                style=style) for style in styles)
+
+
+def xls_keep_weight(data):
+    from xlrd import open_workbook
+
+    book = open_workbook(file_contents=data, formatting_info=True)
+    try:
+        sheet = book.sheet_by_index(0)
+        style = book.xf_list[sheet.cell_xf_index(0, 1)]
+        return book.font_list[style.font_index].weight
+    finally:
+        book.release_resources()
+
+
+def replay(source, output):
+    # Import from the selected checkout, including for the script supplied to the baseline.
+    import store
+    from app import app
+    from desktop import bridge
+    from editing import read_pdf_notes
+    from extract import extract, matches_format
+    from mcp_server import export_document
+    from workbook import read_workbook
+
+    store.initialize()
+    extension = source.suffix[1:]
+    document = bridge.register(str(source), "Synthetic format")
+    version = bridge.detail(document)["branch"]["head_id"]
+    before = source.read_bytes()
+    assert bridge.content(document, version) == before
+    if extension == "pdf":
+        fields = {"operation": "note", "page": 1, "note": AFTER}
+    elif extension in WORKBOOK_EXTENSIONS:
+        sheet = read_workbook(extension, before)[0]["name"]
+        fields = {"operation": "edit_cell", "sheet": sheet, "cell": "A2" if extension in ("csv", "tsv") else "A1",
+                  "value_kind": "text", "value": AFTER}
+    else:
+        fields = {"operation": "replace_text", "find": BEFORE, "replacement": AFTER}
+    if extension == "doc":
+        canvas = bridge.CanvasSession()
+        try:
+            page = canvas.open(document, "main", version, 1)
+            target, = [item for item in page["objects"] if item["text"] == BEFORE]
+            canvas.page(number=1, operation="replace_current", target={"id": target["id"]},
+                        value={"find": BEFORE, "replacement": AFTER}, selection=[0, len(BEFORE)])
+            edited = canvas.save("Synthetic edit", 1)["id"]
+        finally:
+            canvas.close()
+    else:
+        edited = bridge.edit(document, "main", version, fields, "Synthetic edit")["id"]
+    saved = output / f"reopened.{extension}"
+    export_document(document, edited, str(saved))
+    data = saved.read_bytes()
+    assert matches_format(extension, data)
+    assert data == bridge.content(document, edited)
+    assert source.read_bytes() == before
+    reopened = bridge.register(str(saved), "Reopened format")
+    reopened_version = bridge.detail(reopened)["branch"]["head_id"]
+    text = "\n".join(extract(extension, bridge.content(reopened, reopened_version)))
+    if extension == "pdf":
+        assert "Keep" in text
+    else:
+        assert AFTER in text and KEEP in text and BEFORE not in text
+
+    if extension in ("docx", "docm", "pptx", "pptm", "hwpx", "odt", "odp"):
+        assert_bold_keep(extension, data)
+    if extension in ("xlsx", "xlsm", "ods", "xls"):
+        kept_before = read_workbook(extension, before)[0]["cells"]["B1"]
+        kept_after = read_workbook(extension, data)[0]["cells"]["B1"]
+        assert kept_before == kept_after
+        if extension == "xls":
+            # BIFF exporters can encode bold in the font weight independently of the flag.
+            assert xls_keep_weight(before) == xls_keep_weight(data) == 700
+        else:
+            assert kept_after[2]["bold"]
+
+    notes = read_pdf_notes(data, 1) if extension == "pdf" else []
+    assert extension != "pdf" or notes == [BEFORE, AFTER]
+    preview_url = f"/documents/{reopened}/versions/{reopened_version}/preview"
+    client = app.test_client()
+    response = client.get(f"{preview_url}/export.pdf")
+    assert response.status_code == 200, response.get_data(as_text=True)
+    pages = PdfReader(io.BytesIO(response.data)).pages
+    preview_text = [page.extract_text() for page in pages]
+    images = []
+    for number in range(1, len(pages) + 1):
+        image = client.get(f"{preview_url}/{number}.png")
+        assert image.status_code == 200
+        assert image.data.startswith(b"\x89PNG")
+        images.append(sha256(image.data).hexdigest())
+    assert images
+
+    compatible_text = None
+    if target := CONVERTED.get(extension):
+        compatible = output / f"compatible.{target}"
+        export_document(reopened, reopened_version, str(compatible))
+        if target == "txt":
+            compatible_text = compatible.read_text(encoding="utf-8")
+        else:
+            exported = compatible.read_bytes()
+            assert matches_format(target, exported)
+            if extension in ("doc", "hwp", "ppt"):
+                assert_bold_keep(target, exported)
+            compatible_text = "\n".join(extract(target, exported))
+    return dict(text=text, notes=notes, preview_text=preview_text, images=images, compatible_text=compatible_text)
+
+
+def run_replay(engine, source, output):
+    output.mkdir()
+    env = dict(os.environ, DOCVERS_DB=str(output / "synthetic.sqlite3"), GITDOC_VERSION_READER="python",
+               GITDOC_SNAPSHOT_CODEC="python")
+    # Run via -c so imports start in the selected engine's working directory.
+    code = """
+import json
+import runpy
+import sys
+from pathlib import Path
+
+test = runpy.run_path(sys.argv[1])
+print(json.dumps(test["replay"](*map(Path, sys.argv[2:]))))
+"""
+    script = str(Path(__file__).resolve())
+    result = subprocess.run([sys.executable, "-B", "-c", code, script, str(source), str(output)],
+                            cwd=engine, env=env, capture_output=True, encoding="utf-8", timeout=90)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+class FormatMigrationTests(unittest.TestCase):
+    def test_roundtrip_and_render_export(self):
+        with TemporaryDirectory(prefix="gitdoc-format-migration-") as directory:
+            root = Path(directory).resolve()
+            try:
+                command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+                run_converter([command, "--version"], root)
+                office_available = True
+            except PreviewError:
+                office_available = False
+            try:
+                rhwp_command(require_current=True)
+                hangul_available = True
+            except PreviewError:
+                hangul_available = False
+
+            fixtures = root / "fixtures" / "formats"
+            fixtures.mkdir(parents=True)
+            for extension in EXTENSIONS:
+                with self.subTest(extension=extension):
+                    if extension in ("hwp", "hwpx") and not hangul_available:
+                        self.skipTest("External Hangul engine unavailable")
+                    if extension not in ("pdf", "hwp", "hwpx") and not office_available:
+                        self.skipTest("External Office engine unavailable")
+                    source = fixtures / f"sample.{extension}"
+                    source.write_bytes(sample(extension, fixtures))
+                    actual = run_replay(ROOT, source, root / f"actual-{extension}")
+                    if baseline := os.environ.get("GITDOC_FORMAT_BASELINE"):
+                        expected = run_replay(Path(baseline), source, root / f"baseline-{extension}")
+                        self.assertEqual(actual, expected)
+
+    def test_mock_route(self):
+        from gitdoc.application.use_cases.formats import edit, render_preview
+        from gitdoc.domain.formats import FORMAT_FAMILY
+
+        for extension, family in FORMAT_FAMILY.items():
+            editors = {key: Mock(return_value=b"edited") for key in set(FORMAT_FAMILY.values())}
+            renderers = {key: Mock() for key in editors}
+            assert edit(editors, extension, b"before", {}, MAX_FILE,
+                        worksheet_pilot=True, metrics=None) == b"edited"
+            editors[family].assert_called_once_with(extension, b"before", {}, MAX_FILE,
+                                                    worksheet_pilot=True, metrics=None)
+            destination = Path("preview.pdf")
+            render_preview(renderers, extension, b"edited", destination, hangul_editor=False, writer=None)
+            renderers[family].assert_called_once_with(extension, b"edited", destination,
+                                                     hangul_editor=False, writer=None)
+
+    def test_worker_contract(self):
+        book = XlsxWriter()
+        sheet = book.add_sheet("Sheet1")
+        book.set_cell(sheet, 0, 0, BEFORE)
+        book.set_cell(sheet, 0, 1, KEEP)
+        data = book.to_bytes()
+        fields = {"operation": "edit_cell", "sheet": "Sheet1", "cell": "A1", "value_kind": "text", "value": AFTER}
+        metrics = {}
+        with patch.dict(os.environ, {"DOCVERS_XLSX_RUST_CELLS": "1"}):
+            native = modify_document("xlsx", data, fields, MAX_FILE, worksheet_pilot=True, metrics=metrics)
+        fallback_metrics = {}
+        with patch.dict(os.environ, {"DOCVERS_XLSX_RUST_CELLS": "0"}):
+            fallback = modify_document("xlsx", data, fields, MAX_FILE,
+                                       worksheet_pilot=True, metrics=fallback_metrics)
+        assert metrics["backend"] == "office_oxide"
+        assert fallback_metrics["fallback"] == "out-of-scope"
+        with open_package(native) as left, open_package(fallback) as right:
+            assert set(left.namelist()) == set(right.namelist())
+            assert all(left.read(name) == right.read(name) for name in left.namelist())
+        for pilot in (False, True):
+            with self.assertRaisesRegex(ValueError, "셀 주소"):
+                modify_document("xlsx", data, dict(fields, cell="invalid"), MAX_FILE, worksheet_pilot=pilot)
