@@ -163,7 +163,9 @@ async function main() {
   const python = fs.realpathSync(pythonArg);
   const axum = fs.realpathSync(axumArg);
   const candidateSource = fs.realpathSync(candidateRoot);
-  const lock = fs.readFileSync(path.join(candidateSource, 'desktop/local_web/Cargo.lock'), 'utf8');
+  const relocatedLock = path.join(candidateSource, 'apps/local-web/Cargo.lock');
+  const lock = fs.readFileSync(fs.existsSync(relocatedLock) ? relocatedLock :
+    path.join(candidateSource, 'desktop/local_web/Cargo.lock'), 'utf8');
   const axumVersion = lock.match(/^name = "axum"\r?\nversion = "([^"]+)"/m)?.[1];
   if (!axumVersion) throw new Error('The candidate Cargo.lock has no resolved axum version');
   const builds = [

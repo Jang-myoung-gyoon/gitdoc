@@ -343,7 +343,7 @@ fn main() -> eframe::Result {
         .nth(1)
         .map_or_else(|| Ok(Destination::default()), |arg| destination(&arg));
     let icon = std::sync::Arc::new(
-        eframe::icon_data::from_png_bytes(include_bytes!("../../../static/gitdoc-64.png"))
+        eframe::icon_data::from_png_bytes(include_bytes!("../../icons/gitdoc-64.png"))
             .expect("GitDoc icon must be a valid PNG"),
     );
     eframe::run_native(

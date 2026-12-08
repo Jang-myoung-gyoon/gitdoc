@@ -149,18 +149,20 @@ class BrowserWorkspaceTests(unittest.TestCase):
         self.assertEqual(source, [[1, 2, 3, None], [1, 3, 2, 4]])
 
     def test_foreground_entry_point_passes_loopback_and_selected_port_to_flask(self):
+        # browser_viewer starts the published root launcher, which runs gitdoc.entrypoints.web.app.main.
+        launcher = str(Path(__file__).resolve().parents[1] / "app.py")
         for environment, port in (({}, 8796), ({"DOCVERS_PORT": "48796"}, 48796)):
             with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True), \
-                    patch("store.initialize") as initialize, patch("flask.Flask.run") as serve:
-                runpy.run_path(str(Path(app.root_path) / "app.py"), run_name="__main__")
+                    patch("gitdoc.entrypoints.web.app.initialize") as initialize, patch("flask.Flask.run") as serve:
+                runpy.run_path(launcher, run_name="__main__")
                 initialize.assert_called_once_with()
                 serve.assert_called_once_with(host="127.0.0.1", port=port)
 
         for value in ("invalid", "0", "65536"):
             with self.subTest(value=value), patch.dict(os.environ, {"DOCVERS_PORT": value}), \
-                    patch("store.initialize"), patch("flask.Flask.run") as serve:
+                    patch("gitdoc.entrypoints.web.app.initialize"), patch("flask.Flask.run") as serve:
                 with self.assertRaises(ValueError):
-                    runpy.run_path(str(Path(app.root_path) / "app.py"), run_name="__main__")
+                    runpy.run_path(launcher, run_name="__main__")
                 serve.assert_not_called()
 
     def test_default_ports_are_ordered_and_wrap_at_end_of_dynamic_range(self):

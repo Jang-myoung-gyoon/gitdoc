@@ -32,7 +32,7 @@ macOS 27.2.1 (26B131) arm64에서 소스 뷰어와 헤드리스 Chromium 조합�
 
 ## 같은 조건에서 재실행
 
-과제 2에서 확인한 두 SHA의 소스를 각각 깨끗한 디렉터리에 `git archive`로 푼다. 후보 소스의 `desktop/local_web/Cargo.toml`로 릴리스 모드 axum 바이너리를 빌드하고 바이너리와 해당 `Cargo.lock`을 보관한다. 같은 환경에서 두 소스의 의존성을 지원하는 Python과 사전에 준비한 Playwright Chromium을 사용한다. 포트 58796이 비어 있고 브라우저를 실행할 수 있는 격리된 워커에서 실행한다.
+과제 2에서 확인한 두 SHA의 소스를 각각 깨끗한 디렉터리에 `git archive`로 푼다. 후보 소스의 `apps/local-web/Cargo.toml`로 릴리스 모드 axum 바이너리를 빌드하고 바이너리와 해당 `Cargo.lock`을 보관한다. 같은 환경에서 두 소스의 의존성을 지원하는 Python과 사전에 준비한 Playwright Chromium을 사용한다. 포트 58796이 비어 있고 브라우저를 실행할 수 있는 격리된 워커에서 실행한다.
 
 ```sh
 node qa/release/web/latency.cjs "$python" "$base_source" "$base_sha" \

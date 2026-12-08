@@ -19,7 +19,7 @@
 
 프로젝트 루트에서 macOS 개발 앱과 격리된 문서함을 여는 예시입니다.
 
-    sh desktop/build.sh
+    sh apps/desktop/macos/build.sh
     gitdoc_qa_dir=$(mktemp -d)
     DOCVERS_DB="$gitdoc_qa_dir/gitdoc-ui-qa.sqlite3" ./.build/GitDoc.app/Contents/MacOS/GitDoc &
     gitdoc_qa_app_pid=$!

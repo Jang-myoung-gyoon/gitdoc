@@ -581,7 +581,7 @@ mod tests {
         assert!(matches!(extension.as_str(), "hwp" | "hwpx" | "docx"));
         let root = std::env::var_os("DOCVERS_ROOT")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
             .canonicalize()
             .unwrap();
         let python = crate::python(&root, None);
@@ -1383,7 +1383,7 @@ mod tests {
             std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
+            .join("../../..")
             .canonicalize()
             .unwrap();
         let shared = crate::shared_checkout(&root);
@@ -1820,7 +1820,7 @@ mod tests {
             std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
+            .join("../../..")
             .canonicalize()
             .unwrap();
         let shared = crate::shared_checkout(&root);
@@ -2269,7 +2269,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
         let format = std::env::var("DOCVERS_QA_FORMAT").unwrap();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let ctx = Context::default();
         crate::configure(&ctx);
         super::super::pixel_qa::Offscreen::hide_caret(&ctx);
@@ -3230,7 +3230,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     fn native_docx_visible_rows_and_color_menu_use_source_ranges() {
         let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         let fixture = db.with_extension("docx");
@@ -3392,7 +3392,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert!(db.is_absolute() && !db.exists());
         let output = db.parent().unwrap();
         let trace_path = PathBuf::from(std::env::var_os("GITDOC_RENDER_TRACE").expect("isolated trace"));
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let python = crate::python(&root, None);
         let fixture = output.join("input.docx");
         assert!(std::process::Command::new(&python).current_dir(&root)
@@ -3614,7 +3614,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert!(db.is_absolute() && !db.exists());
         println!("Offscreen GitDoc PID: {} · DB: {}", std::process::id(), db.display());
         let artifacts = db.parent().unwrap();
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         let fixture = artifacts.join("break-input.docx");
@@ -5063,7 +5063,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert!(database.is_absolute() && !database.exists());
         assert!(std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_some());
         std::fs::create_dir_all(&output).unwrap();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let size = vec2(1200.0, 960.0);
         for extension in qa_formats(&["hwp", "hwpx"]) {
             let ctx = Context::default();
@@ -5187,7 +5187,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert!(std::env::var_os("DOCVERS_NATIVE_HANGUL_WORKER").is_some());
         std::fs::create_dir_all(&output).unwrap();
         let mut log = std::fs::File::create(output.join("frames.jsonl")).unwrap();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let size = vec2(1200.0, 960.0);
         let faces = ["Apple SD Gothic Neo", "Arial", "Times New Roman"];
         let mut overall = true;
@@ -5501,7 +5501,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert!(database.is_absolute() && !database.exists());
         let directory = database.parent().unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..").canonicalize().unwrap();
+            .join("../../..").canonicalize().unwrap();
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         assert!(std::process::Command::new(&python)
@@ -5636,7 +5636,7 @@ for extension in sys.argv[2:]:
             std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
         assert!(database.is_absolute() && !database.exists());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
+            .join("../../..")
             .canonicalize()
             .unwrap();
         let ctx = Context::default();
@@ -5944,7 +5944,7 @@ for extension in sys.argv[2:]:
         let db = std::path::PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
+            .join("../../..")
             .canonicalize()
             .unwrap();
         let ctx = Context::default();
@@ -6798,7 +6798,7 @@ for extension in sys.argv[2:]:
         let db = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
         let directory = db.parent().unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let python = crate::python(&root, None);
         assert!(Process::new(&python).current_dir(&root).args(["-c", r#"
 import sys
@@ -7121,7 +7121,7 @@ continuous_hangul_sample(Path(sys.argv[1]))
         use std::{path::{Path, PathBuf}, process::Command as Process, time::Duration};
         let db = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("synthetic DOCVERS_DB"));
         assert!(db.is_absolute() && !db.exists());
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
         let ctx = Context::default();

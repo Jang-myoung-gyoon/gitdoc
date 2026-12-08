@@ -5,6 +5,12 @@ edition = "2024"
 license = "MIT"
 default-run = "gitdoc-desktop"
 
+# The PDF/DOCX layout engine is owned by engines/pdf-tools. It is built here so both binaries
+# share this locked dependency set and target folder (see engines/README.md).
+[[bin]]
+name = "gitdoc-pdf"
+path = "../../../engines/pdf-tools/src/main.rs"
+
 [build-dependencies]
 embed-resource = "3.0.12"
 

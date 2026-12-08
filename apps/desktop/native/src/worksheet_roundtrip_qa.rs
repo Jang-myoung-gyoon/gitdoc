@@ -30,7 +30,7 @@ fn worksheet_preservation_edit_history_save_and_reopen() {
     assert!(database.is_absolute() && !database.exists());
     let folder = database.parent().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+        .join("../../..")
         .canonicalize()
         .unwrap();
     let python = crate::python(&root, None);

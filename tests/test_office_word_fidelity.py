@@ -28,6 +28,7 @@ from desktop.document_objects import word_table
 from desktop.docx_commands import apply_docx_command
 from desktop.paged_editor import PagedEditor, docx_navigation_blocks, normalized
 from editing import WORD_PART, editable_office_blocks, open_package, parse_part
+from gitdoc.adapters.documents import external_tools
 from page_text import bounds, embedded_text
 from test_office_docm_editing import MAIN_RELS, VBA_RELS, W, fixture as macro_fixture, members, pack, xml
 
@@ -185,7 +186,7 @@ class WordFidelityTests(unittest.TestCase):
                             "pdfium": str(PDFIUM_INFO),
                             "vcl_plugin": os.environ.get("SAL_USE_VCLPLUGIN"),
                             "direct_test_adapter": direct}
-        run = preview.run_converter
+        run = external_tools.run_converter
 
         def launch(args, cwd, env, timeout, macos_socket):
             if direct:
@@ -207,7 +208,7 @@ class WordFidelityTests(unittest.TestCase):
             event["pdf_written"] = source.with_suffix(".pdf").is_file()
             return output
 
-        self.enterContext(patch.object(preview, "run_converter", observe))
+        self.enterContext(patch.object(external_tools, "run_converter", observe))
         self.visual = True
         self.addCleanup(self.clear_render_cache)
 
@@ -476,7 +477,7 @@ class WordFidelityTests(unittest.TestCase):
             return b""
 
         with patch.object(preview, "executable", return_value="synthetic-soffice"), patch.object(
-                preview, "run_converter", side_effect=inspect
+                external_tools, "run_converter", side_effect=inspect
         ) as launch:
             preview.convert_once(source, source.with_suffix(".pdf"), "docm")
             args = launch.call_args.args[0]
