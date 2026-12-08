@@ -1228,6 +1228,9 @@ class PagedEditor:
                         or operation == "color" and isinstance(value, str)
                         and re.fullmatch("[0-9A-Fa-f]{6}", value))):
             return None
+        if operation == "color" and not selection:
+            # The legacy path asks for a range first; keep that behavior.
+            return None
         span = selection or [0, len(selected["text"])]
         if (not isinstance(span, list) or len(span) != 2 or any(type(i) is not int for i in span)
                 or not 0 <= span[0] <= span[1] <= len(selected["text"])):
