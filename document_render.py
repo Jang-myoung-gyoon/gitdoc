@@ -6,13 +6,14 @@ from itertools import combinations
 
 from PIL import Image, ImageDraw
 
+import gitdoc_src  # noqa: F401
 from page_alignment import comparison_pages, footer_regions
 from pdf_visual_text import color_delta, ignore_text_reflow
 from preview import page_dimensions, pdfium_png, preview_png, requires_poppler
 
 
 def preview_layout(document_id, ids):
-    from desktop.bridge import page_path, versions
+    from gitdoc.entrypoints.desktop_bridge.server import page_path, versions
 
     records = versions(document_id, ids)
     paths = tuple(page_path(record) for record in records)

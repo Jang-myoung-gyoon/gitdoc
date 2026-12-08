@@ -42,7 +42,7 @@ def version_tool_binary():
     configured = os.environ.get("GITDOC_VERSION_READER_BIN")
     if configured:
         return Path(configured)
-    return packaged_tool(name) or ROOT / "desktop/version_reader/target/release" / (
+    return packaged_tool(name) or ROOT / "engines/version-reader/target/release" / (
         name + (".exe" if os.name == "nt" else "")
     )
 
