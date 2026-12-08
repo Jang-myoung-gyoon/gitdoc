@@ -9,14 +9,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 import gitdoc_src  # noqa: F401
+from gitdoc.application.use_cases.branches import create_branch
+from gitdoc.application.use_cases.history import compare_text, compare_versions, read_content, read_history
 from gitdoc.application.use_cases.revisions import propose, save_edit
+from gitdoc.domain.revisions import MissingEntity
 from test_revision_use_cases import Revisions
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src"
 # Inner layers may only use these standard-library modules: no I/O, processes or frameworks.
-PURE_MODULES = {"__future__", "collections", "dataclasses", "datetime", "enum", "re", "typing"}
+PURE_MODULES = {"__future__", "collections", "dataclasses", "datetime", "difflib", "enum", "re", "typing"}
 # Packages each layer may import from inside gitdoc; anything else in gitdoc is an outward edge.
 INWARD = {
     "": set(),
@@ -108,14 +111,17 @@ class RevisionBoundaryTests(unittest.TestCase):
         import revision_use_cases
         import store
         import version_objects
+        import version_reader
         import versioning
         from gitdoc.adapters.storage import sqlite_repository, version_objects as objects
+        from gitdoc.adapters.storage import version_reader as reader
         from gitdoc.application.ports import revisions as ports
         from gitdoc.application.use_cases import revisions as use_cases
         from gitdoc.domain import formats as domain_formats, revisions as domain, versioning as labels
 
         self.assertFalse((ROOT / "gitdoc").exists(), "the product package belongs in src/gitdoc")
-        for legacy, module in ((store, sqlite_repository), (version_objects, objects), (formats, domain_formats),
+        for legacy, module in ((store, sqlite_repository), (version_objects, objects), (version_reader, reader),
+                               (formats, domain_formats),
                                (versioning, labels), (revision_domain, domain), (revision_ports, ports),
                                (revision_use_cases, use_cases)):
             self.assertIs(legacy, module)
@@ -189,6 +195,68 @@ class RevisionBoundaryTests(unittest.TestCase):
             with self.subTest(editor=type(editor).__name__):
                 self.assertEqual(editor.mode("csv"), "cell")
                 self.assertEqual(editor.edit("csv", original, paste, None, worksheet_pilot=False), (updated, None))
+
+    def test_history_and_comparison_contract_with_fake_and_sqlite(self):
+        from gitdoc.adapters.storage import sqlite_repository as store
+
+        class InMemoryHistory:
+            def __init__(self):
+                self.rows = {
+                    version: {"id": version, "status": "approved", "extracted": text}
+                    for version, text in ((1, "A"), (2, "A\nB"))
+                }
+                self.heads = {"main": 2}
+
+            def branch(self, document_id, name):
+                if document_id == 1 and name in self.heads:
+                    return {"document_id": document_id, "name": name, "head_id": self.heads[name]}
+                return None
+
+            def insert_branch(self, document_id, name, start_id):
+                self.heads[name] = start_id
+
+            def version(self, document_id, version_id, *, content=False):
+                if document_id != 1 or version_id not in self.rows:
+                    return None
+                row = self.rows[version_id]
+                return dict(row, content=row["extracted"].encode()) if content else row
+
+            comparison_version = version
+
+            def content(self, document_id, version_id):
+                row = self.version(document_id, version_id, content=True)
+                return row["content"] if row is not None else None
+
+            def history(self, branch, limit, offset):
+                rows = [self.rows[index] for index in range(branch["head_id"], 0, -1)]
+                return rows[offset:] if limit < 0 else rows[offset:offset + limit]
+
+        def upload(data):
+            return "D.tsv", "tsv", len(data), hashlib.sha256(data).hexdigest(), "", data.decode(), data
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(store, "DATABASE", Path(directory) / "history.sqlite3"))
+        store.initialize()
+        with store.database(write=True) as db:
+            document = store.create_document(db, "D", upload(b"A"))
+            store.append_version(db, store.find_branch(db, document, "main"), upload(b"A\nB"), "Add B")
+
+        with store.revision_transaction(write=True) as sqlite:
+            for repo in (InMemoryHistory(), sqlite):
+                with self.subTest(repository=type(repo).__name__):
+                    main = repo.branch(1, "main")
+                    self.assertEqual([v["id"] for v in read_history(repo, main)], [2, 1])
+                    self.assertEqual([v["id"] for v in read_history(repo, main, 1, 1)], [1])
+                    self.assertEqual(read_content(repo, 1, 1), b"A")
+                    self.assertIsNone(read_content(repo, 2, 1))
+                    before, after = compare_versions(repo, 1, 1, 2)
+                    self.assertEqual(compare_text(before["extracted"], after["extracted"]),
+                                     (["@@ -1 +1,2 @@", " A", "+B"], False))
+                    with self.assertRaisesRegex(MissingEntity, "비교 버전"):
+                        compare_versions(repo, 1, 1, 99)
+                    create_branch(repo, 1, "draft", 1)
+                    self.assertEqual(repo.branch(1, "draft")["head_id"], 1)
+                    self.assertEqual(repo.branch(1, "main")["head_id"], 2)
 
 
 if __name__ == "__main__":

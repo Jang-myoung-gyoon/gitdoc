@@ -15,7 +15,9 @@ from pypdf import PdfReader
 
 from delimited import lines as table_lines, records
 from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, ODF_MIMETYPES
-from legacy_slides import aligned_comparison_text, read_slides, slide_lines
+import gitdoc_src  # noqa: F401
+from gitdoc.domain.comparison import comparison_text
+from legacy_slides import read_slides, slide_lines
 
 OLE = bytes.fromhex("D0CF11E0A1B11AE1")
 ZIP_MARKERS = {
@@ -280,18 +282,6 @@ def odp_lines(slides):
             label = next((text for text in slide["paragraphs"] if text.strip()), slide["name"])
             yield f"{ODP_HIDDEN_MARKER} {' '.join(label.split())[:80]}".strip()
         yield from slide["paragraphs"]
-
-
-def comparison_text(version):
-    text = version["extracted"]
-    extension = version["extension"]
-    if extension == "ppt" and (aligned := aligned_comparison_text(text)) is not None:
-        return aligned
-    tag = "페이지" if extension == "pdf" else "슬라이드" if extension in ("pptx", "pptm", "odp") else None
-    if tag is None:
-        return text
-    marker = re.compile(rf"\[{tag} \d+\]")
-    return "\n".join(line for line in text.splitlines() if not marker.fullmatch(line))
 
 
 def pdf_page_texts(reader):
