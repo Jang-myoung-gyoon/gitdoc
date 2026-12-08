@@ -1,0 +1,380 @@
+"""Deterministic dependency-direction check for every Rust crate in the repository.
+
+Each Rust file belongs to one layer: domain, ports, application, adapters or entrypoints. Inner
+layers (domain, ports, application) may use only inner crate modules, the standard library without
+I/O-bearing modules, and the crate's listed pure computation crates. Adapters may use any library but
+never entry points. Every Rust file must belong to a registered crate, and a fully layered crate
+must classify every file, so a moved or new file cannot bypass the check.
+
+Run directly to print violations: python tests/test_rust_boundaries.py
+"""
+
+import re
+import subprocess
+import sys
+from bisect import bisect_right
+import unittest
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LAYERS = ("domain", "ports", "application", "adapters", "entrypoints")
+INNER = {"domain", "ports", "application"}
+ALLOWED = {
+    "domain": {"domain"},
+    "ports": {"domain", "ports"},
+    "application": {"domain", "ports", "application"},
+    "adapters": {"domain", "ports", "application", "adapters"},
+    "entrypoints": set(LAYERS),
+}
+STD_ROOTS = {"std", "core", "alloc"}
+# Standard-library modules that perform I/O, start processes or read the environment.
+FORBIDDEN_STD = {"fs", "net", "process", "env", "thread", "os"}
+FORBIDDEN_STD_ITEMS = {("io", "stdin"), ("io", "stdout"), ("io", "stderr")}
+PRIMITIVES = {
+    "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
+    "u8", "u16", "u32", "u64", "u128", "usize",
+}
+
+
+@dataclass(frozen=True)
+class Crate:
+    directory: str
+    roots: tuple
+    layers: dict
+    default: str | None = None
+    pure_crates: frozenset = field(default_factory=frozenset)
+
+
+CRATES = (
+    Crate("engines/version-reader", ("src/main.rs",), {
+        "src/main.rs": "entrypoints",
+        "src/domain.rs": "domain",
+        "src/ports.rs": "ports",
+        "src/application.rs": "application",
+        "src/adapters": "adapters",
+        "src/entrypoints": "entrypoints",
+    }, pure_crates=frozenset({"flate2", "sha2"})),
+    # eframe screens, IPC to the Python bridge, printing and updates are the outer boundary.
+    Crate("apps/desktop/native", ("src/main.rs", "build.rs"), {"src/paper.rs": "domain"}, default="entrypoints"),
+    Crate("apps/local-web", ("src/main.rs",), {"src/routing.rs": "domain"}, default="entrypoints"),
+    # Engine workers wrap rhwp, Skia, lopdf and font shaping: adapters to the document application.
+    Crate("engines/hangul-native", ("src/main.rs", "editor-geometry.rs"), {}, default="adapters"),
+    Crate("engines/pdf-tools", ("src/main.rs",), {}, default="adapters"),
+)
+
+RAW_STRING = re.compile(r'b?r(#*)"')
+CHAR = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'")
+MODULE = re.compile(r"\bmod\s+([a-z_][a-z0-9_]*)\s*([;{])|[{}]")
+USE = re.compile(r"\buse\s+([^;]+);", re.S)
+PATH = re.compile(r"(?<![\w:])([a-z_][a-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)")
+
+
+def blank(text):
+    return re.sub(r"[^\n]", " ", text)
+
+
+def strip_rust(source):
+    """Replace comments, strings and character literals with spaces, keeping line numbers."""
+    output, index, length = [], 0, len(source)
+    while index < length:
+        identifier_before = index > 0 and (source[index - 1].isalnum() or source[index - 1] == "_")
+        if source.startswith("//", index):
+            end = source.find("\n", index)
+            end = length if end == -1 else end
+        elif source.startswith("/*", index):
+            depth, end = 1, index + 2
+            while end < length and depth:
+                if source.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                elif source.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                else:
+                    end += 1
+        elif (raw := RAW_STRING.match(source, index)) and not identifier_before:
+            close = source.find('"' + raw.group(1), raw.end())
+            end = length if close == -1 else close + 1 + len(raw.group(1))
+        elif source[index] == '"' or (source.startswith('b"', index) and not identifier_before):
+            end = index + (2 if source[index] == "b" else 1)
+            while end < length and source[end] != '"':
+                end += 2 if source[end] == "\\" else 1
+            end += 1
+        elif source[index] == "'" and (char := CHAR.match(source, index)):
+            end = char.end()
+        else:
+            output.append(source[index])
+            index += 1
+            continue
+        output.append(blank(source[index:end]))
+        index = end
+    return "".join(output)
+
+
+def split_top(text):
+    parts, depth, start = [], 0, 0
+    for index, char in enumerate(text):
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return [part.strip() for part in parts if part.strip()]
+
+
+def use_paths(tree, prefix=()):
+    """Expand one `use` tree into (path segments, bound name or None for globs)."""
+    tree = " ".join(tree.split())
+    brace = tree.find("{")
+    if brace == -1:
+        match = re.fullmatch(r"(.+?)(?: as ([A-Za-z_]\w*))?", tree)
+        segments = [*prefix, *(part.strip() for part in match.group(1).split("::") if part.strip())]
+        if segments and segments[-1] == "self":
+            segments = segments[:-1]
+        if not segments:
+            return []
+        name = match.group(2) or (None if segments[-1] == "*" else segments[-1])
+        return [(segments, name)]
+    head = [part.strip() for part in tree[:brace].split("::") if part.strip()]
+    inner = tree[brace + 1:tree.rfind("}")]
+    return [item for part in split_top(inner) for item in use_paths(part, (*prefix, *head))]
+
+
+@dataclass
+class SourceFile:
+    crate: Crate
+    relative: str  # path inside the crate directory
+    text: str  # stripped source
+
+    @property
+    def module(self):
+        path = Path(self.relative)
+        if self.relative in self.crate.roots:
+            return []
+        parts = list(path.with_suffix("").parts[1:])  # strip "src"
+        return parts[:-1] if parts[-1] == "mod" else parts
+
+
+def layer_of(crate, relative):
+    best = None
+    for prefix, layer in crate.layers.items():
+        if relative == prefix or relative.startswith(prefix.rstrip("/") + "/"):
+            if best is None or len(prefix) > len(best[0]):
+                best = prefix, layer
+    return best[1] if best else crate.default
+
+
+def module_file(crate, files, module):
+    """The file that defines the longest prefix of `module`, or the crate root."""
+    for size in range(len(module), 0, -1):
+        prefix = "/".join(module[:size])
+        for candidate in (f"src/{prefix}.rs", f"src/{prefix}/mod.rs"):
+            if candidate in files:
+                return candidate
+    return crate.roots[0]
+
+
+def module_contexts(text):
+    """Inline module path at each offset and the modules declared at each path."""
+    contexts, declared, stack, depth = [(0, ())], {}, [], 0
+    for match in MODULE.finditer(text):
+        current = tuple(name for name, _ in stack)
+        if match.group(1):
+            declared.setdefault(current, set()).add(match.group(1))
+            if match.group(2) == "{":
+                stack.append((match.group(1), depth))
+                depth += 1
+                contexts.append((match.end(), tuple(name for name, _ in stack)))
+        elif match.group() == "{":
+            depth += 1
+        else:
+            depth -= 1
+            if stack and stack[-1][1] == depth:
+                stack.pop()
+                contexts.append((match.end(), tuple(name for name, _ in stack)))
+    return contexts, declared
+
+
+def context_at(contexts, offset):
+    current = ()
+    for start, path in contexts:
+        if start > offset:
+            break
+        current = path
+    return current
+
+
+def resolve(segments, source, inline, aliases, declared, depth=0):
+    """Classify a path as ("internal", module path), ("std", segments), ("external", crate) or None."""
+    root = segments[0]
+    current = [*source.module, *inline]
+    if root == "crate":
+        return "internal", segments[1:]
+    if root == "self":
+        return "internal", current + segments[1:]
+    if root == "super":
+        count = 0
+        while count < len(segments) and segments[count] == "super":
+            count += 1
+        return "internal", current[:max(0, len(current) - count)] + segments[count:]
+    if root in STD_ROOTS:
+        return "std", segments
+    if root in declared.get(tuple(inline), set()) or (not inline and root in declared.get((), set())):
+        return "internal", current + segments
+    if root in aliases and depth < 8:
+        return resolve([*aliases[root], *segments[1:]], source, inline, aliases, declared, depth + 1)
+    if root in PRIMITIVES:
+        return None
+    return "external", root
+
+
+def file_violations(source, files):
+    crate, layer = source.crate, layer_of(source.crate, source.relative)
+    label = f"{crate.directory}/{source.relative}"
+    if layer is None:
+        return [(label, 1, source.relative, "unclassified file in a layered crate")]
+    text = source.text
+    contexts, declared = module_contexts(text)
+    references = []  # (offset, segments, inline path)
+    aliases = {}
+    masked = list(text)
+    for match in USE.finditer(text):
+        inline = context_at(contexts, match.start())
+        for segments, name in use_paths(match.group(1)):
+            references.append((match.start(), segments, inline))
+            if name is not None:
+                aliases[name] = segments
+        masked[match.start():match.end()] = blank(match.group())
+    for match in PATH.finditer("".join(masked)):
+        references.append((match.start(), match.group(1).split("::"), context_at(contexts, match.start())))
+
+    violations = []
+    newlines = [index for index, char in enumerate(text) if char == "\n"]
+    for offset, segments, inline in references:
+        line = bisect_right(newlines, offset) + 1
+        target = "::".join(segments)
+        kind = resolve(segments, source, inline, aliases, declared)
+        if kind is None:
+            continue
+        if kind[0] == "internal":
+            if not kind[1] or kind[1][0] == "*":
+                continue
+            # A path into the crate's own definitions file is the same module.
+            owner = module_file(crate, files, kind[1])
+            target_layer = layer_of(crate, owner)
+            if target_layer is None:
+                violations.append((label, line, target, f"unclassified module {owner}"))
+            elif target_layer not in ALLOWED[layer]:
+                violations.append((label, line, target, f"{layer} -> {target_layer}"))
+        elif layer in INNER:
+            if kind[0] == "std":
+                module = segments[1] if len(segments) > 1 else ""
+                item = segments[2] if len(segments) > 2 else ""
+                if module in FORBIDDEN_STD or (module, item) in FORBIDDEN_STD_ITEMS:
+                    violations.append((label, line, target, f"{layer} -> std::{module}"))
+            elif layer == "ports" or kind[1] not in crate.pure_crates:
+                # Ports describe the boundary in domain terms; only rules may use pure computation crates.
+                violations.append((label, line, target, f"{layer} -> external crate {kind[1]}"))
+    return violations
+
+
+def rust_files(root=ROOT):
+    """Tracked and untracked, non-ignored Rust sources; build caches and vendored engines are ignored."""
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.rs"],
+            cwd=root, capture_output=True, check=True,
+        ).stdout.decode().split("\0")
+        return sorted({path for path in listed if path and (root / path).is_file()})
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(
+            path.relative_to(root).as_posix() for path in root.rglob("*.rs")
+            if not {"target", ".git", "node_modules", "dist", "data"} & set(path.relative_to(root).parts)
+        )
+
+
+def dependency_violations(root=ROOT, additional_sources=None):
+    """Return sorted (file, line, target, reason) for every outward or unregistered Rust dependency."""
+    sources = {path: (root / path).read_text(encoding="utf-8") for path in rust_files(root)}
+    sources.update(additional_sources or {})
+    violations, by_crate = [], {crate.directory: {} for crate in CRATES}
+    for path, text in sources.items():
+        crate = next((crate for crate in CRATES if path.startswith(crate.directory + "/")), None)
+        if crate is None:
+            violations.append((path, 1, path, "Rust file outside a registered crate"))
+            continue
+        by_crate[crate.directory][path[len(crate.directory) + 1:]] = strip_rust(text)
+    for crate in CRATES:
+        files = by_crate[crate.directory]
+        for root_file in crate.roots:
+            if root_file not in files:
+                violations.append((f"{crate.directory}/{root_file}", 1, root_file, "missing crate root"))
+        for relative, text in files.items():
+            violations.extend(file_violations(SourceFile(crate, relative, text), files))
+    return sorted(set(violations))
+
+
+class RustBoundaryTests(unittest.TestCase):
+    def test_repository_has_no_outward_rust_dependency(self):
+        self.assertEqual(dependency_violations(), [])
+
+    def test_layered_crate_files_are_all_classified(self):
+        crate = CRATES[0]
+        files = [path for path in rust_files() if path.startswith(crate.directory + "/")]
+        self.assertGreaterEqual(len(files), 5)
+        for path in files:
+            self.assertIn(layer_of(crate, path[len(crate.directory) + 1:]), LAYERS, path)
+
+    def test_injected_violations_fail_the_check(self):
+        reader = "engines/version-reader/src"
+        forbidden = {
+            f"{reader}/domain.rs": (
+                "// use rusqlite::Connection; in a comment is fine\n"
+                "use rusqlite::Connection;\n"
+                "const NOTE: &str = \"std::process::Command in a string is fine\";\n"
+                "use super::entrypoints::cli;\n"),
+            f"{reader}/application.rs": (
+                "use crate::adapters::sqlite::SqliteStore;\n"
+                "fn load() { let _ = std::fs::read(\"x\"); }\n"
+                "use std::net::TcpStream;\n"
+                "fn out() { std::io::stdout(); }\n"),
+            f"{reader}/ports.rs": "fn spawn() { std::process::Command::new(\"x\"); }\nuse flate2::Compress;\n",
+            f"{reader}/misc.rs": "pub fn unplaced() {}\n",
+            "apps/desktop/native/src/paper.rs": "use eframe::egui;\n",
+            "apps/local-web/src/routing.rs": "fn serve() { crate::serve(); }\n",
+            "engines/new-engine/src/main.rs": "fn main() {}\n",
+        }
+        violations = {(path, line, target) for path, line, target, _ in
+                      dependency_violations(additional_sources=forbidden)}
+        self.assertEqual(violations, {
+            (f"{reader}/domain.rs", 2, "rusqlite::Connection"),
+            (f"{reader}/domain.rs", 4, "super::entrypoints::cli"),
+            (f"{reader}/application.rs", 1, "crate::adapters::sqlite::SqliteStore"),
+            (f"{reader}/application.rs", 2, "std::fs::read"),
+            (f"{reader}/application.rs", 3, "std::net::TcpStream"),
+            (f"{reader}/application.rs", 4, "std::io::stdout"),
+            (f"{reader}/ports.rs", 1, "std::process::Command::new"),
+            (f"{reader}/ports.rs", 2, "flate2::Compress"),
+            (f"{reader}/misc.rs", 1, "src/misc.rs"),
+            ("apps/desktop/native/src/paper.rs", 1, "eframe::egui"),
+            ("apps/local-web/src/routing.rs", 1, "crate::serve"),
+            ("engines/new-engine/src/main.rs", 1, "engines/new-engine/src/main.rs"),
+        })
+
+    def test_parser_expands_nested_use_trees_and_ignores_literals(self):
+        self.assertEqual(use_paths("crate::{domain::{Failure, Table as T}, ports::self, std::io::*}"), [
+            (["crate", "domain", "Failure"], "Failure"), (["crate", "domain", "Table"], "T"),
+            (["crate", "ports"], "ports"), (["crate", "std", "io", "*"], None),
+        ])
+        stripped = strip_rust("let a = r#\"x::y\"#; let b = b'x'; /* a::b /* c::d */ */ let c = \"\\\"e::f\";")
+        self.assertNotIn("::", stripped)
+        self.assertEqual(len(stripped), len("let a = r#\"x::y\"#; let b = b'x'; /* a::b /* c::d */ */ let c = \"\\\"e::f\";"))
+
+
+if __name__ == "__main__":
+    found = dependency_violations()
+    for path, line, target, reason in found:
+        print(f"{path}:{line}: {target} ({reason})")
+    sys.exit(1 if found else 0)

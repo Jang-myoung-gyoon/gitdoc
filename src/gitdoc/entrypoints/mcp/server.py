@@ -29,6 +29,8 @@ from gitdoc.bootstrap import (
     read_comparison_version, read_history_page, read_version as load_version,
     reset_branch, restore_revision, review_revision, save_document_edit, save_proposal, split_branch,
 )
+from gitdoc.bootstrap import comparison_layout, render_saved_hangul_page
+from gitdoc.domain.layout import LayoutFallback
 from gitdoc.domain.revisions import MissingEntity
 from gitdoc.entrypoints.desktop_bridge.server import (
     content, docx_revision_targets, edit_contents, edit_pdf_contents, odt_targets, page_path, save_file, versions,
@@ -187,12 +189,18 @@ def get_preview_info(document_id: int, version_id: int, base_version_id: int | N
     """Read page counts and alignment. Provide base_version_id to compare it with version_id."""
     ids = preview_ids(version_id, base_version_id)
     records, _, dimensions, pairs, sources, _ = preview_layout(document_id, ids)
-    return {"versions": [metadata(record) for record in records], "page_counts": list(map(len, dimensions)),
-            "total_positions": len(pairs), "pages": [
-                {**describe_page(i + 1, pairs[i], sources[i]), "dimensions_pt": [
-                    sizes[page - 1] if page is not None else None for page, sizes in zip(pairs[i], dimensions)]}
-                for i in range(offset, min(len(pairs), offset + limit))],
-            "next_offset": offset + limit if offset + limit < len(pairs) else None}
+    result = {"versions": [metadata(record) for record in records], "page_counts": list(map(len, dimensions)),
+              "total_positions": len(pairs), "pages": [
+                  {**describe_page(i + 1, pairs[i], sources[i]), "dimensions_pt": [
+                      sizes[page - 1] if page is not None else None for page, sizes in zip(pairs[i], dimensions)]}
+                  for i in range(offset, min(len(pairs), offset + limit))],
+              "next_offset": offset + limit if offset + limit < len(pairs) else None}
+    # Report which layout engine render_document_page uses for Hangul versions, and why it falls back.
+    layout = (render_saved_hangul_page(records[0], 1, dimensions[0]) if len(records) == 1
+              else comparison_layout(records))
+    if layout is not None and layout.fallback is not LayoutFallback.NOT_HANGUL:
+        result["layout"] = layout.describe()
+    return result
 
 
 @server.tool(annotations=read_only, structured_output=False)

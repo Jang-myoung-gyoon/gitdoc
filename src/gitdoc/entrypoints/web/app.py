@@ -28,8 +28,9 @@ from store import (
 )
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, comparison_history, read_comparison_version, read_full_history,
-    read_original, resolve_view_branch, review_revision, save_document_edit,
+    read_original, render_saved_hangul_page, resolve_view_branch, review_revision, save_document_edit,
 )
+from gitdoc.domain.layout import LayoutFallback, fallback, uses_hangul_layout
 from gitdoc.domain.revisions import MissingEntity
 from gitdoc.entrypoints.formats import preview_version
 from version_objects import CorruptVersion
@@ -396,22 +397,42 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
         if export_pdf:
             filename = f"{Path(item['filename']).stem}.pdf"
             return send_file(path, mimetype="application/pdf", download_name=filename)
+        hangul = uses_hangul_layout(item["extension"])
+        record = {"document_id": document_id, "id": version_id,
+                  "extension": item["extension"], "sha256": item["sha256"]}
         if page is not None:
             if not 1 <= page <= count:
                 abort(404)
             use_pdfium = request.args.get("renderer") != "poppler"
+            if hangul:
+                layout = (render_saved_hangul_page(record, page, dimensions) if use_pdfium
+                          else fallback(LayoutFallback.RENDERER_REQUESTED))
+                headers = {"X-GitDoc-Layout": layout_header(layout)}
+                if layout.page is not None:
+                    return Response(layout.page.png, mimetype="image/png", headers=headers)
+                return Response(preview_png(path, page, prefer_pdfium=use_pdfium), mimetype="image/png",
+                                headers=headers)
             return Response(preview_png(path, page, prefer_pdfium=use_pdfium), mimetype="image/png")
+        layout = render_saved_hangul_page(record, 1, dimensions).describe() if hangul else None
     except PreviewError as error:
         if export_pdf:
             return render_template("error.html", message=str(error)), 422
         return jsonify(error=str(error)), 422
+    extra = {"layout": layout} if layout is not None else {}
     return jsonify(
         pages=count,
         dimensions=dimensions,
         requires_poppler=requires_poppler(path),
         sheet_widths=[width for width, _ in dimensions] if item["extension"] in WORKBOOK_EXTENSIONS else [],
         pdf=url_for("preview_pdf", document_id=document_id, version_id=version_id),
+        **extra,
     )
+
+
+def layout_header(layout):
+    if layout.fallback is None:
+        return layout.engine
+    return f"{layout.engine}; fallback={layout.fallback.value}"
 
 
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>/text")
