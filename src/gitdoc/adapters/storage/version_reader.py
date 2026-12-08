@@ -9,8 +9,6 @@ import os
 import subprocess
 from contextlib import nullcontext
 
-from gitdoc.application.use_cases.history import read_content, read_history
-
 from . import sqlite_repository as store
 from .version_objects import CorruptVersion
 
@@ -87,8 +85,8 @@ class PreferredVersionReader:
 
 
 def content(document_id, version_id):
-    return read_content(PreferredVersionReader(), document_id, version_id)
+    return PreferredVersionReader().content(document_id, version_id)
 
 
 def history(db, branch):
-    return read_history(PreferredVersionReader(db), branch)
+    return PreferredVersionReader(db).history(branch)

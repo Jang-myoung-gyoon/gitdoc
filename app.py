@@ -22,12 +22,12 @@ from workbook import read_workbook
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled,
     detached_branch_document, find_branch, find_document, find_version, initialize,
-    search_documents, set_desktop_review, view_branch,
+    search_documents, set_desktop_review,
 )
 import gitdoc_src  # noqa: F401
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, comparison_history, read_comparison_version, read_full_history,
-    read_original, review_revision, save_document_edit,
+    read_original, resolve_view_branch, review_revision, save_document_edit,
 )
 from gitdoc.domain.revisions import MissingEntity
 from version_objects import CorruptVersion
@@ -128,7 +128,7 @@ def review_setting():
 
 def viewing_branch(db, document_id, opened):
     name = request.args.get("branch")
-    active = view_branch(db, document_id, name, opened)
+    active = resolve_view_branch(db, document_id, name, opened)
     if active is None and name and (detached := detached_branch_document(db, document_id, name)):
         abort(400, description=f"분리된 브랜치입니다. 새 문서 ID: {detached['document_id']}")
     return require(active)

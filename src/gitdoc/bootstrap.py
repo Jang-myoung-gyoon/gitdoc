@@ -7,13 +7,26 @@ constructing adapters themselves.
 
 from datetime import datetime, timezone
 
-from gitdoc.adapters.storage import version_reader
 from gitdoc.adapters.storage.sqlite_repository import SQLiteRevisions, revision_transaction
+from gitdoc.adapters.storage.version_reader import PreferredVersionReader
 from gitdoc.application.use_cases import branches, history, revisions
 from gitdoc.application.use_cases.history import compare_text
 
-read_original = version_reader.content
-read_full_history = version_reader.history
+
+def read_original(document_id, version_id):
+    return history.read_content(PreferredVersionReader(), document_id, version_id)
+
+
+def read_full_history(db, branch):
+    return history.read_history(PreferredVersionReader(db), branch)
+
+
+def read_first_parents(db, head):
+    return history.read_first_parents(SQLiteRevisions(db), head)
+
+
+def resolve_view_branch(db, document_id, name=None, version=None):
+    return history.view_branch(SQLiteRevisions(db), document_id, name, version)
 
 
 def utc_timestamp():

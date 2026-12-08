@@ -33,8 +33,9 @@ from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENS
 import gitdoc_src  # noqa: F401
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
-    read_comparison_version, read_full_history, read_original, register_document,
-    reset_branch, restore_revision, review_revision, save_document_edit, save_proposal, split_branch,
+    read_comparison_version, read_first_parents, read_full_history, read_original, register_document,
+    reset_branch, resolve_view_branch, restore_revision, review_revision, save_document_edit, save_proposal,
+    split_branch,
 )
 from gitdoc.domain.revisions import require
 from legacy_slides import read_slides, slide_view
@@ -44,8 +45,8 @@ from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, p
 import render_trace
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled, find_branch,
-    detached_branch_document, find_document, find_version, first_parent_ids, initialize,
-    search_documents, set_desktop_review, split_origin, view_branch,
+    detached_branch_document, find_document, find_version, initialize,
+    search_documents, set_desktop_review, split_origin,
 )
 from uploads import MAX_FILE, load_local_file, prepare_upload
 from workbook import active_sheet, read_workbook
@@ -67,7 +68,7 @@ def detail(doc, branch=None, version=None):
     with database() as db:
         document = require(find_document(db, doc), "문서")
         opened = item(db, doc, version) if version is not None else None
-        active = view_branch(db, doc, branch, opened)
+        active = resolve_view_branch(db, doc, branch, opened)
         if active is None and branch and (detached := detached_branch_document(db, doc, branch)):
             raise ValueError(f"분리된 브랜치입니다. 새 문서 ID: {detached['document_id']}")
         active = require(active, "브랜치")
@@ -79,7 +80,7 @@ def detail(doc, branch=None, version=None):
             "title": document["title"], "branch": dict(active),
             "branches": [dict(row) for row in branch_list(db, doc)],
             "versions": history, "split_origin": dict(origin) if origin else None,
-            "first_parents": first_parent_ids(db, active["head_id"]),
+            "first_parents": read_first_parents(db, active["head_id"]),
         }
 
 
