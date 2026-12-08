@@ -376,6 +376,42 @@ class FormatMigrationTests(unittest.TestCase):
             renderers[family].assert_called_once_with(extension, b"edited", destination,
                                                      hangul_editor=False, writer=None)
 
+    def test_export_route(self):
+        from gitdoc.application.use_cases.formats import edit, export
+        from gitdoc.domain.formats import export_formats
+
+        def route(source, target, suffix=None):
+            calls = {name: Mock(return_value=f"{name}".encode())
+                     for name in ("load", "render", "text", "convert", "write")}
+            result = export(source, target, suffix or f".{target}", calls["load"], calls["render"],
+                            calls["text"], calls["convert"], calls["write"])
+            return result, calls
+
+        for source in EXTENSIONS:
+            for target in export_formats(source):
+                with self.subTest(source=source, target=target):
+                    result, calls = route(source, target)
+                    assert result == target
+                    if target == source:
+                        expected, used = b"load", {"load"}
+                    elif target == "pdf":
+                        expected, used = b"render", {"render"}
+                    elif target == "txt":
+                        expected, used = b"text", {"load", "text"}
+                        calls["text"].assert_called_once_with(b"load")
+                    else:
+                        expected, used = b"convert", {"load", "convert"}
+                        calls["convert"].assert_called_once_with(source, target, b"load")
+                    calls["write"].assert_called_once_with(expected)
+                    assert {name for name, call in calls.items() if call.called} == used | {"write"}
+
+        for source, target, suffix in (("docx", "hwp", ".hwp"), ("docx", "pdf", ".docx"), ("pdf", "docx", ".docx")):
+            with self.subTest(source=source, target=target, suffix=suffix):
+                with self.assertRaisesRegex(ValueError, "저장 형식"):
+                    route(source, target, suffix)
+        with self.assertRaisesRegex(ValueError, "내장 편집"):
+            edit({}, "txt", b"before", {}, MAX_FILE, worksheet_pilot=False, metrics=None)
+
     def test_compatible_exports_use_the_format_engine(self):
         from gitdoc.adapters.documents.conversion import CONVERSION_ENGINES
         from gitdoc.domain.formats import FORMAT_FAMILY
