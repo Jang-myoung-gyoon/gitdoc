@@ -95,7 +95,7 @@ print(base64.b64encode(key).decode("ascii"))
     cp desktop/*.py "$app/desktop/"
     mkdir -p "$app/skills"
     cp -R .agents/skills/document-versions-desktop "$app/skills/"
-    cp -R templates static "$app/"
+    cp -R src templates static "$app/"
     mkdir -p "$app/assets"
     cp -R assets/fonts "$app/assets/"
     echo "$version" > "$app/PACKAGED"

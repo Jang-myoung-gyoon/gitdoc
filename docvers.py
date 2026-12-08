@@ -14,9 +14,12 @@ from pathlib import Path
 from browser_viewer import viewer_url
 from desktop_link import checked_document_path, desktop_url
 from font_policy import family_key, installed_fonts, resolve_missing, substitutions, substitutions_path
+import gitdoc_src  # noqa: F401
+from gitdoc.bootstrap import commit_tracked, register_document
+from gitdoc.domain.revisions import reason_for
 from uploads import MAX_FILE, prepare_upload
 from store import (
-    DATABASE, PACKAGED, ROOT, VERSION_FIELDS, append_version, branch_list, create_document, database, find_branch,
+    DATABASE, PACKAGED, ROOT, VERSION_FIELDS, branch_list, database, find_branch,
     find_document, find_version, initialize, new_branch, packaged_tool, search_documents, text_diff,
 )
 
@@ -97,8 +100,7 @@ def current_branch(db, info):
 
 def add(args):
     upload = working_upload(args.file)
-    with database(write=True) as db:
-        document_id = create_document(db, (args.title or args.file.stem).strip(), upload)
+    document_id, _ = register_document((args.title or args.file.stem).strip(), upload)
     print(f"{document_id} · main v1.0.0 · {args.file.name}")
 
 
@@ -184,24 +186,15 @@ def diff(_args):
 
 def commit(args):
     info = tracking()
-    reason = args.message.strip()
-    if not 1 <= len(reason) <= 500:
-        raise ValueError("변경 사유를 1~500자로 입력하세요.")
+    reason = reason_for(args.message)
     path = Path(info["filename"])
     upload = working_upload(path)
-    with database(write=True) as db:
-        branch = current_branch(db, info)
-        if branch["name"] == "main":
-            raise ValueError("작업 브랜치에서 커밋한 뒤 main으로 병합하세요.")
-        if branch["head_id"] != info["version_id"]:
-            raise ValueError("브랜치에 최신 버전이 있습니다. 수정 파일을 별도로 보관하고 다시 체크아웃하세요.")
-        if info["sha256"] == upload[3]:
-            raise ValueError("커밋할 변경이 없습니다.")
-        version_id = append_version(db, branch, upload, reason)
-        label = find_version(db, info["document_id"], version_id)["version_label"]
+    version_id, branch, label = commit_tracked(
+        info["document_id"], info["branch"], info["version_id"], info["sha256"], upload, reason,
+    )
     info.update(version_id=version_id, sha256=upload[3])
     save_tracking(info)
-    print(f"{branch['name']} {label} · {reason}")
+    print(f"{branch} {label} · {reason}")
 
 
 

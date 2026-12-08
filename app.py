@@ -24,7 +24,9 @@ from store import (
     detached_branch_document, find_branch, find_document, find_version, initialize, merge_state,
     search_documents, set_desktop_review, text_diff, view_branch,
 )
-from workflow import MissingEntity, review_revision, save_document_edit
+import gitdoc_src  # noqa: F401
+from gitdoc.bootstrap import review_revision, save_document_edit
+from gitdoc.domain.revisions import MissingEntity
 from version_objects import CorruptVersion
 import version_reader
 
