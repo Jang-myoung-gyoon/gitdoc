@@ -1583,6 +1583,15 @@ def edit_office_text(extension, target, data, fields):
 
 
 def edit_word(extension, data, fields, max_file, *, worksheet_pilot, metrics):
+    operation = fields.get("operation")
+    if operation == LEGACY_WORD_OPERATION:
+        return edit_doc(data, fields.get("edits"))
+    if operation == "resolve_docx_tracked_change":
+        change_id, action = fields.get("change_id"), fields.get("action")
+        if extension == "doc":
+            updated = resolve_docx_tracked_change(open_doc(data), change_id, action)
+            return verified_roundtrip(updated, structure=False, verify_review=True)[0]
+        return resolve_docx_tracked_change(data, change_id, action, extension=extension)
     # Legacy DOC has separate canvas commands and no generic replace mode.
     if extension == "doc":
         raise ValueError("이 형식의 내장 편집을 지원하지 않습니다.")
@@ -1626,6 +1635,8 @@ def edit_presentation(extension, data, fields, max_file, *, worksheet_pilot, met
 
 
 def edit_spreadsheet(extension, data, fields, max_file, *, worksheet_pilot, metrics):
+    if fields.get("operation") == "add_sheet":
+        return add_worksheet(data)
     target = OFFICE_EDIT_FORMATS.get(extension, extension)
     if target != extension:
         data = convert_for_edit(extension, target, data)
@@ -1670,25 +1681,15 @@ FORMAT_EDITORS = {
 def modify_document(extension, data, fields, max_file, *, worksheet_pilot=False, metrics=None):
     try:
         operation = fields.get("operation")
-        if operation == "add_sheet":
-            if extension not in ("xlsx", "xlsm"):
-                raise ValueError("시트 추가는 XLSX·XLSM에서 지원합니다.")
-            return add_worksheet(data)
+        if operation == "add_sheet" and extension not in ("xlsx", "xlsm"):
+            raise ValueError("시트 추가는 XLSX·XLSM에서 지원합니다.")
         if extension != "odt":
             if operation == "edit_odt":
                 raise ValueError("ODT 문서를 선택하세요.")
-            if operation == LEGACY_WORD_OPERATION:
-                if extension != "doc":
-                    raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")
-                return edit_doc(data, fields.get("edits"))
-            if operation == "resolve_docx_tracked_change":
-                if extension == "doc":
-                    updated = resolve_docx_tracked_change(open_doc(data), fields.get("change_id"), fields.get("action"))
-                    return verified_roundtrip(updated, structure=False, verify_review=True)[0]
-                if extension not in WORD_OOXML_EXTENSIONS:
-                    raise ValueError("변경 추적을 처리하려면 DOCX 또는 DOCM 문서를 선택하세요.")
-                return resolve_docx_tracked_change(data, fields.get("change_id"), fields.get("action"),
-                                                   extension=extension)
+            if operation == LEGACY_WORD_OPERATION and extension != "doc":
+                raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")
+            if operation == "resolve_docx_tracked_change" and extension not in ("doc", *WORD_OOXML_EXTENSIONS):
+                raise ValueError("변경 추적을 처리하려면 DOCX 또는 DOCM 문서를 선택하세요.")
         return edit(FORMAT_EDITORS, extension, data, fields, max_file, worksheet_pilot=worksheet_pilot, metrics=metrics)
     except (BadZipFile, KeyError, etree.XMLSyntaxError, PyPdfError, OSError, RecursionError, NotImplementedError) as error:
         raise ValueError("문서 구조를 읽을 수 없습니다. 원본을 확인하세요.") from error

@@ -1,7 +1,8 @@
 """Exercise the same synthetic files against the current and optional baseline engines.
 
-Set GITDOC_FORMAT_BASELINE to a source tree exported from the reference commit.
-Each replay gets its own SQLite repository and writes only to pytest's temp directory.
+Set GITDOC_FORMAT_BASELINE to a source tree exported from the reference commit
+to compare both engines and require all supported formats to run. Each replay
+gets its own SQLite repository and temporary output directory.
 """
 
 import io
@@ -151,6 +152,7 @@ def xls_keep_weight(data):
 
 def replay(source, output):
     # Import from the selected checkout, including for the script supplied to the baseline.
+    import editing
     import store
     from app import app
     from desktop import bridge
@@ -159,6 +161,9 @@ def replay(source, output):
     from mcp_server import export_document
     from workbook import read_workbook
 
+    for module in (store, bridge, editing):
+        module_path = Path(module.__file__).resolve()
+        assert module_path.is_relative_to(Path.cwd().resolve()), module_path
     store.initialize()
     extension = source.suffix[1:]
     document = bridge.register(str(source), "Synthetic format")
@@ -222,7 +227,7 @@ def replay(source, output):
     images = []
     for number in range(1, len(pages) + 1):
         image = client.get(f"{preview_url}/{number}.png")
-        assert image.status_code == 200
+        assert image.status_code == 200, image.get_data(as_text=True)
         assert image.data.startswith(b"\x89PNG")
         images.append(sha256(image.data).hexdigest())
     assert images
@@ -259,12 +264,17 @@ print(json.dumps(test["replay"](*map(Path, sys.argv[2:]))))
     script = str(Path(__file__).resolve())
     result = subprocess.run([sys.executable, "-B", "-c", code, script, str(source), str(output)],
                             cwd=engine, env=env, capture_output=True, encoding="utf-8", timeout=90)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, f"{engine} / {source.name}:\n{result.stderr}"
     return json.loads(result.stdout)
 
 
 class FormatMigrationTests(unittest.TestCase):
-    def test_roundtrip_and_render_export(self):
+    def test_real_engine_roundtrip_and_render_export(self):
+        baseline = os.environ.get("GITDOC_FORMAT_BASELINE")
+        if baseline:
+            baseline = Path(baseline).resolve()
+            self.assertNotEqual(baseline, ROOT)
+            self.assertTrue((baseline / "app.py").is_file(), f"Missing baseline source tree: {baseline}")
         with TemporaryDirectory(prefix="gitdoc-format-migration-") as directory:
             root = Path(directory).resolve()
             try:
@@ -272,11 +282,15 @@ class FormatMigrationTests(unittest.TestCase):
                 run_converter([command, "--version"], root)
                 office_available = True
             except PreviewError:
+                if baseline:
+                    raise
                 office_available = False
             try:
                 rhwp_command(require_current=True)
                 hangul_available = True
             except PreviewError:
+                if baseline:
+                    raise
                 hangul_available = False
 
             fixtures = root / "fixtures" / "formats"
@@ -290,8 +304,8 @@ class FormatMigrationTests(unittest.TestCase):
                     source = fixtures / f"sample.{extension}"
                     source.write_bytes(sample(extension, fixtures))
                     actual = run_replay(ROOT, source, root / f"actual-{extension}")
-                    if baseline := os.environ.get("GITDOC_FORMAT_BASELINE"):
-                        expected = run_replay(Path(baseline), source, root / f"baseline-{extension}")
+                    if baseline:
+                        expected = run_replay(baseline, source, root / f"baseline-{extension}")
                         self.assertEqual(actual, expected)
 
     def test_mock_route(self):
@@ -309,6 +323,23 @@ class FormatMigrationTests(unittest.TestCase):
             render_preview(renderers, extension, b"edited", destination, hangul_editor=False, writer=None)
             renderers[family].assert_called_once_with(extension, b"edited", destination,
                                                      hangul_editor=False, writer=None)
+
+    def test_special_edits_use_format_ports(self):
+        from gitdoc.adapters.documents.editing import FORMAT_EDITORS, LEGACY_WORD_OPERATION
+
+        cases = (
+            ("word", "doc", LEGACY_WORD_OPERATION),
+            ("word", "docm", "resolve_docx_tracked_change"),
+            ("spreadsheet", "xlsx", "add_sheet"),
+        )
+        for family, extension, operation in cases:
+            with self.subTest(extension=extension, operation=operation):
+                editor = Mock(return_value=b"edited")
+                fields = {"operation": operation}
+                with patch.dict(FORMAT_EDITORS, {family: editor}):
+                    assert modify_document(extension, b"before", fields, MAX_FILE) == b"edited"
+                editor.assert_called_once_with(extension, b"before", fields, MAX_FILE,
+                                               worksheet_pilot=False, metrics=None)
 
     def test_worker_contract(self):
         book = XlsxWriter()
