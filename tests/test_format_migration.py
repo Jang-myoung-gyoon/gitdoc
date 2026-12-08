@@ -33,9 +33,9 @@ from uploads import MAX_FILE
 ROOT = Path(__file__).resolve().parents[1]
 BEFORE, AFTER, KEEP = "수정전", "수정후", "유지"
 CONVERTED = {
-    "doc": "docx", "docx": "odt", "odt": "docx", "hwp": "hwpx", "hwpx": "hwp",
-    "ppt": "pptx", "pptx": "odp", "odp": "pptx", "xls": "xlsx", "xlsx": "ods", "ods": "xlsx",
-    "pdf": "txt",
+    "doc": ("docx", "odt"), "docx": ("odt", "doc"), "odt": ("docx",),
+    "hwp": ("hwpx",), "hwpx": ("hwp",), "ppt": ("pptx", "odp"), "pptx": ("ppt", "odp"),
+    "odp": ("pptx",), "xls": ("xlsx", "ods"), "xlsx": ("xls", "ods"), "ods": ("xlsx",), "pdf": ("txt",),
 }
 LEGACY = {"doc": "docx", "odt": "docx", "ppt": "pptx", "odp": "pptx", "xls": "xlsx", "ods": "xlsx"}
 
@@ -190,6 +190,20 @@ def replay(source, output):
             canvas.close()
     else:
         edited = bridge.edit(document, "main", version, fields, "Synthetic edit")["id"]
+    page_edit = None
+    if extension == "pdf":
+        incoming = output / "incoming.pdf"
+        writer = PdfWriter()
+        writer.add_blank_page(120, 180)
+        writer.write(incoming)
+        edited = bridge.edit(document, "main", edited, {"operation": "insert", "page": 2},
+                             "Synthetic page insert", file=str(incoming))["id"]
+        with store.database(readonly=True) as db:
+            page_edit = list(db.execute(
+                "SELECT page_base_count, page_insert_before, page_insert_count, page_delete_at "
+                "FROM versions WHERE id = ?", (edited,),
+            ).fetchone())
+        assert page_edit == [1, 2, 1, None]
     saved = output / f"reopened.{extension}"
     export_document(document, edited, str(saved))
     data = saved.read_bytes()
@@ -222,7 +236,12 @@ def replay(source, output):
     client = app.test_client()
     response = client.get(f"{preview_url}/export.pdf")
     assert response.status_code == 200, response.get_data(as_text=True)
+    exported_pdf = output / "preview.pdf"
+    export_document(reopened, reopened_version, str(exported_pdf))
+    assert exported_pdf.read_bytes() == response.data
     pages = PdfReader(io.BytesIO(response.data)).pages
+    if extension == "pdf":
+        assert [page.mediabox.width for page in pages] == [200, 120]
     preview_text = [page.extract_text() for page in pages]
     images = []
     for number in range(1, len(pages) + 1):
@@ -232,19 +251,20 @@ def replay(source, output):
         images.append(sha256(image.data).hexdigest())
     assert images
 
-    compatible_text = None
-    if target := CONVERTED.get(extension):
+    compatible_text = {}
+    for target in CONVERTED.get(extension, ()):
         compatible = output / f"compatible.{target}"
         export_document(reopened, reopened_version, str(compatible))
         if target == "txt":
-            compatible_text = compatible.read_text(encoding="utf-8")
+            compatible_text[target] = compatible.read_text(encoding="utf-8")
         else:
             exported = compatible.read_bytes()
             assert matches_format(target, exported)
-            if extension in ("doc", "hwp", "ppt"):
+            if (extension, target) in (("doc", "docx"), ("hwp", "hwpx"), ("ppt", "pptx")):
                 assert_bold_keep(target, exported)
-            compatible_text = "\n".join(extract(target, exported))
-    return dict(text=text, notes=notes, preview_text=preview_text, images=images, compatible_text=compatible_text)
+            compatible_text[target] = "\n".join(extract(target, exported))
+    return dict(text=text, notes=notes, page_edit=page_edit, preview_text=preview_text, images=images,
+                compatible_text=compatible_text)
 
 
 def run_replay(engine, source, output):
@@ -313,12 +333,12 @@ class FormatMigrationTests(unittest.TestCase):
         from gitdoc.domain.formats import FORMAT_FAMILY
 
         for extension, family in FORMAT_FAMILY.items():
-            editors = {key: Mock(return_value=b"edited") for key in set(FORMAT_FAMILY.values())}
+            editors = {key: Mock(return_value=(b"edited", None)) for key in set(FORMAT_FAMILY.values())}
             renderers = {key: Mock() for key in editors}
             assert edit(editors, extension, b"before", {}, MAX_FILE,
-                        worksheet_pilot=True, metrics=None) == b"edited"
+                        worksheet_pilot=True, metrics=None) == (b"edited", None)
             editors[family].assert_called_once_with(extension, b"before", {}, MAX_FILE,
-                                                    worksheet_pilot=True, metrics=None)
+                                                    worksheet_pilot=True, metrics=None, source=None)
             destination = Path("preview.pdf")
             render_preview(renderers, extension, b"edited", destination, hangul_editor=False, writer=None)
             renderers[family].assert_called_once_with(extension, b"edited", destination,
@@ -334,12 +354,24 @@ class FormatMigrationTests(unittest.TestCase):
         )
         for family, extension, operation in cases:
             with self.subTest(extension=extension, operation=operation):
-                editor = Mock(return_value=b"edited")
+                editor = Mock(return_value=(b"edited", None))
                 fields = {"operation": operation}
                 with patch.dict(FORMAT_EDITORS, {family: editor}):
                     assert modify_document(extension, b"before", fields, MAX_FILE) == b"edited"
                 editor.assert_called_once_with(extension, b"before", fields, MAX_FILE,
-                                               worksheet_pilot=False, metrics=None)
+                                               worksheet_pilot=False, metrics=None, source=None)
+
+    def test_revision_pdf_edit_uses_format_port_with_source_and_page_metadata(self):
+        from gitdoc.adapters.documents.editing import FORMAT_EDITORS
+        from gitdoc.adapters.documents.editor import EditingAdapter
+
+        result = b"edited", (1, 2, 1, None)
+        editor = Mock(return_value=result)
+        fields = {"operation": "insert", "page": 2}
+        with patch.dict(FORMAT_EDITORS, {"pdf": editor}):
+            assert EditingAdapter().edit("pdf", b"before", fields, b"incoming", worksheet_pilot=False) == result
+        editor.assert_called_once_with("pdf", b"before", fields, MAX_FILE, worksheet_pilot=False, metrics=None,
+                                       source=b"incoming")
 
     def test_worker_contract(self):
         book = XlsxWriter()

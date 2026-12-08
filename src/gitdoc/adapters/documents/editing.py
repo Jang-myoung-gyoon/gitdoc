@@ -1664,17 +1664,24 @@ def edit_odf(extension, data, fields, max_file, *, worksheet_pilot, metrics):
     return adapter(extension, data, fields, max_file, worksheet_pilot=worksheet_pilot, metrics=metrics)
 
 
-def edit_pdf_file(extension, data, fields, max_file, *, worksheet_pilot, metrics):
-    return edit_pdf(data, fields)[0]
+def edit_pdf_file(extension, data, fields, max_file, *, worksheet_pilot, metrics, source):
+    return edit_pdf(data, fields, source)
+
+
+def _content_editor(editor):
+    def edit_content(extension, data, fields, max_file, *, worksheet_pilot, metrics, source):
+        return editor(extension, data, fields, max_file, worksheet_pilot=worksheet_pilot, metrics=metrics), None
+
+    return edit_content
 
 
 FORMAT_EDITORS = {
-    "word": edit_word,
-    "hangul": edit_hangul,
-    "presentation": edit_presentation,
-    "spreadsheet": edit_spreadsheet,
+    "word": _content_editor(edit_word),
+    "hangul": _content_editor(edit_hangul),
+    "presentation": _content_editor(edit_presentation),
+    "spreadsheet": _content_editor(edit_spreadsheet),
     "pdf": edit_pdf_file,
-    "odf": edit_odf,
+    "odf": _content_editor(edit_odf),
 }
 
 
@@ -1690,6 +1697,8 @@ def modify_document(extension, data, fields, max_file, *, worksheet_pilot=False,
                 raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")
             if operation == "resolve_docx_tracked_change" and extension not in ("doc", *WORD_OOXML_EXTENSIONS):
                 raise ValueError("변경 추적을 처리하려면 DOCX 또는 DOCM 문서를 선택하세요.")
-        return edit(FORMAT_EDITORS, extension, data, fields, max_file, worksheet_pilot=worksheet_pilot, metrics=metrics)
+        updated, _ = edit(FORMAT_EDITORS, extension, data, fields, max_file,
+                          worksheet_pilot=worksheet_pilot, metrics=metrics)
+        return updated
     except (BadZipFile, KeyError, etree.XMLSyntaxError, PyPdfError, OSError, RecursionError, NotImplementedError) as error:
         raise ValueError("문서 구조를 읽을 수 없습니다. 원본을 확인하세요.") from error
