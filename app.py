@@ -20,15 +20,17 @@ from page_text import page_text
 from preview import PreviewError, page_dimensions, preview_path, preview_png, requires_poppler
 from workbook import read_workbook
 from store import (
-    VERSION_FIELDS, branch_history, branch_list, database, desktop_review_enabled,
-    detached_branch_document, find_branch, find_document, find_version, initialize, merge_state,
-    search_documents, set_desktop_review, text_diff, view_branch,
+    VERSION_FIELDS, branch_list, database, desktop_review_enabled,
+    detached_branch_document, find_branch, find_document, find_version, initialize,
+    search_documents, set_desktop_review,
 )
 import gitdoc_src  # noqa: F401
-from gitdoc.bootstrap import review_revision, save_document_edit
+from gitdoc.bootstrap import (
+    compare_branch_heads, compare_text, comparison_history, read_comparison_version, read_full_history,
+    read_original, resolve_view_branch, review_revision, save_document_edit,
+)
 from gitdoc.domain.revisions import MissingEntity
 from version_objects import CorruptVersion
-import version_reader
 
 app = Flask(__name__)
 app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS, workspace=workspace_info())
@@ -98,13 +100,6 @@ def health():
     return jsonify(store=STORE_ID, web_approval=True, web_workbook_edit=True, web_review_policy=True, **workspace_info())
 
 
-def comparison_history(db, active, original, updated):
-    rows = {item["id"]: item for item in branch_history(db, active)}
-    for item in (original, updated):
-        rows[item["id"]] = item
-    return sorted(rows.values(), key=lambda v: -v["number"])
-
-
 @app.get("/")
 def index():
     query = request.args.get("q", "").strip()[:150]
@@ -133,7 +128,7 @@ def review_setting():
 
 def viewing_branch(db, document_id, opened):
     name = request.args.get("branch")
-    active = view_branch(db, document_id, name, opened)
+    active = resolve_view_branch(db, document_id, name, opened)
     if active is None and name and (detached := detached_branch_document(db, document_id, name)):
         abort(400, description=f"분리된 브랜치입니다. 새 문서 ID: {detached['document_id']}")
     return require(active)
@@ -149,7 +144,7 @@ def detail(document_id):
         opened = version(db, document_id, open_id) if open_id is not None else None
         active = viewing_branch(db, document_id, opened)
         branches = branch_list(db, document_id)
-        versions = version_reader.history(db, active)
+        versions = read_full_history(db, active)
         current = version(db, document_id, active["head_id"])
         review_enabled = desktop_review_enabled(db)
     return render_template("detail.html", doc=doc, versions=versions, current=current,
@@ -163,11 +158,10 @@ def compare_branches(document_id):
         doc = document(db, document_id)
         target = branch(db, document_id, request.args.get("target", "main"))
         source = branch(db, document_id, request.args.get("source"))
-        common, _ = merge_state(db, target, source)
-        fields = VERSION_FIELDS + ", extracted"
-        a = version(db, document_id, target["head_id"], fields)
-        b = version(db, document_id, source["head_id"], fields)
-        ancestor = version(db, document_id, common["id"], fields)
+        common, _ = compare_branch_heads(db, target, source)
+        a = require(read_comparison_version(db, document_id, target["head_id"]))
+        b = require(read_comparison_version(db, document_id, source["head_id"]))
+        ancestor = require(read_comparison_version(db, document_id, common["id"]))
         branches = branch_list(db, document_id)
         versions = comparison_history(db, target, a, b)
     changes = [
@@ -175,7 +169,7 @@ def compare_branches(document_id):
         (f"공통 조상 → {target['name']}", ancestor, a),
         (f"공통 조상 → {source['name']}", ancestor, b),
     ]
-    panels = [(title, before, after, *text_diff(comparison_text(before), comparison_text(after)))
+    panels = [(title, before, after, *compare_text(comparison_text(before), comparison_text(after)))
               for title, before, after in changes]
     return render_template("branches.html", doc=doc, target=target, source=source,
                            ancestor=ancestor, a=a, b=b, panels=panels,
@@ -189,10 +183,10 @@ def compare(document_id):
         target = request.args.get("target", type=int)
         if target is None:
             abort(400, description="비교할 버전을 선택하세요.")
-        updated = version(db, document_id, target, VERSION_FIELDS + ", extracted")
+        updated = require(read_comparison_version(db, document_id, target))
         active = viewing_branch(db, document_id, updated)
         base = request.args.get("base", type=int) or updated["base_id"] or active["head_id"]
-        original = version(db, document_id, base, VERSION_FIELDS + ", extracted")
+        original = require(read_comparison_version(db, document_id, base))
         current = original if base == active["head_id"] else (
             updated if target == active["head_id"] else version(db, document_id, active["head_id"])
         )
@@ -206,7 +200,7 @@ def compare(document_id):
                                aligned_tables(db, document_id, base, target, row_key))
             except ValueError as error:
                 abort(400, description=str(error))
-    changes, truncated = text_diff(left, right)
+    changes, truncated = compare_text(left, right)
     can_approve = (updated["status"] == "pending" and updated["branch_name"] == active["name"] and
                    original["id"] == updated["base_id"] == active["head_id"])
     token = approval_token(document_id, target, base) if can_approve else None
@@ -280,7 +274,7 @@ def paste_workbook(document_id, version_id):
 def download(document_id, version_id):
     with database(readonly=True) as db:
         item = version(db, document_id, version_id, "filename, extension")
-    data = require(version_reader.content(document_id, version_id))
+    data = require(read_original(document_id, version_id))
     pdf = item["extension"] == "pdf" and request.args.get("preview") == "1"
     return send_file(io.BytesIO(data),
                      mimetype="application/pdf" if pdf else "application/octet-stream",

@@ -1,4 +1,4 @@
-"""Run revision writes through the original CLI and desktop bridge."""
+"""Replay revision and history workflows through the existing client entry points."""
 
 import json
 import os
@@ -38,10 +38,10 @@ class RevisionRoundtripTests(unittest.TestCase):
             def cli(source, database, *args, success=True):
                 return run(source, database, str(source / "docvers.py"), "-C", str(work), *args, success=success)
 
-            def tool(source, database, name, **fields):
+            def tool(source, database, name, /, **fields):
                 return json.loads(cli(source, database, "tool", name, "--json", json.dumps(fields)).stdout)
 
-            def bridge(source, database, operation, **params):
+            def bridge(source, database, operation, /, **params):
                 request = json.dumps({"op": operation, "params": params})
                 output = run(source, database, "-m", "desktop.bridge", stdin=request + "\n").stdout
                 return json.loads(output)
@@ -71,6 +71,7 @@ class RevisionRoundtripTests(unittest.TestCase):
                 cli(source, database, "branch", "work")
                 cli(source, database, "checkout", "1", "-b", "work")
                 (work / "second.csv").write_bytes(b"name,score\r\nalpha,4\r\n")
+                self.assertIn("+데이터!B2  '4'", cli(source, database, "diff").stdout)
                 committed = cli(source, database, "commit", "-m", "CLI revision")
                 self.assertEqual(committed.stdout, "work v1.0.3 · CLI revision\n")
                 duplicate = cli(source, database, "commit", "-m", "Duplicate", success=False)
@@ -84,20 +85,70 @@ class RevisionRoundtripTests(unittest.TestCase):
                     contents.append(destination.read_bytes())
                     destination.unlink()
                 self.assertEqual(contents, [BEFORE, SECOND, THIRD, b"name,score\r\nalpha,4\r\n"])
+                comparison = tool(source, database, "compare_versions", document_id=1, base_version_id=1,
+                                  target_version_id=2)
+                self.assertIn("+데이터!B2  '2'", comparison["lines"])
+                self.assertIn("+데이터!B2  '2'", bridge(source, database, "view", doc=1, ids=[1, 2])["result"]["diff"])
+                ancestor = bridge(source, database, "branch_compare", doc=1, target="main", source="work")
+                self.assertEqual(ancestor["result"]["state"], "source")
+                detach = tool(source, database, "create_document_branch", document_id=1, name="detach",
+                              start_version_id=1)["branch"]
+                split = bridge(source, database, "split_branch", document_id=1, name="detach",
+                               branch_id=detach["id"], expected_head=1, title="Independent", confirmed=True)["result"]
+                self.assertEqual((split["document_id"], split["head_id"], split["version_count"]), (2, 5, 1))
+                self.assertEqual(bridge(source, database, "merge", doc=1, target="main", source="work",
+                                        base=3, head=4, reason="Merge")["result"], 6)
+                stale = bridge(source, database, "merge", doc=1, target="main", source="work",
+                               base=3, head=4, reason="Stale")
+                self.assertIn("브랜치가 변경되었습니다", stale["error"])
+                rewind = tool(source, database, "reset_document_branch", document_id=1, version_id=3,
+                              expected_head_id=6)
+                self.assertEqual(rewind, {"head_id": 3, "recovery_branch": "recovery-6", "removed_commits": 1})
+                restored = tool(source, database, "restore_document_version", document_id=1, version_id=1,
+                                base_version_id=3, reason="Restore")
+                self.assertEqual(restored["version"]["id"], 7)
+                history = tool(source, database, "list_versions", document_id=1, branch="recovery-6", limit=2)
+                self.assertEqual([item["id"] for item in history["versions"]], [6, 4])
+                self.assertEqual(history["next_offset"], 2)
+                web = json.loads(run(source, database, "-c", """
+import json
+from html import unescape
+from app import app
+client = app.test_client()
+locations = [
+    "/documents/1", "/documents/1/compare?base=1&target=2",
+    "/documents/1/compare?base=1&target=99", "/documents/1?branch=detach&version=1",
+    "/documents/1/versions/1/file", "/documents/1/versions/6/file",
+    "/documents/1/versions/7/file", "/documents/2/versions/5/file",
+]
+responses = [client.get(location) for location in locations]
+added = '<span class="add">' + "+데이터!B2  '2'</span>"
+print(json.dumps([[response.status_code for response in responses],
+                  [response.data.decode() for response in responses[4:]],
+                  added in unescape(responses[1].get_data(as_text=True))]))
+""").stdout)
+                self.assertEqual(web, [[200, 200, 404, 200, 200, 200, 200, 200],
+                                       [BEFORE.decode(), contents[-1].decode(), BEFORE.decode(), BEFORE.decode()],
+                                       True])
                 with closing(sqlite3.connect(database)) as db:
                     versions = db.execute("""
-                        SELECT id, document_id, branch_id, base_id, number, version_label, status,
+                        SELECT id, document_id, branch_id, base_id, merge_parent_id, restored_from, number,
+                            version_label, status,
                                reason, review_note, sha256, content_object
                         FROM versions ORDER BY id
                     """).fetchall()
-                    heads = db.execute("SELECT name, head_id FROM branches ORDER BY name").fetchall()
+                    heads = db.execute("SELECT document_id, name, head_id FROM branches ORDER BY 1, 2").fetchall()
                     current = db.execute("SELECT current_id FROM documents WHERE id = 1").fetchone()
-                self.assertEqual([version[3] for version in versions], [None, 1, 2, 3])
-                self.assertEqual(heads, [("main", 3), ("work", 4)])
-                self.assertEqual(current, (3,))
+                    self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                self.assertEqual([version[3:6] for version in versions],
+                                 [(None, None, None), (1, None, None), (2, None, None), (3, None, None),
+                                  (None, None, None), (3, 4, None), (3, None, 1)])
+                self.assertEqual(heads, [(1, "main", 7), (1, "recovery-6", 6), (1, "work", 4),
+                                         (1, f"~split-{detach['id']}", 1), (2, "main", 5)])
+                self.assertEqual(current, (7,))
                 (work / ".docvers.json").unlink()
                 (work / "second.csv").unlink()
-                return versions, heads, current, contents
+                return versions, heads, current, contents, comparison["lines"], stale, rewind, web
 
             baseline_db = work / "reference.sqlite"
             migrated = work / "migrated.sqlite"
