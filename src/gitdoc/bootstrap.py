@@ -1,4 +1,4 @@
-"""Composition root: bind revision use cases to SQLite storage and the document engines.
+"""Composition root: bind document workflows to SQLite storage and the document engines.
 
 The CLI (docvers.py), local web (app.py), MCP server (mcp_server.py), desktop bridge
 (desktop/bridge.py) and blank-document creation call these functions instead of
@@ -7,8 +7,13 @@ constructing adapters themselves.
 
 from datetime import datetime, timezone
 
-from gitdoc.adapters.storage.sqlite_repository import revision_transaction
-from gitdoc.application.use_cases import revisions
+from gitdoc.adapters.storage import version_reader
+from gitdoc.adapters.storage.sqlite_repository import SQLiteRevisions, revision_transaction
+from gitdoc.application.use_cases import branches, history, revisions
+from gitdoc.application.use_cases.history import compare_text
+
+read_original = version_reader.content
+read_full_history = version_reader.history
 
 
 def utc_timestamp():
@@ -52,3 +57,51 @@ def save_document_edit(document_id, name, base, fields, reason, expected_mode=No
 
 def review_revision(document_id, version_id, action, base, note=""):
     return revisions.review(revision_transaction, utc_timestamp, document_id, version_id, action, base, note)
+
+
+def merge_revision(document_id, target_name, source_name, target_head, source_head, reason, resolution=None):
+    return branches.merge_revision(revision_transaction, document_id, target_name, source_name,
+                                   target_head, source_head, reason, resolution)
+
+
+def restore_revision(document_id, name, version_id, base, reason):
+    return branches.restore_revision(revision_transaction, document_id, name, version_id, base, reason)
+
+
+def reset_branch(document_id, name, version_id, expected_head):
+    return branches.reset_branch(revision_transaction, document_id, name, version_id, expected_head)
+
+
+def split_branch(document_id, name, branch_id, expected_head, title, *, confirmed=False):
+    return branches.split_branch(revision_transaction, document_id, name, branch_id, expected_head, title,
+                                 confirmed=confirmed)
+
+
+def split_history(db, branch):
+    return branches.branch_split_history(SQLiteRevisions(db), branch)
+
+
+def create_branch(document_id, name, start_id):
+    with revision_transaction(write=True) as repo:
+        branches.create_branch(repo, document_id, name, start_id)
+        return repo.branch(document_id, name)
+
+
+def read_comparison_version(db, document_id, version_id, *, content=False):
+    return history.read_comparison_version(SQLiteRevisions(db), document_id, version_id, content=content)
+
+
+def compare_versions(db, document_id, base, target, *, content=False):
+    return history.compare_versions(SQLiteRevisions(db), document_id, base, target, content=content)
+
+
+def compare_branch_heads(db, target, source):
+    return history.compare_branches(SQLiteRevisions(db), target, source)
+
+
+def read_history_page(db, branch, limit, offset):
+    return history.read_history(SQLiteRevisions(db), branch, limit, offset)
+
+
+def comparison_history(db, active, original, updated):
+    return history.comparison_history(SQLiteRevisions(db), active, original, updated)

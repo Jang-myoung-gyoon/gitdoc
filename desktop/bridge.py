@@ -31,7 +31,12 @@ from editing import (
 from extract import UnsupportedOdp, comparison_text, odp_lines, odp_slides
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 import gitdoc_src  # noqa: F401
-from gitdoc.bootstrap import register_document, review_revision, save_document_edit, save_proposal
+from gitdoc.bootstrap import (
+    compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
+    read_comparison_version, read_full_history, read_original, register_document,
+    reset_branch, restore_revision, review_revision, save_document_edit, save_proposal, split_branch,
+)
+from gitdoc.domain.revisions import require
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
@@ -39,16 +44,14 @@ from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, p
 import render_trace
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled, find_branch,
-    detached_branch_document, find_document, find_version, first_parent_ids, initialize, merge_state, new_branch,
-    search_documents, set_desktop_review, split_origin, text_diff, view_branch,
+    detached_branch_document, find_document, find_version, first_parent_ids, initialize,
+    search_documents, set_desktop_review, split_origin, view_branch,
 )
 from uploads import MAX_FILE, load_local_file, prepare_upload
-import version_reader
 from workbook import active_sheet, read_workbook
 from pdf_edit import extract_pdf_pages, extract_separate_pdf_pages
 from pdf_text_edit import pdf_text_targets
 from pdf_objects import edit_objects, open_objects
-from workflow import merge_revision, require, reset_branch, restore_revision, split_branch
 
 
 def item(db, doc, version, fields=VERSION_FIELDS):
@@ -68,7 +71,7 @@ def detail(doc, branch=None, version=None):
         if active is None and branch and (detached := detached_branch_document(db, doc, branch)):
             raise ValueError(f"분리된 브랜치입니다. 새 문서 ID: {detached['document_id']}")
         active = require(active, "브랜치")
-        history = version_reader.history(db, active)
+        history = read_full_history(db, active)
         if opened and opened["split_document_id"] is not None and all(row["id"] != version for row in history):
             history.append(dict(opened))
         origin = split_origin(db, doc)
@@ -84,19 +87,20 @@ def branch_comparison(doc, target, source):
     with database() as db:
         left = require(find_branch(db, doc, target), "대상 브랜치")
         right = require(find_branch(db, doc, source), "가져올 브랜치")
-        ancestor, status = merge_state(db, left, right)
+        ancestor, status = compare_branch_heads(db, left, right)
         return {"base": left["head_id"], "target": right["head_id"], "state": status,
                 "ancestor": ancestor["version_label"], "source": source}
 
 
 def versions(doc, values, text=False):
-    fields = VERSION_FIELDS + (", extracted" if text else "")
     with database() as db:
-        return [dict(item(db, doc, value, fields)) for value in values]
+        if text:
+            return [dict(require(read_comparison_version(db, doc, value), "버전")) for value in values]
+        return [dict(item(db, doc, value)) for value in values]
 
 
 def content(doc, version):
-    return require(version_reader.content(doc, version), "버전")
+    return require(read_original(doc, version), "버전")
 
 
 def macro_status(doc, version):
@@ -148,7 +152,7 @@ def view(doc, ids, mode="auto", row_key=None):
             left, right = ("\n".join(table_lines(table)) for table in tables)
         result.update(books=[[table_sheet(table)] for table in tables], pages=0, delimited=True,
                       row_keys=list(columns), row_key=row_key if row_key in columns else None)
-    diff, truncated = text_diff(left, right, limit=450)
+    diff, truncated = compare_text(left, right, limit=450)
     if truncated:
         diff.append("… 일부 변경만 표시합니다.")
     result["diff"] = "\n".join(diff)
@@ -264,9 +268,9 @@ def register(file, title):
 
 
 def create_branch(doc, name, start):
-    with database(write=True) as db:
-        new_branch(db, doc, name.strip().lower(), start)
-    return name.strip().lower()
+    name = name.strip().lower()
+    create_document_branch(doc, name, start)
+    return name
 
 
 def review(doc, version, action, base, note=""):
