@@ -56,6 +56,15 @@ def character_font_refs(data):
             for paragraph in section.findall(HANGUL + "p")]
 
 
+def page_pixels(page):
+    """Rendered page bytes from the PDF preview or the native rhwp frame."""
+    if "image" in page:
+        image = Path(page["image"]).read_bytes()
+        assert image.startswith(b"\x89PNG"), "canvas did not render a PNG preview"
+        return image
+    return Path(page["native_frame"]["path"]).read_bytes()
+
+
 class HangulFormattingTests(unittest.TestCase):
     def test_language_font_round_trip_keeps_other_slots_and_adjacent_content(self):
         try:
@@ -92,7 +101,7 @@ class HangulFormattingTests(unittest.TestCase):
         canvas = CanvasSession()
         self.addCleanup(canvas.close)
         initial = canvas.open(doc, "main", base, 1)
-        original_image = Path(initial["image"]).read_bytes()
+        original_image = page_pixels(initial)
         self.assertIn("Arial", initial["hangul_language_fonts"]["latin"])
         self.assertNotIn("Arial", initial["hangul_language_fonts"]["hangul"])
         target = next({"id": item["id"]} for item in initial["objects"] if item["text"] == text)
@@ -135,8 +144,8 @@ class HangulFormattingTests(unittest.TestCase):
         for index in range(*selection):
             expected_refs[1][index]["latin"] = "1"
         self.assertEqual(character_font_refs(after), expected_refs)
-        reopened_image = Path(reopened["image"]).read_bytes()
-        self.assertTrue(reopened_image.startswith(b"\x89PNG"))
+        reopened_image = page_pixels(reopened)
+        self.assertTrue(reopened_image)
         if "Arial" in editor_font_families():
             self.assertNotEqual(reopened_image, original_image)
 

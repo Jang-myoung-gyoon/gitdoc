@@ -30,13 +30,15 @@ from editing import (
 )
 from extract import UnsupportedOdp, comparison_text, odp_lines, odp_slides
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
+import gitdoc_src  # noqa: F401
+from gitdoc.bootstrap import register_document, review_revision, save_document_edit, save_proposal
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
 from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, page_sizes, poppler_available, preview_path, preview_png, unembedded_fonts
 import render_trace
 from store import (
-    VERSION_FIELDS, branch_list, create_document, database, desktop_review_enabled, find_branch,
+    VERSION_FIELDS, branch_list, database, desktop_review_enabled, find_branch,
     detached_branch_document, find_document, find_version, first_parent_ids, initialize, merge_state, new_branch,
     search_documents, set_desktop_review, split_origin, text_diff, view_branch,
 )
@@ -46,7 +48,7 @@ from workbook import active_sheet, read_workbook
 from pdf_edit import extract_pdf_pages, extract_separate_pdf_pages
 from pdf_text_edit import pdf_text_targets
 from pdf_objects import edit_objects, open_objects
-from workflow import merge_revision, require, reset_branch, restore_revision, review_revision, save_document_edit, save_proposal, split_branch
+from workflow import merge_revision, require, reset_branch, restore_revision, split_branch
 
 
 def item(db, doc, version, fields=VERSION_FIELDS):
@@ -257,8 +259,8 @@ def preview_text(paths, pages, number):
 
 def register(file, title):
     upload = load_local_file(file)
-    with database(write=True) as db:
-        return create_document(db, title.strip(), upload)
+    document, _ = register_document(title.strip(), upload)
+    return document
 
 
 def create_branch(doc, name, start):
