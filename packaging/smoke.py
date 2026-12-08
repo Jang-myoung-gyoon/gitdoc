@@ -154,9 +154,14 @@ def check_engine(app, install, launcher, python, native, home):
         check(Path(paths["python"]).resolve() == python, f"the app would start {paths['python']}")
         print("gitdoc-desktop resolves the bundled engine and Python")
 
+    source = app / "src"
+    product = sorted(".".join(path.relative_to(source).with_suffix("").parts).removesuffix(".__init__")
+                     for path in (source / "gitdoc").rglob("*.py"))
+    check("gitdoc.bootstrap" in product, "the src/gitdoc product package is missing")
     modules = sorted(path.stem for path in app.glob("*.py")) + sorted(
-        f"desktop.{path.stem}" for path in (app / "desktop").glob("*.py"))
+        f"desktop.{path.stem}" for path in (app / "desktop").glob("*.py")) + product
     script = ("import importlib, json, sys\n"
+              "import gitdoc_src\n"
               "files = [importlib.import_module(name).__file__ for name in sys.argv[1:]]\n"
               "import store\n"
               "print(json.dumps([files, str(store.DATABASE), store.PACKAGED]))\n")

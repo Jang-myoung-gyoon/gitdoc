@@ -670,7 +670,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "versioning.py",
+        "src/gitdoc/domain/versioning.py",
         "templates/detail.html",
         "desktop/bridge.py#OPERATIONS:view",
         "mcp_server.py#list_branches",
@@ -1170,8 +1170,8 @@
       ],
       "source_evidence": [
         "workflow.py",
-        "store.py",
-        "revision_use_cases.py#propose",
+        "src/gitdoc/adapters/storage/sqlite_repository.py",
+        "src/gitdoc/application/use_cases/revisions.py#propose",
         "desktop/bridge.py#OPERATIONS:submit",
         "mcp_server.py#submit_revision"
       ],
@@ -1241,7 +1241,7 @@
       ],
       "source_evidence": [
         "workflow.py",
-        "revision_use_cases.py#review",
+        "src/gitdoc/application/use_cases/revisions.py#review",
         "templates/document_actions.html",
         "desktop/bridge.py#OPERATIONS:review",
         "mcp_server.py#review_draft",
@@ -1296,7 +1296,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "store.py",
+        "src/gitdoc/adapters/storage/sqlite_repository.py",
         "templates/index.html",
         "desktop/bridge.py#OPERATIONS:desktop_review",
         "app.py#POST /settings/review"
@@ -1363,7 +1363,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "versioning.py",
+        "src/gitdoc/domain/versioning.py",
         "templates/branches.html",
         "desktop/bridge.py#OPERATIONS:branch",
         "desktop/bridge.py#OPERATIONS:branch_compare",
@@ -1440,7 +1440,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "versioning.py",
+        "src/gitdoc/domain/versioning.py",
         "workflow.py",
         "desktop/bridge.py#OPERATIONS:merge",
         "mcp_server.py#merge_document_branches"
@@ -1506,7 +1506,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "versioning.py",
+        "src/gitdoc/domain/versioning.py",
         "desktop/native/src/screen.rs",
         "desktop/bridge.py#OPERATIONS:split_branch",
         "mcp_server.py#split_document_branch"
@@ -1571,7 +1571,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "versioning.py",
+        "src/gitdoc/domain/versioning.py",
         "workflow.py",
         "desktop/bridge.py#OPERATIONS:restore",
         "desktop/bridge.py#OPERATIONS:rewind",
@@ -1641,8 +1641,8 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "store.py",
-        "versioning.py",
+        "src/gitdoc/adapters/storage/sqlite_repository.py",
+        "src/gitdoc/domain/versioning.py",
         "docvers.py#optimize-storage",
         "version_reader.py",
         "desktop/version_reader/src/main.rs"
@@ -1707,7 +1707,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "versioning.py",
+        "src/gitdoc/domain/versioning.py",
         "README.ko.md"
       ],
       "automation": "manual",
@@ -4406,7 +4406,7 @@
     }
   },
   "format_profile_sources": [
-    "formats.py",
+    "src/gitdoc/domain/formats.py",
     "blank_documents.py",
     "editing.py",
     "desktop/exporting.py",
