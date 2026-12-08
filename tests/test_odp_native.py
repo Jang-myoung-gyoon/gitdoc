@@ -197,7 +197,7 @@ class NativeOdpTests(unittest.TestCase):
         source = self.write("source.odp", SECOND)
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
         target = self.folder / "saved.odp"
-        with NoConverter(), patch("desktop.bridge.convert_format", side_effect=AssertionError("export conversion")):
+        with NoConverter(), patch("gitdoc.entrypoints.formats.convert_format", side_effect=AssertionError("export conversion")):
             doc = bridge.register(str(source), "저장할 합성 ODP")
             head = bridge.detail(doc)["branch"]["head_id"]
             self.assertEqual(bridge.save_file(doc, head, str(target), "odp"), "odp")

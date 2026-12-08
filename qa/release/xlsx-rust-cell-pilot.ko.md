@@ -16,7 +16,7 @@
 DOCVERS_DB="$qa_dir/synthetic.sqlite3" \
 DOCVERS_PYTHON="$qa_python" DOCVERS_XLSX_RUST_CELLS=1 \
 GITDOC_QA_XLSX_BACKEND=office_oxide GITDOC_QA_XLSX_SAMPLES=5 \
-cargo test --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop \
+cargo test --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop \
   worksheet_pilot_edit_history_save_and_reopen -- --ignored --nocapture
 ```
 

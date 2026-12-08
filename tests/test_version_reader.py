@@ -1,7 +1,7 @@
 """Python/Rust read contract on isolated synthetic SQLite repositories.
 
 The Rust cases run when the reader is built (``cargo build --release --manifest-path
-desktop/version_reader/Cargo.toml``) or ``GITDOC_VERSION_READER_BIN`` points to it; otherwise they
+engines/version-reader/Cargo.toml``) or ``GITDOC_VERSION_READER_BIN`` points to it; otherwise they
 are reported as skipped, never as passed.
 """
 

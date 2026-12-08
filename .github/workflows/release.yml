@@ -27,11 +27,11 @@ jobs:
       - name: Check that the tag matches the macOS build version
         if: env.GITDOC_DISTRIBUTION == 'true'
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop/native/Cargo.toml | head -n 1)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop/native/Cargo.toml | head -n 1)
           test "$GITHUB_REF_NAME" = "v$version"
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop/native
+          workspaces: apps/desktop/native
           key: aarch64-apple-darwin
       - uses: ./.github/actions/macos-hangul-worker
       - name: Check the release updater key configuration
@@ -101,7 +101,7 @@ jobs:
             cmp "dist/macos/GitDoc.app/Contents/MacOS/$name" "$bundle/Contents/MacOS/$name"
           done
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$bundle/Contents/Info.plist")" = GitDoc.icns
-          cmp desktop/icons/GitDoc.icns "$bundle/Contents/Resources/GitDoc.icns"
+          cmp apps/desktop/icons/GitDoc.icns "$bundle/Contents/Resources/GitDoc.icns"
           for name in GitDoc gitdoc-desktop gitdoc-pdf gitdoc-ocr rhwp gitdoc-hangul-native; do
             test "$(lipo -archs "$bundle/Contents/MacOS/$name")" = arm64
           done
@@ -159,7 +159,7 @@ jobs:
         env:
           PACKAGE_ID: ${{ steps.package.outputs.artifact-id }}
         run: |
-          version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python -c 'import tomllib; print(tomllib.load(open("apps/desktop/native/Cargo.toml", "rb"))["package"]["version"])')
           python qa/release/installed.py build --target macos --mode candidate --version "$version" --packages dist --artifact-id $PACKAGE_ID
 
   windows:
@@ -179,7 +179,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop/native
+          workspaces: apps/desktop/native
           key: x86_64-pc-windows-msvc
       - name: Install Inno Setup
         run: |
@@ -196,6 +196,15 @@ jobs:
           Get-FileHash -LiteralPath $setup -Algorithm SHA256 | Format-List
           $install = "$env:RUNNER_TEMP\GitDoc 한글"
           $migrate = $env:GITHUB_REPOSITORY -eq 'Jang-myoung-gyoon/gitdoc'
+          if ($migrate) {
+            $fresh = "$env:RUNNER_TEMP\GitDoc fresh"
+            $run = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$fresh`"" -Wait -PassThru
+            if ($run.ExitCode -ne 0) { throw "fresh install exited with $($run.ExitCode)" }
+            & "$fresh\python\python.exe" packaging\smoke.py "$fresh\app" $fresh
+            if ($LASTEXITCODE -ne 0) { throw "fresh install smoke test failed" }
+            $run = Start-Process "$fresh\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+            if ($run.ExitCode -ne 0) { throw "fresh install uninstall exited with $($run.ExitCode)" }
+          }
           if ($migrate) {
             $old = "$env:RUNNER_TEMP\GitDoc-0.1.9-windows-x64-setup.exe"
             Invoke-WebRequest -Uri 'https://github.com/Jang-myoung-gyoon/gitdoc/releases/download/v0.1.9/GitDoc-0.1.9-windows-x64-setup.exe' -OutFile $old
@@ -259,7 +268,7 @@ jobs:
         env:
           PACKAGE_ID: ${{ steps.package.outputs.artifact-id }}
         run: |
-          $version = python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])'
+          $version = python -c 'import tomllib; print(tomllib.load(open("apps/desktop/native/Cargo.toml", "rb"))["package"]["version"])'
           python qa/release/installed.py build --target windows --mode candidate --version "$version" --packages dist --artifact-id $env:PACKAGE_ID
 
   installed-qa:
@@ -321,7 +330,7 @@ jobs:
           QA_OFFICE_SETUP: ${{ matrix.target == 'macos' && steps.office-macos.outcome || steps.office-windows.outcome }}
           QA_SOFFICE: ${{ steps.office-macos.outputs.soffice || steps.office-windows.outputs.soffice }}
         run: |
-          version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python -c 'import tomllib; print(tomllib.load(open("apps/desktop/native/Cargo.toml", "rb"))["package"]["version"])')
           python qa/release/installed.py run --target "$QA_TARGET" --mode candidate --version "$version" \
             --packages qa-package --artifact-id "$PACKAGE_ID" --output qa-result
       - uses: actions/upload-artifact@v4
@@ -384,7 +393,7 @@ jobs:
           MACOS_BUILD: ${{ needs.macos.outputs.build }}
           WINDOWS_BUILD: ${{ needs.windows.outputs.build }}
         run: |
-          version=$(python -c 'import tomllib; print(tomllib.load(open("desktop/native/Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python -c 'import tomllib; print(tomllib.load(open("apps/desktop/native/Cargo.toml", "rb"))["package"]["version"])')
           printf '%s\n' "$MACOS_BUILD" > macos-build.json
           printf '%s\n' "$WINDOWS_BUILD" > windows-build.json
           python qa/release/verify.py --mode candidate --version "$version" \

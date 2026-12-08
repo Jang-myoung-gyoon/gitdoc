@@ -6,11 +6,10 @@ import platform
 import subprocess
 from pathlib import Path
 
-from gitdoc_dev_graph.worktree import git, rev, run_check
+from gitdoc_dev_graph.worktree import desktop_manifest, git, rev, run_check
 
 
 TARGET = "aarch64-apple-darwin"
-MANIFEST = "desktop/native/Cargo.toml"
 BINARIES = ("gitdoc-desktop", "gitdoc-pdf")
 
 
@@ -19,7 +18,7 @@ def cache_key(path):
     toolchain = subprocess.check_output(["rustc", "-vV"], text=True, timeout=15, cwd=path)
     return hashlib.sha256(
         (common + "\n" + platform.machine() + "\n" + toolchain).encode()
-        + (path / "desktop/native/Cargo.lock").read_bytes()
+        + (path / desktop_manifest(path)).with_name("Cargo.lock").read_bytes()
     ).hexdigest()[:24]
 
 
@@ -50,7 +49,7 @@ def build_and_copy(path, cache, sha, name):
     hit = (stamp.is_file() and stamp.read_text() == sha
            and all((native / binary).is_file() for binary in BINARIES))
     env = {"CARGO_TARGET_DIR": str(cache)}
-    options = ["--release", "--target", TARGET, "--manifest-path", MANIFEST]
+    options = ["--release", "--target", TARGET, "--manifest-path", desktop_manifest(path)]
     if not hit:
         stamp.unlink(missing_ok=True)
         # Linked worktrees share cached dependencies. Rebuild the application crate
