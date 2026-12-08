@@ -2135,12 +2135,14 @@ impl Editor {
     }
 
     fn hangul_size_needs_document_render(&self, ctx: &Context) -> bool {
-        // The inline size preview only has font, size and color. Reflow styled
-        // runs through the document renderer, keeping its last frame until then.
+        // Keep the previous frame while the native engine reflows a committed range.
+        // Styled runs also require the document renderer on the compatibility path.
         self.format == Format::Hangul
             && self.text.as_ref().is_some_and(|edit| {
                 !edit.history.composing() && self.objects.iter().any(|item| {
-                    item.target == edit.target && item.hangul_character_effects
+                    item.target == edit.target
+                        && (item.hangul_character_effects
+                            || (item.native_body && item.hangul_format && !edit.changed()))
                 })
             })
             && self.text_range(ctx).is_some_and(|range| !range.is_empty())

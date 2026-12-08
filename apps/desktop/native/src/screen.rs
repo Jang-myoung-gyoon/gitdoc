@@ -506,6 +506,7 @@ impl GitDoc {
                 "pages":self.pane.page_pairs.get(page - 1),
                 "footer":self.pane.data["footers"][page - 1], "reused": self.pane.data["reused"][page - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
+                "native_hangul":self.pane.data["native_hangul"],
                 "pdf_comparison":self.pane.data["pdf_comparison"],
                 "paths":self.pane.data["paths"],"pdfium_directory":self.pane.data["pdfium_directory"],
                 "pdf_notes":self.pane.data["pdf_notes"]}),

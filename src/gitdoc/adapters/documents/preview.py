@@ -274,6 +274,19 @@ def preview_cache_path(extension, digest, *, cache=None):
     return (CACHE if cache is None else cache) / f"{extension}-{digest}-{policy_key()}.pdf"
 
 
+def native_hangul_pdf_path(extension, digest, policy):
+    return CACHE / "hangul-native" / f"{extension}-{digest}-{policy}.pdf"
+
+
+def publish_native_hangul_pdf(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / "preview.pdf"
+        staged.write_bytes(data)
+        read_page_dimensions(staged)
+        staged.replace(path)
+
+
 def publish_preview(extension, digest, staged):
     destination = preview_cache_path(extension, digest)
     if not destination.is_file() and 0 < staged.stat().st_size <= MAX_PREVIEW:

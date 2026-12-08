@@ -117,6 +117,29 @@ jobs:
           if [ "$GITDOC_DISTRIBUTION" = true ]; then
             spctl --assess --type execute --verbose=2 "$bundle"
           fi
+      - name: Compare native Hangul layout and resize through the shipped worker
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/Applications/GitDoc.app"
+          python="$bundle/Contents/Resources/python/bin/python3"
+          evidence="$RUNNER_TEMP/gitdoc-hangul-layout"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/commit.txt"
+          uname -sm > "$evidence/platform.txt"
+          shasum -a 256 "$bundle/Contents/MacOS/gitdoc-hangul-native" > "$evidence/worker.sha256"
+          export DOCVERS_DB="$RUNNER_TEMP/gitdoc-hangul-layout.sqlite3"
+          export DOCVERS_NATIVE_HANGUL_WORKER="$bundle/Contents/MacOS/gitdoc-hangul-native"
+          export DOCVERS_NATIVE_HANGUL_QA_CONVERTER="$bundle/Contents/MacOS/rhwp"
+          export DOCVERS_NATIVE_HANGUL_QA_OUTPUT="$evidence"
+          "$python" -B -m unittest discover -s tests -p test_layout_native_entrypoints.py -v 2>&1 |
+            tee "$evidence/verification.log"
+      - name: Upload native Hangul layout evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hangul-layout-${{ github.sha }}
+          path: ${{ runner.temp }}/gitdoc-hangul-layout
+          if-no-files-found: ignore
       - name: Replace the published macOS v0.1.9 in an isolated directory
         if: github.repository == 'Jang-myoung-gyoon/gitdoc'
         run: |

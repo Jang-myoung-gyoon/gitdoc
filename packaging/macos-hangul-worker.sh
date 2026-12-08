@@ -14,7 +14,9 @@ trap cleanup EXIT
 
 {
     shasum -a 256 packaging/macos-hangul-worker.sh engines/hangul-native/build.sh \
-        engines/hangul-native/editor-geometry.rs engines/hangul-native/src/*.rs
+        engines/hangul-native/editor-geometry.rs
+    find engines/hangul-native/src -type f -name '*.rs' -print | LC_ALL=C sort |
+        while IFS= read -r source; do shasum -a 256 "$source" || exit 1; done
     "${RUSTC:-rustc}" -vV
     "$cargo_bin" -V
     xcrun --sdk macosx clang --version

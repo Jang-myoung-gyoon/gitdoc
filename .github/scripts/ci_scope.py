@@ -55,6 +55,7 @@ AREA_PATHS = {
     "core": ("desktop/agent_setup.py", "desktop/bug_report.py", "tests/test_branch_*.py",
              "tests/test_agent_setup.py", "tests/test_bug_report.py", "tests/test_desktop_review.py",
              "tests/test_font_policy.py", "tests/test_engine_contract.py", ".agents/skills/*",
+             "tests/test_entrypoint_integration.py", "tests/test_layout_*.py",
              "engines/version-reader/*"),
 }
 

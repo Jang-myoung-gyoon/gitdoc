@@ -86,6 +86,9 @@ async def mcp_round_trip(app, env):
                         result = await client.call_tool("get_preview_info", ids)
                         check(not result.isError and result.structuredContent["page_counts"] == [1],
                               f"MCP {extension} preview info: {result.content}")
+                        if sys.platform == "darwin":
+                            check(result.structuredContent.get("layout", {}).get("engine") == "hangul-native",
+                                  f"MCP {extension}: bundled Hangul layout was not used")
                         result = await client.call_tool("render_document_page", ids)
                         check(not result.isError and any(getattr(item, "mimeType", "") == "image/png"
                                                          for item in result.content),

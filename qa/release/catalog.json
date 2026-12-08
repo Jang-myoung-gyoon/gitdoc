@@ -732,7 +732,7 @@
         "두 버전 열기",
         "비교 대상 교체",
         "변경 위치 순회",
-        "단일 보기 복귀"
+        "단일 보기 복귀 및 지원되는 HWP·HWPX 웹 PNG·PDF, MCP 및 데스크톱 보기 대조"
       ],
       "expected_target": "페이지 정렬·빈 대응칸·하단 변화 분리와 변경 상자",
       "expected_unchanged_neighbor": "일치 페이지와 기준 버전",
@@ -781,7 +781,8 @@
       "regression_sources": [
         "tests/test_recorded_insertions.py",
         "tests/test_pdf_visual_changes.py",
-        "tests/test_layout_use_cases.py"
+        "tests/test_layout_use_cases.py",
+        "tests/test_layout_native_entrypoints.py"
       ],
       "backlog": {
         "owner": "ui",
@@ -2459,17 +2460,18 @@
         "macOS arm64 DMG에서 경로 설정 없이 번들 워커가 선택되는지 확인하고 두 형식의 미확정 입력 프레임과 원본 SHA-256 확인",
         "macOS에서 워커를 사용할 수 없는 상태로 두 형식을 각각 열어 캔버스 전환 없이 오류가 표시되는지 확인",
         "번들 워커로 2·3쪽 본문 편집 후 표 셀에 입력하고 확정·저장·재열기",
+        "기존 줄바꿈과 자동 줄바꿈이 있는 HWP에서 7·30pt 범위 크기 변경 시 변환 호출 0회 확인",
         "Undo/Redo, 같은 형식 저장 후 새 세션 재열기, 여러 줄 입력의 기존 경로 폴백 확인"
       ],
       "expected_target": "대상 글자·크기·색 변경과 text_backend/format_backend = native-rhwp",
       "expected_unchanged_neighbor": "재열기 후 기존 줄바꿈과 글자별 서식, 다른 문단의 본문·제어, 대상 외 패키지 파트·HWP 스트림 보존. 아래 보호 줄과 후속 문단의 입력 전후 픽셀 차이 0",
       "evidence": ["DMG 서명, 선택된 워커 경로와 종료 PID, 원본 SHA-256, 보호 영역 픽셀과 셀 재열기 결과", "tests/test_hangul_native_draft.py 및 tests/test_hangul_native_edits.py 결과", "native_hangul_input_draft_uses_one_canvas 및 기존 줄바꿈 전후 오프스크린 테스트", "native_hangul_resident_edits_to_submitted_canvas 화면", "native_frame timings·calls", "저장·재열기 결과"],
-      "source_evidence": ["engines/hangul-native/src/main.rs", "engines/hangul-native/src/draft.rs", "engines/hangul-native/src/body_insert.rs", "desktop/hangul_native.py", "desktop/paged_editor.py", "apps/desktop/native/src/presentation/hangul_input_frame.rs", "packaging/macos.sh", ".github/workflows/release.yml"],
+      "source_evidence": ["engines/hangul-native/src/main.rs", "engines/hangul-native/src/adapters/draft.rs", "engines/hangul-native/src/adapters/body_insert.rs", "desktop/hangul_native.py", "desktop/paged_editor.py", "apps/desktop/native/src/presentation/hangul_input_frame.rs", "packaging/macos.sh", ".github/workflows/release.yml"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {"bridge": ["deck_hangul_draft"]},
-      "regression_sources": ["tests/test_hangul_native_draft.py", "tests/test_hangul_native_edits.py", "apps/desktop/native/src/presentation/workspace.rs", "packaging/smoke-hangul.py"],
+      "regression_sources": ["tests/test_hangul_native_draft.py", "tests/test_hangul_native_edits.py", "tests/test_layout_use_cases.py", "tests/test_layout_native_entrypoints.py", "apps/desktop/native/src/presentation/workspace.rs", "packaging/smoke-hangul.py"],
       "backlog": {
         "owner": "logic",
         "automation_task": "빌드한 워커로 합성 4파일의 입력·크기·색 편집, 초안·확정 프레임과 저장·재열기를 계측하고 p50/p95/최대와 호출 수를 기록한다."

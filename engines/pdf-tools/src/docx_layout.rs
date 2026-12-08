@@ -1,6 +1,6 @@
 //! Simple, left-to-right Word body layout. The raster and editor coordinates
 //! are produced from the same shaped lines in points.
-use crate::Result;
+use crate::pdf::Result;
 use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType, PngEncoder},

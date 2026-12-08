@@ -225,7 +225,7 @@ jobs:
           SUITE: ${{ matrix.suite }}
         run: |
           case "$SUITE" in
-            core) patterns=(test_agent_setup.py test_bug_report.py 'test_branch_*.py' 'test_revision_*.py' 'test_layout_*.py' test_rust_boundaries.py test_desktop_review.py test_font_policy.py test_engine_contract.py) ;;
+            core) patterns=(test_agent_setup.py test_bug_report.py 'test_branch_*.py' 'test_revision_*.py' 'test_layout_*.py' test_rust_boundaries.py test_desktop_review.py test_font_policy.py test_engine_contract.py test_entrypoint_integration.py) ;;
             hangul)
               python -m unittest discover -s tests -p test_document_objects.py -k HangulDocumentObjectTests -v || exit
               python -m unittest discover -s tests -p test_blank_documents.py -k hangul -v || exit

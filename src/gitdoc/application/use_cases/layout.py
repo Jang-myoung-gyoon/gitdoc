@@ -25,7 +25,7 @@ class SavedPageLayouts:
         self.max_pages = max_pages
         self.sessions: OrderedDict[SavedLayoutKey, LayoutSession] = OrderedDict()
         self.pages: OrderedDict[tuple[SavedLayoutKey, int], RenderedPage] = OrderedDict()
-        self.page_counts: dict[SavedLayoutKey, int] = {}
+        self.page_counts: OrderedDict[SavedLayoutKey, int] = OrderedDict()
         self.stats = {"open": 0, "render": 0, "cache_hit": 0, "close": 0}
         self.fallbacks: dict[str, int] = {}
 
@@ -64,6 +64,22 @@ class SavedPageLayouts:
         """Return the page from the shared layout, or the reason the converter path must be used."""
         return self._render(extension, sha256, load_content, number, None)
 
+    def export_pdf(self, extension: str, sha256: str, load_content: Callable[[], bytes],
+                   *, policy: str | None = None) -> LayoutOutcome:
+        if not uses_hangul_layout(extension):
+            return fallback(LayoutFallback.NOT_HANGUL)
+        if self.engine is None:
+            return self._fallback(LayoutFallback.ENGINE_UNAVAILABLE)
+        key = SavedLayoutKey(sha256, extension, self.engine.policy() if policy is None else policy)
+        session = self._session(key, load_content)
+        if isinstance(session, LayoutOutcome):
+            return session
+        try:
+            return LayoutOutcome(NATIVE_ENGINE, pdf=session.saved_pdf())
+        except LayoutEngineError as error:
+            self._drop(key)
+            return self._fallback(LayoutFallback.ENGINE_FAILED, str(error))
+
     def render_matching_page(self, extension: str, sha256: str, load_content: Callable[[], bytes],
                              number: int, dimensions: tuple | list) -> LayoutOutcome:
         """Use the shared layout only where it agrees with the page list the caller already published."""
@@ -83,6 +99,8 @@ class SavedPageLayouts:
             return self._fallback(LayoutFallback.ENGINE_UNAVAILABLE)
         key = SavedLayoutKey(sha256, extension, self.engine.policy())
         count = self.page_counts.get(key)
+        if count is not None:
+            self.page_counts.move_to_end(key)
         if count is not None and not page_in_range(number, count):
             return self._out_of_range(count, dimensions)
         cached = self.pages.get((key, number))
@@ -100,6 +118,8 @@ class SavedPageLayouts:
             return self._fallback(LayoutFallback.ENGINE_FAILED, str(error))
         self.stats["render"] += 1
         self.page_counts[key] = page.page_count
+        while len(self.page_counts) > self.max_pages:
+            self.page_counts.popitem(last=False)
         if not page_in_range(number, page.page_count) or page.number != number:
             return self._out_of_range(page.page_count, dimensions)
         self.pages[(key, number)] = page

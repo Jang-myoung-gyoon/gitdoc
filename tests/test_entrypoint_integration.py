@@ -82,9 +82,9 @@ def run_cli(*args):
         code = cli.main()
     return code, out.getvalue()
 
-def tool(name, **fields):
-    code, out = run_cli("tool", name, "--json", json.dumps(fields))
-    assert code == 0, (name, out)
+def tool(tool_name, **fields):
+    code, out = run_cli("tool", tool_name, "--json", json.dumps(fields))
+    assert code == 0, (tool_name, out)
     return json.loads(out)
 
 assert run_cli("add", str(work / "inputs" / "first.csv"))[0] == 0
@@ -149,9 +149,12 @@ for url in ("/documents/1", "/documents/1/compare?base=1&target=2",
 report["web"] = pages
 
 assert run_cli("checkout", "1")[0] == 0
-(work / "first.csv").write_bytes(b"name,score\r\nalpha,5\r\n")
-report["cli_status"] = run_cli("status")[1]
-report["cli_diff"] = run_cli("diff")[1]
+tracked = json.loads((work / cli.TRACKING).read_text(encoding="utf-8"))
+(work / tracked["filename"]).write_bytes(b"name,score\r\nalpha,5\r\n")
+for command in ("status", "diff"):
+    code, output = run_cli(command)
+    assert code == 0, (command, output)
+    report[f"cli_{command}"] = output
 print("REPORT " + json.dumps(report, ensure_ascii=False))
 """
 
@@ -231,7 +234,7 @@ class EngineLocationTests(unittest.TestCase):
 
         self.assertIs(pdf_edit, pdf_worker)
         self.assertIs(preview, renderer)
-        self.assertIs(formats.preview_version, renderer.preview_path)
+        self.assertIs(formats.preview_path, renderer.preview_path)
         manifest_dir = ROOT / "apps" / "desktop" / "native"
         self.assertEqual(pdf_worker.PROJECT, manifest_dir)
         manifest = tomllib.loads((manifest_dir / "Cargo.toml").read_text(encoding="utf-8"))

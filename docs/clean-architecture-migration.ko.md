@@ -45,40 +45,47 @@
 
 ## 5~7단계 공통 조판·Rust 의존 경계·종합 검사
 
-기준판은 3·4단계 통합 후보 `a15e7f6c48972346d32d75ad6cbd652fb7a40c68`(architecture 기준 `9db837e2bf891d77a3b62b91499185556117f094` 포함)이고, 공식 main은 `4590885c07986fc3ad46ffa26ee42e36169151ba`이다. 4단계는 취소되지 않았으므로 보존 커밋 이관은 없다.
+이번 그래프 로직 작업의 기준은 `cb4f2264e75a62a1ec6a453ec9d952dde8dd81cc`이다. 선행 통합 후보 `9db837e2bf891d77a3b62b91499185556117f094`와 `ed1795803f2616c36275a54915be6d57e485af61`가 포함됐으며, 로컬 `origin/main` `4590885c07986fc3ad46ffa26ee42e36169151ba`가 기준의 조상임을 확인했다.
 
-### 5단계 저장본 공통 조판
+### 5단계 공통 조판
 
-| 경로 | 내용 |
-| --- | --- |
-| `src/gitdoc/domain/layout.py` | 저장본 키(콘텐츠 SHA-256·형식·엔진 정책), 쪽 결과(`RenderedPage`), 폴백 사유(`LayoutFallback`)와 쪽 수·규격 일치 규칙 |
-| `src/gitdoc/application/ports/layout.py` | `LayoutEngine`(정책·허용 검사·열기)과 문서 메모리 세션 `LayoutSession`(쪽 렌더·닫기) 포트 |
-| `src/gitdoc/application/use_cases/layout.py` | `SavedPageLayouts`: SHA+정책 키의 쪽 캐시, 버전별 메모리 세션 재사용(LRU 2개), 원본 SHA 확인 후에만 엔진을 열고 실패·한도 초과·불일치는 사유와 함께 변환기 경로로 돌린다. 원본 바이트는 읽기만 한다. |
-| `src/gitdoc/adapters/documents/hangul_layout.py` | `engines/hangul-native` 워커(`render` passive)를 포트로 감싼 어댑터. 정책은 워커 바이너리와 글꼴 디렉터리의 크기·수정 시각 해시다. |
-| `src/gitdoc/bootstrap.py` | 워커 경로가 바뀌면 캐시를 새로 만드는 프로세스 단일 `SavedPageLayouts`와 잠금 |
+저장본은 콘텐츠 SHA-256, 형식, 워커 바이너리와 글꼴 정책을 키로 삼는다. `SavedPageLayouts`는 버전별 워커를 최대 두 개 유지하고 쪽 결과를 재사용한다. 원본 SHA를 확인하고 워커를 연다. `savedPdf`는 PNG와 같은 rhwp 화면 조판 트리를 Skia PDF로 기록해 검색 가능한 글자와 쪽 크기를 보존한다. PDF는 같은 키로 원자적으로 발행한다. 웹 PNG·PDF의 `X-GitDoc-Layout`, 웹·MCP의 미리보기 메타데이터, 데스크톱 저장본 응답의 `layouts`에 백엔드나 폴백 사유가 담긴다. 두 버전 정렬 비교는 PDF의 쪽 쌍을 사용한다. 지원되지 않는 파일은 원본을 유지하며 변환기 경로로 넘어간다.
 
-웹 `GET …/preview/<page>.png`, MCP `render_document_page`와 `get_preview_info`는 단일 HWP·HWPX 버전에서 이 유스케이스를 거친다. 공통 조판의 쪽 수와 쪽 규격(허용 오차 1pt)이 이미 공개한 쪽 목록과 같을 때만 워커 픽셀을 쓰고, 그렇지 않으면 기존 래스터를 쓰며 사유를 남긴다. 웹 PNG는 `X-GitDoc-Layout` 헤더, 웹 미리보기 JSON과 MCP 결과는 `layout`(`engine`, `page_count`, `fallback_reason`, `fallback_detail`)으로 보고한다. 두 버전 정렬 비교는 내보낸 쪽 쌍을 유지하므로 `aligned_comparison` 사유를 쓴다. 다른 형식의 응답은 바뀌지 않는다. 워커가 없는 환경(Windows·Linux CI)은 `engine_unavailable`로 기존 경로를 그대로 쓴다.
-
-남은 범위: PDF 내보내기는 아직 rhwp `export-pdf` 변환기를 쓴다(워커가 PDF를 내지 않음). 데스크톱 저장본 보기는 Rust PDFium 경로, 데스크톱 편집은 기존 상주 워커·초안 경로(`engines/hangul-native/README.md`)를 그대로 쓰며 이번 변경에서 편집 리비전·IME·선택 상태를 새 도메인 객체로 옮기지 않았다. 픽셀·좌표 비교와 입력→렌더 p50/p95 측정은 실행 환경의 검증 단계에서 수행한다.
+단일 데스크톱 저장본은 워커 PNG를 읽고, 편집 캔버스는 같은 조판 결과에서 글리프, 커서, 표와 도형 좌표를 받는다. 편집 리비전, 선택 영역과 IME 조합은 별도 워커 세션에 유지된다. HWP에서 본문을 바꾸지 않은 글자 크기 범위는 워커에서 적용한 뒤 `DocInfo`와 대상 섹션만 교체한다. 교체 전후 HWP 스트림을 확인하고 다음 프레임은 메모리에 있는 확정 리비전에서 만든다.
 
 ### 6단계 Rust 의존 방향
 
-`engines/version-reader`를 `domain`(무결성 규칙·코덱·델타), `ports`(`VersionStore`), `application`(내용·객체·이력 읽기), `adapters::sqlite`(rusqlite), `entrypoints::cli`(인자·표준 출력·종료 코드)로 나눴다. CLI 출력, 메시지와 종료 코드는 기존과 같다. 단위 검사는 메모리 더블로 실행하며 rusqlite를 쓰지 않는다. 같은 합성 저장소를 메모리 더블과 인메모리 SQLite 어댑터에 적용하는 공통 계약 `application::contract::check`를 두 구현이 모두 통과해야 한다.
-
-`tests/test_rust_boundaries.py`는 추적·미추적 Rust 파일 전부를 등록 크레이트와 계층에 배정하고 `use`·경로 참조를 해석한다. 안쪽 계층은 안쪽 모듈, I/O 없는 표준 라이브러리, 크레이트가 지정한 순수 계산 크레이트(`flate2`, `sha2`, 포트는 없음)만 쓸 수 있다. `std::{fs, net, process, env, thread, os}`와 표준 입출력은 금지한다. 어댑터는 진입점을 참조할 수 없다. 미등록 크레이트, 계층형 크레이트의 미분류 파일과 크레이트 루트 누락도 실패한다. 주석·문자열 안의 경로는 무시하며 합성 위반 12건이 모두 검출되는지 같은 테스트가 확인한다.
-
 | 크레이트 | 배정 |
 | --- | --- |
-| `engines/version-reader` | 파일별 5계층(미분류 금지) |
-| `apps/desktop/native` | eframe 화면·IPC·인쇄·업데이트는 진입점, `src/paper.rs`(쪽 배치 규칙)는 도메인 |
-| `apps/local-web` | Axum 서버는 진입점, `src/routing.rs`(읽기 경로 판정)는 도메인 |
-| `engines/hangul-native`, `engines/pdf-tools` | rhwp·Skia·lopdf·셰이핑을 감싼 어댑터 |
+| `engines/version-reader` | 버전 무결성과 델타는 도메인, 저장소 계약은 포트, 버전 조회는 유스케이스, SQLite와 CLI는 바깥 계층 |
+| `engines/hangul-native` | 본문 범위 검증은 도메인, 글자 크기 적용은 포트와 유스케이스, rhwp·Skia·초안 메모리 세션은 어댑터, stdio는 진입점 |
+| `engines/pdf-tools` | PDF 작업과 DOCX 레이아웃은 어댑터, 바이너리 시작은 진입점 |
+| `apps/desktop/native` | 쪽 배치와 프레임 리비전·입력 세대 판정은 도메인, 브리지·래스터·글꼴·인쇄는 어댑터, eframe 화면은 진입점 |
+| `apps/local-web` | 읽기 경로 판정은 도메인, Axum과 로컬 프록시는 진입점 |
 
-데스크톱 크레이트의 업무 규칙 대부분은 아직 화면 모듈 안에 있다. 이후 추출하는 모듈은 이 표에 안쪽 계층으로 등록해 같은 검사를 받는다.
+구조 검사는 모든 Rust 소스의 계층 배정을 요구한다. 합성 위반으로 안쪽 계층의 SQLite, rhwp 등 외부 크레이트 및 OS 입출력 접근, 어댑터의 진입점 접근, 미등록 파일을 검출한다. 범위 유스케이스는 메모리 대역으로 전체 입력 검증이 적용보다 앞서는지 검사한다. 버전 도구의 메모리 대역과 인메모리 SQLite는 같은 조회 계약을 실행한다.
 
-### 7단계 검사 연결
+### 7단계 검사 연결과 결과
 
-`Document editor regression`의 `release-catalog` 작업이 모든 PR과 main 푸시에서 `test_*_boundaries.py`(Python·Rust 의존 방향)를 실행한다. core 묶음은 `test_layout_*.py`와 `test_rust_boundaries.py`를 추가로 실행하고 기존처럼 `cargo test`로 버전 도구의 단위·계약 검사를 실행한다. 출시 QA 목록의 비교·미리보기 항목과 저장 최적화 항목에 새 소스와 회귀 테스트를 연결했다.
+CI의 출시 카탈로그 작업에 Python·Rust 의존 검사, core 묶음에 미리보기와 실제 진입점 회귀를 연결했다. 선행 진입점 검사의 MCP 호출 이름 충돌과 CLI 체크아웃 파일 선택을 수정해 웹·데스크톱·CLI·MCP에서 저장, 초안 승인, 비교와 내보내기까지 재생했다.
+
+macOS 출시 QA는 설치본의 rhwp로 합성 자료를 만든 뒤 같은 설치본의 네이티브 워커로 `tests/test_layout_native_entrypoints.py`를 실행한다. 한 쪽·여러 쪽 HWP/HWPX의 웹 PNG, MCP stdio, 데스크톱 저장본과 편집 프레임을 비교하고 PDF 추출 텍스트, 규격과 래스터 차이를 기록한다. 범위 편집은 기존 줄바꿈과 자동 줄바꿈에서 7pt·30pt를 적용한 8건과 HWP의 2→3쪽 재배치를 검사한다. 이전 줄 픽셀과 좌표, Undo/Redo, 같은 확장자 저장·재열기·재편집을 대조한다. 합성 자료를 새로 만들려면 `DOCVERS_NATIVE_HANGUL_QA_CONVERTER`와 `DOCVERS_NATIVE_HANGUL_WORKER`에 각 실행 파일의 절대 경로를 지정한 뒤 `python -B -m unittest discover -s tests -p test_layout_native_entrypoints.py -v`를 실행한다. 테스트 환경에 미리 만든 합성 자료가 있으면 각각 `DOCVERS_NATIVE_HANGUL_QA_FIXTURES`와 `DOCVERS_NATIVE_HANGUL_QA_RANGE_FIXTURES`로 지정할 수 있다. 워커 캐시는 이동한 어댑터를 포함해 엔진 소스 트리의 모든 Rust 파일을 입력으로 계산한다.
+
+- macOS arm64 합성 HWP·HWPX 네 문서의 여섯 쪽에서 웹 WSGI PNG, MCP stdio PNG, Rust 데스크톱 저장본과 편집 프레임의 RGB가 일치했다. MCP의 최대 변 길이에서 생기는 축소는 같은 조건으로 대조했다. PDF의 쪽 수와 규격, 추출 텍스트를 확인했다. PDFium 래스터의 차이 영역과 원본 워커 픽셀, 편집 좌표를 기록했다.
+- HWP·HWPX에서 기존 줄바꿈과 자동 줄바꿈에 7pt·30pt를 적용한 8건에서 위쪽 줄의 좌표, Undo/Redo, 동일 확장자 저장 및 재열기 프레임, 원본 해시를 확인했다. HWP 30pt 재배치에서 쪽 수가 2에서 3으로 바뀌고 후속 문단이 세 번째 쪽으로 이동했다.
+- 네 쪽 문서의 오프스크린 CGL 편집에서 드래그, 방향키, 한글 IME와 저장 후 재열기를 두 형식에서 확인했다. 아래 보호 영역의 RGB 차이와 변환기 호출은 0이었다. 소프트웨어 렌더러를 사용했으며, 가속 요청은 CGL 오류 10002와 포맷 0개를 반환했다.
+- 임시 macOS 앱 번들에서 데스크톱 JSONL, 독립 MCP stdio, 웹 WSGI PDF와 CLI 목록을 확인했다. 설치 경로에서 실행 파일을 자동으로 찾았으며 테스트 프로세스가 정상 종료했다. 실제 Flask·Axum HTTP는 루프백 바인딩이 거부됐다. Windows 설치본, 서명된 DMG 및 가속 환경의 500ms 기준은 미검증이다.
+
+| Apple Software Renderer | 첫 입력→다음 프레임 (ms) | 요청→다음 프레임 p50/p95/최대 (ms) | 변환기 호출 |
+| --- | ---: | ---: | ---: |
+| 기준 HWP | 871.65 | 231.62 / 554.06 / 554.06 | 0 |
+| 후보 HWP | 924.40 | 246.89 / 595.31 / 595.31 | 0 |
+| 기준 HWPX | 868.23 | 232.07 / 553.24 / 553.24 | 0 |
+| 후보 HWPX | 879.04 | 240.26 / 558.32 / 558.32 | 0 |
+
+각 행은 같은 입력 시험에서 측정한 6회 프레임이다. 첫 입력 시간은 최초 입력 이벤트부터, p50·p95·최대는 큐에 추가된 워커 요청부터 측정했다. 합성 DB의 리비전 회귀 21개는 기준 30.857초와 후보 27.695초에 각각 20개 통과, 1개 건너뜀으로 끝났다. 단일 실행 시간은 성능 차이를 판정할 표본으로 사용하지 않았다. 원시 JSONL과 PNG, PDF, 빌드 및 테스트 기록은 `/private/tmp/gitdoc-layout-integration.gMNoeA`에 있다.
+
+재검증은 패키징 방식으로 빌드한 macOS arm64 워커와 새 합성 DB를 사용했다. 재검증 로그, RGB·PDF 비교 결과, 범위 편집 증거와 워크트리 파일 해시는 `/private/tmp/gitdoc-integrated-recheck.5il70T`에 있다. 실제 로컬 HTTP 리스너는 루프백 바인딩에서 권한 오류 1을 반환했다. Flask WSGI 경로와 Axum 라우팅 단위 검사를 확인했다.
 
 ## 네이티브, 외부 도구 및 배포 기준선
 

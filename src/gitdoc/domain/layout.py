@@ -53,6 +53,7 @@ class LayoutOutcome:
     page: RenderedPage | None = None
     fallback: LayoutFallback | None = None
     detail: str = ""
+    pdf: bytes | None = None
 
     def describe(self) -> dict:
         info = {"engine": self.engine}

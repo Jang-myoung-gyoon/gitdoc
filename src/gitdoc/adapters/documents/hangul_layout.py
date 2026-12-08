@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from font_policy import font_directories
+from font_policy import font_directories, policy_key
 from gitdoc.adapters.documents.hangul_worker import NativeHangul, native_worker, supported_source
 from gitdoc.application.ports.layout import LayoutEngineError
 from gitdoc.domain.layout import RenderedPage
@@ -53,24 +53,27 @@ class NativeLayoutSession:
         except OSError:
             pass
 
+    def saved_pdf(self):
+        try:
+            return self.native.saved_pdf()
+        except ENGINE_ERRORS as error:
+            raise LayoutEngineError(str(error)) from error
+
 
 class NativeLayoutEngine:
     """One worker process per resident saved version; the use case bounds how many stay open."""
 
     def __init__(self, worker):
         self.worker = Path(worker)
-        self._policy = None
 
     def policy(self):
-        if self._policy is None:
-            inputs = [stamp(self.worker)]
-            for directory in font_directories():
-                try:
-                    inputs.append(stamp(directory))
-                except OSError:
-                    inputs.append([str(directory), None, None])
-            self._policy = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()[:16]
-        return self._policy
+        # Include font-file changes as well as ordered search roots and the worker build.
+        try:
+            worker = stamp(self.worker)
+        except OSError:
+            worker = [str(self.worker), None, None]
+        inputs = [worker, list(map(str, font_directories())), policy_key()]
+        return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()[:16]
 
     def accepts(self, extension, content):
         try:

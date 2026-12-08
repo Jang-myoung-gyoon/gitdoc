@@ -4,8 +4,23 @@ from pathlib import Path
 
 from gitdoc.adapters.documents.conversion import convert_format, write_export
 from gitdoc.adapters.documents.pdf_exports import plain_text
-from gitdoc.adapters.documents.preview import preview_path as preview_version
+from gitdoc.adapters.documents.preview import preview_path
 from gitdoc.application.use_cases.formats import export
+from gitdoc.domain.layout import uses_hangul_layout
+
+
+def preview_version(extension, digest, load_content):
+    return preview_version_with_layout(extension, digest, load_content)[0]
+
+
+def preview_version_with_layout(extension, digest, load_content):
+    if not uses_hangul_layout(extension):
+        return preview_path(extension, digest, load_content), None
+
+    from gitdoc.bootstrap import saved_hangul_preview_pdf
+
+    path, layout = saved_hangul_preview_pdf(extension, digest, load_content)
+    return path or preview_path(extension, digest, load_content), layout
 
 
 def export_version(source, target, path, load_content, render_pdf, *, overwrite):

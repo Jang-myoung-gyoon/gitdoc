@@ -22,6 +22,8 @@ DOCUMENT_LIMIT = 24 * 1024 * 1024
 PIXEL_LIMIT = 4 * 1024 * 1024
 UNPACKED_LIMIT = 96 * 1024 * 1024
 WORKER_FOOTPRINT_LIMIT = 768 * 1024 * 1024
+# HWP 5 FileHeader properties for passwords, distribution, DRM and certificates.
+HWP_READ_ONLY = sum(1 << bit for bit in (1, 2, 4, 7, 8, 9, 10))
 
 
 def native_body_text(text, *, existing_breaks=True):
@@ -65,7 +67,10 @@ def supported_source(extension, data):
             header = package.openstream("FileHeader").read(40)
             if len(header) != 40:
                 return False
-            compressed = int.from_bytes(header[36:40], "little") & 1
+            flags = int.from_bytes(header[36:40], "little")
+            if flags & HWP_READ_ONLY:
+                return False
+            compressed = flags & 1
             entries = package.listdir()
             if len(entries) > 2048:
                 return False
@@ -183,6 +188,16 @@ class NativeHangul:
         self.request("open", data, format=extension, length=len(data))
         self.calls["open"] = self.calls.get("open", 0) + 1
         self.digest = digest
+
+    def saved_pdf(self):
+        _, pdf, pixels = self.request("savedPdf")
+        if pixels or not pdf.startswith(b"%PDF-"):
+            raise ValueError("invalid native Hangul PDF")
+        return pdf
+
+    def sizes(self, identity, text, sizes):
+        first, last, _ = sizes[0]
+        return self.edit("sizes", identity, text, first, last, sizes=sizes)
 
     def edit(self, op, identity, text, first, last, **params):
         """Apply one edit to the resident document and return its serialized checkpoint."""
@@ -400,8 +415,13 @@ def native_fonts(objects, glyphs, declared_fonts, width, height, directory):
 
 
 def native_worker():
-    if sys.platform == "darwin" and (worker := os.environ.get("DOCVERS_NATIVE_HANGUL_WORKER")):
-        path = Path(worker)
-        if path.is_absolute() and path.is_file():
-            return path
-    return None
+    if sys.platform != "darwin":
+        return None
+    override = os.environ.get("DOCVERS_NATIVE_HANGUL_WORKER")
+    if override is not None:
+        path = Path(override)
+        return path if path.is_absolute() and path.is_file() else None
+
+    from store import packaged_tool
+
+    return packaged_tool("gitdoc-hangul-native")

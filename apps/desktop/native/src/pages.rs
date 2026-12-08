@@ -28,7 +28,7 @@ pub fn load_pdfium(directory: &str) -> Result<Pdfium, String> {
     let library = Pdfium::pdfium_platform_library_name_at_path(&directory);
     match Pdfium::bind_to_library(library) {
         Ok(bindings) => {
-            let directories = crate::font_directories();
+            let directories = crate::editor_fonts::font_directories();
             let paths: Vec<_> = directories
                 .iter()
                 .filter_map(|path| path.to_str())

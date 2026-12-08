@@ -2,7 +2,7 @@ use eframe::egui::{
     Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Galley, Id, Ui, text,
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, sync::Arc};
+use std::{collections::BTreeMap, env, fs, path::PathBuf, sync::Arc};
 
 const BASE: &str = "gitdoc-base-font-definitions";
 const FONT_LIMIT: usize = 80 * 1024 * 1024;
@@ -350,4 +350,44 @@ mod tests {
         );
         assert_eq!(multiline_insertion_offsets("한A글B", "한\n바뀐B"), None);
     }
+}
+
+pub(crate) fn font_directories() -> Vec<PathBuf> {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let mut dirs: Vec<_> = env::var_os("DOCVERS_FONT_DIRS")
+        .map(|value| env::split_paths(&value).collect())
+        .unwrap_or_default();
+    if cfg!(target_os = "macos") {
+        dirs.extend(home.map(|path| path.join("Library/Fonts")));
+        dirs.extend(
+            [
+                "/Library/Fonts",
+                "/System/Library/Fonts",
+                "/System/Library/Fonts/Supplemental",
+            ]
+            .map(PathBuf::from),
+        );
+    } else if cfg!(windows) {
+        dirs.extend(
+            env::var_os("LOCALAPPDATA")
+                .map(|path| PathBuf::from(path).join("Microsoft/Windows/Fonts")),
+        );
+        dirs.push(
+            PathBuf::from(env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("Fonts"),
+        );
+    } else {
+        dirs.extend(home.map(|path| path.join(".local/share/fonts")));
+        dirs.extend(
+            [
+                "/usr/share/fonts",
+                "/usr/local/share/fonts",
+                "/usr/share/fonts/opentype/noto",
+                "/usr/share/fonts/truetype/dejavu",
+            ]
+            .map(PathBuf::from),
+        );
+    }
+    dirs.retain(|path| path.is_dir());
+    dirs
 }

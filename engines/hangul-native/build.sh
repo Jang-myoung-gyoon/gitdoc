@@ -16,9 +16,8 @@ tar --exclude ./target --exclude ./.git -C "$source" -cf "$stage/source.tar" .
 tar -C "$stage/source" -xf "$stage/source.tar"
 rm "$stage/source.tar"
 cp "$here/src/main.rs" "$stage/source/src/bin/gitdoc-hangul-native.rs"
-cp "$here/src/draft.rs" "$stage/source/src/bin/draft.rs"
-cp "$here/src/font_catalog.rs" "$stage/source/src/bin/font_catalog.rs"
-cp "$here/src/body_insert.rs" "$stage/source/src/bin/body_insert.rs"
+cp -R "$here/src/adapters" "$stage/source/src/bin/adapters"
+cp "$here/src/application.rs" "$here/src/ports.rs" "$here/src/size_ranges.rs" "$stage/source/src/bin/"
 python3 - "$stage/source" "$here/editor-geometry.rs" <<'PY'
 from pathlib import Path
 import sys

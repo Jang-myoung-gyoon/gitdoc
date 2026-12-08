@@ -11,6 +11,7 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from PIL import Image
 
@@ -50,6 +51,12 @@ class FakeSession:
     def close(self):
         self.closed = True
         self.engine.calls.append(("close",))
+
+    def saved_pdf(self):
+        self.engine.calls.append(("saved_pdf",))
+        if self.engine.fail_render:
+            raise LayoutEngineError("synthetic PDF failure")
+        return b"%PDF-test"
 
 
 class FakeEngine:
@@ -124,6 +131,20 @@ class SavedLayoutUnitTests(unittest.TestCase):
             layouts.render_page("hwp", sha(data), Loader(data), 3)
         with self.assertRaisesRegex(ValueError, "1~2"):
             layouts.render_page("hwp", sha(data), Loader(data), 5)
+
+    def test_pdf_and_png_share_the_session_and_drop_it_on_failure(self):
+        engine = FakeEngine(pages=(A4, A4))
+        layouts = SavedPageLayouts(engine, sha)
+        load = Loader(b"two pages")
+        digest = sha(load.data)
+        self.assertEqual(layouts.export_pdf("hwp", digest, load).pdf, b"%PDF-test")
+        self.assertEqual(layouts.render_page("hwp", digest, load, 2).page.number, 2)
+        self.assertEqual(load.count, 1)
+        self.assertEqual(layouts.stats["open"], 1)
+        engine.fail_render = True
+        result = layouts.export_pdf("hwp", digest, load)
+        self.assertEqual(result.fallback, LayoutFallback.ENGINE_FAILED)
+        self.assertTrue(engine.sessions[0].closed)
 
     def test_fallback_reasons_protect_the_original_and_skip_the_engine(self):
         data = b"original bytes"
@@ -203,6 +224,33 @@ class LayoutEngineContractTests(unittest.TestCase):
 
     def test_double_contract(self):
         self.check_engine(FakeEngine(pages=(A4, A4)), "hwpx", b"synthetic")
+
+    def test_installed_worker_discovery_honors_an_explicit_override(self):
+        from gitdoc.adapters.documents import hangul_worker
+
+        bundled = Path("/synthetic/GitDoc.app/Contents/MacOS/gitdoc-hangul-native")
+        with patch.object(hangul_worker.sys, "platform", "darwin"), \
+                patch("store.packaged_tool", return_value=bundled) as packaged:
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(hangul_worker.native_worker(), bundled)
+                packaged.assert_called_once_with("gitdoc-hangul-native")
+            with patch.dict(os.environ, {"DOCVERS_NATIVE_HANGUL_WORKER": "relative"}):
+                self.assertIsNone(hangul_worker.native_worker())
+                packaged.assert_called_once()
+
+    def test_signed_package_falls_back_before_opening_the_worker(self):
+        from gitdoc.adapters.documents.hangul_layout import NativeLayoutEngine
+
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as package:
+            package.writestr("META-INF/signatures.xml", "<synthetic/>")
+        data = buffer.getvalue()
+        engine = NativeLayoutEngine("/synthetic/gitdoc-hangul-native")
+        with patch.object(engine, "policy", return_value="synthetic"), patch.object(engine, "open") as open_:
+            result = SavedPageLayouts(engine, sha).export_pdf("hwpx", sha(data), Loader(data))
+        self.assertEqual(result.fallback, LayoutFallback.OUTSIDE_LIMITS)
+        self.assertEqual(buffer.getvalue(), data)
+        open_.assert_not_called()
 
     def test_native_worker_contract(self):
         from gitdoc.adapters.documents.hangul_layout import native_layout_engine

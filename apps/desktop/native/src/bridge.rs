@@ -78,18 +78,22 @@ pub(crate) fn decode_canvas_preview(value: &Value) -> Result<Option<PageImage>, 
     if frame.is_null() {
         return value["image"].as_str().map(decode_preview).transpose();
     }
-    let revision = frame["revision"].as_str().filter(|revision| revision.len() == 64);
-    if revision.is_none() || revision != value["edit_digest"].as_str()
-        || !frame["page"].is_u64() || frame["page"] != value["page"]
-    {
+    if !crate::frame_identity::same_revision(
+        value["edit_digest"].as_str(), frame["revision"].as_str(),
+        value["page"].as_u64(), frame["page"].as_u64(),
+    ) {
         return Err("한글 프레임과 편집 좌표의 버전이 일치하지 않습니다.".into());
     }
-    let generation = value["draft_generation"].as_u64();
-    if generation != frame["draft_generation"].as_u64()
-        || generation == Some(0)
-        || !value["draft_generation"].is_null() && generation.is_none()
-        || !frame["draft_generation"].is_null() && generation.is_none()
-    {
+    let generation = |field: &Value| {
+        if field.is_null() {
+            Ok(None)
+        } else {
+            field.as_u64().map(Some).ok_or(())
+        }
+    };
+    if !crate::frame_identity::same_generation(
+        generation(&value["draft_generation"]), generation(&frame["draft_generation"]),
+    ) {
         return Err("한글 프레임과 편집 좌표의 입력 세대가 일치하지 않습니다.".into());
     }
     let dimension = |name| {
@@ -682,6 +686,7 @@ fn render(
     }
     let reused = params["reused"] == true && paths.len() == 2;
     let compare = request.op == "changes" || params["comparable"] == true;
+    let native_hangul = params["native_hangul"] == true && paths.len() == 1;
     let pdf_difference = (params["pdf_comparison"] == true
         && !reused
         && compare
@@ -714,10 +719,14 @@ fn render(
             renderer.image(
                 path,
                 number as usize,
-                params["substitute_fonts"] == true,
+                native_hangul || params["substitute_fonts"] == true,
                 || {
-                    let result =
-                        call("font_raster", &json!({"path":path, "number":number})).ok()?;
+                    let mut args = json!({"path":path, "number":number});
+                    if native_hangul {
+                        args["doc"] = params["doc"].clone();
+                        args["version"] = params["ids"][0].clone();
+                    }
+                    let result = call("font_raster", &args).ok()?;
                     let rgba = image::open(result.as_str()?).ok()?.into_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
                     Some(egui::ColorImage::from_rgba_unmultiplied(

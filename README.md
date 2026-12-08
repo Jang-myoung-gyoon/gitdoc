@@ -167,6 +167,8 @@ To start from a Word template, choose **＋ 새 문서 → Word 서식 선택…
 
 ## Fonts in document previews
 
+On macOS arm64, supported HWP and HWPX versions use the bundled Hangul engine for web PNG and PDF previews, MCP previews, and the desktop canvas. Saved previews use the version digest and font policy. The editor keeps in-progress input and selections in a separate session. GitDoc reports when a preview uses the converter and preserves the original version.
+
 GitDoc scans system and user font folders. Office previews use installed or embedded fonts when available and substitute missing families with installed alternatives. Hangul previews use system fonts and choose Korean fallbacks for missing serif and sans-serif families. Browser and desktop previews use Poppler for PDFs with unembedded fonts when it is available. The native PDFium renderer can also use system font folders. The stored file remains intact.
 
 Use `python docvers.py fonts` to list installed families. To check a family or choose a replacement for a missing font, run:

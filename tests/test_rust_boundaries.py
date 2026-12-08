@@ -30,7 +30,10 @@ ALLOWED = {
 STD_ROOTS = {"std", "core", "alloc"}
 # Standard-library modules that perform I/O, start processes or read the environment.
 FORBIDDEN_STD = {"fs", "net", "process", "env", "thread", "os"}
-FORBIDDEN_STD_ITEMS = {("io", "stdin"), ("io", "stdout"), ("io", "stderr")}
+FORBIDDEN_STD_ITEMS = {("io", item) for item in (
+    "*", "stdin", "stdout", "stderr", "Stdin", "Stdout", "Stderr",
+    "StdinLock", "StdoutLock", "StderrLock",
+)}
 PRIMITIVES = {
     "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
     "u8", "u16", "u32", "u64", "u128", "usize",
@@ -55,18 +58,43 @@ CRATES = (
         "src/adapters": "adapters",
         "src/entrypoints": "entrypoints",
     }, pure_crates=frozenset({"flate2", "sha2"})),
-    # eframe screens, IPC to the Python bridge, printing and updates are the outer boundary.
-    Crate("apps/desktop/native", ("src/main.rs", "build.rs"), {"src/paper.rs": "domain"}, default="entrypoints"),
-    Crate("apps/local-web", ("src/main.rs",), {"src/routing.rs": "domain"}, default="entrypoints"),
-    # Engine workers wrap rhwp, Skia, lopdf and font shaping: adapters to the document application.
-    Crate("engines/hangul-native", ("src/main.rs", "editor-geometry.rs"), {}, default="adapters"),
-    Crate("engines/pdf-tools", ("src/main.rs",), {}, default="adapters"),
+    Crate("apps/desktop/native", ("src/main.rs", "build.rs"), {
+        **dict.fromkeys(("src/paper.rs", "src/frame_identity.rs"), "domain"),
+        **dict.fromkeys(("src/main.rs", "build.rs", "src/screen.rs", "src/presentation.rs",
+                         "src/presentation", "src/worksheet.rs", "src/office_editor.rs",
+                         "src/worksheet_integration.rs", "src/worksheet_roundtrip_qa.rs",
+                         "src/text_pixel_qa.rs", "src/hangul_saved_qa.rs"), "entrypoints"),
+        **dict.fromkeys(("src/agent_setup.rs", "src/bridge.rs", "src/bug_report.rs", "src/editor_fonts.rs",
+                         "src/pages.rs", "src/paper_text.rs", "src/pdf_objects.rs", "src/pdf_text_tools.rs",
+                         "src/printing.rs", "src/updates.rs"), "adapters"),
+    }),
+    Crate("apps/local-web", ("src/main.rs",), {
+        "src/routing.rs": "domain",
+        "src/main.rs": "entrypoints",
+    }),
+    Crate("engines/hangul-native", ("src/main.rs", "editor-geometry.rs"), {
+        "src/main.rs": "entrypoints",
+        "src/application.rs": "application",
+        "src/ports.rs": "ports",
+        "src/size_ranges.rs": "domain",
+        "src/adapters": "adapters",
+        "editor-geometry.rs": "adapters",
+    }),
+    # The PDF engine wraps lopdf and font shaping for the document application.
+    Crate("engines/pdf-tools", ("src/main.rs",), {
+        "src/main.rs": "entrypoints",
+        "src/docx_layout.rs": "adapters",
+        "src/pdf.rs": "adapters",
+    }),
 )
 
 RAW_STRING = re.compile(r'b?r(#*)"')
 CHAR = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'")
 MODULE = re.compile(r"\bmod\s+([a-z_][a-z0-9_]*)\s*([;{])|[{}]")
 USE = re.compile(r"\buse\s+([^;]+);", re.S)
+EXTERN_CRATE = re.compile(r"\bextern\s+crate\s+(\w+)(?:\s+as\s+(\w+))?\s*;")
+UNTRACKED_MODULE = re.compile(r"\binclude\s*!|#\s*\[\s*path\s*=")
+EXTERNAL_INPUT = re.compile(r"\b(?:include_bytes|include_str|env|option_env)\s*!")
 PATH = re.compile(r"(?<![\w:])([a-z_][a-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)")
 
 
@@ -240,6 +268,11 @@ def file_violations(source, files):
     references = []  # (offset, segments, inline path)
     aliases = {}
     masked = list(text)
+    for match in EXTERN_CRATE.finditer(text):
+        name, alias = match.groups()
+        references.append((match.start(), [name], context_at(contexts, match.start())))
+        if alias is not None:
+            aliases[alias] = [name]
     for match in USE.finditer(text):
         inline = context_at(contexts, match.start())
         for segments, name in use_paths(match.group(1)):
@@ -252,6 +285,13 @@ def file_violations(source, files):
 
     violations = []
     newlines = [index for index, char in enumerate(text) if char == "\n"]
+    if layer in INNER:
+        for match in UNTRACKED_MODULE.finditer(text):
+            violations.append((label, bisect_right(newlines, match.start()) + 1, match.group(),
+                               f"{layer} -> module outside its normal source tree"))
+        for match in EXTERNAL_INPUT.finditer(text):
+            violations.append((label, bisect_right(newlines, match.start()) + 1, match.group(),
+                               f"{layer} -> external compile-time input"))
     for offset, segments, inline in references:
         line = bisect_right(newlines, offset) + 1
         target = "::".join(segments)
@@ -270,10 +310,11 @@ def file_violations(source, files):
                 violations.append((label, line, target, f"{layer} -> {target_layer}"))
         elif layer in INNER:
             if kind[0] == "std":
-                module = segments[1] if len(segments) > 1 else ""
-                item = segments[2] if len(segments) > 2 else ""
-                if module in FORBIDDEN_STD or (module, item) in FORBIDDEN_STD_ITEMS:
-                    violations.append((label, line, target, f"{layer} -> std::{module}"))
+                _, std_path = kind
+                module = std_path[1] if len(std_path) > 1 else ""
+                item = std_path[2] if len(std_path) > 2 else ""
+                if module == "*" or module in FORBIDDEN_STD or (module, item) in FORBIDDEN_STD_ITEMS:
+                    violations.append((label, line, target, f"{layer} -> {std_path[0]}::{module}"))
             elif layer == "ports" or kind[1] not in crate.pure_crates:
                 # Ports describe the boundary in domain terms; only rules may use pure computation crates.
                 violations.append((label, line, target, f"{layer} -> external crate {kind[1]}"))
@@ -342,8 +383,9 @@ class RustBoundaryTests(unittest.TestCase):
                 "fn out() { std::io::stdout(); }\n"),
             f"{reader}/ports.rs": "fn spawn() { std::process::Command::new(\"x\"); }\nuse flate2::Compress;\n",
             f"{reader}/misc.rs": "pub fn unplaced() {}\n",
-            "apps/desktop/native/src/paper.rs": "use eframe::egui;\n",
+            "apps/desktop/native/src/paper.rs": "use eframe::egui;\nextern crate eframe as ui;\n",
             "apps/local-web/src/routing.rs": "fn serve() { crate::serve(); }\n",
+            "engines/hangul-native/src/size_ranges.rs": 'include!("adapters/mod.rs");\n',
             "engines/new-engine/src/main.rs": "fn main() {}\n",
         }
         violations = {(path, line, target) for path, line, target, _ in
@@ -359,7 +401,9 @@ class RustBoundaryTests(unittest.TestCase):
             (f"{reader}/ports.rs", 2, "flate2::Compress"),
             (f"{reader}/misc.rs", 1, "src/misc.rs"),
             ("apps/desktop/native/src/paper.rs", 1, "eframe::egui"),
+            ("apps/desktop/native/src/paper.rs", 2, "eframe"),
             ("apps/local-web/src/routing.rs", 1, "crate::serve"),
+            ("engines/hangul-native/src/size_ranges.rs", 1, "include!"),
             ("engines/new-engine/src/main.rs", 1, "engines/new-engine/src/main.rs"),
         })
 
@@ -371,6 +415,21 @@ class RustBoundaryTests(unittest.TestCase):
         stripped = strip_rust("let a = r#\"x::y\"#; let b = b'x'; /* a::b /* c::d */ */ let c = \"\\\"e::f\";")
         self.assertNotIn("::", stripped)
         self.assertEqual(len(stripped), len("let a = r#\"x::y\"#; let b = b'x'; /* a::b /* c::d */ */ let c = \"\\\"e::f\";"))
+
+    def test_inner_layer_rejects_aliased_stdio_and_compile_time_inputs(self):
+        path = "engines/version-reader/src/application.rs"
+        forbidden = (
+            "use std::io as stream;\n"
+            "fn log() { stream::stdout(); }\n"
+            "use std::io::*;\n"
+            'const NAME: &str = env!("EXTERNAL_NAME");\n'
+            'const DATA: &[u8] = include_bytes!("outside.txt");\n'
+        )
+        violations = [(line, target) for file, line, target, _
+                      in dependency_violations(additional_sources={path: forbidden}) if file == path]
+        self.assertEqual(violations, [
+            (2, "stream::stdout"), (3, "std::io::*"), (4, "env!"), (5, "include_bytes!"),
+        ])
 
 
 if __name__ == "__main__":

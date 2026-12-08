@@ -5,6 +5,7 @@ The CLI (docvers.py), local web (app.py), MCP server (mcp_server.py), desktop br
 constructing adapters themselves.
 """
 
+import atexit
 import threading
 from datetime import datetime, timezone
 
@@ -17,6 +18,12 @@ from gitdoc.domain.layout import LayoutFallback, fallback, uses_hangul_layout
 
 _LAYOUT_LOCK = threading.Lock()
 _SAVED_LAYOUTS = {}
+
+
+@atexit.register
+def close_saved_hangul_layouts():
+    if (layouts := _SAVED_LAYOUTS.get("layouts")) is not None:
+        layouts.close()
 
 
 def saved_hangul_layouts():
@@ -53,6 +60,30 @@ def render_saved_hangul_page(record, number, dimensions=None):
         if dimensions is None:
             return layouts.render_page(record["extension"], record["sha256"], load, number)
         return layouts.render_matching_page(record["extension"], record["sha256"], load, number, dimensions)
+
+
+def saved_hangul_preview_pdf(extension, digest, load_content):
+    from gitdoc.adapters.documents.preview import (
+        PreviewError, native_hangul_pdf_path, publish_native_hangul_pdf,
+    )
+    from gitdoc.domain.layout import NATIVE_ENGINE, LayoutOutcome
+
+    with _LAYOUT_LOCK:
+        layouts = saved_hangul_layouts()
+        if layouts.engine is None:
+            return None, fallback(LayoutFallback.ENGINE_UNAVAILABLE)
+        policy = layouts.engine.policy()
+        path = native_hangul_pdf_path(extension, digest, policy)
+        if path.is_file():
+            return path, LayoutOutcome(NATIVE_ENGINE)
+        layout = layouts.export_pdf(extension, digest, load_content, policy=policy)
+        if layout.pdf is None:
+            return None, layout
+        try:
+            publish_native_hangul_pdf(path, layout.pdf)
+        except (OSError, PreviewError) as error:
+            return None, fallback(LayoutFallback.ENGINE_FAILED, str(error))
+        return path, LayoutOutcome(NATIVE_ENGINE)
 
 
 def comparison_layout(records):

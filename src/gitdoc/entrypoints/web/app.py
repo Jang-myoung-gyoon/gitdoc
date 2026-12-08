@@ -32,7 +32,7 @@ from gitdoc.bootstrap import (
 )
 from gitdoc.domain.layout import LayoutFallback, fallback, uses_hangul_layout
 from gitdoc.domain.revisions import MissingEntity
-from gitdoc.entrypoints.formats import preview_version
+from gitdoc.entrypoints.formats import preview_version, preview_version_with_layout
 from version_objects import CorruptVersion
 
 WEB = Path(__file__).resolve().parent
@@ -343,7 +343,7 @@ def workbook(document_id, version_id):
     return jsonify(sheets=sheets)
 
 
-def document_preview(document_id, version_id):
+def document_preview(document_id, version_id, *, with_layout=False):
     with database(readonly=True) as db:
         item = version(db, document_id, version_id, "filename, extension, sha256")
 
@@ -351,7 +351,11 @@ def document_preview(document_id, version_id):
         with database(readonly=True) as db:
             return version(db, document_id, version_id, "content")["content"]
 
-    return item, preview_version(item["extension"], item["sha256"], original_content)
+    if with_layout and uses_hangul_layout(item["extension"]):
+        path, layout = preview_version_with_layout(item["extension"], item["sha256"], original_content)
+        return item, path, layout
+    path = preview_version(item["extension"], item["sha256"], original_content)
+    return (item, path, None) if with_layout else (item, path)
 
 
 @app.get("/documents/<int:document_id>/page-alignment")
@@ -391,12 +395,15 @@ def pdf_page_changes(document_id):
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf", endpoint="preview_pdf", defaults={"export_pdf": True})
 def visual_preview(document_id, version_id, page=None, export_pdf=False):
     try:
-        item, path = document_preview(document_id, version_id)
+        item, path, pdf_layout = document_preview(document_id, version_id, with_layout=True)
         dimensions = page_dimensions(path)
         count = len(dimensions)
         if export_pdf:
             filename = f"{Path(item['filename']).stem}.pdf"
-            return send_file(path, mimetype="application/pdf", download_name=filename)
+            response = send_file(path, mimetype="application/pdf", download_name=filename)
+            if pdf_layout is not None:
+                response.headers["X-GitDoc-Layout"] = layout_header(pdf_layout)
+            return response
         hangul = uses_hangul_layout(item["extension"])
         record = {"document_id": document_id, "id": version_id,
                   "extension": item["extension"], "sha256": item["sha256"]}

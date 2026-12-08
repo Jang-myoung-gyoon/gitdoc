@@ -5,7 +5,7 @@ The macOS arm64 package builds the worker inside the rhwp v0.9.0 Cargo workspace
 For a standalone development build, use an extracted copy of the v0.9.0 source release. The build copies the source before adding the worker binary and cached page-geometry entry point.
 
 ```sh
-sh desktop/hangul-native/build.sh /path/to/rhwp-v0.9.0 /absolute/path/gitdoc-hangul-native
+sh engines/hangul-native/build.sh /path/to/rhwp-v0.9.0 /absolute/path/gitdoc-hangul-native
 ```
 
 The Rust app discovers an executable named `gitdoc-hangul-native` beside it. For a development run or an isolated test, point `DOCVERS_NATIVE_HANGUL_WORKER` to the worker's absolute path. The legacy canvas also needs its usual document converters for fallback operations.
@@ -17,7 +17,7 @@ DOCVERS_DB=/absolute/path/new-synthetic.sqlite3 \
 DOCVERS_NATIVE_HANGUL_QA_FIXTURES=/absolute/path/fixtures \
 DOCVERS_NATIVE_HANGUL_QA_OUTPUT=/absolute/path/results \
 DOCVERS_NATIVE_HANGUL_WORKER=/absolute/path/gitdoc-hangul-native \
-cargo test --release --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop \
+cargo test --release --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop \
   native_hangul_font_dropdown_to_submitted_canvas -- --ignored --nocapture
 ```
 
@@ -32,9 +32,11 @@ The worker keeps one document in memory per session. Each edit advances the revi
 | Operation | Scope | Changed parts |
 | --- | --- | --- |
 | `font` / `format` (`font`, `size` 7–72 pt, `color` `RRGGBB`) | Scalar range in one body paragraph | HWP `DocInfo` and the target `BodyText/Section{n}`; HWPX `header.xml` and the target section |
+| `sizes` | Ordered, disjoint size ranges in one unchanged HWP body paragraph | `DocInfo` and the target `BodyText/Section{n}` |
 | `text` | Replace `[first, last)` of one body paragraph with single-line text (insert, delete, selection replacement) | HWP target `BodyText/Section{n}` only; HWPX target section only |
 | `render` | One committed page, with an optional `caret` range | None |
 | `renderDraft` | One page with an in-memory body text replacement and selection/composition geometry | None |
+| `savedPdf` | Searchable PDF from the saved version's screen trees | None |
 
 Edits still return a serialized checkpoint for history and saving. After an edit, the editor marks the checkpoint digest as already loaded, so the next frame renders from memory without reopening the document. The editor rejects a checkpoint that changes any other part or body text. In that case it closes the worker and repeats the request on the legacy path. Ordinary edits can preserve existing soft breaks. Changes to soft breaks, character size runs typed into a draft, cells, and protected documents use the existing editing path. The desktop canvas displays the last accepted native page while a draft is in flight. The pixels and body coordinates are installed together after checking the session, page, revision, target, and input generation.
 

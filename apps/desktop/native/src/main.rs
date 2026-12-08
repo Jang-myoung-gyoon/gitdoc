@@ -4,6 +4,9 @@ mod agent_setup;
 mod bridge;
 mod bug_report;
 mod editor_fonts;
+mod frame_identity;
+#[cfg(all(test, target_os = "macos"))]
+mod hangul_saved_qa;
 mod office_editor;
 mod pages;
 mod paper;
@@ -199,46 +202,6 @@ fn python(root: &Path, shared: Option<&Path>) -> OsString {
     OsString::from(if cfg!(windows) { "python" } else { "python3" })
 }
 
-fn font_directories() -> Vec<PathBuf> {
-    let home = env::var_os("HOME").map(PathBuf::from);
-    let mut dirs: Vec<_> = env::var_os("DOCVERS_FONT_DIRS")
-        .map(|value| env::split_paths(&value).collect())
-        .unwrap_or_default();
-    if cfg!(target_os = "macos") {
-        dirs.extend(home.map(|path| path.join("Library/Fonts")));
-        dirs.extend(
-            [
-                "/Library/Fonts",
-                "/System/Library/Fonts",
-                "/System/Library/Fonts/Supplemental",
-            ]
-            .map(PathBuf::from),
-        );
-    } else if cfg!(windows) {
-        dirs.extend(
-            env::var_os("LOCALAPPDATA")
-                .map(|path| PathBuf::from(path).join("Microsoft/Windows/Fonts")),
-        );
-        dirs.push(
-            PathBuf::from(env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
-                .join("Fonts"),
-        );
-    } else {
-        dirs.extend(home.map(|path| path.join(".local/share/fonts")));
-        dirs.extend(
-            [
-                "/usr/share/fonts",
-                "/usr/local/share/fonts",
-                "/usr/share/fonts/opentype/noto",
-                "/usr/share/fonts/truetype/dejavu",
-            ]
-            .map(PathBuf::from),
-        );
-    }
-    dirs.retain(|path| path.is_dir());
-    dirs
-}
-
 fn configure(ctx: &egui::Context) {
     let preferred = if cfg!(target_os = "macos") {
         &["AppleSDGothicNeo.ttc", "AppleGothic.ttf"][..]
@@ -247,7 +210,7 @@ fn configure(ctx: &egui::Context) {
     } else {
         &["NotoSansCJK-Regular.ttc", "DejaVuSans.ttf"][..]
     };
-    let directories = font_directories();
+    let directories = editor_fonts::font_directories();
     let custom = env::var_os("DOCVERS_UI_FONT").map(PathBuf::from);
     let candidates = custom
         .into_iter()

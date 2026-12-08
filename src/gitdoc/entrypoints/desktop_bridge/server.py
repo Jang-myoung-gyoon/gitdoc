@@ -36,8 +36,9 @@ from gitdoc.bootstrap import (
     reset_branch, resolve_view_branch, restore_revision, review_revision, save_document_edit, save_proposal,
     split_branch,
 )
+from gitdoc.domain.layout import NATIVE_ENGINE, uses_hangul_layout
 from gitdoc.domain.revisions import require
-from gitdoc.entrypoints.formats import export_version, preview_version
+from gitdoc.entrypoints.formats import export_version, preview_version, preview_version_with_layout
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
@@ -182,9 +183,11 @@ def view(doc, ids, mode="auto", row_key=None):
             previews = list(workers.map(inspect_preview, records))
     else:
         previews = [inspect_preview(record) for record in records]
-    counts, faults, paths, ratios = map(list, zip(*previews))
+    counts, faults, paths, ratios, layouts = map(list, zip(*previews))
     pairs, sources = comparison_pages(doc, ids, paths, counts)
     return dict(result, pages=len(pairs), pairs=pairs, sources=sources, counts=counts, faults=faults, paths=paths, ratios=ratios,
+                native_hangul=len(layouts) == 1 and (layouts[0] or {}).get("engine") == NATIVE_ENGINE,
+                layouts=layouts,
                 footers=footer_regions(paths, pairs), reused=reused_pages(paths, pairs),
                 substitute_fonts=poppler_available() and any(path and unembedded_fonts(Path(path)) for path in paths),
                 pdfium_directory=str(Path(pypdfium2_raw.__file__).resolve().parent),
@@ -209,14 +212,19 @@ def inspect_preview(record):
         def load():
             return content(record["document_id"], record["id"])
 
-        native = docx_reader_preview(record["sha256"], load) if record["extension"] == "docx" else None
-        path = native or page_path(record)
+        extension = record["extension"]
+        layout = None
+        if uses_hangul_layout(extension):
+            path, layout = preview_version_with_layout(extension, record["sha256"], load)
+        else:
+            native = docx_reader_preview(record["sha256"], load) if extension == "docx" else None
+            path = native or page_path(record)
         dimensions = page_dimensions(path)
         ratios = [height / width if width > 0 and 0 < height / width < 100 else 1.4
                   for width, height in dimensions]
-        return len(dimensions), "", str(path), ratios
+        return len(dimensions), "", str(path), ratios, None if layout is None else layout.describe()
     except Exception as error:
-        return 0, str(error), None, []
+        return 0, str(error), None, [], None
 
 
 def page_notes(doc, version, number):
@@ -235,8 +243,20 @@ def cached_preview_pdf(path):
     return path.suffix == ".pdf" and path.parent in (CACHE.resolve(), CACHE.resolve() / "docx-rust")
 
 
-def font_raster(path, number):
+def font_raster(path, number, doc=None, version=None):
     source = Path(path).resolve()
+    if doc is not None and version is not None and source.parent == CACHE.resolve() / "hangul-native":
+        from gitdoc.bootstrap import render_saved_hangul_page
+
+        record, = versions(doc, [version])
+        if not source.name.startswith(f"{record['extension']}-{record['sha256']}-"):
+            raise ValueError("한글 미리보기 버전이 변경되었습니다.")
+        layout = render_saved_hangul_page(record, number, page_dimensions(source))
+        if layout.page is not None:
+            output = Path(font_raster_folder().name) / "page.png"
+            output.write_bytes(layout.page.png)
+            return str(output)
+        return None
     if not cached_preview_pdf(source):
         raise ValueError("미리보기 파일 경로를 확인하세요.")
     output = Path(font_raster_folder().name) / "page.png"
