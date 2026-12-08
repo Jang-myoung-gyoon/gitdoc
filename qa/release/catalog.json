@@ -753,7 +753,9 @@
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/page-alignment",
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/pdf-page-changes",
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview",
-        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>.png"
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>.png",
+        "src/gitdoc/application/use_cases/layout.py",
+        "src/gitdoc/adapters/documents/hangul_layout.py"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -778,7 +780,8 @@
       },
       "regression_sources": [
         "tests/test_recorded_insertions.py",
-        "tests/test_pdf_visual_changes.py"
+        "tests/test_pdf_visual_changes.py",
+        "tests/test_layout_use_cases.py"
       ],
       "backlog": {
         "owner": "ui",
@@ -1645,7 +1648,9 @@
         "src/gitdoc/domain/versioning.py",
         "src/gitdoc/entrypoints/cli/commands.py#optimize-storage",
         "version_reader.py",
-        "engines/version-reader/src/main.rs"
+        "engines/version-reader/src/main.rs",
+        "engines/version-reader/src/application.rs",
+        "engines/version-reader/src/adapters/sqlite.rs"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",

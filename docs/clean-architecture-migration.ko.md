@@ -43,6 +43,43 @@
 | Windows x64 | 설치 및 업그레이드 CI에 새 경로를 연결했다. 로컬 macOS 작업 트리에서 Windows 설치·업데이트는 미실행이다. |
 | Axum | CI에서 같은 합성 DB로 Flask/Axum HTTP 계약을 재생한다. 로컬에서는 Cargo의 crates.io DNS 조회와 루프백 바인딩이 제한돼 Axum 실행이 남았다. |
 
+## 5~7단계 공통 조판·Rust 의존 경계·종합 검사
+
+기준판은 3·4단계 통합 후보 `a15e7f6c48972346d32d75ad6cbd652fb7a40c68`(architecture 기준 `9db837e2bf891d77a3b62b91499185556117f094` 포함)이고, 공식 main은 `4590885c07986fc3ad46ffa26ee42e36169151ba`이다. 4단계는 취소되지 않았으므로 보존 커밋 이관은 없다.
+
+### 5단계 저장본 공통 조판
+
+| 경로 | 내용 |
+| --- | --- |
+| `src/gitdoc/domain/layout.py` | 저장본 키(콘텐츠 SHA-256·형식·엔진 정책), 쪽 결과(`RenderedPage`), 폴백 사유(`LayoutFallback`)와 쪽 수·규격 일치 규칙 |
+| `src/gitdoc/application/ports/layout.py` | `LayoutEngine`(정책·허용 검사·열기)과 문서 메모리 세션 `LayoutSession`(쪽 렌더·닫기) 포트 |
+| `src/gitdoc/application/use_cases/layout.py` | `SavedPageLayouts`: SHA+정책 키의 쪽 캐시, 버전별 메모리 세션 재사용(LRU 2개), 원본 SHA 확인 후에만 엔진을 열고 실패·한도 초과·불일치는 사유와 함께 변환기 경로로 돌린다. 원본 바이트는 읽기만 한다. |
+| `src/gitdoc/adapters/documents/hangul_layout.py` | `engines/hangul-native` 워커(`render` passive)를 포트로 감싼 어댑터. 정책은 워커 바이너리와 글꼴 디렉터리의 크기·수정 시각 해시다. |
+| `src/gitdoc/bootstrap.py` | 워커 경로가 바뀌면 캐시를 새로 만드는 프로세스 단일 `SavedPageLayouts`와 잠금 |
+
+웹 `GET …/preview/<page>.png`, MCP `render_document_page`와 `get_preview_info`는 단일 HWP·HWPX 버전에서 이 유스케이스를 거친다. 공통 조판의 쪽 수와 쪽 규격(허용 오차 1pt)이 이미 공개한 쪽 목록과 같을 때만 워커 픽셀을 쓰고, 그렇지 않으면 기존 래스터를 쓰며 사유를 남긴다. 웹 PNG는 `X-GitDoc-Layout` 헤더, 웹 미리보기 JSON과 MCP 결과는 `layout`(`engine`, `page_count`, `fallback_reason`, `fallback_detail`)으로 보고한다. 두 버전 정렬 비교는 내보낸 쪽 쌍을 유지하므로 `aligned_comparison` 사유를 쓴다. 다른 형식의 응답은 바뀌지 않는다. 워커가 없는 환경(Windows·Linux CI)은 `engine_unavailable`로 기존 경로를 그대로 쓴다.
+
+남은 범위: PDF 내보내기는 아직 rhwp `export-pdf` 변환기를 쓴다(워커가 PDF를 내지 않음). 데스크톱 저장본 보기는 Rust PDFium 경로, 데스크톱 편집은 기존 상주 워커·초안 경로(`engines/hangul-native/README.md`)를 그대로 쓰며 이번 변경에서 편집 리비전·IME·선택 상태를 새 도메인 객체로 옮기지 않았다. 픽셀·좌표 비교와 입력→렌더 p50/p95 측정은 실행 환경의 검증 단계에서 수행한다.
+
+### 6단계 Rust 의존 방향
+
+`engines/version-reader`를 `domain`(무결성 규칙·코덱·델타), `ports`(`VersionStore`), `application`(내용·객체·이력 읽기), `adapters::sqlite`(rusqlite), `entrypoints::cli`(인자·표준 출력·종료 코드)로 나눴다. CLI 출력, 메시지와 종료 코드는 기존과 같다. 단위 검사는 메모리 더블로 실행하며 rusqlite를 쓰지 않는다. 같은 합성 저장소를 메모리 더블과 인메모리 SQLite 어댑터에 적용하는 공통 계약 `application::contract::check`를 두 구현이 모두 통과해야 한다.
+
+`tests/test_rust_boundaries.py`는 추적·미추적 Rust 파일 전부를 등록 크레이트와 계층에 배정하고 `use`·경로 참조를 해석한다. 안쪽 계층은 안쪽 모듈, I/O 없는 표준 라이브러리, 크레이트가 지정한 순수 계산 크레이트(`flate2`, `sha2`, 포트는 없음)만 쓸 수 있다. `std::{fs, net, process, env, thread, os}`와 표준 입출력은 금지한다. 어댑터는 진입점을 참조할 수 없다. 미등록 크레이트, 계층형 크레이트의 미분류 파일과 크레이트 루트 누락도 실패한다. 주석·문자열 안의 경로는 무시하며 합성 위반 12건이 모두 검출되는지 같은 테스트가 확인한다.
+
+| 크레이트 | 배정 |
+| --- | --- |
+| `engines/version-reader` | 파일별 5계층(미분류 금지) |
+| `apps/desktop/native` | eframe 화면·IPC·인쇄·업데이트는 진입점, `src/paper.rs`(쪽 배치 규칙)는 도메인 |
+| `apps/local-web` | Axum 서버는 진입점, `src/routing.rs`(읽기 경로 판정)는 도메인 |
+| `engines/hangul-native`, `engines/pdf-tools` | rhwp·Skia·lopdf·셰이핑을 감싼 어댑터 |
+
+데스크톱 크레이트의 업무 규칙 대부분은 아직 화면 모듈 안에 있다. 이후 추출하는 모듈은 이 표에 안쪽 계층으로 등록해 같은 검사를 받는다.
+
+### 7단계 검사 연결
+
+`Document editor regression`의 `release-catalog` 작업이 모든 PR과 main 푸시에서 `test_*_boundaries.py`(Python·Rust 의존 방향)를 실행한다. core 묶음은 `test_layout_*.py`와 `test_rust_boundaries.py`를 추가로 실행하고 기존처럼 `cargo test`로 버전 도구의 단위·계약 검사를 실행한다. 출시 QA 목록의 비교·미리보기 항목과 저장 최적화 항목에 새 소스와 회귀 테스트를 연결했다.
+
 ## 네이티브, 외부 도구 및 배포 기준선
 
 | 기준 경로 | 현재 의존 방향 | 이관 |
