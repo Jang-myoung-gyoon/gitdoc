@@ -1,48 +1,14 @@
 """Write operations shared by the web, desktop and MCP interfaces."""
 
-from datetime import datetime, timezone
-
-import revision_use_cases
-from revision_domain import MissingEntity, reason_for, require
-from editing import MODES, edit_pdf, modify_document
+import gitdoc_src  # noqa: F401
+from gitdoc.bootstrap import review_revision, save_document_edit, save_proposal
+from gitdoc.domain.revisions import MissingEntity, reason_for, require
+from gitdoc.domain.versioning import next_label
 from store import (
     ANCESTORS, UPLOAD_FIELDS, append_version, database, detached_branch_document, find_branch,
     find_version, first_parent_ids, merge_state, move_head, new_branch, pack_legacy_version,
-    revision_transaction, split_origin,
+    split_origin,
 )
-from uploads import MAX_FILE, prepare_upload
-from versioning import next_label
-
-
-class EditingAdapter:
-    def mode(self, extension):
-        return MODES.get(extension)
-
-    def edit(self, extension, content, fields, source, *, worksheet_pilot):
-        if extension == "pdf":
-            return edit_pdf(content, fields, source)
-        return modify_document(extension, content, fields, MAX_FILE, worksheet_pilot=worksheet_pilot), None
-
-
-def utc_timestamp():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def save_proposal(document_id, name, base, upload, reason, *, page_edit=None, use_workspace_policy=False):
-    return revision_use_cases.propose(revision_transaction, document_id, name, base, upload, reason,
-                                      page_edit=page_edit, use_workspace_policy=use_workspace_policy)
-
-
-def save_document_edit(document_id, name, base, fields, reason, expected_mode=None, *,
-                       source=None, use_workspace_policy=False, worksheet_pilot=False):
-    return revision_use_cases.save_edit(revision_transaction, EditingAdapter(), prepare_upload,
-                                        document_id, name, base, fields, reason, expected_mode,
-                                        source=source, use_workspace_policy=use_workspace_policy,
-                                        worksheet_pilot=worksheet_pilot)
-
-
-def review_revision(document_id, version_id, action, base, note=""):
-    return revision_use_cases.review(revision_transaction, utc_timestamp, document_id, version_id, action, base, note)
 
 
 def merge_revision(document_id, target_name, source_name, target_head, source_head, reason, resolution=None):

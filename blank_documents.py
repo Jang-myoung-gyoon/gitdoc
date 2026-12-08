@@ -21,7 +21,9 @@ from extract import ZIP_MARKERS
 from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, OFFICE_EDIT_FORMATS
 from odt_edit import blank_odt
 from preview import PreviewError, rhwp_command, run_converter
-from store import create_document, database, find_document, packaged_tool
+import gitdoc_src  # noqa: F401
+from gitdoc.adapters.storage.sqlite_repository import packaged_tool
+from gitdoc.bootstrap import register_document
 from uploads import MAX_FILE, prepare_upload, read_local_file
 
 BLANK_FORMATS = ("docx", "pptx", "xlsx", "pdf", "hwp", "hwpx", "odt", *OFFICE_EDIT_FORMATS,
@@ -188,8 +190,6 @@ def create_from_template(title, file):
 def register_new(filename, data):
     upload = prepare_upload(filename, data)
     title = Path(filename).stem
-    with database(write=True) as db:
-        document = create_document(db, title, upload)
-        version = find_document(db, document)["current_id"]
+    document, version = register_document(title, upload)
     return {"document_id": document, "version_id": version, "version_label": "v1.0.0",
             "desktop_url": desktop_url(document_path(document, version=version))}

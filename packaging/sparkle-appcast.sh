@@ -5,7 +5,7 @@ set -eu
 seed=$GITDOC_SPARKLE_PRIVATE_SEED
 unset GITDOC_SPARKLE_PRIVATE_SEED
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop/native/Cargo.toml | head -n 1)
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop/native/Cargo.toml | head -n 1)
 case "$version" in *[!0-9.]*|'') exit 1 ;; esac
 image="GitDoc-$version-macos-arm64.dmg"
 codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "dist/$image"

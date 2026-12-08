@@ -9,7 +9,7 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef ProductIcon
-  #define ProductIcon AddBackslash(SourcePath) + "..\desktop\icons\gitdoc.ico"
+  #define ProductIcon AddBackslash(SourcePath) + "..\apps\desktop\icons\gitdoc.ico"
 #endif
 
 [Setup]

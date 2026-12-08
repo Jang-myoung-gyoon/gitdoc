@@ -8,7 +8,7 @@ Contract, identical for both adapters:
 * ``history(db, branch) -> list[dict]``: ``store.branch_history(db, branch)`` rows as dicts, same
   columns and order.
 
-The Rust adapter (``desktop/version_reader``, rusqlite) is opt-in with ``GITDOC_VERSION_READER=rust``.
+The Rust adapter (``engines/version-reader``, rusqlite) is opt-in with ``GITDOC_VERSION_READER=rust``.
 It only opens the SQLite file read-only; schema, codec selection and deduplication rules stay in
 ``store.py``/``version_objects.py``. Any other outcome (no binary, process or SQLite error, lock
 timeout, stale branch head, unexpected column type, malformed output) re-runs the same request

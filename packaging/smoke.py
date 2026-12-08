@@ -3,6 +3,7 @@
 Run as: <bundled python> packaging/smoke.py <engine folder> <install folder> [--skip-native]
 """
 
+import asyncio
 import io
 import json
 import os
@@ -37,7 +38,7 @@ def check_macos_metadata(install):
         raise SystemExit(f"smoke: invalid {plist}: {error}") from None
     check(isinstance(metadata, dict), f"invalid {plist}: expected a dictionary")
 
-    manifest = Path(__file__).resolve().parents[1] / "desktop/native/Cargo.toml"
+    manifest = Path(__file__).resolve().parents[1] / "apps/desktop/native/Cargo.toml"
     try:
         with manifest.open("rb") as stream:
             version = tomllib.load(stream)["package"]["version"]
@@ -109,6 +110,58 @@ def check_pdf_reflow(call, folder):
 
 # The package must ignore the user's own Python settings, as the app starts it.
 ISOLATED = ["-E", "-s", "-B"]
+# Published launchers and the src/gitdoc/entrypoints module each one must delegate to.
+ENTRY_POINTS = {"docvers": "gitdoc.entrypoints.cli.commands", "app": "gitdoc.entrypoints.web.app",
+                "mcp_server": "gitdoc.entrypoints.mcp.server",
+                "desktop.bridge": "gitdoc.entrypoints.desktop_bridge.server"}
+
+
+def check_entry_points(app, python, env):
+    web = app / "src/gitdoc/entrypoints/web"
+    check((web / "templates/index.html").is_file() and (web / "static/app.css").is_file(),
+          "the web templates or static files are missing")
+    check(not (app / "templates").exists() and not (app / "static").exists(),
+          "the engine still ships root templates/ or static/")
+    script = ("import importlib, json, sys\n"
+              "import gitdoc_src\n"
+              "entries = json.loads(sys.argv[1])\n"
+              "aliased = {name: importlib.import_module(name) is importlib.import_module(target)\n"
+              "           for name, target in entries.items()}\n"
+              "web = importlib.import_module('app')\n"
+              "client = web.app.test_client()\n"
+              "pages = {path: client.get(path).status_code for path in ('/healthz', '/static/app.css')}\n"
+              "print(json.dumps([aliased, pages, web.app.template_folder, web.app.static_folder]))\n")
+    output = subprocess.run([python, *ISOLATED, "-c", script, json.dumps(ENTRY_POINTS)], cwd=app, env=env,
+                            check=True, stdout=subprocess.PIPE).stdout
+    aliased, pages, templates, static = json.loads(output)
+    check(all(aliased.values()), f"a launcher does not delegate to its entry point: {aliased}")
+    check(pages == {"/healthz": 200, "/static/app.css": 200}, f"the installed web routes failed: {pages}")
+    check(Path(templates).resolve() == web / "templates" and Path(static).resolve() == web / "static",
+          "the web app serves resources from outside its entry point")
+    tools = json.loads(subprocess.run([python, *ISOLATED, str(app / "docvers.py"), "tool"], cwd=app, env=env,
+                                      check=True, stdout=subprocess.PIPE).stdout)
+    check({"search_documents", "edit_revision", "review_draft"} <= {tool["name"] for tool in tools},
+          "the CLI does not list the MCP tools")
+    print(f"entry points delegate to src/gitdoc/entrypoints; web resources and {len(tools)} MCP tools load")
+
+
+async def check_mcp(app, python, env, document):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    settings = StdioServerParameters(command=str(python),
+                                     args=[*ISOLATED, str(app / "mcp_server.py"), "--read-only"],
+                                     cwd=str(app), env=env)
+    async with asyncio.timeout(60), stdio_client(settings) as (reader, writer), ClientSession(reader, writer) as client:
+        initialized = await client.initialize()
+        check(initialized.serverInfo.name == "document-versions", "the bundled MCP server did not initialize")
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        check("search_documents" in tools and "edit_revision" not in tools,
+              "the bundled MCP server returned the wrong read-only tool set")
+        result = await client.call_tool("search_documents", {"query": "smoke"})
+        check(not result.isError and any(row["id"] == document for row in result.structuredContent["documents"]),
+              "the bundled MCP server did not read the document written by the bridge")
+    print("MCP stdio initialized, listed tools and found the synthetic document")
 
 
 def main():
@@ -154,9 +207,16 @@ def check_engine(app, install, launcher, python, native, home):
         check(Path(paths["python"]).resolve() == python, f"the app would start {paths['python']}")
         print("gitdoc-desktop resolves the bundled engine and Python")
 
+    source = app / "src"
+    # __main__ modules start their entry point when imported; the launchers below cover them.
+    product = sorted(".".join(path.relative_to(source).with_suffix("").parts).removesuffix(".__init__")
+                     for path in (source / "gitdoc").rglob("*.py") if path.name != "__main__.py")
+    check("gitdoc.bootstrap" in product, "the src/gitdoc product package is missing")
+    check_entry_points(app, python, env)
     modules = sorted(path.stem for path in app.glob("*.py")) + sorted(
-        f"desktop.{path.stem}" for path in (app / "desktop").glob("*.py"))
+        f"desktop.{path.stem}" for path in (app / "desktop").glob("*.py")) + product
     script = ("import importlib, json, sys\n"
+              "import gitdoc_src\n"
               "files = [importlib.import_module(name).__file__ for name in sys.argv[1:]]\n"
               "import store\n"
               "print(json.dumps([files, str(store.DATABASE), store.PACKAGED]))\n")
@@ -210,6 +270,7 @@ def check_engine(app, install, launcher, python, native, home):
         listed = subprocess.run([python, *ISOLATED, str(app / "docvers.py"), "list"], cwd=folder, env=env, check=True,
                                 stdout=subprocess.PIPE).stdout.decode("utf-8", errors="replace")
         check("smoke" in listed, "the CLI reads a different database")
+        asyncio.run(check_mcp(app, python, env, doc))
         if native:
             rotate = ("import sys\nfrom pdf_edit import edit_pdf_bytes\n"
                       "original = open(sys.argv[1], 'rb').read()\n"

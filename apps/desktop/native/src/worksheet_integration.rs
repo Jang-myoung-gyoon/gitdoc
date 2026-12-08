@@ -67,7 +67,7 @@ fn worksheet_pilot_edit_history_save_and_reopen() {
         .parse()
         .unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+        .join("../../..")
         .canonicalize()
         .unwrap();
     let python = crate::python(&root, None);

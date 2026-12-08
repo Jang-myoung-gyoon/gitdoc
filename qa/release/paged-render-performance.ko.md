@@ -174,7 +174,7 @@ Windows, 설치본 창, 운영 변환기의 초기 캐시 성공, 팝플러 성�
 - 별도 DOCX 중간 줄바꿈 픽셀 검사에서 기준과 후보 모두 렌더 확정 및 재열기 후 동일한 보호 구간 186픽셀이 달라졌다. 이 기준 회귀와, 첫 쪽 굵게 적용 후 둘째 쪽의 보호 픽셀이 모두 유지된 이번 검사의 결과를 각각 기록했다.
 - 네이티브 편집기 테스트 48개, 새 페이지 렌더 검사 4개, DOCX 명령 검사 9개, 출시 QA 목록 검사 3개가 통과했다. 합성 DB로 실행한 헤드리스 브리지 PID의 종료를 확인했다.
 
-재실행에는 `DOCVERS_DB`에 아직 존재하지 않는 절대 경로, `DOCVERS_QA_FIXTURES`에 `fixture.hwp`, `fixture.hwpx`, `fixture.docx`가 있는 폴더, `DOCVERS_QA_FORMAT`에 실행할 확장자를 지정한다. 첫 문단은 `Fixture 000`으로 시작해야 한다. `cargo test --manifest-path desktop/native/Cargo.toml paged_editor_input_to_frame -- --ignored --nocapture`는 프레임 시각과 실제 텍스처 업로드 범위를 JSON으로 기록한다. 같은 합성 자료를 사용한 브리지 계측 로그와 프레임 로그는 이 작업 트리의 `.build/paged-render-qa`에 있다.
+재실행에는 `DOCVERS_DB`에 아직 존재하지 않는 절대 경로, `DOCVERS_QA_FIXTURES`에 `fixture.hwp`, `fixture.hwpx`, `fixture.docx`가 있는 폴더, `DOCVERS_QA_FORMAT`에 실행할 확장자를 지정한다. 첫 문단은 `Fixture 000`으로 시작해야 한다. `cargo test --manifest-path apps/desktop/native/Cargo.toml paged_editor_input_to_frame -- --ignored --nocapture`는 프레임 시각과 실제 텍스처 업로드 범위를 JSON으로 기록한다. 같은 합성 자료를 사용한 브리지 계측 로그와 프레임 로그는 이 작업 트리의 `.build/paged-render-qa`에 있다.
 
 ## 독립 검증 재시도
 

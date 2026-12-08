@@ -14,11 +14,18 @@ from gitdoc_dev_graph.models import STAGE_MODELS
 
 WORKTREE_REGISTRATION = Lock()
 
+DESKTOP_MANIFEST = "apps/desktop/native/Cargo.toml"
+LEGACY_DESKTOP_MANIFEST = "desktop/native/Cargo.toml"
+
+
+def desktop_manifest(root):
+    return DESKTOP_MANIFEST if (root / DESKTOP_MANIFEST).is_file() else LEGACY_DESKTOP_MANIFEST
+
 
 PROFILES = {
     "docs": None,
     "python": ("python", "-m", "unittest", "discover", "-s", "tests", "-v"),
-    "desktop": ("cargo", "test", "--locked", "--manifest-path", "desktop/native/Cargo.toml"),
+    "desktop": ("cargo", "test", "--locked", "--manifest-path", DESKTOP_MANIFEST),
     "browser": ("node", "tests/test_browser_scroll.cjs"),
 }
 
@@ -175,6 +182,8 @@ def validate(path, base, profile, python):
     if command := PROFILES[profile]:
         if command[0] == "python":
             command = (python, *command[1:])
+        elif profile == "desktop":
+            command = (*command[:-1], desktop_manifest(Path(path)))
         checks.append(run_check(path, profile, command))
     return checks
 
