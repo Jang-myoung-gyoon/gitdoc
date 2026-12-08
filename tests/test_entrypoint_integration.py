@@ -1,5 +1,6 @@
 """Phase 3 and phase 4 together: published launchers run the src/gitdoc entry points, those entry
-points reach history, comparison, original reads, branches and exports through the use cases, and
+points reach history, comparison, original reads, branches, previews and exports through the use cases
+and the format renderer, and
 the Rust workers resolve under apps/desktop/native and engines/.
 
 The flow runs in a child process against a synthetic SQLite database so that the published
@@ -52,6 +53,27 @@ spy("desktop", desktop, "resolve_view_branch", "read_full_history", "read_first_
 spy("mcp", mcp, "read_history_page", "load_comparison", "compare_text", "compare_branch_heads",
     "read_comparison_version", "create_branch")
 spy("cli", cli, "read_version", "read_comparison_version", "compare_text")
+spy("mcp", mcp, "save_file")
+
+# The format renderer is the phase 3 preview port; a synthetic two-page PDF stands in for the
+# converter so the test proves each entry point routes previews and PDF exports through it.
+from pypdf import PdfWriter
+rendered = work / "rendered.pdf"
+pdf = PdfWriter()
+pdf.add_blank_page(200, 300)
+pdf.add_blank_page(200, 300)
+with rendered.open("wb") as handle:
+    pdf.write(handle)
+report["previews"] = []
+
+def renderer(label):
+    def render(extension, digest, load_content, **options):
+        report["previews"].append([label, extension, load_content().decode()])
+        return rendered
+    return render
+
+desktop.preview_version = renderer("desktop")
+web.preview_version = renderer("web")
 
 def run_cli(*args):
     sys.argv = ["docvers", "-C", str(work), *args]
@@ -73,6 +95,13 @@ report["mcp_history"] = [row["id"] for row in tool("list_versions", document_id=
 report["mcp_compare"] = tool("compare_versions", document_id=1, base_version_id=1, target_version_id=2)["lines"]
 report["mcp_branch"] = tool("create_document_branch", document_id=1, name=" Work ", start_version_id=2)["branch"]["name"]
 report["mcp_branches"] = tool("compare_branches", document_id=1, target="main", source="work")["merge_state"]
+report["mcp_export"] = tool("export_document", document_id=1, version_id=2, output_path=str(work / "mcp-v2.pdf"))
+report["mcp_export_pdf"] = (work / "mcp-v2.pdf").read_bytes() == rendered.read_bytes()
+report["mcp_export_csv"] = tool("export_document", document_id=1, version_id=2,
+                                output_path=str(work / "mcp-v2.csv"))["format"]
+report["mcp_export_csv_bytes"] = (work / "mcp-v2.csv").read_bytes().decode()
+report["mcp_reject"] = run_cli("tool", "export_document", "--json", json.dumps(
+    {"document_id": 1, "version_id": 2, "output_path": str(work / "mcp-v2.txt"), "format": "pdf"}))[0]
 
 requests = [
     {"op": "detail", "params": {"doc": 1}},
@@ -81,6 +110,7 @@ requests = [
     {"op": "save", "params": {"doc": 1, "version": 1, "path": str(work / "v1.txt"), "format": "csv"}},
     {"op": "branch", "params": {"doc": 1, "name": " Desk ", "start": 1}},
     {"op": "branch_compare", "params": {"doc": 1, "target": "main", "source": "work"}},
+    {"op": "save", "params": {"doc": 1, "version": 2, "path": str(work / "v2.pdf"), "format": "pdf"}},
 ]
 stdin, stdout = sys.stdin, sys.stdout
 sys.stdin = io.TextIOWrapper(io.BytesIO("".join(json.dumps(r) + "\n" for r in requests).encode()))
@@ -99,17 +129,20 @@ report["bridge"] = {
     "save": replies[2].get("result"), "saved": (work / "v1.csv").read_bytes().decode(),
     "rejected": replies[3].get("error"), "branch": replies[4].get("result"),
     "state": replies[5]["result"]["state"],
+    "pdf": replies[6].get("result"), "pdf_bytes": (work / "v2.pdf").read_bytes() == rendered.read_bytes(),
 }
 
 client = web.app.test_client()
 pages = {}
 for url in ("/documents/1", "/documents/1/compare?base=1&target=2",
             "/documents/1/branches/compare?target=main&source=work", "/documents/1/versions/1/file",
-            "/static/app.css", "/static/gitdoc-64.png", "/healthz"):
+            "/static/app.css", "/static/gitdoc-64.png", "/healthz", "/documents/1/versions/2/preview/export.pdf"):
     response = client.get(url)
     pages[url] = response.status_code
     if url.endswith("/file"):
         report["web_file"] = response.data.decode()
+    if url.endswith("export.pdf"):
+        report["web_pdf"] = response.data == rendered.read_bytes()
     if "compare?base" in url:
         report["web_compare"] = "데이터!B2" in response.get_data(as_text=True)
     response.close()
@@ -149,7 +182,7 @@ class EntrypointIntegrationTests(unittest.TestCase):
             "desktop.read_comparison_version", "desktop.compare_text", "desktop.compare_branch_heads",
             "desktop.export_version", "desktop.create_document_branch",
             "mcp.read_history_page", "mcp.load_comparison", "mcp.compare_text", "mcp.compare_branch_heads",
-            "mcp.read_comparison_version", "mcp.create_branch",
+            "mcp.read_comparison_version", "mcp.create_branch", "mcp.save_file",
             "cli.read_version", "cli.read_comparison_version", "cli.compare_text",
         }
         self.assertEqual(expected - set(report["calls"]), set())
@@ -171,6 +204,18 @@ class EntrypointIntegrationTests(unittest.TestCase):
         self.assertEqual(set(report["web"].values()), {200}, report["web"])
         self.assertEqual(report["web_file"].encode(), BEFORE)
         self.assertTrue(report["web_compare"])
+        # Phase 3 previews and PDF exports reach the format renderer from every entry point.
+        second = SECOND.decode()
+        self.assertEqual(bridge["pdf"], "pdf")
+        self.assertTrue(bridge["pdf_bytes"])
+        self.assertEqual((report["mcp_export"]["format"], report["mcp_export"]["version_id"]), ("pdf", 2))
+        self.assertTrue(report["mcp_export_pdf"])
+        self.assertEqual(report["mcp_export_csv"], "csv")
+        self.assertEqual(report["mcp_export_csv_bytes"].encode(), SECOND)
+        self.assertEqual(report["mcp_reject"], 1)
+        self.assertTrue(report["web_pdf"])
+        self.assertIn(["desktop", "csv", second], report["previews"])
+        self.assertIn(["web", "csv", second], report["previews"])
         self.assertIn("수정됨", report["cli_status"])
         self.assertIn("+데이터!B2  '5'", report["cli_diff"])
 
@@ -180,9 +225,13 @@ class EngineLocationTests(unittest.TestCase):
         import tomllib
 
         import pdf_edit
-        from gitdoc.adapters.documents import docx_worker, pdf_worker
+        import preview
+        from gitdoc.adapters.documents import docx_worker, pdf_worker, preview as renderer
+        from gitdoc.entrypoints import formats
 
         self.assertIs(pdf_edit, pdf_worker)
+        self.assertIs(preview, renderer)
+        self.assertIs(formats.preview_version, renderer.preview_path)
         manifest_dir = ROOT / "apps" / "desktop" / "native"
         self.assertEqual(pdf_worker.PROJECT, manifest_dir)
         manifest = tomllib.loads((manifest_dir / "Cargo.toml").read_text(encoding="utf-8"))
