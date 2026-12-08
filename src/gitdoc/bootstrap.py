@@ -104,6 +104,10 @@ def read_comparison_version(db, document_id, version_id, *, content=False):
     return history.read_comparison_version(SQLiteRevisions(db), document_id, version_id, content=content)
 
 
+def read_version(db, document_id, version_id, *, content=False):
+    return history.read_version(SQLiteRevisions(db), document_id, version_id, content=content)
+
+
 def compare_versions(db, document_id, base, target, *, content=False):
     return history.compare_versions(SQLiteRevisions(db), document_id, base, target, content=content)
 

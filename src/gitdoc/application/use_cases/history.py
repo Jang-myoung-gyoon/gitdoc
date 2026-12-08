@@ -18,6 +18,10 @@ def read_first_parents(repo: HistoryRepository, head):
     return repo.first_parents(head)
 
 
+def read_version(repo: HistoryRepository, document_id, version_id, *, content=False):
+    return repo.version(document_id, version_id, content=content)
+
+
 def read_comparison_version(repo: HistoryRepository, document_id, version_id, *, content=False):
     return repo.comparison_version(document_id, version_id, content=content)
 

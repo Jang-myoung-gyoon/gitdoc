@@ -25,14 +25,14 @@ import gitdoc_src  # noqa: F401
 from gitdoc.bootstrap import register_document as register_revision_document
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, compare_versions as load_comparison, create_branch, merge_revision,
-    read_comparison_version, read_history_page,
+    read_comparison_version, read_history_page, read_version as load_version,
     reset_branch, restore_revision, review_revision, save_document_edit, save_proposal, split_branch,
 )
 from gitdoc.domain.revisions import MissingEntity
 from preview import PreviewError, page_dimensions
 from store import (
     branch_list, database, find_branch, find_document, initialize,
-    find_version, search_documents as find_documents, split_origin,
+    search_documents as find_documents, split_origin,
 )
 
 from uploads import load_local_file
@@ -496,7 +496,7 @@ def list_docx_tracked_changes(document_id: int, version_id: int, offset: Offset 
 
 def version_result(document_id, version_id):
     with database(readonly=True) as db:
-        item = require(find_version(db, document_id, version_id), "버전")
+        item = require(load_version(db, document_id, version_id), "버전")
     path = document_path(document_id, base=item["base_id"], target=version_id) if item["base_id"] else (
         document_path(document_id, version=version_id)
     )
