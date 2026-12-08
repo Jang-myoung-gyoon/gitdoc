@@ -259,11 +259,14 @@ class LayoutEngineContractTests(unittest.TestCase):
         engine = native_layout_engine()
         if engine is None or not fixtures:
             self.skipTest("set DOCVERS_NATIVE_HANGUL_WORKER and DOCVERS_NATIVE_HANGUL_QA_FIXTURES on macOS")
-        for name in ("single.hwp", "single.hwpx", "table-shape.hwp", "table-shape.hwpx"):
-            path = Path(fixtures) / name
-            if path.is_file():
-                with self.subTest(fixture=name):
-                    self.check_engine(engine, path.suffix[1:], path.read_bytes())
+        for extension in ("hwp", "hwpx"):
+            single = Path(fixtures) / f"single.{extension}"
+            multi = Path(fixtures) / f"multi.{extension}"
+            if not multi.is_file():
+                multi = Path(fixtures) / f"table-shape.{extension}"
+            for path in (single, multi):
+                with self.subTest(fixture=path.name):
+                    self.check_engine(engine, extension, path.read_bytes())
 
 
 class LayoutEntrypointTests(unittest.TestCase):

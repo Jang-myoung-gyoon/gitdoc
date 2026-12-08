@@ -240,11 +240,15 @@ def font_raster_folder():
 
 
 def cached_preview_pdf(path):
-    return path.suffix == ".pdf" and path.parent in (CACHE.resolve(), CACHE.resolve() / "docx-rust")
+    cache = CACHE.resolve()
+    return path.suffix == ".pdf" and path.parent in (cache, cache / "docx-rust", cache / "hangul-native")
 
 
 def font_raster(path, number, doc=None, version=None):
     source = Path(path).resolve()
+    if not cached_preview_pdf(source):
+        raise ValueError("미리보기 파일 경로를 확인하세요.")
+    png = None
     if doc is not None and version is not None and source.parent == CACHE.resolve() / "hangul-native":
         from gitdoc.bootstrap import render_saved_hangul_page
 
@@ -253,14 +257,11 @@ def font_raster(path, number, doc=None, version=None):
             raise ValueError("한글 미리보기 버전이 변경되었습니다.")
         layout = render_saved_hangul_page(record, number, page_dimensions(source))
         if layout.page is not None:
-            output = Path(font_raster_folder().name) / "page.png"
-            output.write_bytes(layout.page.png)
-            return str(output)
-        return None
-    if not cached_preview_pdf(source):
-        raise ValueError("미리보기 파일 경로를 확인하세요.")
+            png = layout.page.png
+    if png is None:
+        png = preview_png(source, number, prefer_pdfium=source.parent != CACHE.resolve())
     output = Path(font_raster_folder().name) / "page.png"
-    output.write_bytes(preview_png(source, number, prefer_pdfium=source.parent != CACHE.resolve()))
+    output.write_bytes(png)
     return str(output)
 
 

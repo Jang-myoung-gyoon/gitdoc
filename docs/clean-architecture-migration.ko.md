@@ -87,6 +87,10 @@ macOS 출시 QA는 설치본의 rhwp로 합성 자료를 만든 뒤 같은 설�
 
 재검증은 패키징 방식으로 빌드한 macOS arm64 워커와 새 합성 DB를 사용했다. 재검증 로그, RGB·PDF 비교 결과, 범위 편집 증거와 워크트리 파일 해시는 `/private/tmp/gitdoc-integrated-recheck.5il70T`에 있다. 실제 로컬 HTTP 리스너는 루프백 바인딩에서 권한 오류 1을 반환했다. Flask WSGI 경로와 Axum 라우팅 단위 검사를 확인했다.
 
+독립 검증 후보 `a2acae801fa5fa2ff0dade918bb3fdd45c6b9b66`와 그래프 로직 HEAD `cb40a6905b13af4960ca082014b7971b7bc7f529`의 파일 내용이 같았다. 해당 바이너리와 수정된 브리지를 임시 앱 번들에서 재검증했다. 기존 경로·쪽 번호 호출도 공통 조판 PDF에서 PNG를 읽는다. 출시 QA에 `DOCVERS_NATIVE_HANGUL_QA_APP`을 지정하면 데스크톱은 설치된 `gitdoc-desktop --headless-bridge`로, 웹과 MCP는 같은 번들의 리소스에서 실행한다. 이번 재검증 결과는 `/private/tmp/gitdoc-integration-recheck.466i3m`에 있다. 실제 HTTP와 macOS 가속 성능, 서명된 macOS 및 Windows 설치본은 이 환경에서 확인하지 못했다.
+
+임시 번들의 조판·계약 검사 15개, Rust 의존 검사 6개, 버전 도구 단위·SQLite 계약 검사 10개, 출시 QA 검사 21개가 통과했다. rhwp 없이 컴파일한 순수 범위 편집 검사 2개와 Axum 라우팅 검사도 통과했다. Rust 데스크톱에서 저장본과 편집 픽셀이 일치했고, 오프스크린 IME·범위 서식·Undo/Redo·재열기를 두 형식에서 변환기 호출 0회로 확인했다. 합성 DB의 리비전 회귀는 26.120초에 20개 통과와 읽기 바이너리 관련 1개 건너뜀으로 끝났다. 같은 바이너리를 명시해 다시 실행한 트랜잭션 검사 8개에서 양쪽 리더로 스냅샷 재열기도 통과했다.
+
 ## 네이티브, 외부 도구 및 배포 기준선
 
 | 기준 경로 | 현재 의존 방향 | 이관 |

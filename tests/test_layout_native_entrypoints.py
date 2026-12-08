@@ -67,15 +67,15 @@ def generate_fixtures(folder, converter):
 
 
 @contextmanager
-def stdio(env, *args):
-    with subprocess.Popen([sys.executable, "-B", *args], cwd=ROOT, env=env, text=True,
+def stdio(env, command, *, cwd):
+    with subprocess.Popen(command, cwd=cwd, env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         def request(payload, response=True):
             process.stdin.write(json.dumps(payload) + "\n")
             process.stdin.flush()
             if response:
                 if not select.select([process.stdout], [], [], 45)[0]:
-                    raise TimeoutError(f"{args} did not answer")
+                    raise TimeoutError(f"{command} did not answer")
                 return json.loads(process.stdout.readline())
 
         try:
@@ -89,7 +89,7 @@ def stdio(env, *args):
                 process.wait()
                 raise
             if process.returncode != 0:
-                raise RuntimeError(f"{args} exited with code {process.returncode}")
+                raise RuntimeError(f"{command} exited with code {process.returncode}")
 
 
 def rgb(data):
@@ -100,6 +100,14 @@ def rgb(data):
 class NativeEntrypointParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.engine_root = ROOT
+        cls.desktop = [sys.executable, "-B", "-m", "desktop.bridge"]
+        if app := os.environ.get("DOCVERS_NATIVE_HANGUL_QA_APP"):
+            contents = Path(app).resolve(strict=True) / "Contents"
+            cls.engine_root = contents / "Resources" / "app"
+            if not (cls.engine_root / "PACKAGED").is_file():
+                raise ValueError(f"Missing installed engine in {contents}")
+            cls.desktop = [str(contents / "MacOS" / "gitdoc-desktop"), "--headless-bridge"]
         cls.fixtures = os.environ.get("DOCVERS_NATIVE_HANGUL_QA_FIXTURES")
         cls.ranges = os.environ.get("DOCVERS_NATIVE_HANGUL_QA_RANGE_FIXTURES")
         converter = os.environ.get("DOCVERS_NATIVE_HANGUL_QA_CONVERTER")
@@ -116,9 +124,12 @@ class NativeEntrypointParityTests(unittest.TestCase):
         converter.write_text('#!/bin/sh\n: > "${0%/*}/converter-invoked"\nexit 1\n')
         converter.chmod(0o700)
         self.addCleanup(lambda: self.assertFalse(marker.exists(), "invoked the legacy Hangul converter"))
-        return dict(os.environ, DOCVERS_DB=str(Path(tmp) / "qa.sqlite3"), TMPDIR=tmp,
-                    DOCVERS_REQUIRE_NATIVE_HANGUL="1", DOCVERS_RHWP=str(converter),
-                    GITDOC_VERSION_READER="python")
+        profile = dict(os.environ, DOCVERS_DB=str(Path(tmp) / "qa.sqlite3"), TMPDIR=tmp,
+                       DOCVERS_REQUIRE_NATIVE_HANGUL="1", DOCVERS_RHWP=str(converter),
+                       GITDOC_VERSION_READER="python")
+        profile.pop("DOCVERS_ROOT", None)
+        profile.pop("PYTHONPATH", None)
+        return profile
 
     def bridge_request(self, request):
         def bridge(op, **params):
@@ -137,7 +148,8 @@ class NativeEntrypointParityTests(unittest.TestCase):
             self.assertTrue(source.is_file(), source)
         tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="gitdoc-layout-parity-"))
         env = self.isolated_profile(tmp)
-        with stdio(env, "-m", "desktop.bridge") as bridge_stdio, stdio(env, "mcp_server.py") as mcp_stdio:
+        with stdio(env, self.desktop, cwd=self.engine_root) as bridge_stdio, \
+                stdio(env, [sys.executable, "-B", "mcp_server.py"], cwd=self.engine_root) as mcp_stdio:
             bridge = self.bridge_request(bridge_stdio)
 
             request_id = 0
@@ -174,7 +186,7 @@ class NativeEntrypointParityTests(unittest.TestCase):
         cases = [(f"{ext}-{line_break}-{size}.{ext}", size, False)
                  for ext in ("hwp", "hwpx") for line_break in ("break", "wrap") for size in (7, 30)]
         cases.append(("hwp-reflow-30.hwp", 30, True))
-        with stdio(env, "-m", "desktop.bridge") as request:
+        with stdio(env, self.desktop, cwd=self.engine_root) as request:
             bridge = self.bridge_request(request)
             for filename, size, reflow in cases:
                 with self.subTest(source=filename):
@@ -207,7 +219,7 @@ print(json.dumps([[r.status_code, r.headers.get("X-GitDoc-Layout"),
                    base64.b64encode(r.data).decode()] for r in responses]))
 """
         routes = [prefix, prefix + "/export.pdf", *(f"{prefix}/{n}.png" for n in range(1, expected_pages + 1))]
-        completed = subprocess.run([sys.executable, "-B", "-c", web_probe, *routes], cwd=ROOT, env=env,
+        completed = subprocess.run([sys.executable, "-B", "-c", web_probe, *routes], cwd=self.engine_root, env=env,
                                    capture_output=True, text=True, timeout=90, check=True)
         responses = json.loads(completed.stdout)
         self.assertEqual([item[0] for item in responses], [200] * len(routes), responses[0])
@@ -239,6 +251,9 @@ print(json.dumps([[r.status_code, r.headers.get("X-GitDoc-Layout"),
             self.assertAlmostEqual(live["width"], dimensions[0], delta=1)
             self.assertAlmostEqual(live["height"], dimensions[1], delta=1)
             self.assertEqual(live["count"], expected_pages)
+            if number == 1:
+                legacy_png = bridge("font_raster", path=saved["paths"][0], number=number)
+                self.assertGreater(len(rgb(Path(legacy_png).read_bytes())[1]), 0)
             desktop_png = bridge("font_raster", path=saved["paths"][0], number=number, doc=doc, version=version)
             saved_pixels = rgb(base64.b64decode(web_png))
             self.assertEqual(saved_pixels, rgb(Path(desktop_png).read_bytes()))

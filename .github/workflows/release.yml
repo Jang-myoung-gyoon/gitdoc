@@ -130,6 +130,7 @@ jobs:
           export DOCVERS_DB="$RUNNER_TEMP/gitdoc-hangul-layout.sqlite3"
           export DOCVERS_NATIVE_HANGUL_WORKER="$bundle/Contents/MacOS/gitdoc-hangul-native"
           export DOCVERS_NATIVE_HANGUL_QA_CONVERTER="$bundle/Contents/MacOS/rhwp"
+          export DOCVERS_NATIVE_HANGUL_QA_APP="$bundle"
           export DOCVERS_NATIVE_HANGUL_QA_OUTPUT="$evidence"
           "$python" -B -m unittest discover -s tests -p test_layout_native_entrypoints.py -v 2>&1 |
             tee "$evidence/verification.log"

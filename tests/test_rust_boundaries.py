@@ -29,7 +29,7 @@ ALLOWED = {
 }
 STD_ROOTS = {"std", "core", "alloc"}
 # Standard-library modules that perform I/O, start processes or read the environment.
-FORBIDDEN_STD = {"fs", "net", "process", "env", "thread", "os"}
+FORBIDDEN_STD = {"fs", "net", "process", "env", "thread", "os", "path"}
 FORBIDDEN_STD_ITEMS = {("io", item) for item in (
     "*", "stdin", "stdout", "stderr", "Stdin", "Stdout", "Stderr",
     "StdinLock", "StdoutLock", "StderrLock",
@@ -95,7 +95,12 @@ USE = re.compile(r"\buse\s+([^;]+);", re.S)
 EXTERN_CRATE = re.compile(r"\bextern\s+crate\s+(\w+)(?:\s+as\s+(\w+))?\s*;")
 UNTRACKED_MODULE = re.compile(r"\binclude\s*!|#\s*\[\s*path\s*=")
 EXTERNAL_INPUT = re.compile(r"\b(?:include_bytes|include_str|env|option_env)\s*!")
-PATH = re.compile(r"(?<![\w:])([a-z_][a-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)")
+STDIO_MACRO = re.compile(r"\b(?:print|println|eprint|eprintln|dbg)\s*!")
+PATH = re.compile(r"(?<![\w:])(?:::\s*)?((?:r#)?[a-z_][A-Za-z0-9_]*(?:\s*::\s*(?:r#)?[A-Za-z_][A-Za-z0-9_]*)+)")
+
+
+def path_segments(path):
+    return [part.strip().removeprefix("r#") for part in path.split("::") if part.strip()]
 
 
 def blank(text):
@@ -158,14 +163,14 @@ def use_paths(tree, prefix=()):
     brace = tree.find("{")
     if brace == -1:
         match = re.fullmatch(r"(.+?)(?: as ([A-Za-z_]\w*))?", tree)
-        segments = [*prefix, *(part.strip() for part in match.group(1).split("::") if part.strip())]
+        segments = [*prefix, *path_segments(match.group(1))]
         if segments and segments[-1] == "self":
             segments = segments[:-1]
         if not segments:
             return []
         name = match.group(2) or (None if segments[-1] == "*" else segments[-1])
         return [(segments, name)]
-    head = [part.strip() for part in tree[:brace].split("::") if part.strip()]
+    head = path_segments(tree[:brace])
     inner = tree[brace + 1:tree.rfind("}")]
     return [item for part in split_top(inner) for item in use_paths(part, (*prefix, *head))]
 
@@ -281,7 +286,7 @@ def file_violations(source, files):
                 aliases[name] = segments
         masked[match.start():match.end()] = blank(match.group())
     for match in PATH.finditer("".join(masked)):
-        references.append((match.start(), match.group(1).split("::"), context_at(contexts, match.start())))
+        references.append((match.start(), path_segments(match.group(1)), context_at(contexts, match.start())))
 
     violations = []
     newlines = [index for index, char in enumerate(text) if char == "\n"]
@@ -292,6 +297,9 @@ def file_violations(source, files):
         for match in EXTERNAL_INPUT.finditer(text):
             violations.append((label, bisect_right(newlines, match.start()) + 1, match.group(),
                                f"{layer} -> external compile-time input"))
+        for match in STDIO_MACRO.finditer(text):
+            violations.append((label, bisect_right(newlines, match.start()) + 1, match.group(),
+                               f"{layer} -> standard output or error"))
     for offset, segments, inline in references:
         line = bisect_right(newlines, offset) + 1
         target = "::".join(segments)
@@ -429,6 +437,21 @@ class RustBoundaryTests(unittest.TestCase):
                       in dependency_violations(additional_sources={path: forbidden}) if file == path]
         self.assertEqual(violations, [
             (2, "stream::stdout"), (3, "std::io::*"), (4, "env!"), (5, "include_bytes!"),
+        ])
+
+    def test_inner_layer_rejects_absolute_paths_and_prelude_stdio(self):
+        path = "engines/version-reader/src/application.rs"
+        source = (
+            'fn load() { ::std :: fs :: read("outside"); }\n'
+            'fn open() { ::rusqlite::Connection::open_in_memory(); }\n'
+            'fn log() { eprintln!("side effect"); }\n'
+            'fn stat() { std::r#path::Path::new("outside").exists(); }\n'
+        )
+        violations = [(line, target) for file, line, target, _
+                      in dependency_violations(additional_sources={path: source}) if file == path]
+        self.assertEqual(violations, [
+            (1, "std::fs::read"), (2, "rusqlite::Connection::open_in_memory"),
+            (3, "eprintln!"), (4, "std::path::Path::new"),
         ])
 
 
