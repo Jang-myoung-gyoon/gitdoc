@@ -15,12 +15,12 @@ from browser_viewer import viewer_url
 from desktop_link import checked_document_path, desktop_url
 from font_policy import family_key, installed_fonts, resolve_missing, substitutions, substitutions_path
 import gitdoc_src  # noqa: F401
-from gitdoc.bootstrap import commit_tracked, register_document
+from gitdoc.bootstrap import commit_tracked, compare_text, read_comparison_version, read_version, register_document
 from gitdoc.domain.revisions import reason_for
 from uploads import MAX_FILE, prepare_upload
 from store import (
-    DATABASE, PACKAGED, ROOT, VERSION_FIELDS, branch_list, database, find_branch,
-    find_document, find_version, initialize, new_branch, packaged_tool, search_documents, text_diff,
+    DATABASE, PACKAGED, ROOT, branch_list, database, find_branch,
+    find_document, initialize, new_branch, packaged_tool, search_documents,
 )
 
 TRACKING = ".docvers.json"
@@ -116,7 +116,7 @@ def checkout(args):
         raise ValueError("다른 문서는 별도 작업 폴더에서 체크아웃하세요.")
     with database() as db:
         branch = current_branch(db, {"document_id": args.document_id, "branch": args.branch})
-        current = require(find_version(db, args.document_id, branch["head_id"], VERSION_FIELDS + ", content"),
+        current = require(read_version(db, args.document_id, branch["head_id"], content=True),
                           "버전을 찾을 수 없습니다.")
     path = Path(prior["filename"] if prior else current["filename"])
     if path.name == TRACKING:
@@ -151,7 +151,7 @@ def status(_args):
     path = Path(info["filename"])
     with database() as db:
         branch = current_branch(db, info)
-        base = find_version(db, info["document_id"], info["version_id"])
+        base = read_version(db, info["document_id"], info["version_id"])
     print(f"{branch['name']} {base['version_label']} · {path}")
     if not path.exists():
         print("작업 파일이 없습니다.")
@@ -173,12 +173,12 @@ def diff(_args):
         print("변경 없음")
         return
     with database() as db:
-        base = find_version(db, info["document_id"], info["version_id"], VERSION_FIELDS + ", extracted")
+        base = read_comparison_version(db, info["document_id"], info["version_id"])
     _, _, _, _, note, content, _ = working_upload(path)
     if note or base["extraction_note"]:
         print(note or base["extraction_note"])
         return
-    lines, truncated = text_diff(base["extracted"], content)
+    lines, truncated = compare_text(base["extracted"], content)
     print("\n".join(lines) if lines else "추출된 내용이 같습니다. 원본 파일의 바이트는 변경되었습니다.")
     if truncated:
         print("일부 변경 줄만 표시합니다.")

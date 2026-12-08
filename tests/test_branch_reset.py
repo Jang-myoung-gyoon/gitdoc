@@ -1,14 +1,16 @@
 import io
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 from pypdf import PdfWriter
 
 import store
 from uploads import prepare_upload
-from workflow import reset_branch, save_proposal
+from workflow import reset_branch, restore_revision, save_proposal
 
 
 def pdf(width):
@@ -20,6 +22,39 @@ def pdf(width):
 
 
 class BranchResetTests(unittest.TestCase):
+    def test_concurrent_restores_from_the_same_head_insert_one_revision(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(store, "DATABASE", Path(tmp) / "store"):
+            store.initialize()
+            original = pdf(100)
+            with store.database(write=True) as db:
+                doc = store.create_document(db, "Restore fixture", original)
+                main = store.find_branch(db, doc, "main")
+                first = main["head_id"]
+                second = store.append_version(db, main, pdf(110), "Second")
+            start = Barrier(2)
+
+            def restore():
+                start.wait(timeout=5)
+                try:
+                    return restore_revision(doc, "main", first, second, "Restore")
+                except ValueError as error:
+                    return str(error)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = [future.result() for future in (pool.submit(restore), pool.submit(restore))]
+            restored, = [result for result in outcomes if isinstance(result, int)]
+            conflict, = [result for result in outcomes if isinstance(result, str)]
+            self.assertIn("지금은 이 버전을 복원할 수 없습니다", conflict)
+            with store.database(readonly=True) as db:
+                main = store.find_branch(db, doc, "main")
+                self.assertEqual(main["head_id"], restored)
+                self.assertEqual(store.find_document(db, doc)["current_id"], restored)
+                rows = store.branch_history(db, main)
+                self.assertEqual([row["id"] for row in rows], [restored, second, first])
+                self.assertEqual(rows[0]["restored_from"], first)
+                self.assertEqual(store.find_version(db, doc, restored, "content")["content"], original[-1])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 3)
+
     def test_rewind_updates_main_and_keeps_removed_commits_and_drafts_in_recovery(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(store, "DATABASE", Path(tmp) / "store"):
             store.initialize()

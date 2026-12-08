@@ -13,6 +13,9 @@ from dataclasses import dataclass
 
 import olefile
 
+import gitdoc_src  # noqa: F401
+from gitdoc.domain.comparison import MARKER, aligned_comparison_text, parse_extracted
+
 OLE = bytes.fromhex("D0CF11E0A1B11AE1")
 DOCUMENT_STREAM = "PowerPoint Document"
 CURRENT_USER_STREAM = "Current User"
@@ -35,8 +38,6 @@ RT_CURRENT_USER_ATOM = 0x0FF6
 RT_PERSIST_DIRECTORY_ATOM = 0x1772
 HEADER_TOKEN = 0xE391C05F
 HIDDEN_FLAG = 0x0004
-
-MARKER = re.compile(r"\[슬라이드 (\d+) · ID (\d+)( · 숨김)?\]")
 
 
 class Unsupported(Exception):
@@ -230,34 +231,6 @@ def slide_lines(slides):
     for number, slide in enumerate(slides, 1):
         yield marker(number, slide)
         yield from slide.lines
-
-
-def parse_extracted(text):
-    """Split extracted PPT text into slides when every block carries a slide ID."""
-    slides, current = [], None
-    for line in text.splitlines():
-        found = MARKER.fullmatch(line)
-        if found:
-            current = {"number": int(found[1]), "id": int(found[2]), "hidden": bool(found[3]), "lines": []}
-            slides.append(current)
-        elif current is None:
-            return None
-        else:
-            current["lines"].append(line)
-    return slides or None
-
-
-def aligned_comparison_text(text):
-    """Order slides by stable ID so moved slides still compare with themselves."""
-    slides = parse_extracted(text)
-    if slides is None:
-        return None
-    order = " → ".join(f"ID {slide['id']}" for slide in slides)
-    lines = [f"슬라이드 표시 순서: {order}"]
-    for slide in sorted(slides, key=lambda item: item["id"]):
-        lines.append(f"[슬라이드 ID {slide['id']}{' · 숨김' if slide['hidden'] else ''}]")
-        lines.extend(slide["lines"])
-    return "\n".join(lines)
 
 
 def slide_view(decks):

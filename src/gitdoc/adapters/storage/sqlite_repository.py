@@ -4,7 +4,6 @@ The installed engine folder (or the source checkout) is four levels above this f
 ``<root>/src/gitdoc/adapters/storage/sqlite_repository.py``.
 """
 
-import difflib
 import os
 import re
 import sqlite3
@@ -13,7 +12,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from gitdoc.application.use_cases import revisions
+from gitdoc.application.use_cases import branches, history, revisions
 from gitdoc.domain.versioning import classify_change, next_label
 
 from . import version_objects
@@ -353,16 +352,7 @@ def branch_list(db, document_id):
 
 
 def new_branch(db, document_id, name, start_id):
-    if not (1 <= len(name) <= 50 and name[0].isalnum()
-            and all(char.isalnum() or char in "-_." for char in name)):
-        raise ValueError("브랜치 이름은 글자나 숫자로 시작하는 1~50자여야 합니다. -, _, .도 사용할 수 있습니다.")
-    if find_branch(db, document_id, name):
-        raise ValueError("이미 사용 중인 브랜치 이름입니다.")
-    start = find_version(db, document_id, start_id)
-    if start is None or start["status"] != "approved":
-        raise ValueError("확정된 시작 버전을 선택하세요.")
-    db.execute("INSERT INTO branches (document_id, name, head_id) VALUES (?, ?, ?)",
-               (document_id, name, start_id))
+    return branches.create_branch(SQLiteRevisions(db), document_id, name, start_id)
 
 
 ANCESTORS = """
@@ -375,11 +365,7 @@ ANCESTORS = """
 
 
 def branch_history(db, branch, limit=-1, offset=0):
-    return db.execute(ANCESTORS + f"""
-        SELECT {VERSION_FIELDS} FROM versions
-        WHERE id IN (SELECT id FROM ancestors) OR (branch_id = ? AND status != 'approved')
-        ORDER BY number DESC LIMIT ? OFFSET ?
-    """, (branch["head_id"], branch["id"], limit, offset)).fetchall()
+    return history.read_history(SQLiteRevisions(db), branch, limit, offset)
 
 
 def first_parent_ids(db, head):
@@ -406,7 +392,7 @@ def append_version(db, branch, upload, reason, status="approved", restored_from=
 
 
 class SQLiteRevisions:
-    """RevisionRepository port using the caller's SQLite transaction."""
+    """Revision and branch repository ports bound to the caller's SQLite transaction."""
 
     def __init__(self, db):
         self.db = db
@@ -421,6 +407,90 @@ class SQLiteRevisions:
 
     def version(self, document_id, version_id, *, content=False):
         return find_version(self.db, document_id, version_id, VERSION_FIELDS + ", content" if content else VERSION_FIELDS)
+
+    def content(self, document_id, version_id):
+        row = find_version(self.db, document_id, version_id, "content")
+        return None if row is None else row["content"]
+
+    def history(self, branch, limit=-1, offset=0):
+        return self.db.execute(ANCESTORS + f"""
+            SELECT {VERSION_FIELDS} FROM versions
+            WHERE id IN (SELECT id FROM ancestors) OR (branch_id = ? AND status != 'approved')
+            ORDER BY number DESC LIMIT ? OFFSET ?
+        """, (branch["head_id"], branch["id"], limit, offset)).fetchall()
+
+    def comparison_version(self, document_id, version_id, *, content=False):
+        fields = VERSION_FIELDS + ", extracted"
+        return find_version(self.db, document_id, version_id, fields + ", content" if content else fields)
+
+    def detached_branch(self, document_id, name):
+        return detached_branch_document(self.db, document_id, name)
+
+    def first_parents(self, head):
+        return first_parent_ids(self.db, head)
+
+    def ancestors(self, head):
+        return {row[0] for row in self.db.execute(ANCESTORS + "SELECT id FROM ancestors", (head,))}
+
+    def version_links(self, document_id):
+        return self.db.execute("""
+            SELECT id, base_id, merge_parent_id FROM versions WHERE document_id = ?
+        """, (document_id,))
+
+    def upload(self, document_id, version_id):
+        return tuple(find_version(self.db, document_id, version_id, UPLOAD_FIELDS))
+
+    def insert_branch(self, document_id, name, start_id):
+        self.db.execute("INSERT INTO branches (document_id, name, head_id) VALUES (?, ?, ?)",
+                        (document_id, name, start_id))
+
+    def reassign_unapproved(self, branch, recovery, head):
+        self.db.execute(ANCESTORS + """
+            UPDATE versions SET branch_id = ? WHERE branch_id = ? AND status != 'approved'
+            AND base_id NOT IN (SELECT id FROM ancestors)
+        """, (head, recovery["id"], branch["id"]))
+
+    def split_versions(self, document_id):
+        return self.db.execute("""
+            SELECT id, branch_id, base_id, merge_parent_id, restored_from, number, status,
+                   change_scale, change_basis, reason FROM versions WHERE document_id = ?
+        """, (document_id,)).fetchall()
+
+    def has_dependent_branch(self, branch):
+        return self.db.execute("""
+            SELECT 1 FROM branches b JOIN versions v ON v.id = b.head_id
+            WHERE b.document_id = ? AND b.id != ? AND v.branch_id = ?
+              AND NOT EXISTS (SELECT 1 FROM branch_splits WHERE source_branch_id = b.id)
+        """, (branch["document_id"], branch["id"], branch["id"])).fetchone() is not None
+
+    def copy_version(self, origin_id, destination, number, reason, *, base_id, merge_parent_id, restored_from):
+        pack_legacy_version(self.db, origin_id)
+        initial = base_id is None
+        return self.db.execute("""
+            INSERT INTO versions (document_id, branch_id, number, version_label, change_scale,
+                change_basis, base_id, merge_parent_id, restored_from, reason, status, created_at,
+                review_note, reviewed_at, filename, extension, size, sha256, extraction_note, extracted,
+                legacy_content, content_object, page_base_count, page_insert_before, page_insert_count, page_delete_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, status, created_at, review_note, reviewed_at,
+                filename, extension, size, sha256, extraction_note, extracted, X'', content_object,
+                CASE WHEN ? THEN NULL ELSE page_base_count END,
+                CASE WHEN ? THEN NULL ELSE page_insert_before END,
+                CASE WHEN ? THEN NULL ELSE page_insert_count END,
+                CASE WHEN ? THEN NULL ELSE page_delete_at END
+            FROM versions WHERE id = ?
+        """, (destination["document_id"], destination["id"], number.number, number.label, number.scale, number.basis,
+              base_id, merge_parent_id, restored_from, reason, initial, initial, initial, initial, origin_id)).lastrowid
+
+    def archive_branch(self, branch, destination_id):
+        self.db.execute("""
+            INSERT INTO branch_splits (document_id, source_branch_id, source_name, source_head_id)
+            VALUES (?, ?, ?, ?)
+        """, (destination_id, branch["id"], branch["name"], branch["head_id"]))
+        # Archived versions retain their owner and ID. Release the live branch name.
+        self.db.execute("UPDATE branches SET name = ? WHERE id = ?", (f"~split-{branch['id']}", branch["id"]))
+
+    def split_origin(self, document_id):
+        return split_origin(self.db, document_id)
 
     def review_enabled(self):
         return desktop_review_enabled(self.db)
@@ -461,45 +531,11 @@ def revision_transaction(*, write=False):
 
 
 def merge_state(db, target, source):
-    doc_id = target["document_id"]
-    left = find_version(db, doc_id, target["head_id"])
-    right = find_version(db, doc_id, source["head_id"])
-    left_ids = {row[0] for row in db.execute(ANCESTORS + "SELECT id FROM ancestors", (left["id"],))}
-    right_ids = {row[0] for row in db.execute(ANCESTORS + "SELECT id FROM ancestors", (right["id"],))}
-    shared = left_ids & right_ids
-    parents = db.execute("SELECT id, base_id, merge_parent_id FROM versions WHERE document_id = ?", (doc_id,))
-    ancestors = {parent for row in parents if row["id"] in shared
-                 for parent in (row["base_id"], row["merge_parent_id"]) if parent in shared}
-    candidates = shared - ancestors
-    common = find_version(db, doc_id, max(candidates))
-    if right["id"] in left_ids:
-        return common, "merged"
-    if left["id"] in right_ids:
-        return common, "source"
-    if right["sha256"] == left["sha256"]:
-        return common, "target"
-    if len(candidates) == 1:
-        if left["sha256"] == common["sha256"]:
-            return common, "source"
-        if right["sha256"] == common["sha256"]:
-            return common, "target"
-    return common, "conflict"
+    return history.compare_branches(SQLiteRevisions(db), target, source)
 
 
 def text_diff(original, updated, limit=600, max_chars=120000):
-    if not original or not updated:
-        return [], False
-    rows = difflib.unified_diff(original.splitlines(), updated.splitlines(), n=2, lineterm="")
-    next(rows, None)
-    next(rows, None)
-    lines = []
-    remaining = max_chars
-    for line in rows:
-        if len(lines) == limit or len(line) > remaining:
-            return lines, True
-        lines.append(line)
-        remaining -= len(line)
-    return lines, False
+    return history.compare_text(original, updated, limit, max_chars)
 
 
 def split_origin(db, document_id):
@@ -520,12 +556,4 @@ def detached_branch_document(db, document_id, name):
 
 
 def view_branch(db, document_id, name=None, version=None):
-    # A version-ID link addresses immutable history even after its branch is split.
-    if version and version["split_document_id"] is not None and (
-            name is None or name.lower() == version["branch_name"].lower()):
-        name = "main"
-    active = find_branch(db, document_id, name or (version["branch_name"] if version else "main"))
-    if active is None and name and version and (split := detached_branch_document(db, document_id, name)):
-        if version["id"] == split["source_head_id"]:
-            return find_branch(db, document_id, "main")
-    return active
+    return history.view_branch(SQLiteRevisions(db), document_id, name, version)
