@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import importlib
 import os
 from pathlib import Path
 import re
@@ -48,6 +49,22 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(self.covered("routes"), routes)
             self.assertEqual(self.covered("bridge"), set(OPERATIONS))
 
+    def test_launchers_delegate_to_product_entry_points(self):
+        import gitdoc_src  # noqa: F401
+
+        for launcher, entry_point in (
+            ("app", "web.app"),
+            ("desktop.bridge", "desktop_bridge.server"),
+            ("docvers", "cli.commands"),
+            ("mcp_server", "mcp.server"),
+        ):
+            with self.subTest(launcher=launcher):
+                module = importlib.import_module(f"gitdoc.entrypoints.{entry_point}")
+                self.assertIs(importlib.import_module(launcher), module)
+                source = ROOT / "src/gitdoc/entrypoints"
+                self.assertEqual(Path(module.main.__code__.co_filename).resolve(),
+                                 (source / entry_point.replace(".", "/")).with_suffix(".py"))
+
     def test_formats_and_cli(self):
         from blank_documents import BLANK_FORMATS
         from desktop.exporting import export_formats
@@ -65,7 +82,7 @@ class CatalogTests(unittest.TestCase):
             self.assertCountEqual(cases[case_id]["formats"], formats)
         profiles = self.catalog["format_profiles"]
         self.assertEqual(set(profiles), set(EXTENSIONS))
-        screen = (ROOT / "desktop/native/src/screen.rs").read_text(encoding="utf-8")
+        screen = (ROOT / "apps/desktop/native/src/screen.rs").read_text(encoding="utf-8")
         blank_ui = screen.split("fn blank_format(", 1)[1].split("fn ", 1)[0]
         self.assertCountEqual(re.findall(r'\("([a-z0-9]+)", "', blank_ui), BLANK_FORMATS)
         canvas_ui = screen.split("fn open_canvas_editor(", 1)[1].split("fn ", 1)[0]
@@ -81,7 +98,7 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(profile["direct_service_mode"], MODES.get(extension))
                 self.assertEqual(profile["export_formats"], export_formats(extension))
 
-        cli_source = ast.parse((ROOT / "docvers.py").read_text(encoding="utf-8"))
+        cli_source = ast.parse((ROOT / "src/gitdoc/entrypoints/cli/commands.py").read_text(encoding="utf-8"))
         commands = {node.args[0].value for node in ast.walk(cli_source) if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute) and node.func.attr == "add_parser"}
         self.assertEqual(self.covered("cli"), commands)

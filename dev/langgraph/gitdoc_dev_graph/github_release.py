@@ -18,7 +18,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
-from gitdoc_dev_graph.worktree import git, release_branch
+from gitdoc_dev_graph.worktree import DESKTOP_MANIFEST, LEGACY_DESKTOP_MANIFEST, git, release_branch
 
 
 OWNER = "Jang-myoung-gyoon"
@@ -650,7 +650,10 @@ def inspect(client, batch):
     if (pull["base"]["ref"] != "main" or pull["base"]["repo"]["full_name"] != REPO
             or pull["head"]["repo"]["full_name"] != REPO or pull["head"]["sha"] != head or pull.get("draft")):
         raise ReleaseError("The integration PR must match the exact GitDoc head, repository and main base.")
-    manifest = client.call("/contents/desktop/native/Cargo.toml?" + urlencode({"ref": head}))
+    manifest_query = urlencode({"ref": head})
+    manifest = client.call(f"/contents/{DESKTOP_MANIFEST}?{manifest_query}", missing=True)
+    if manifest is None:
+        manifest = client.call(f"/contents/{LEGACY_DESKTOP_MANIFEST}?{manifest_query}")
     version = tomllib.loads(base64.b64decode(manifest["content"]).decode())["package"]["version"]
     if "v" + version != tag:
         raise ReleaseError("The selected release tag differs from the PR's desktop version.")

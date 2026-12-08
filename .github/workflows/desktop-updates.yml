@@ -36,12 +36,12 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop/native
+          workspaces: apps/desktop/native
       - name: Test the Windows desktop update controls
-        run: cargo test --locked --manifest-path desktop/native/Cargo.toml updates::tests
+        run: cargo test --locked --manifest-path apps/desktop/native/Cargo.toml updates::tests
       - name: Verify the native application icon
         run: |
-          $manifest = 'desktop/native/Cargo.toml'
+          $manifest = 'apps/desktop/native/Cargo.toml'
           cargo build --locked --manifest-path $manifest --bin gitdoc-desktop
           if ($LASTEXITCODE -ne 0) { throw "Windows application build failed" }
           $metadata = cargo metadata --locked --no-deps --format-version 1 --manifest-path $manifest | ConvertFrom-Json
@@ -55,14 +55,14 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop/native
+          workspaces: apps/desktop/native
       - name: Test the macOS desktop update controls
-        run: cargo test --locked --manifest-path desktop/native/Cargo.toml updates::tests
+        run: cargo test --locked --manifest-path apps/desktop/native/Cargo.toml updates::tests
       - name: Build both launcher configurations
         run: |
           set -eu
           sparkle=$(sh packaging/sparkle.sh)
-          swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -framework AppKit desktop/GitDoc.swift -o "$RUNNER_TEMP/development"
-          swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -framework AppKit -F "$sparkle" -framework Sparkle desktop/GitDoc.swift -o "$RUNNER_TEMP/distribution"
+          swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -framework AppKit apps/desktop/macos/GitDoc.swift -o "$RUNNER_TEMP/development"
+          swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -framework AppKit -F "$sparkle" -framework Sparkle apps/desktop/macos/GitDoc.swift -o "$RUNNER_TEMP/distribution"
       - name: Verify the signed update feed and tamper rejection
         run: sh packaging/test-sparkle.sh

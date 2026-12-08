@@ -4,6 +4,10 @@ data/
 .mcp-venv/
 .build/
 dist/
+apps/desktop/native/target/
+apps/local-web/target/
+engines/version-reader/target/
+# Build folders left by checkouts from before the apps/ and engines/ layout.
 desktop/native/target/
 desktop/local_web/target/
 desktop/version_reader/target/

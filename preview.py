@@ -383,7 +383,7 @@ def docx_layout_worker():
     elif PACKAGED:
         return packaged_tool("gitdoc-pdf")
     else:
-        target = Path(os.environ.get("CARGO_TARGET_DIR") or Path(__file__).parent / "desktop/native/target")
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or Path(__file__).parent / "apps/desktop/native/target")
         candidate = target / "debug" / ("gitdoc-pdf.exe" if os.name == "nt" else "gitdoc-pdf")
     return candidate.resolve() if candidate.is_file() else None
 
