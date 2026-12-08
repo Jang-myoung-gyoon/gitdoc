@@ -2,7 +2,6 @@ use lopdf::{Dictionary, Document, Object, ObjectId, dictionary, text_string};
 use serde_json::{Value, json};
 use std::{collections::HashSet, env, error::Error, io, path::Path, process::ExitCode};
 
-#[path = "../docx_layout.rs"]
 mod docx_layout;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;

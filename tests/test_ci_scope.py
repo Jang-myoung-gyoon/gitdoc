@@ -53,11 +53,12 @@ class CIScopeTests(unittest.TestCase):
     def test_changed_areas_select_their_checks(self):
         for paths, checks in (
             ({"README.md", "docs/browser-viewport.md"}, set()),
-            ({"templates/viewer.html", "static/app.css"}, {"browser"}),
+            ({"src/gitdoc/entrypoints/web/templates/viewer.html", "src/gitdoc/entrypoints/web/static/app.css"}, {"browser"}),
             ({"app.py"}, {"browser"}),
             (set(scope.BROWSER_IMAGE_ONLY_FILES), {"browser"}),
-            ({"desktop/native/src/screen.rs"}, {"desktop"}),
-            ({"desktop/native/src/bin/gitdoc-pdf.rs"}, {"desktop", "native_pdf"}),
+            ({"apps/desktop/native/src/screen.rs"}, {"desktop"}),
+            ({"engines/pdf-tools/src/main.rs"}, {"native_pdf"}),
+            ({"apps/local-web/src/main.rs"}, {"browser"}),
             ({"desktop/bug_report.py"}, {"core"}),
             ({"desktop/hangul_cells.py"}, {"hangul"}),
             ({"tests/test_docx_tracked_changes.py"}, {"office"}),
@@ -67,9 +68,9 @@ class CIScopeTests(unittest.TestCase):
             ({"store.py"}, set(scope.CHECKS)),
             ({"mcp_server.py"}, set(scope.CHECKS)),
             ({"dev/langgraph/gitdoc_dev_graph/github_release.py"}, {"graph"}),
-            ({"desktop/native/src/updates.rs", "desktop/update_windows.py", "tests/test_desktop_updates.py"}, set()),
+            ({"apps/desktop/native/src/updates.rs", "desktop/update_windows.py", "tests/test_desktop_updates.py"}, set()),
             ({".github/workflows/document-objects.yml"}, set(scope.CHECKS)),
-            ({"static/viewer.js", "desktop/native/src/screen.rs"}, {"browser", "desktop"}),
+            ({"src/gitdoc/entrypoints/web/static/viewer.js", "apps/desktop/native/src/screen.rs"}, {"browser", "desktop"}),
             ({"new-shared-tool.sh"}, set(scope.CHECKS)),
             (None, set(scope.CHECKS)),
         ):
@@ -312,7 +313,7 @@ class CIScopeTests(unittest.TestCase):
         for paths, expected in (
             ({"desktop/presentation.py"}, ("slides",)),
             ({"tests/test_docx_tracked_changes.py", "desktop/presentation.py", "README.md"}, ("word", "slides")),
-            ({"workbook.py", "static/viewer.js"}, ("spreadsheet", "shared")),
+            ({"workbook.py", "src/gitdoc/entrypoints/web/static/viewer.js"}, ("spreadsheet", "shared")),
             ({"tests/test_hangul_cells.py"}, ()),
             ({"pdf_text_edit.py"}, ()),
             ({"desktop/document_objects.py", "desktop/presentation.py"}, scope.OFFICE_GROUPS),

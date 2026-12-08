@@ -23,6 +23,26 @@
 
 각 후속 단계는 새로 갱신한 공식 main의 별도 작업 트리에서 시작한다. 2049 또는 2050이 착지하면 후보 diff를 다시 비교하고 테스트와 측정 근거를 이어받는다. 첫 단계의 어댑터에는 기존 DB 초기화, 버전 객체, 저장 트랜잭션에 결합된 조회 SQL이 포함된다. 조회·브랜치 호출자를 사용하는 포트의 전환 시점은 2단계다. `docvers.py`는 그래프가 찾는 기존 실행 파일이며 현재 등록과 커밋 핸들러에서 조립 코드로 위임한다. CLI 파서, 옵션, 파일 추적·출력과 남은 명령은 같은 실행 경로에 있다.
 
+## 4단계 진입점과 패키지 검증
+
+| 경로 | 소유권과 실행 경로 |
+| --- | --- |
+| `src/gitdoc/entrypoints/desktop_bridge/` | `desktop/bridge.py`가 위임하는 Python 데스크톱 JSONL 루프와 작업 핸들러 |
+| `src/gitdoc/entrypoints/web/` | `app.py`가 위임하는 Flask 라우트와 템플릿·정적 자산. `apps/local-web/`의 Axum 런타임은 같은 Flask 앱을 로컬 백엔드로 사용한다. |
+| `src/gitdoc/entrypoints/cli/`, `src/gitdoc/entrypoints/mcp/` | CLI 파서와 명령, MCP 도구 스키마와 표준 입출력. 기존 `docvers.py`와 `mcp_server.py`가 각각 위임한다. |
+| `apps/desktop/macos/`, `apps/desktop/native/` | macOS Swift 시작·업데이트·OCR, Rust 데스크톱 화면·입력·앱 조립 |
+| `engines/` | Hangul JSONL 워커, PDF 편집·DOCX 레이아웃 도구, SQLite 버전 도구. PDF/DOCX 도구와 데스크톱 빌드는 같은 Cargo 잠금 파일을 사용한다. |
+
+기준 `c048458b3c13f4083c3dfade98193c08dd93ba2e`와 후보에 합성 CSV 두 개정이 든 같은 SQLite 스냅샷을 사용했다. CLI 6개 호출의 종료값과 출력, 데스크톱 JSONL의 응답과 문서 diff, Flask 8개 URL의 상태와 본문, MCP 초기화·도구 스키마·비교 결과, 실행 후 SQLite 덤프가 일치했다. Flask HTML에서 세션별 검토·붙여넣기 토큰을 정규화했고, 표준 Flask 회귀 재생도 기준과 후보에서 각각 통과했다. Python 진입점 QA와 계층 의존성 검사, 데스크톱 Rust 테스트 129개, SQLite 버전 도구의 Rust 테스트 3개 및 Python 대조 8개, PDF 14개와 DOCX 11개가 통과했다.
+
+배포 그래프 테스트에서는 패키지 캐시·릴리스 검사 등 22개가 통과했다. 원격 `origin/main` 갱신이 필요한 그래프 시나리오 2개는 샌드박스에서 실행이 중단됐다.
+
+| 환경 | 확인 결과 |
+| --- | --- |
+| macOS arm64 | Swift 개발·Sparkle 런처와 OCR, Rust 데스크톱·PDF 워커를 빌드했다. 개발 번들의 코드 서명과 엔진 경로 확인이 통과했다. 별도로 조립한 설치 경로에서 Python 모듈 95개, 정적 자산, JSONL 등록·렌더링, CLI 재조회, MCP 표준 입출력, PDF 워커 호출이 통과했다. 공식 DMG 조립은 Sparkle 캐시로 재시도한 뒤 고정 rhwp 소스 다운로드의 DNS 단계에서 중단돼 설치·업데이트 검증이 남았다. |
+| Windows x64 | 설치 및 업그레이드 CI에 새 경로를 연결했다. 로컬 macOS 작업 트리에서 Windows 설치·업데이트는 미실행이다. |
+| Axum | CI에서 같은 합성 DB로 Flask/Axum HTTP 계약을 재생한다. 로컬에서는 Cargo의 crates.io DNS 조회와 루프백 바인딩이 제한돼 Axum 실행이 남았다. |
+
 ## 네이티브, 외부 도구 및 배포 기준선
 
 | 기준 경로 | 현재 의존 방향 | 이관 |
