@@ -136,7 +136,7 @@ class NativeODPReplaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch("editing.convert_for_edit", side_effect=refuse_converter), \
                 patch("desktop.exporting.convert_format", side_effect=refuse_converter), \
-                patch("desktop.bridge.convert_format", side_effect=refuse_converter):
+                patch("gitdoc.entrypoints.formats.convert_format", side_effect=refuse_converter):
             folder = Path(tmp)
             original = folder / "synthetic.odp"
             original.write_bytes(source)

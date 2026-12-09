@@ -62,7 +62,7 @@ from desktop.hangul_paragraphs import (
     soft_break_checkpoint, split_hwpx, split_plan, verify_split,
 )
 from desktop.hangul_native import (
-    NativeHangul, draft_page_frame, hwp_id, native_body_replacement, native_body_text,
+    HWP_READ_ONLY, NativeHangul, draft_page_frame, hwp_id, native_body_replacement, native_body_text,
     native_fonts, native_frame_rects, native_glyph_lines,
     native_text_replacement, native_visual_rows, native_worker, supported_source,
 )
@@ -92,8 +92,6 @@ PAGE_CACHE_SIZE = 6
 # Character formats applied to the resident macOS rhwp document before the legacy converters.
 NATIVE_FORMATS = ("font", "size", "color")
 SHAPE_EDITS = ("delete_shape", "shape_up", "shape_down", "shape_size")
-# HWP 5 FileHeader properties: password, distribution, DRM and certificate flags.
-HWP_READ_ONLY = sum(1 << bit for bit in (1, 2, 4, 7, 8, 9, 10))
 
 
 def normalized(text):
@@ -2650,6 +2648,15 @@ class PagedEditor:
         if not sizes and self.native and (native := self.native_text(source, identity, original, edited, replacement)):
             return native
         section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+        if (self.extension == "hwp" and sizes and original == edited
+                and self.native_selected({"id": identity}, source)):
+            try:
+                data = self.native.sizes(identity, original, sizes)
+                data, key = self.native_checkpoint(source, data, section, doc_info=True)
+                self.native_expected = {key: dict(self.texts)}
+                return data
+            except (OSError, ValueError, KeyError, BadZipFile) as error:
+                self.disable_native("sizes", error)
         with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
             folder = Path(work)
             input_file = folder / f"document.{self.extension}"

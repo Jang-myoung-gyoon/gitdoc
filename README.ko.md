@@ -56,7 +56,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe docvers.py open
 ```
 
-`docvers.py open`은 실행 파일이 없으면 Cargo로 빌드합니다. 소스를 갱신한 후에는 `cargo build --locked --manifest-path desktop/native/Cargo.toml`로 다시 빌드합니다. macOS에서 Finder로 실행하려면 `./desktop/build.sh`로 `.build/GitDoc.app`을 빌드합니다.
+`docvers.py open`은 실행 파일이 없으면 Cargo로 빌드합니다. 소스를 갱신한 후에는 `cargo build --locked --manifest-path apps/desktop/native/Cargo.toml`로 다시 빌드합니다. macOS에서 Finder로 실행하려면 `./apps/desktop/macos/build.sh`로 `.build/GitDoc.app`을 빌드합니다.
 
 연결된 Git 작업 트리에서 개발용 앱을 실행하면 기본 체크아웃의 `.venv`와 `data/tools/rhwp/rhwp`(Windows는 `rhwp.exe`)도 찾습니다. 기본 체크아웃에 한 번 설치해 두거나 `DOCVERS_PYTHON`과 `DOCVERS_RHWP`로 사용할 경로를 직접 지정할 수 있습니다.
 
@@ -82,7 +82,7 @@ GitDoc은 SHA-256으로 동일한 파일을 찾아 SQLite 저장소마다 한 �
 
 [릴리스 워크플로](.github/workflows/release.yml)는 `packaging/macos.sh`와 `packaging/windows.ps1`로 두 패키지를 빌드하고, 깨끗한 러너에 각각 설치한 뒤 `packaging/smoke.py`와 `packaging/smoke-hangul.py`로 확인합니다. `v*` 태그를 푸시하면 패키징, 설치 QA와 데스크톱 업데이터 회귀가 실행됩니다. 풀 리퀘스트와 main 푸시에서는 패키징 스크립트 문법과 릴리스 계약을 확인하고, 변경 파일에 따라 문서 회귀 작업을 선택합니다.
 
-1. `desktop/native/Cargo.toml`의 `version`을 새 버전으로 바꾸고 `cargo update --manifest-path desktop/native/Cargo.toml --package gitdoc-desktop`으로 `Cargo.lock`을 갱신한 뒤 병합합니다. 패키지 버전은 이 파일에서 가져옵니다.
+1. `apps/desktop/native/Cargo.toml`의 `version`을 새 버전으로 바꾸고 `cargo update --manifest-path apps/desktop/native/Cargo.toml --package gitdoc-desktop`으로 `Cargo.lock`을 갱신한 뒤 병합합니다. 패키지 버전은 이 파일에서 가져옵니다.
 2. 그 커밋에 `vX.Y.Z` 태그를 붙여 푸시합니다. `git tag v0.2.0 && git push origin v0.2.0`
 3. 워크플로가 태그와 버전이 일치하는지 확인합니다. 양쪽 설치 테스트와 macOS Developer ID 서명, Apple 공증, 공증 티켓 첨부, Gatekeeper 검사를 통과하면 태그 실행에서 macOS DMG와 서명된 업데이트 피드, Authenticode 서명을 검증한 Windows 설치 파일을 저장소 소유자 계정으로 함께 게시합니다.
 
@@ -90,7 +90,7 @@ macOS 서명 및 공증 단계는 원본 저장소의 버전 태그 푸시에서
 
 로컬에서는 Apple Silicon Mac에서 `sh packaging/macos.sh`, Inno Setup 6과 라이선스가 있는 Visual Studio C++ 빌드 도구 및 x64 재배포 구성 요소를 준비한 PowerShell 7에서 `./packaging/windows.ps1`을 실행합니다. 결과물은 `dist/`에 생깁니다. 로컬 macOS 번들은 ad-hoc 서명됩니다. 패키징은 공식 rhwp CLI 아카이브의 SHA-256을 검증합니다. 로컬에 보관한 아카이브를 쓰려면 `GITDOC_RHWP_ARCHIVE`를 지정합니다. 라이선스와 제3자 고지는 macOS의 `Contents/Resources/licenses/rhwp`, Windows의 `app/licenses/rhwp`에 포함합니다. [rhwp v0.9.0 공식 자산](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0)
 
-Apple Silicon 패키지는 고정된 rhwp 릴리스 소스와 Skia 라이브러리로 [한글 캔버스용 네이티브 워커](desktop/hangul-native/README.md)를 빌드하고 서명합니다. GitDoc은 앱 번들에서 워커를 자동으로 찾아 지원되는 HWP·HWPX 본문 입력, 글자 크기 변경과 선택 영역의 글자색 변경에 사용합니다. 지원하는 본문 문단에서는 일반 입력과 한글 IME 조합 중에도 확정 본문과 같은 네이티브 렌더러와 캐럿 좌표를 사용합니다. macOS 앱에서 지원되는 HWP·HWPX 파일을 편집하려면 네이티브 렌더러가 필요합니다. Windows와 워커가 지원하지 않는 문서 구조는 기존 rhwp 편집 경로를 사용합니다. macOS 패키지 검사는 창을 열지 않고 번들에 포함된 데스크톱 실행 파일에서 합성 문서로 입력 프레임과 다중 페이지 표 셀 편집을 확인합니다.
+Apple Silicon 패키지는 고정된 rhwp 릴리스 소스와 Skia 라이브러리로 [한글 캔버스용 네이티브 워커](engines/hangul-native/README.md)를 빌드하고 서명합니다. GitDoc은 앱 번들에서 워커를 자동으로 찾아 지원되는 HWP·HWPX 본문 입력, 글자 크기 변경과 선택 영역의 글자색 변경에 사용합니다. 지원하는 본문 문단에서는 일반 입력과 한글 IME 조합 중에도 확정 본문과 같은 네이티브 렌더러와 캐럿 좌표를 사용합니다. macOS 앱에서 지원되는 HWP·HWPX 파일을 편집하려면 네이티브 렌더러가 필요합니다. Windows와 워커가 지원하지 않는 문서 구조는 기존 rhwp 편집 경로를 사용합니다. macOS 패키지 검사는 창을 열지 않고 번들에 포함된 데스크톱 실행 파일에서 합성 문서로 입력 프레임과 다중 페이지 표 셀 편집을 확인합니다.
 
 지원되는 다중 쪽 편집에서는 워커가 픽셀과 같은 조판 결과에서 보이는 문단의 원문 범위, 캐럿이 있는 쪽, 전체 쪽 수도 반환합니다. 인라인 표를 포함한 문단에서 캐럿을 직접 조작할 수 없더라도 원문과 조판 결과가 일치하는 문단 조각은 워커에서 처리합니다.
 
@@ -123,7 +123,7 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 
 뷰어는 기본적으로 `127.0.0.1:8796`에서 실행됩니다. 같은 컴퓨터의 브라우저에서 주소를 여세요. 기본 포트를 다른 작업 공간이 사용 중이면 별도 포트를 찾습니다. `DOCVERS_PORT`로 포트를 고정하거나 `python app.py`로 직접 실행할 수 있습니다. 작업 공간 링크는 문서 ID를 열기 전에 저장소가 일치하는지 확인합니다.
 
-소스에서 axum 리스너를 시험하려면 `cargo build --release --manifest-path desktop/local_web/Cargo.toml`로 빌드하세요. `DOCVERS_AXUM_BIN`에 `desktop/local_web/target/release/gitdoc-local-web`의 절대 경로를 지정한 뒤 `python app.py`를 실행하면 기존 SQLite 엔진으로 시작합니다. Windows에서는 실행 파일 이름에 `.exe`를 붙입니다. 브라우저 링크는 해당 작업 공간에서 이미 실행 중인 뷰어를 재사용합니다.
+소스에서 axum 리스너를 시험하려면 `cargo build --release --manifest-path apps/local-web/Cargo.toml`로 빌드하세요. `DOCVERS_AXUM_BIN`에 `apps/local-web/target/release/gitdoc-local-web`의 절대 경로를 지정한 뒤 `python app.py`를 실행하면 기존 SQLite 엔진으로 시작합니다. Windows에서는 실행 파일 이름에 `.exe`를 붙입니다. 브라우저 링크는 해당 작업 공간에서 이미 실행 중인 뷰어를 재사용합니다.
 
 ## 버전 관리와 비교
 
@@ -172,6 +172,8 @@ PDF의 **페이지 도구 → 페이지 순서 변경**에서 현재 페이지�
 Word 서식에서 시작하려면 **＋ 새 문서 → Word 서식 선택…**에서 `.dotx` 파일을 골라 새 제목을 입력합니다. 서식의 본문과 서식을 담은 독립 DOCX가 `main`의 `v1.0.0`으로 편집기에서 열리며, 원본 서식 파일은 보존됩니다. 매크로나 디지털 서명이 포함된 서식은 지원하지 않습니다.
 
 ## 문서 미리보기 글꼴
+
+macOS arm64에서 지원되는 HWP·HWPX는 번들 한글 엔진으로 웹 PNG·PDF 미리보기, MCP 미리보기, 데스크톱 캔버스에 표시됩니다. 저장본 미리보기는 버전 해시와 글꼴 정책으로 캐시합니다. 편집 중인 입력과 선택 영역은 별도 세션에 유지합니다. 변환기를 사용한 미리보기에는 사유가 표시되며 원본 버전은 보존됩니다.
 
 GitDoc은 시스템과 사용자 글꼴 폴더를 검색합니다. Office 문서는 설치되거나 내장된 글꼴을 우선 사용하고, 없는 글꼴은 설치된 대체 글꼴로 표시합니다. 한글 문서는 시스템 글꼴과 한글용 명조·고딕 대체 글꼴을 사용합니다. 글꼴이 내장되지 않은 PDF는 Poppler가 있으면 브라우저와 데스크톱에서 함께 사용합니다. 네이티브 PDFium 렌더러도 시스템 글꼴을 읽습니다. 저장된 원본 파일은 그대로 유지됩니다. PPTX·DOC·HWP에서 캔버스에 직접 입력할 때는 미리보기에 사용된 글꼴과 글자 크기·색상을 적용합니다. 시스템에서 사용할 수 없는 글꼴은 대체 글꼴 규칙에 따라 표시합니다.
 

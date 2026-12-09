@@ -54,7 +54,7 @@ Set-Content (Join-Path $old "app\version.txt") 'old' -Encoding ascii
 Set-Content (Join-Path $new "app\version.txt") 'new' -Encoding ascii
 
 function Build-Fixture($source, $version, $recipe) {
-    $icon = (Resolve-Path desktop\icons\gitdoc.ico).Path
+    $icon = (Resolve-Path apps\desktop\icons\gitdoc.ico).Path
     & $iscc /Qp "/DAppVersion=$version" "/DSourceDir=$source" "/DOutputDir=$testRoot" "/DProductIcon=$icon" $recipe | Out-Host
     if ($LASTEXITCODE) { throw "Inno fixture build failed." }
     return Join-Path $testRoot "GitDoc-$version-windows-x64-setup.exe"

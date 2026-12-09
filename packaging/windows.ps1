@@ -36,7 +36,7 @@ function Install-RhwpRuntime($destination) {
     }
 }
 
-$project = "desktop\native"
+$project = "apps\desktop\native"
 $version = (Select-String -Path "$project\Cargo.toml" -Pattern '^version = "(.*)"$' | Select-Object -First 1).Matches.Groups[1].Value
 if (-not $version) { throw "version not found in $project\Cargo.toml" }
 $stage = "dist\windows\GitDoc"
@@ -75,12 +75,14 @@ New-Item -ItemType Directory -Force "$stage\app\desktop", "dist\cache" | Out-Nul
 Copy-Item "$native\gitdoc-desktop.exe", "$native\gitdoc-pdf.exe" $stage
 New-Item -ItemType Directory -Force "$stage\app\licenses\docx" | Out-Null
 Copy-Item "$project\docx-licenses\*.txt" "$stage\app\licenses\docx"
+Copy-Item "$project\vendor\winit\LICENSE" "$stage\app\licenses\LICENSE_WINIT"
 Copy-Item *.py, LICENSE "$stage\app"
 Copy-Item desktop\*.py, desktop\windows-update.ps1 "$stage\app\desktop"
 if ($signerPins) {
     Set-Content -Path "$stage\app\WINDOWS_UPDATE_SIGNERS" -Value $pins -Encoding ascii
 }
-Copy-Item -Recurse src, templates, static "$stage\app"
+# src\ carries the entry points with the web templates and static files they serve.
+Copy-Item -Recurse src "$stage\app"
 New-Item -ItemType Directory -Force "$stage\app\assets" | Out-Null
 Copy-Item -Recurse assets\fonts "$stage\app\assets"
 New-Item -ItemType Directory -Force "$stage\app\skills" | Out-Null
@@ -118,6 +120,6 @@ $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
 if (-not (Test-Path $iscc)) { throw "Inno Setup 6 (iscc) is required." }
 $root = (Get-Location).Path
-& $iscc /Qp "/DAppVersion=$version" "/DSourceDir=$root\$stage" "/DOutputDir=$root\dist" "/DProductIcon=$root\desktop\icons\gitdoc.ico" packaging\gitdoc.iss
+& $iscc /Qp "/DAppVersion=$version" "/DSourceDir=$root\$stage" "/DOutputDir=$root\dist" "/DProductIcon=$root\apps\desktop\icons\gitdoc.ico" packaging\gitdoc.iss
 Check "Inno Setup failed"
 Write-Output "dist\GitDoc-$version-windows-x64-setup.exe"

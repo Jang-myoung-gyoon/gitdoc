@@ -14,7 +14,8 @@ python_archive="cpython-3.12.16+20261124-aarch64-apple-darwin-install_only.tar.g
 python_url="https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-aarch64-apple-darwin-install_only.tar.gz"
 python_sha256="431b99a9c2cdd37ad9b06e425be0e520d2dbce0552abe454257abef592fe3634"
 
-project="desktop/native"
+project="apps/desktop/native"
+macos="apps/desktop/macos"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$project/Cargo.toml" | head -n 1)
 [ -n "$version" ] || { echo "version not found in $project/Cargo.toml" >&2; exit 1; }
 out="dist/macos"
@@ -50,8 +51,8 @@ assemble() {
     rm -rf "$out" "$image"
     mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/app/desktop" dist/cache
 
-    cp desktop/Info.plist "$bundle/Contents/Info.plist"
-    cp desktop/icons/GitDoc.icns "$bundle/Contents/Resources/"
+    cp "$macos/Info.plist" "$bundle/Contents/Info.plist"
+    cp apps/desktop/icons/GitDoc.icns "$bundle/Contents/Resources/"
     plist() { /usr/libexec/PlistBuddy -c "$1" "$bundle/Contents/Info.plist"; }
     plist "Set :CFBundleShortVersionString $version"
     plist "Set :CFBundleVersion $version"
@@ -83,19 +84,21 @@ print(base64.b64encode(key).decode("ascii"))
     cp "$native/gitdoc-desktop" "$native/gitdoc-pdf" "$bundle/Contents/MacOS/"
     mkdir -p "$bundle/Contents/Resources/licenses/docx"
     cp "$project"/docx-licenses/*.txt "$bundle/Contents/Resources/licenses/docx/"
+    cp "$project/vendor/winit/LICENSE" "$bundle/Contents/Resources/licenses/LICENSE_WINIT"
     build_hangul_worker
     verify_hangul_worker "$bundle"
     swiftc -target arm64-apple-macosx13.0 -parse-as-library -swift-version 5 -O -framework AppKit \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-        desktop/GitDoc.swift -o "$bundle/Contents/MacOS/GitDoc"
-    swiftc -target arm64-apple-macosx12.0 -parse-as-library -swift-version 5 -O -framework Vision desktop/OCR.swift -o "$bundle/Contents/MacOS/gitdoc-ocr"
+        "$macos/GitDoc.swift" -o "$bundle/Contents/MacOS/GitDoc"
+    swiftc -target arm64-apple-macosx12.0 -parse-as-library -swift-version 5 -O -framework Vision "$macos/OCR.swift" -o "$bundle/Contents/MacOS/gitdoc-ocr"
 
     app="$bundle/Contents/Resources/app"
     cp ./*.py LICENSE "$app/"
     cp desktop/*.py "$app/desktop/"
     mkdir -p "$app/skills"
     cp -R .agents/skills/document-versions-desktop "$app/skills/"
-    cp -R src templates static "$app/"
+    # src/ carries the entry points with the web templates and static files they serve.
+    cp -R src "$app/"
     mkdir -p "$app/assets"
     cp -R assets/fonts "$app/assets/"
     echo "$version" > "$app/PACKAGED"

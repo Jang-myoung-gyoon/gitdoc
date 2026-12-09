@@ -103,11 +103,11 @@
         "desktop/test-text-pixels.sh",
         "tests/test_docx_rust_layout.py",
         "qa/perf/docx_keep_next.py",
-        "desktop/native/src/presentation/workspace.rs",
-        "desktop/bridge.py#OPERATIONS:deck_open",
-        "desktop/bridge.py#OPERATIONS:deck_page",
-        "desktop/bridge.py#OPERATIONS:deck_save",
-        "desktop/bridge.py#OPERATIONS:deck_close"
+        "apps/desktop/native/src/presentation/workspace.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_open",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_page",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_save",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_close"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -162,17 +162,17 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/toolbar.rs",
-        "desktop/native/src/presentation.rs",
-        "desktop/native/src/presentation/docx_selection.rs",
-        "desktop/native/src/presentation/workspace.rs",
+        "apps/desktop/native/src/presentation/toolbar.rs",
+        "apps/desktop/native/src/presentation.rs",
+        "apps/desktop/native/src/presentation/docx_selection.rs",
+        "apps/desktop/native/src/presentation/workspace.rs",
         "desktop/test-text-pixels.sh",
         "tests/test_docx_commands.py",
         "tests/test_docx_editor_selection.py",
-        "desktop/bridge.py#OPERATIONS:deck_open",
-        "desktop/bridge.py#OPERATIONS:deck_page",
-        "desktop/bridge.py#OPERATIONS:deck_save",
-        "desktop/bridge.py#OPERATIONS:deck_close"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_open",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_page",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_save",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_close"
       ],
       "automation": "release_required",
       "current_execution": "unverified",
@@ -218,7 +218,7 @@
       "expected_target": "저장한 본문을 유지하고 준비 중 즉시 취소할 수 있으며 재저장한 문서에 새 입력이 남음",
       "expected_unchanged_neighbor": "취소·실패한 요청의 기준본 및 새 편집 세션의 입력",
       "evidence": ["격리 합성 데스크톱 조작 로그, 경과 시간, 저장 전후 화면"],
-      "source_evidence": ["desktop/native/src/screen.rs", "desktop/bridge.py#OPERATIONS:deck_previews", "qa/perf/docx_preview_experiment.py", "tests/test_docx_preview_experiment.py"],
+      "source_evidence": ["apps/desktop/native/src/screen.rs", "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_previews", "qa/perf/docx_preview_experiment.py", "tests/test_docx_preview_experiment.py"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
@@ -256,8 +256,8 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "templates/compare.html",
-        "static/viewer.js"
+        "src/gitdoc/entrypoints/web/templates/compare.html",
+        "src/gitdoc/entrypoints/web/static/viewer.js"
       ],
       "automation": "release_required",
       "current_execution": "unverified",
@@ -293,7 +293,7 @@
       "expected_target": "두 리스너가 동일한 계약을 충족하고 axum의 이관 요청이 공통 읽기 경계를 통과함",
       "expected_unchanged_neighbor": "기존 URL, 미이관 요청과 원본 SQLite 데이터 형식",
       "evidence": ["합성 DB의 계약 재실행 결과 및 axum 호출 기록"],
-      "source_evidence": ["app.py", "desktop/local_web/src/main.rs", "qa/release/web/check_axum_contract.py"],
+      "source_evidence": ["src/gitdoc/entrypoints/web/app.py", "apps/local-web/src/main.rs", "qa/release/web/check_axum_contract.py"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
@@ -333,7 +333,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "mcp_server.py",
+        "src/gitdoc/entrypoints/mcp/server.py",
         "editing.py"
       ],
       "automation": "release_required",
@@ -399,10 +399,10 @@
       "source_evidence": [
         "uploads.py",
         "workflow.py",
-        "desktop/bridge.py#OPERATIONS:register",
-        "mcp_server.py#register_document",
-        "mcp_server.py#get_document_capabilities",
-        "docvers.py#add"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:register",
+        "src/gitdoc/entrypoints/mcp/server.py#register_document",
+        "src/gitdoc/entrypoints/mcp/server.py#get_document_capabilities",
+        "src/gitdoc/entrypoints/cli/commands.py#add"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -471,9 +471,9 @@
       ],
       "source_evidence": [
         "blank_documents.py",
-        "desktop/native/src/screen.rs",
-        "desktop/bridge.py#OPERATIONS:create_blank",
-        "mcp_server.py#create_blank_document",
+        "apps/desktop/native/src/screen.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:create_blank",
+        "src/gitdoc/entrypoints/mcp/server.py#create_blank_document",
         "packaging/bundle-rhwp.py",
         "packaging/smoke-hangul.py"
       ],
@@ -521,8 +521,8 @@
       ],
       "source_evidence": [
         "blank_documents.py#create_from_template",
-        "desktop/bridge.py#OPERATIONS:create_from_template",
-        "desktop/native/src/screen.rs"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:create_from_template",
+        "apps/desktop/native/src/screen.rs"
       ],
       "regression_sources": [
         "tests/test_blank_documents.py"
@@ -587,16 +587,16 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "templates/index.html",
-        "desktop/native/src/screen.rs",
-        "desktop/bridge.py#OPERATIONS:workspace",
-        "desktop/bridge.py#OPERATIONS:library",
-        "desktop/bridge.py#OPERATIONS:detail",
-        "mcp_server.py#search_documents",
-        "app.py#GET /healthz",
-        "app.py#GET /",
-        "app.py#GET /documents/<int:document_id>",
-        "docvers.py#list"
+        "src/gitdoc/entrypoints/web/templates/index.html",
+        "apps/desktop/native/src/screen.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:workspace",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:library",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:detail",
+        "src/gitdoc/entrypoints/mcp/server.py#search_documents",
+        "src/gitdoc/entrypoints/web/app.py#GET /healthz",
+        "src/gitdoc/entrypoints/web/app.py#GET /",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>",
+        "src/gitdoc/entrypoints/cli/commands.py#list"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -671,11 +671,11 @@
       ],
       "source_evidence": [
         "src/gitdoc/domain/versioning.py",
-        "templates/detail.html",
-        "desktop/bridge.py#OPERATIONS:view",
-        "mcp_server.py#list_branches",
-        "mcp_server.py#list_versions",
-        "mcp_server.py#read_version"
+        "src/gitdoc/entrypoints/web/templates/detail.html",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:view",
+        "src/gitdoc/entrypoints/mcp/server.py#list_branches",
+        "src/gitdoc/entrypoints/mcp/server.py#list_versions",
+        "src/gitdoc/entrypoints/mcp/server.py#read_version"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -732,7 +732,8 @@
         "두 버전 열기",
         "비교 대상 교체",
         "변경 위치 순회",
-        "단일 보기 복귀"
+        "단일 보기 복귀 및 지원되는 HWP·HWPX 웹 PNG·PDF, MCP 및 설치본 데스크톱 보기 대조",
+        "데스크톱의 기존 경로·쪽 번호 래스터 호출로 공통 조판 PDF 읽기"
       ],
       "expected_target": "페이지 정렬·빈 대응칸·하단 변화 분리와 변경 상자",
       "expected_unchanged_neighbor": "일치 페이지와 기준 버전",
@@ -743,17 +744,19 @@
       "source_evidence": [
         "page_alignment.py",
         "preview.py",
-        "desktop/native/src/pages.rs",
-        "desktop/bridge.py#OPERATIONS:pdf_changes",
-        "mcp_server.py#compare_versions",
-        "mcp_server.py#get_preview_info",
-        "mcp_server.py#render_document_page",
-        "mcp_server.py#list_visual_changes",
-        "app.py#GET /documents/<int:document_id>/compare",
-        "app.py#GET /documents/<int:document_id>/page-alignment",
-        "app.py#GET /documents/<int:document_id>/pdf-page-changes",
-        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview",
-        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>.png"
+        "apps/desktop/native/src/pages.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:pdf_changes",
+        "src/gitdoc/entrypoints/mcp/server.py#compare_versions",
+        "src/gitdoc/entrypoints/mcp/server.py#get_preview_info",
+        "src/gitdoc/entrypoints/mcp/server.py#render_document_page",
+        "src/gitdoc/entrypoints/mcp/server.py#list_visual_changes",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/compare",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/page-alignment",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/pdf-page-changes",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>.png",
+        "src/gitdoc/application/use_cases/layout.py",
+        "src/gitdoc/adapters/documents/hangul_layout.py"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -778,7 +781,9 @@
       },
       "regression_sources": [
         "tests/test_recorded_insertions.py",
-        "tests/test_pdf_visual_changes.py"
+        "tests/test_pdf_visual_changes.py",
+        "tests/test_layout_use_cases.py",
+        "tests/test_layout_native_entrypoints.py"
       ],
       "backlog": {
         "owner": "ui",
@@ -815,7 +820,7 @@
       "source_evidence": [
         "extract.py",
         "editing.py",
-        "desktop/bridge.py"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -863,10 +868,10 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "static/workbook.js",
+        "src/gitdoc/entrypoints/web/static/workbook.js",
         "delimited.py",
-        "mcp_server.py#inspect_workbook",
-        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/workbook",
+        "src/gitdoc/entrypoints/mcp/server.py#inspect_workbook",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/workbook",
         "workbook.py#ods_sheets"
       ],
       "regression_sources": [
@@ -917,7 +922,7 @@
       "source_evidence": [
         "legacy_slides.py",
         "extract.py",
-        "desktop/bridge.py#view",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#view",
         "tests/test_legacy_slides.py"
       ],
       "automation": "manual",
@@ -974,8 +979,8 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "static/viewer.js",
-        "desktop/native/src/pages.rs"
+        "src/gitdoc/entrypoints/web/static/viewer.js",
+        "apps/desktop/native/src/pages.rs"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1034,10 +1039,10 @@
       "source_evidence": [
         "desktop_link.py",
         "browser_viewer.py",
-        "static/edit_location.js",
-        "desktop/bridge.py#OPERATIONS:browser",
-        "mcp_server.py#open_browser_view",
-        "docvers.py#open"
+        "src/gitdoc/entrypoints/web/static/edit_location.js",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:browser",
+        "src/gitdoc/entrypoints/mcp/server.py#open_browser_view",
+        "src/gitdoc/entrypoints/cli/commands.py#open"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1103,9 +1108,9 @@
       "source_evidence": [
         "page_text.py",
         "pdf_ocr.py",
-        "static/viewer.js",
-        "desktop/bridge.py#OPERATIONS:page_text",
-        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>/text"
+        "src/gitdoc/entrypoints/web/static/viewer.js",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:page_text",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>/text"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1172,8 +1177,8 @@
         "workflow.py",
         "src/gitdoc/adapters/storage/sqlite_repository.py",
         "src/gitdoc/application/use_cases/revisions.py#propose",
-        "desktop/bridge.py#OPERATIONS:submit",
-        "mcp_server.py#submit_revision"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:submit",
+        "src/gitdoc/entrypoints/mcp/server.py#submit_revision"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1242,10 +1247,10 @@
       "source_evidence": [
         "workflow.py",
         "src/gitdoc/application/use_cases/revisions.py#review",
-        "templates/document_actions.html",
-        "desktop/bridge.py#OPERATIONS:review",
-        "mcp_server.py#review_draft",
-        "app.py#POST /documents/<int:document_id>/versions/<int:version_id>/approve"
+        "src/gitdoc/entrypoints/web/templates/document_actions.html",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:review",
+        "src/gitdoc/entrypoints/mcp/server.py#review_draft",
+        "src/gitdoc/entrypoints/web/app.py#POST /documents/<int:document_id>/versions/<int:version_id>/approve"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1297,9 +1302,9 @@
       ],
       "source_evidence": [
         "src/gitdoc/adapters/storage/sqlite_repository.py",
-        "templates/index.html",
-        "desktop/bridge.py#OPERATIONS:desktop_review",
-        "app.py#POST /settings/review"
+        "src/gitdoc/entrypoints/web/templates/index.html",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:desktop_review",
+        "src/gitdoc/entrypoints/web/app.py#POST /settings/review"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1364,13 +1369,13 @@
       ],
       "source_evidence": [
         "src/gitdoc/domain/versioning.py",
-        "templates/branches.html",
-        "desktop/bridge.py#OPERATIONS:branch",
-        "desktop/bridge.py#OPERATIONS:branch_compare",
-        "mcp_server.py#create_document_branch",
-        "mcp_server.py#compare_branches",
-        "app.py#GET /documents/<int:document_id>/branches/compare",
-        "docvers.py#branch"
+        "src/gitdoc/entrypoints/web/templates/branches.html",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:branch",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:branch_compare",
+        "src/gitdoc/entrypoints/mcp/server.py#create_document_branch",
+        "src/gitdoc/entrypoints/mcp/server.py#compare_branches",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/branches/compare",
+        "src/gitdoc/entrypoints/cli/commands.py#branch"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1442,8 +1447,8 @@
       "source_evidence": [
         "src/gitdoc/domain/versioning.py",
         "workflow.py",
-        "desktop/bridge.py#OPERATIONS:merge",
-        "mcp_server.py#merge_document_branches"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:merge",
+        "src/gitdoc/entrypoints/mcp/server.py#merge_document_branches"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1507,9 +1512,9 @@
       ],
       "source_evidence": [
         "src/gitdoc/domain/versioning.py",
-        "desktop/native/src/screen.rs",
-        "desktop/bridge.py#OPERATIONS:split_branch",
-        "mcp_server.py#split_document_branch"
+        "apps/desktop/native/src/screen.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:split_branch",
+        "src/gitdoc/entrypoints/mcp/server.py#split_document_branch"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1573,10 +1578,10 @@
       "source_evidence": [
         "src/gitdoc/domain/versioning.py",
         "workflow.py",
-        "desktop/bridge.py#OPERATIONS:restore",
-        "desktop/bridge.py#OPERATIONS:rewind",
-        "mcp_server.py#restore_document_version",
-        "mcp_server.py#reset_document_branch"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:restore",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:rewind",
+        "src/gitdoc/entrypoints/mcp/server.py#restore_document_version",
+        "src/gitdoc/entrypoints/mcp/server.py#reset_document_branch"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1643,9 +1648,11 @@
       "source_evidence": [
         "src/gitdoc/adapters/storage/sqlite_repository.py",
         "src/gitdoc/domain/versioning.py",
-        "docvers.py#optimize-storage",
+        "src/gitdoc/entrypoints/cli/commands.py#optimize-storage",
         "version_reader.py",
-        "desktop/version_reader/src/main.rs"
+        "engines/version-reader/src/main.rs",
+        "engines/version-reader/src/application.rs",
+        "engines/version-reader/src/adapters/sqlite.rs"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -1764,11 +1771,11 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "docvers.py",
-        "docvers.py#checkout",
-        "docvers.py#status",
-        "docvers.py#diff",
-        "docvers.py#commit"
+        "src/gitdoc/entrypoints/cli/commands.py",
+        "src/gitdoc/entrypoints/cli/commands.py#checkout",
+        "src/gitdoc/entrypoints/cli/commands.py#status",
+        "src/gitdoc/entrypoints/cli/commands.py#diff",
+        "src/gitdoc/entrypoints/cli/commands.py#commit"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1833,10 +1840,10 @@
       "source_evidence": [
         "desktop/exporting.py",
         "preview.py",
-        "desktop/bridge.py#OPERATIONS:save",
-        "mcp_server.py#export_document",
-        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/file",
-        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:save",
+        "src/gitdoc/entrypoints/mcp/server.py#export_document",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/file",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1902,10 +1909,10 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/printing.rs",
-        "docvers.py",
-        "desktop/bridge.py#OPERATIONS:print",
-        "docvers.py#print"
+        "apps/desktop/native/src/printing.rs",
+        "src/gitdoc/entrypoints/cli/commands.py",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:print",
+        "src/gitdoc/entrypoints/cli/commands.py#print"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1950,9 +1957,9 @@
       ],
       "source_evidence": [
         "font_policy.py",
-        "desktop/native/src/editor_fonts.rs",
-        "desktop/bridge.py#OPERATIONS:font_raster",
-        "docvers.py#fonts"
+        "apps/desktop/native/src/editor_fonts.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:font_raster",
+        "src/gitdoc/entrypoints/cli/commands.py#fonts"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -1995,9 +2002,9 @@
       ],
       "source_evidence": [
         "desktop/agent_setup.py",
-        "desktop/native/src/agent_setup.rs",
-        "desktop/bridge.py#OPERATIONS:agent_setup_preview",
-        "desktop/bridge.py#OPERATIONS:agent_setup_apply"
+        "apps/desktop/native/src/agent_setup.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:agent_setup_preview",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:agent_setup_apply"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -2041,13 +2048,13 @@
       ],
       "source_evidence": [
         "desktop/bug_report.py",
-        "desktop/native/src/bug_report.rs",
-        "desktop/bridge.py#OPERATIONS:bug_report_status",
-        "desktop/bridge.py#OPERATIONS:bug_report_start",
-        "desktop/bridge.py#OPERATIONS:bug_report_poll",
-        "desktop/bridge.py#OPERATIONS:bug_report_cancel",
-        "desktop/bridge.py#OPERATIONS:bug_report_submit",
-        "mcp_server.py#prepare_bug_report"
+        "apps/desktop/native/src/bug_report.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:bug_report_status",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:bug_report_start",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:bug_report_poll",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:bug_report_cancel",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:bug_report_submit",
+        "src/gitdoc/entrypoints/mcp/server.py#prepare_bug_report"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -2093,7 +2100,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/updates.rs",
+        "apps/desktop/native/src/updates.rs",
         "docs/desktop-updates.md"
       ],
       "automation": "source_regression",
@@ -2102,8 +2109,8 @@
       "coverage": {},
       "regression_sources": [
         "packaging/test-sparkle.sh",
-        "desktop/native/src/updates.rs",
-        "desktop/native/src/screen.rs",
+        "apps/desktop/native/src/updates.rs",
+        "apps/desktop/native/src/screen.rs",
         "tests/test_desktop_updates.py"
       ],
       "backlog": {
@@ -2145,8 +2152,8 @@
       "coverage": {},
       "regression_sources": [
         "packaging/test-windows-update.ps1",
-        "desktop/native/src/updates.rs",
-        "desktop/native/src/screen.rs",
+        "apps/desktop/native/src/updates.rs",
+        "apps/desktop/native/src/screen.rs",
         "tests/test_desktop_updates.py"
       ],
       "backlog": {
@@ -2192,18 +2199,18 @@
         "같은 형식으로 저장·재열기한 표식 위치와 인접 문자 서식 대조"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation.rs",
-        "desktop/native/src/presentation/doc_keys.rs",
-        "desktop/native/src/presentation/docx_selection.rs",
-        "desktop/native/src/presentation/table_cells.rs",
-        "desktop/hangul-native/src/main.rs",
+        "apps/desktop/native/src/presentation.rs",
+        "apps/desktop/native/src/presentation/doc_keys.rs",
+        "apps/desktop/native/src/presentation/docx_selection.rs",
+        "apps/desktop/native/src/presentation/table_cells.rs",
+        "engines/hangul-native/src/main.rs",
         "desktop/paged_editor.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["desktop/native/src/presentation/workspace.rs"],
+      "regression_sources": ["apps/desktop/native/src/presentation/workspace.rs"],
       "backlog": {
         "owner": "ui",
         "automation_task": "격리 합성 픽스처에서 본문 편집 → 페이지·문단 탐색 경로를 구동하고 대상과 인접값을 단언한 뒤 결과 증거를 보관한다."
@@ -2234,15 +2241,15 @@
       "source_evidence": [
         "desktop/hangul_paragraphs.py",
         "desktop/paged_editor.py",
-        "desktop/native/src/presentation.rs",
-        "desktop/native/src/presentation/docx_selection.rs",
+        "apps/desktop/native/src/presentation.rs",
+        "apps/desktop/native/src/presentation/docx_selection.rs",
         "tests/test_hangul_paragraph_break.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["desktop/native/src/presentation/workspace.rs", "tests/test_hangul_paragraph_break.py"],
+      "regression_sources": ["apps/desktop/native/src/presentation/workspace.rs", "tests/test_hangul_paragraph_break.py"],
       "backlog": {
         "owner": "logic",
         "automation_task": "격리 합성 HWP·HWPX에서 Enter·Shift+Enter 입력, 실행 취소·다시 실행과 저장·재열기를 구동하고 문단 구조와 서식을 단언한다."
@@ -2264,12 +2271,12 @@
       "expected_target": "최신 입력과 재배치가 반영되고 캐시된 PDF의 동일 페이지 화면 갱신은 픽셀 변경 범위에 한정됨",
       "expected_unchanged_neighbor": "선택 이동만 할 때 문서 렌더 0회, 전체 렌더 기준과 인접 픽셀 일치",
       "evidence": ["입력·확정 p50/p95, 변환기 및 레이아웃 처리 수, 텍스처 갱신 범위", "픽셀·저장 후 재열기 대조 결과"],
-      "source_evidence": ["desktop/paged_editor.py", "desktop/paged_preview.py", "desktop/native/src/presentation.rs"],
+      "source_evidence": ["desktop/paged_editor.py", "desktop/paged_preview.py", "apps/desktop/native/src/presentation.rs"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["tests/test_paged_editor_rendering.py", "desktop/native/src/presentation/workspace.rs"],
+      "regression_sources": ["tests/test_paged_editor_rendering.py", "apps/desktop/native/src/presentation/workspace.rs"],
       "backlog": {
         "owner": "logic",
         "automation_task": "Windows 및 표·도형이 포함된 합성 문서에서 실제 창의 프레임과 전체 렌더를 대조하고 지연 분포를 기록한다."
@@ -2306,8 +2313,8 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/toolbar.rs",
-        "desktop/native/src/presentation/hangul_ribbon.rs",
+        "apps/desktop/native/src/presentation/toolbar.rs",
+        "apps/desktop/native/src/presentation/hangul_ribbon.rs",
         "desktop/paged_editor.py"
       ],
       "automation": "source_regression",
@@ -2337,12 +2344,12 @@
       "expected_target": "엔진의 현재 쪽 수, 입력 커서의 쪽과 표식, 휠로 탐색한 쪽이 갱신됨",
       "expected_unchanged_neighbor": "기존 본문, 글자 서식, 개체와 최초 원본 버전",
       "evidence": ["앱 PID와 후보 SHA", "입력·스크롤 전후 이미지와 쪽 수", "저장과 재열기 비교"],
-      "source_evidence": ["desktop/native/src/presentation.rs", "desktop/paged_editor.py"],
+      "source_evidence": ["apps/desktop/native/src/presentation.rs", "desktop/paged_editor.py"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["desktop/native/src/presentation/workspace.rs", "tests/test_paged_editor_rendering.py"],
+      "regression_sources": ["apps/desktop/native/src/presentation/workspace.rs", "tests/test_paged_editor_rendering.py"],
       "backlog": {
         "owner": "logic",
         "automation_task": "격리된 데스크톱에서 HWP와 HWPX의 렌더링 전후, 페이지 이동, 저장·재열기를 확인한다."
@@ -2365,15 +2372,15 @@
       "expected_unchanged_neighbor": "본문, 선택, 실행 취소 이력과 페이지 렌더. 이전 문단·셀·문서의 서식 값을 표시하지 않음",
       "evidence": ["위치별 리본 표시와 재열기 후 문자 서식 대조", "커서 이동 중 브리지 요청이 없다는 로그"],
       "source_evidence": [
-        "desktop/native/src/presentation/caret_format.rs",
-        "desktop/native/src/presentation/toolbar.rs",
-        "desktop/native/src/presentation/hangul_ribbon.rs"
+        "apps/desktop/native/src/presentation/caret_format.rs",
+        "apps/desktop/native/src/presentation/toolbar.rs",
+        "apps/desktop/native/src/presentation/hangul_ribbon.rs"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["desktop/native/src/presentation/caret_format.rs"],
+      "regression_sources": ["apps/desktop/native/src/presentation/caret_format.rs"],
       "backlog": {
         "owner": "ui",
         "automation_task": "격리된 데스크톱에서 네 형식의 합성 문서로 클릭·화살표 이동 직후 리본 서식과 재열기한 문자 서식을 대조한다. 굵게·기울임·밑줄 상태는 브리지가 문자별 값을 제공한 뒤 추가한다."
@@ -2396,12 +2403,12 @@
       "expected_target": "한 스크롤 영역에서 페이지가 순서대로 보이고 클릭 위치의 실제 문단이나 셀만 편집됨",
       "expected_unchanged_neighbor": "첫 본문, 스크롤 중의 편집 캐럿과 한글 조합, 읽기 화면과 다른 편집 형식",
       "evidence": ["쪽 경계 화면", "스크롤 오프셋", "문단과 셀 주소", "저장·재열기", "렌더 요청 및 캐시 점유량"],
-      "source_evidence": ["desktop/native/src/presentation/hangul_pages.rs", "desktop/paged_editor.py"],
+      "source_evidence": ["apps/desktop/native/src/presentation/hangul_pages.rs", "desktop/paged_editor.py"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {"bridge": ["hangul_page_preview"]},
-      "regression_sources": ["desktop/native/src/presentation/hangul_pages.rs", "desktop/native/src/presentation/workspace.rs", "tests/test_hangul_continuous_pages.py"],
+      "regression_sources": ["apps/desktop/native/src/presentation/hangul_pages.rs", "apps/desktop/native/src/presentation/workspace.rs", "tests/test_hangul_continuous_pages.py"],
       "backlog": {
         "owner": "verification",
         "automation_task": "격리 설치본에서 실제 휠·트랙패드·스크롤바와 입력기를 조작해 두 페이지 동시 표시 및 저장·재열기를 확인한다."
@@ -2422,12 +2429,12 @@
       "expected_target": "파일별 첫 변경을 포함한 모든 프레임 제출 시간이 500ms 이하",
       "expected_unchanged_neighbor": "범위 밖 서식과 표·도형 구조",
       "evidence": ["회차별 JSONL", "GPU 판독 이미지", "저장·재열기 결과"],
-      "source_evidence": ["desktop/hangul-native/src/main.rs", "desktop/hangul_native.py", "desktop/native/src/presentation/workspace.rs"],
+      "source_evidence": ["engines/hangul-native/src/main.rs", "desktop/hangul_native.py", "apps/desktop/native/src/presentation/workspace.rs"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["desktop/native/src/presentation/workspace.rs"],
+      "regression_sources": ["apps/desktop/native/src/presentation/workspace.rs"],
       "backlog": {
         "owner": "logic",
         "automation_task": "합성 4파일로 native_hangul_font_dropdown_to_submitted_canvas를 실행하고 폴백과 정확성을 함께 기록한다."
@@ -2444,6 +2451,7 @@
         "본문 문단에 연속 입력·삭제·선택 교체 후 같은 범위에 글자 크기와 색 적용",
         "4쪽 HWP·HWPX 편집 화면에서 중간 위치의 입력 픽셀 변화와 아래 혼합 서식의 RGB 차이 0을 함께 확인",
         "한글 IME 조합·확정·취소와 빠른 입력 중 이전 세대를 거부하고, 표시 프레임에서 클릭·드래그·상하 이동 좌표를 확인",
+        "macOS 두벌식에서 HWP와 HWPX를 각각 열어 본문 Z89 뒤를 처음 클릭하고, 워밍업 없이 r, k를 약 300ms 간격으로 입력한다. 조합과 Return 직후를 캡처하고, 같은 형식의 저장본을 재열어 Z89 바로 뒤에 가(U+AC00) 한 글자가 있는지 확인",
         "같은 입력의 초안과 확정 픽셀·좌표 대조, 페이지를 넘는 재배치와 오래된 세대 거부 확인",
         "한글 조합 갱신과 취소를 포함한 미확정 세대에서 아래쪽 혼합 서식과 다른 문단을 픽셀 비교",
         "초안 입력과 페이지 재배치 중 스크롤 미리보기에서 확정 리비전의 픽셀을 확인",
@@ -2454,17 +2462,18 @@
         "macOS arm64 DMG에서 경로 설정 없이 번들 워커가 선택되는지 확인하고 두 형식의 미확정 입력 프레임과 원본 SHA-256 확인",
         "macOS에서 워커를 사용할 수 없는 상태로 두 형식을 각각 열어 캔버스 전환 없이 오류가 표시되는지 확인",
         "번들 워커로 2·3쪽 본문 편집 후 표 셀에 입력하고 확정·저장·재열기",
+        "기존 줄바꿈과 자동 줄바꿈이 있는 HWP에서 7·30pt 범위 크기 변경 시 변환 호출 0회 확인",
         "Undo/Redo, 같은 형식 저장 후 새 세션 재열기, 여러 줄 입력의 기존 경로 폴백 확인"
       ],
       "expected_target": "대상 글자·크기·색 변경과 text_backend/format_backend = native-rhwp",
       "expected_unchanged_neighbor": "재열기 후 기존 줄바꿈과 글자별 서식, 다른 문단의 본문·제어, 대상 외 패키지 파트·HWP 스트림 보존. 아래 보호 줄과 후속 문단의 입력 전후 픽셀 차이 0",
       "evidence": ["DMG 서명, 선택된 워커 경로와 종료 PID, 원본 SHA-256, 보호 영역 픽셀과 셀 재열기 결과", "tests/test_hangul_native_draft.py 및 tests/test_hangul_native_edits.py 결과", "native_hangul_input_draft_uses_one_canvas 및 기존 줄바꿈 전후 오프스크린 테스트", "native_hangul_resident_edits_to_submitted_canvas 화면", "native_frame timings·calls", "저장·재열기 결과"],
-      "source_evidence": ["desktop/hangul-native/src/main.rs", "desktop/hangul-native/src/draft.rs", "desktop/hangul-native/src/body_insert.rs", "desktop/hangul_native.py", "desktop/paged_editor.py", "desktop/native/src/presentation/hangul_input_frame.rs", "packaging/macos.sh", ".github/workflows/release.yml"],
+      "source_evidence": ["engines/hangul-native/src/main.rs", "engines/hangul-native/src/adapters/draft.rs", "engines/hangul-native/src/adapters/body_insert.rs", "desktop/hangul_native.py", "desktop/paged_editor.py", "apps/desktop/native/src/presentation/hangul_input_frame.rs", "packaging/macos.sh", ".github/workflows/release.yml"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {"bridge": ["deck_hangul_draft"]},
-      "regression_sources": ["tests/test_hangul_native_draft.py", "tests/test_hangul_native_edits.py", "desktop/native/src/presentation/workspace.rs", "packaging/smoke-hangul.py"],
+      "regression_sources": ["tests/test_hangul_native_draft.py", "tests/test_hangul_native_edits.py", "tests/test_layout_use_cases.py", "tests/test_layout_native_entrypoints.py", "apps/desktop/native/src/presentation/workspace.rs", "apps/desktop/native/vendor/winit/src/platform_impl/macos/korean_first_key.rs", "packaging/smoke-hangul.py"],
       "backlog": {
         "owner": "logic",
         "automation_task": "빌드한 워커로 합성 4파일의 입력·크기·색 편집, 초안·확정 프레임과 저장·재열기를 계측하고 p50/p95/최대와 호출 수를 기록한다."
@@ -2499,10 +2508,10 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/hangul_ribbon.rs",
-        "desktop/native/src/presentation.rs",
+        "apps/desktop/native/src/presentation/hangul_ribbon.rs",
+        "apps/desktop/native/src/presentation.rs",
         "desktop/paged_editor.py",
-        "desktop/native/src/presentation/workspace.rs",
+        "apps/desktop/native/src/presentation/workspace.rs",
         "tests/test_hangul_text_edit_preservation.py"
       ],
       "automation": "manual",
@@ -2511,7 +2520,7 @@
       "coverage": {},
       "regression_sources": [
         "tests/test_hangul_text_edit_preservation.py",
-        "desktop/native/src/presentation/workspace.rs"
+        "apps/desktop/native/src/presentation/workspace.rs"
       ],
       "backlog": {
         "owner": "ui",
@@ -2535,7 +2544,7 @@
       "evidence": ["선택 범위와 브리지 명령", "원래 형식 재열기와 전후 글꼴·렌더 비교"],
       "source_evidence": [
         "desktop/hangul_format.py",
-        "desktop/native/src/presentation/hangul_ribbon.rs",
+        "apps/desktop/native/src/presentation/hangul_ribbon.rs",
         "desktop/paged_editor.py",
         "docs/hangul-editor-feature-inventory.ko.md"
       ],
@@ -2545,7 +2554,7 @@
       "coverage": {},
       "regression_sources": [
         "tests/test_hangul_format.py",
-        "desktop/native/src/presentation/workspace.rs"
+        "apps/desktop/native/src/presentation/workspace.rs"
       ],
       "backlog": {
         "owner": "verification",
@@ -2588,10 +2597,10 @@
       ],
       "source_evidence": [
         "desktop/find_replace.py",
-        "desktop/native/src/presentation/workspace.rs#docx_find_delayed_replies_keep_edit_controls_live",
+        "apps/desktop/native/src/presentation/workspace.rs#docx_find_delayed_replies_keep_edit_controls_live",
         "editing.py",
-        "desktop/bridge.py#OPERATIONS:edit",
-        "mcp_server.py#edit_revision"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:edit",
+        "src/gitdoc/entrypoints/mcp/server.py#edit_revision"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -2645,9 +2654,9 @@
       ],
       "source_evidence": [
         "editing.py",
-        "desktop/bridge.py",
-        "desktop/bridge.py#OPERATIONS:edit_contents",
-        "mcp_server.py#list_editable_blocks"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:edit_contents",
+        "src/gitdoc/entrypoints/mcp/server.py#list_editable_blocks"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -2702,7 +2711,7 @@
       ],
       "source_evidence": [
         "editing.py",
-        "desktop/bridge.py",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py",
         "preview.py",
         "docs/qa/file-roundtrip-macros.ko.md"
       ],
@@ -2754,8 +2763,8 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/toolbar.rs",
-        "desktop/native/src/presentation/shape_tools.rs",
+        "apps/desktop/native/src/presentation/toolbar.rs",
+        "apps/desktop/native/src/presentation/shape_tools.rs",
         "desktop/document_objects.py"
       ],
       "automation": "source_regression",
@@ -2795,7 +2804,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/toolbar.rs",
+        "apps/desktop/native/src/presentation/toolbar.rs",
         "desktop/document_objects.py"
       ],
       "automation": "manual",
@@ -2826,7 +2835,7 @@
       "expected_unchanged_neighbor": "원본 버전, 주변 글자와 개체, 표 셀과 병합 및 서식",
       "evidence": ["드래그 미리보기와 저장 후 재열기 화면", "성공·취소 전후 digest와 브리지 회귀 결과"],
       "source_evidence": [
-        "desktop/native/src/presentation/object_move.rs",
+        "apps/desktop/native/src/presentation/object_move.rs",
         "desktop/object_move.py",
         "tests/test_document_objects.py"
       ],
@@ -2857,8 +2866,8 @@
       "expected_unchanged_neighbor": "원본 버전, 다른 표와 본문 문단, 실패한 요청 전후의 문서와 실행 취소 위치",
       "evidence": ["HWP·HWPX 구역 구조의 표 개수·위치·셀·서식 대조", "실패·재시도·실행 취소 전후 digest와 저장 후 재열기 결과"],
       "source_evidence": [
-        "desktop/native/src/presentation/table_clipboard.rs",
-        "desktop/native/src/presentation/workspace.rs",
+        "apps/desktop/native/src/presentation/table_clipboard.rs",
+        "apps/desktop/native/src/presentation/workspace.rs",
         "desktop/table_clipboard.py",
         "tests/test_hangul_table_clipboard.py"
       ],
@@ -2899,7 +2908,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/shape_tools.rs",
+        "apps/desktop/native/src/presentation/shape_tools.rs",
         "desktop/document_objects.py"
       ],
       "automation": "manual",
@@ -2940,7 +2949,7 @@
         "브리지 저장·재열기와 원본·인접 내용 비교"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/table_cells.rs",
+        "apps/desktop/native/src/presentation/table_cells.rs",
         "desktop/paged_editor.py",
         "desktop/docx_table_cells.py",
         "desktop/hangul_cells.py"
@@ -2951,7 +2960,7 @@
       "coverage": {},
       "regression_sources": [
         "tests/test_inline_table_cells.py",
-        "desktop/native/src/presentation/workspace.rs"
+        "apps/desktop/native/src/presentation/workspace.rs"
       ],
       "backlog": {
         "owner": "verification",
@@ -2986,7 +2995,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/table_cells.rs",
+        "apps/desktop/native/src/presentation/table_cells.rs",
         "desktop/hangul_cells.py"
       ],
       "automation": "source_regression",
@@ -3029,7 +3038,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/table_cells.rs",
+        "apps/desktop/native/src/presentation/table_cells.rs",
         "desktop/hangul_cell_appearance.py"
       ],
       "automation": "source_regression",
@@ -3071,7 +3080,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/table_cells.rs",
+        "apps/desktop/native/src/presentation/table_cells.rs",
         "desktop/legacy_word_tables.py"
       ],
       "automation": "manual",
@@ -3110,7 +3119,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/shape_tools.rs",
+        "apps/desktop/native/src/presentation/shape_tools.rs",
         "desktop/legacy_word_pictures.py"
       ],
       "automation": "manual",
@@ -3150,9 +3159,9 @@
       ],
       "source_evidence": [
         "docs/legacy-doc-structure-lane.ko.md",
-        "docvers.py",
-        "desktop/bridge.py#OPERATIONS:legacy_word_structure",
-        "docvers.py#word"
+        "src/gitdoc/entrypoints/cli/commands.py",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:legacy_word_structure",
+        "src/gitdoc/entrypoints/cli/commands.py#word"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -3201,9 +3210,9 @@
       "source_evidence": [
         "odt_edit.py",
         "docs/odt-editing.ko.md",
-        "desktop/native/src/office_editor.rs",
-        "desktop/bridge.py#OPERATIONS:odt_targets",
-        "mcp_server.py#list_odt_targets"
+        "apps/desktop/native/src/office_editor.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:odt_targets",
+        "src/gitdoc/entrypoints/mcp/server.py#list_odt_targets"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -3250,7 +3259,7 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/toolbar.rs",
+        "apps/desktop/native/src/presentation/toolbar.rs",
         "desktop/paged_editor.py",
         "desktop/legacy_word.py#set_tracking"
       ],
@@ -3298,8 +3307,8 @@
       "source_evidence": [
         "editing.py#tracked_body_changes",
         "editing.py#modify_document",
-        "desktop/native/src/screen.rs",
-        "desktop/bridge.py#OPERATIONS:docx_revision_targets"
+        "apps/desktop/native/src/screen.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:docx_revision_targets"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -3313,7 +3322,7 @@
         "tests/test_legacy_word_review.py",
         "tests/test_docx_tracked_changes.py",
         "tests/test_office_docm_editing.py",
-        "desktop/native/src/presentation/workspace.rs"
+        "apps/desktop/native/src/presentation/workspace.rs"
       ],
       "backlog": {
         "owner": "ui",
@@ -3351,10 +3360,10 @@
         "결과 파일과 원본 대조"
       ],
       "source_evidence": [
-        "mcp_server.py#list_docx_tracked_changes",
-        "mcp_server.py#edit_revision",
-        "mcp_server.py#get_document_capabilities",
-        "desktop/bridge.py#docx_revision_targets",
+        "src/gitdoc/entrypoints/mcp/server.py#list_docx_tracked_changes",
+        "src/gitdoc/entrypoints/mcp/server.py#edit_revision",
+        "src/gitdoc/entrypoints/mcp/server.py#get_document_capabilities",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#docx_revision_targets",
         "editing.py#MODES",
         "workflow.py#save_document_edit"
       ],
@@ -3406,7 +3415,7 @@
         "desktop/legacy_word.py#review_signature",
         "desktop/legacy_word.py#verified_roundtrip",
         "desktop/paged_editor.py#final_data",
-        "desktop/native/src/presentation/workspace.rs",
+        "apps/desktop/native/src/presentation/workspace.rs",
         "docs/doc-review-compatibility.ko.md"
       ],
       "automation": "source_regression",
@@ -3448,9 +3457,9 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/toolbar.rs",
+        "apps/desktop/native/src/presentation/toolbar.rs",
         "desktop/presentation.py",
-        "desktop/bridge.py#OPERATIONS:deck_font_preview"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:deck_font_preview"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -3494,9 +3503,9 @@
         "저장 패키지의 노트·미디어·마스터 및 인접 장 검사"
       ],
       "source_evidence": [
-        "desktop/native/src/presentation/toolbar.rs#slide_tools",
+        "apps/desktop/native/src/presentation/toolbar.rs#slide_tools",
         "desktop/presentation.py#duplicate_slide",
-        "desktop/bridge.py#CanvasSession",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#CanvasSession",
         "docs/presentation-editor-inventory.ko.md"
       ],
       "automation": "source_regression",
@@ -3505,7 +3514,7 @@
       "coverage": {},
       "regression_sources": [
         "tests/test_presentation_edit.py#SlideLifecycleTests",
-        "desktop/native/src/presentation/workspace.rs#slide_ribbon_dispatches_lifecycle_commands_for_the_selected_slide"
+        "apps/desktop/native/src/presentation/workspace.rs#slide_ribbon_dispatches_lifecycle_commands_for_the_selected_slide"
       ],
       "backlog": {
         "owner": "ui",
@@ -3629,7 +3638,7 @@
       ],
       "source_evidence": [
         "editing.py#add_worksheet",
-        "desktop/bridge.py#edit",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#edit",
         "docs/spreadsheet-feature-inventory.ko.md"
       ],
       "regression_sources": [
@@ -3687,18 +3696,18 @@
       "source_evidence": [
         "editing.py",
         "delimited.py",
-        "desktop/native/src/screen.rs",
-        "desktop/native/src/worksheet.rs",
-        "desktop/bridge.py",
+        "apps/desktop/native/src/screen.rs",
+        "apps/desktop/native/src/worksheet.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py",
         "workbook.py",
-        "static/workbook.js",
-        "app.py#POST /documents/<int:document_id>/versions/<int:version_id>/workbook/paste"
+        "src/gitdoc/entrypoints/web/static/workbook.js",
+        "src/gitdoc/entrypoints/web/app.py#POST /documents/<int:document_id>/versions/<int:version_id>/workbook/paste"
       ],
       "regression_sources": [
         "tests/test_worksheet_desktop.py",
         "tests/test_office_text_edit_data_preservation.py#DelimitedTextPreservationTests",
-        "desktop/native/src/worksheet.rs",
-        "desktop/native/src/worksheet_roundtrip_qa.rs"
+        "apps/desktop/native/src/worksheet.rs",
+        "apps/desktop/native/src/worksheet_roundtrip_qa.rs"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -3729,8 +3738,8 @@
       "expected_target": "검증된 단일 영역만 office_oxide 결과를 사용하고 값·좌표·파일 왕복 충실도를 유지함",
       "expected_unchanged_neighbor": "편집 영역 바깥의 셀 픽셀·좌표와 기존 워크북 파트",
       "evidence": ["프레임 캡처", "브리지 백엔드와 처리 시간", "파일 저장·재열기 대조"],
-      "source_evidence": ["editing.py", "desktop/bridge.py", "desktop/native/src/worksheet.rs", "qa/release/xlsx-rust-cell-pilot.ko.md"],
-      "regression_sources": ["tests/test_worksheet_desktop.py", "desktop/native/src/worksheet_integration.rs"],
+      "source_evidence": ["editing.py", "src/gitdoc/entrypoints/desktop_bridge/server.py", "apps/desktop/native/src/worksheet.rs", "qa/release/xlsx-rust-cell-pilot.ko.md"],
+      "regression_sources": ["tests/test_worksheet_desktop.py", "apps/desktop/native/src/worksheet_integration.rs"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
@@ -3799,10 +3808,10 @@
       ],
       "source_evidence": [
         "pdf_edit.py",
-        "desktop/native/src/screen.rs",
-        "desktop/bridge.py#OPERATIONS:page_notes",
-        "mcp_server.py#get_pdf_notes",
-        "app.py#GET /documents/<int:document_id>/versions/<int:version_id>/notes/<int:page>"
+        "apps/desktop/native/src/screen.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:page_notes",
+        "src/gitdoc/entrypoints/mcp/server.py#get_pdf_notes",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/notes/<int:page>"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -3856,9 +3865,9 @@
       ],
       "source_evidence": [
         "pdf_text_edit.py",
-        "desktop/native/src/pdf_text_tools.rs",
-        "desktop/bridge.py#OPERATIONS:pdf_text_targets",
-        "mcp_server.py#list_pdf_text_targets"
+        "apps/desktop/native/src/pdf_text_tools.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:pdf_text_targets",
+        "src/gitdoc/entrypoints/mcp/server.py#list_pdf_text_targets"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -3907,8 +3916,8 @@
       ],
       "source_evidence": [
         "pdf_objects.py",
-        "desktop/native/src/pdf_objects.rs",
-        "desktop/bridge.py#OPERATIONS:pdf_objects"
+        "apps/desktop/native/src/pdf_objects.rs",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:pdf_objects"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -3955,7 +3964,7 @@
       ],
       "source_evidence": [
         "pdf_ocr.py",
-        "desktop/native/src/screen.rs"
+        "apps/desktop/native/src/screen.rs"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -3992,14 +4001,14 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "desktop/native/src/screen.rs",
+        "apps/desktop/native/src/screen.rs",
         "desktop/exporting.py",
         "pdf_edit.py",
-        "desktop/bridge.py#OPERATIONS:save_pdf_pages",
-        "desktop/bridge.py#OPERATIONS:save_separate_pdf_pages",
-        "desktop/bridge.py#OPERATIONS:pdf_image_targets",
-        "desktop/bridge.py#OPERATIONS:save_pdf_image",
-        "desktop/bridge.py#OPERATIONS:save_pdf_annotations"
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:save_pdf_pages",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:save_separate_pdf_pages",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:pdf_image_targets",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:save_pdf_image",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:save_pdf_annotations"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
@@ -4046,9 +4055,9 @@
         "원본 및 인접 대조 결과"
       ],
       "source_evidence": [
-        "docvers.py",
-        "mcp_server.py",
-        "docvers.py#tool"
+        "src/gitdoc/entrypoints/cli/commands.py",
+        "src/gitdoc/entrypoints/mcp/server.py",
+        "src/gitdoc/entrypoints/cli/commands.py#tool"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -4109,7 +4118,7 @@
   "ui_mappings": [
     {
       "case_id": "library.word-template",
-      "source": "desktop/native/src/screen.rs",
+      "source": "apps/desktop/native/src/screen.rs",
       "tokens": [
         "Word 서식 선택…",
         "create_from_template"
@@ -4117,7 +4126,7 @@
     },
     {
       "case_id": "editor.word.track-create",
-      "source": "desktop/native/src/presentation/toolbar.rs",
+      "source": "apps/desktop/native/src/presentation/toolbar.rs",
       "tokens": [
         "if matches!(self.extension.as_str(), \"DOC\" | \"DOCX\") && ui",
         "\"변경 추적\"",
@@ -4126,7 +4135,7 @@
     },
     {
       "case_id": "editor.word.track-resolve",
-      "source": "desktop/native/src/presentation/toolbar.rs",
+      "source": "apps/desktop/native/src/presentation/toolbar.rs",
       "tokens": [
         "(Tab::Review, \"검토\", matches!(self.extension.as_str(), \"DOC\" | \"DOCX\" | \"DOCM\"))",
         ".add_enabled(!self.changed(), Button::new(\"변경 추적 검토\"))",
@@ -4135,7 +4144,7 @@
     },
     {
       "case_id": "editor.word.track-resolve",
-      "source": "desktop/native/src/screen.rs",
+      "source": "apps/desktop/native/src/screen.rs",
       "tokens": [
         "if matches!(extension.as_str(), \"doc\" | \"docx\" | \"docm\")",
         "ui.add_enabled(selected > 0 && selected == self.head(), Button::new(\"변경 추적 검토\"))",
@@ -4145,7 +4154,7 @@
     },
     {
       "case_id": "editor.doc.form-compatibility",
-      "source": "desktop/native/src/presentation/workspace.rs",
+      "source": "apps/desktop/native/src/presentation/workspace.rs",
       "tokens": [
         "self.engine_ready() && self.changed(),",
         "Button::new(RichText::new(\"수정안 저장\").color(Color32::WHITE))"
@@ -4153,7 +4162,7 @@
     },
     {
       "case_id": "editor.hangul.table-grid",
-      "source": "desktop/native/src/presentation/table_cells.rs",
+      "source": "apps/desktop/native/src/presentation/table_cells.rs",
       "tokens": [
         "\"행·열로 나누기\"",
         "(\"edit_table_subdivision\","
@@ -4161,7 +4170,7 @@
     },
     {
       "case_id": "editor.hangul.typography",
-      "source": "desktop/native/src/presentation/hangul_ribbon.rs",
+      "source": "apps/desktop/native/src/presentation/hangul_ribbon.rs",
       "tokens": [
         "(\"size\",",
         "(\"color\",",
@@ -4170,12 +4179,12 @@
     },
     {
       "case_id": "editor.hangul.language-font",
-      "source": "desktop/native/src/presentation/hangul_ribbon.rs",
+      "source": "apps/desktop/native/src/presentation/hangul_ribbon.rs",
       "tokens": ["\"문자별 글꼴\"", "\"font_language\""]
     },
     {
       "case_id": "editor.hangul.inline-shape",
-      "source": "desktop/native/src/presentation/shape_tools.rs",
+      "source": "apps/desktop/native/src/presentation/shape_tools.rs",
       "tokens": [
         "한 글자 앞",
         "(\"shape_size\",",
@@ -4184,7 +4193,7 @@
     },
     {
       "case_id": "editor.slides.canvas",
-      "source": "desktop/native/src/presentation/toolbar.rs",
+      "source": "apps/desktop/native/src/presentation/toolbar.rs",
       "tokens": [
         "(Tab::Slide, \"슬라이드\", self.format == Format::Slides)",
         "self.slide_insert_tools(ui, &mut action)"
@@ -4410,6 +4419,6 @@
     "blank_documents.py",
     "editing.py",
     "desktop/exporting.py",
-    "desktop/native/src/screen.rs"
+    "apps/desktop/native/src/screen.rs"
   ]
 }
