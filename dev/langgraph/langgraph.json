@@ -1,12 +1,8 @@
 {
   "dependencies": ["."],
   "graphs": {
-    "gitdoc_workflow": "gitdoc_dev_graph.portable_workflow:graph",
-    "gitdoc_development": "gitdoc_dev_graph.workflow:graph"
+    "gitdoc_workflow": "graprogramer.workflow:graph"
   },
   "env": ".env",
-  "python_version": "3.12",
-  "http": {
-    "app": "gitdoc_dev_graph.progress:app"
-  }
+  "python_version": "3.12"
 }
