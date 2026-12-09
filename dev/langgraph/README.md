@@ -20,3 +20,17 @@ The current GitDoc production dashboard, background QA, delivery and
 release services continue on their existing runtime until their shared
 interfaces are available. Keep their checkpoint directories and current
 worker configuration for that transition.
+
+The hosted progress page can use the common graprogramer toolbar with
+`toolbar.toml`. The selectors identify the current heading, main
+navigation, and run-detail navigation. Render a copy of the existing
+progress HTML with the installed toolbar module.
+
+```sh
+python -m graprogramer_web.toolbar toolbar.toml progress.html progress-next.html
+```
+
+The report control opens one panel containing pending decisions and problem
+reports. Existing problem-report URLs and per-run links still select that
+panel or the relevant report. The local decision-report service retains its
+standalone URL and can render its content inside the panel.
