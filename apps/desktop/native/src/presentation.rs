@@ -3057,6 +3057,12 @@ impl Editor {
             }
             let viewport_focused = ctx.input(|input| input.focused);
             let focused = rendered.response.has_focus() && viewport_focused;
+            #[cfg(target_os = "macos")]
+            if self.extension.eq_ignore_ascii_case("hwpx") && native_input && can_type && !picking
+                && (focused || mapped_pointer && body_pointer && viewport_focused)
+            {
+                crate::ime_reset::accept_hwpx_body_input(&ctx);
+            }
             if let Some(before) = before {
                 edit.sizes = text_sizes::remap(
                     &before.value, &edit.value, &before.sizes, draft_selection, typing_size,

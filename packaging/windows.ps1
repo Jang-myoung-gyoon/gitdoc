@@ -75,6 +75,7 @@ New-Item -ItemType Directory -Force "$stage\app\desktop", "dist\cache" | Out-Nul
 Copy-Item "$native\gitdoc-desktop.exe", "$native\gitdoc-pdf.exe" $stage
 New-Item -ItemType Directory -Force "$stage\app\licenses\docx" | Out-Null
 Copy-Item "$project\docx-licenses\*.txt" "$stage\app\licenses\docx"
+Copy-Item "$project\vendor\winit\LICENSE" "$stage\app\licenses\LICENSE_WINIT"
 Copy-Item *.py, LICENSE "$stage\app"
 Copy-Item desktop\*.py, desktop\windows-update.ps1 "$stage\app\desktop"
 if ($signerPins) {
