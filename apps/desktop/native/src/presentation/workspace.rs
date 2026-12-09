@@ -2582,6 +2582,55 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn hwpx_first_syllable_survives_a_winit_ime_reset_without_discarding_the_composition() {
+        // On the first syllable winit records the input source when the input method
+        // first marks text. If the next key sees a different source, winit sends a bare
+        // `Disabled` before the input method replies to k, while 2-Set Korean still
+        // composes ㄱ. The editor keeps the IME on, so it must not ask macOS to discard
+        // the composition: that would commit ㄱ alone and start ㅏ as a new syllable.
+        let ctx = Context::default();
+        let size = vec2(1100.0, 900.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.extension = "HWPX".into();
+        editor.zoom = 125.0;
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.25, 0.8, 0.29], "ink": [0.20, 0.25, 0.24, 0.29],
+            "text": "가A", "name": "가A", "native_body": true, "size": 10,
+            "glyph_boxes": [[0, [0.20, 0.26, 0.22, 0.28]], [1, [0.22, 0.26, 0.24, 0.28]]],
+        })).unwrap();
+        let texture = editor.image.as_ref().unwrap().id();
+        frame(&ctx, &mut editor, size, vec![]);
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).expect("rendered page texture");
+        let point = canvas.min + canvas.size() * vec2(0.237, 0.27);
+        let button = |pressed| Event::PointerButton {
+            pos: point, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(point), button(true)]);
+        frame(&ctx, &mut editor, size, vec![button(false)]);
+        assert_eq!(editor.selection(&ctx), Some([2, 2]));
+
+        let steps = [
+            vec![Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("ㄱ".into()))],
+            vec![Event::Ime(ImeEvent::Disabled)],
+            vec![Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("가".into()))],
+            vec![Event::Ime(ImeEvent::Preedit(String::new())), Event::Ime(ImeEvent::Commit("가".into()))],
+        ];
+        for (step, events) in steps.into_iter().enumerate() {
+            let (output, _) = frame(&ctx, &mut editor, size, events);
+            assert!(output.platform_output.ime.is_some(), "the editor keeps the IME on at step {step}");
+            assert!(!crate::ime_reset::requested(&ctx), "no OS composition discard at step {step}");
+        }
+        let edit = editor.text.as_ref().unwrap();
+        assert_eq!(edit.value, "가A가");
+        assert!(!edit.value.contains(['ㄱ', 'ㅏ']));
+        assert!(!edit.history.composing());
+    }
+
+    #[test]
     fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
         let ctx = Context::default();
         let size = vec2(1080.0, 870.0);

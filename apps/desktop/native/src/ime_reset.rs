@@ -3,9 +3,14 @@
 //! winit turns the IME off by clearing only its own marked text. The macOS input
 //! source keeps the abandoned composition, so after Undo or refocus 2-Set Korean can
 //! deliver the next jamo as separate characters (ㄱㅏ instead of 가) until the user
-//! switches input sources. Whenever GitDoc rewrites the text under the caret, or an
-//! IME session ends while the input method still shows marked text, the OS
-//! composition is discarded so the next keystroke starts a fresh syllable.
+//! switches input sources. Whenever GitDoc rewrites the text under the caret (Undo or
+//! Redo), or an IME session ends while the input method still shows marked text, the
+//! OS composition is discarded so the next keystroke starts a fresh syllable.
+//!
+//! A composition that the input method or winit ends while the editor keeps the IME
+//! on is not discarded. winit can send a bare `Disabled` in the middle of the first
+//! syllable after it records the input source, while the input method is still
+//! composing; a discard then would commit ㄱ alone before k arrives.
 //!
 //! An IME session that ends without marked text has nothing to discard. Body caret
 //! clicks in Hangul documents keep the IME on (see `keep_ime_through_caret_click`),
@@ -20,7 +25,7 @@ const STATE: &str = "gitdoc-ime-reset";
 
 /// IME state of one frame: whether the editor asked the OS for an input method,
 /// whether the input method reported live marked text, and whether the editor
-/// rewrote its buffer (Undo/Redo, cancelled composition).
+/// rewrote its buffer (Undo/Redo).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Session {
     allowed: bool,
@@ -64,6 +69,12 @@ fn id() -> Id {
 /// Asks for the OS composition to be discarded at the end of this frame.
 pub(crate) fn request(ctx: &Context) {
     ctx.data_mut(|data| data.get_temp_mut_or_default::<Session>(id()).requested = true);
+}
+
+/// Whether a discard has been requested for the end of the current frame.
+#[cfg(test)]
+pub(crate) fn requested(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<Session>(id()).is_some_and(|session| session.requested))
 }
 
 /// Call once at the end of each frame, after every widget has published its IME output.

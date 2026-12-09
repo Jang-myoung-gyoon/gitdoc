@@ -2797,7 +2797,13 @@ impl Editor {
                 let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
                 state.cursor.set_char_range(Some(snapshot.cursor));
                 state.store(&ctx, id);
-                crate::ime_reset::request(&ctx);
+                // The input method itself ended this composition, or winit reset only its
+                // own IME state (on the first syllable it can report a changed input source
+                // and send a bare `Disabled` while 2-Set Korean still composes ㄱ). Either
+                // way the editor keeps the IME on, so a discard is at best needless and at
+                // worst reaches the input method between r and k, committing ㄱ alone and
+                // starting ㅏ as a new syllable. An IME that the editor turns off is
+                // discarded by `ime_reset` when its marked text is abandoned.
                 ctx.input_mut(|input| {
                     let disabled = input.events.iter().any(|event| matches!(event,
                         Event::Ime(ImeEvent::Disabled) | Event::Ime(ImeEvent::Commit(_))));
