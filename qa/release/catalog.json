@@ -2476,7 +2476,7 @@
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {"bridge": ["deck_hangul_draft"]},
-      "regression_sources": ["tests/test_hangul_native_draft.py", "tests/test_hangul_native_edits.py", "tests/test_layout_use_cases.py", "tests/test_layout_native_entrypoints.py", "apps/desktop/native/src/presentation/workspace.rs", "apps/desktop/native/vendor/winit/src/platform_impl/macos/korean_first_key.rs", "packaging/smoke-hangul.py"],
+      "regression_sources": ["tests/test_hangul_native_draft.py", "tests/test_hangul_native_edits.py", "tests/test_hangul_merge_preservation.py", "tests/test_layout_use_cases.py", "tests/test_layout_native_entrypoints.py", "apps/desktop/native/src/presentation/workspace.rs", "apps/desktop/native/vendor/winit/src/platform_impl/macos/korean_first_key.rs", "packaging/smoke-hangul.py"],
       "backlog": {
         "owner": "logic",
         "automation_task": "빌드한 워커로 합성 4파일의 입력·크기·색 편집, 초안·확정 프레임과 저장·재열기를 계측하고 p50/p95/최대와 호출 수를 기록한다."
