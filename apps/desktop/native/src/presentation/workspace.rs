@@ -2631,6 +2631,57 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn hwpx_first_preedit_arriving_with_widget_focus_stays_marked() {
+        let ctx = Context::default();
+        let size = vec2(1100.0, 900.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.extension = "HWPX".into();
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.25, 0.8, 0.29], "ink": [0.20, 0.25, 0.24, 0.29],
+            "text": "가A", "native_body": true, "size": 10,
+            "glyph_boxes": [[0, [0.20, 0.26, 0.22, 0.28]], [1, [0.22, 0.26, 0.24, 0.28]]],
+        })).unwrap();
+        let texture = editor.image.as_ref().unwrap().id();
+        frame(&ctx, &mut editor, size, vec![]);
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).expect("rendered page texture");
+        let point = canvas.min + canvas.size() * vec2(0.237, 0.27);
+        let button = |pressed| Event::PointerButton {
+            pos: point, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(point), button(true)]);
+        let (released, _) = frame(&ctx, &mut editor, size, vec![button(false)]);
+        assert!(released.platform_output.ime.is_some());
+        assert_eq!(editor.selection(&ctx), Some([2, 2]));
+
+        let (focus, command) = frame(&ctx, &mut editor, size, vec![
+            Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("ㄱ".into())),
+        ]);
+        assert!(command.is_none());
+        assert!(focus.platform_output.ime.is_some());
+        let (first, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(first.platform_output.ime.is_some());
+        let draft = editor.hangul_draft_request(&ctx).unwrap();
+        assert_eq!(draft["text"], "가Aㄱ");
+        assert_eq!(draft["composition"], json!([2, 3]));
+        assert!(!editor.text.as_ref().unwrap().history.can_step(false));
+
+        frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Preedit("가".into()))]);
+        let draft = editor.hangul_draft_request(&ctx).unwrap();
+        assert_eq!(draft["text"], "가A가");
+        assert_eq!(draft["composition"], json!([2, 3]));
+        frame(&ctx, &mut editor, size, vec![
+            Event::Ime(ImeEvent::Preedit(String::new())), Event::Ime(ImeEvent::Commit("가".into())),
+        ]);
+        assert_eq!(editor.text_edit().unwrap()["text"], "가A가");
+        assert!(editor.step_history(&ctx, false).is_none());
+        assert_eq!(editor.text.as_ref().unwrap().value, "가A");
+    }
+
+    #[test]
     fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
         let ctx = Context::default();
         let size = vec2(1080.0, 870.0);

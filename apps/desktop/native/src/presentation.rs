@@ -2762,6 +2762,22 @@ impl Editor {
             }
             let track_history = can_type && !mapped_pointer && !picking
                 && ctx.memory(|memory| memory.has_focus(id));
+            if track_history && hangul && object.native_body && !edit.history.composing()
+                && !ctx.memory(|memory| memory.had_focus_last_frame(id))
+                && ctx.input(|input| input.events.iter().any(|event| matches!(
+                    event, Event::Ime(ImeEvent::Enabled | ImeEvent::Preedit(_))
+                )))
+            {
+                // The mapped caret already accepts OS input, but egui clears its
+                // marked range and removes IME events when this widget gains focus.
+                // Replay this batch once focus is established so the next preedit
+                // replaces the first jamo instead of inserting after it.
+                ui.input_mut(|input| {
+                    let deferred = docx_selection::defer_widget_input(&mut input.events);
+                    self.docx_selection.deferred_input.splice(..0, deferred);
+                });
+                ctx.request_repaint();
+            }
             if track_history {
                 ctx.input_mut(|input| {
                     for event in &mut input.events {
