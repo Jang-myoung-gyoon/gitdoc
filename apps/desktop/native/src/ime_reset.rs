@@ -3,29 +3,57 @@
 //! winit turns the IME off by clearing only its own marked text. The macOS input
 //! source keeps the abandoned composition, so after Undo or refocus 2-Set Korean can
 //! deliver the next jamo as separate characters (ㄱㅏ instead of 가) until the user
-//! switches input sources. Whenever GitDoc ends an IME session or rewrites the text
-//! under the caret, the OS composition is discarded so the next keystroke starts a
-//! fresh syllable.
+//! switches input sources. Whenever GitDoc rewrites the text under the caret, or an
+//! IME session ends while the input method still shows marked text, the OS
+//! composition is discarded so the next keystroke starts a fresh syllable.
+//!
+//! An IME session that ends without marked text has nothing to discard. The editor
+//! briefly turns the IME off while a click places the caret, including the first
+//! click into a document. `discardMarkedText` reaches the out-of-process input method
+//! asynchronously, so a needless discard can land after the next key has already
+//! started a syllable and split it (ㄱ is committed alone and ㅏ starts a new one).
 
-use eframe::egui::{Context, Id};
+use eframe::egui::{Context, Event, Id, ImeEvent};
 
 const STATE: &str = "gitdoc-ime-reset";
 
 /// IME state of one frame: whether the editor asked the OS for an input method,
-/// and whether the editor rewrote its buffer (Undo/Redo, cancelled composition).
+/// whether the input method reported live marked text, and whether the editor
+/// rewrote its buffer (Undo/Redo, cancelled composition).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Session {
     allowed: bool,
     requested: bool,
+    marked: bool,
 }
 
 impl Session {
+    /// Follows the marked text the OS input method reported this frame.
+    pub(crate) fn follow(&mut self, marked: Option<bool>) {
+        if let Some(marked) = marked {
+            self.marked = marked;
+        }
+    }
+
     /// Advances to the next frame and reports whether the OS composition must be dropped.
     pub(crate) fn advance(&mut self, allowed: bool) -> bool {
-        let discard = std::mem::take(&mut self.requested) || self.allowed && !allowed;
+        let abandoned = self.allowed && !allowed && self.marked;
+        let discard = std::mem::take(&mut self.requested) || abandoned;
         self.allowed = allowed;
+        if discard {
+            self.marked = false;
+        }
         discard
     }
+}
+
+/// Marked-text state after `events`, or `None` if they do not change it.
+fn marked_after(events: &[Event]) -> Option<bool> {
+    events.iter().fold(None, |marked, event| match event {
+        Event::Ime(ImeEvent::Preedit(text)) => Some(!text.is_empty()),
+        Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => Some(false),
+        _ => marked,
+    })
 }
 
 fn id() -> Id {
@@ -40,7 +68,13 @@ pub(crate) fn request(ctx: &Context) {
 /// Call once at the end of each frame, after every widget has published its IME output.
 pub(crate) fn finish_frame(ctx: &Context) {
     let allowed = ctx.output(|output| output.ime.is_some());
-    let discard = ctx.data_mut(|data| data.get_temp_mut_or_default::<Session>(id()).advance(allowed));
+    // Raw events still hold IME input that widgets consumed or deferred this frame.
+    let marked = ctx.input(|input| marked_after(&input.raw.events));
+    let discard = ctx.data_mut(|data| {
+        let session = data.get_temp_mut_or_default::<Session>(id());
+        session.follow(marked);
+        session.advance(allowed)
+    });
     if discard {
         discard_marked_text();
     }
@@ -68,24 +102,75 @@ fn discard_marked_text() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::RawInput;
+
+    fn preedit(text: &str) -> Event {
+        Event::Ime(ImeEvent::Preedit(text.into()))
+    }
 
     #[test]
-    fn ending_an_ime_session_discards_the_os_composition_once() {
+    fn ending_an_ime_session_discards_an_abandoned_composition_once() {
         let mut session = Session::default();
         assert!(!session.advance(false), "never enabled");
         assert!(!session.advance(true), "enabling keeps the composition");
+        session.follow(marked_after(&[Event::Ime(ImeEvent::Enabled), preedit("ㄱ")]));
         assert!(!session.advance(true), "an ongoing session is untouched");
         assert!(session.advance(false), "winit only clears its own marked text");
+        session.follow(marked_after(&[Event::Ime(ImeEvent::Disabled)]));
         assert!(!session.advance(false), "discard once per session end");
         assert!(!session.advance(true), "refocus starts from a clean input method");
     }
 
     #[test]
-    fn rewriting_the_buffer_discards_the_os_composition_while_focused() {
+    fn first_click_into_a_document_keeps_the_next_syllable_whole() {
+        // The editor focuses its caret, a click turns the IME off while the pointer
+        // places the caret, and the IME comes back before the first key. No marked
+        // text exists, so the input method must not get a late discard that would
+        // split the hardware r then k into ㄱ and ㅏ.
+        let mut session = Session::default();
+        let mut discarded = Vec::new();
+        for (allowed, events) in [
+            (true, vec![]),
+            (false, vec![]),
+            (false, vec![]),
+            (true, vec![]),
+            (true, vec![Event::Ime(ImeEvent::Enabled), preedit("ㄱ")]),
+            (true, vec![preedit("가")]),
+            (true, vec![preedit(""), Event::Ime(ImeEvent::Commit("가".into())),
+                        Event::Ime(ImeEvent::Disabled)]),
+            (false, vec![]),
+        ] {
+            session.follow(marked_after(&events));
+            discarded.push(session.advance(allowed));
+        }
+        assert_eq!(discarded, [false; 8]);
+    }
+
+    #[test]
+    fn marked_text_follows_the_last_ime_event_of_the_frame() {
+        assert_eq!(marked_after(&[]), None);
+        assert_eq!(marked_after(&[Event::Ime(ImeEvent::Enabled)]), None);
+        assert_eq!(marked_after(&[preedit("ㄱ")]), Some(true));
+        assert_eq!(marked_after(&[preedit("ㄱ"), preedit("")]), Some(false));
+        assert_eq!(marked_after(&[Event::Ime(ImeEvent::Commit("가".into())), preedit("ㄴ")]), Some(true));
+        assert_eq!(marked_after(&[preedit("가"), Event::Ime(ImeEvent::Disabled)]), Some(false));
+    }
+
+    #[test]
+    fn frames_discard_only_rewrites_and_abandoned_compositions() {
         let ctx = Context::default();
         let mut discarded = Vec::new();
-        for (allowed, rewrite) in [(true, false), (true, true), (true, false)] {
-            let _ = ctx.run(Default::default(), |ctx| {
+        for (allowed, rewrite, events) in [
+            (true, false, vec![]),
+            (true, true, vec![]),
+            (true, false, vec![]),
+            (false, false, vec![]),
+            (true, false, vec![Event::Ime(ImeEvent::Enabled), preedit("ㄱ")]),
+            (false, false, vec![]),
+            (false, false, vec![Event::Ime(ImeEvent::Disabled)]),
+        ] {
+            let input = RawInput { events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
                 if allowed {
                     ctx.output_mut(|output| output.ime = Some(eframe::egui::output::IMEOutput {
                         rect: eframe::egui::Rect::NOTHING,
@@ -95,11 +180,13 @@ mod tests {
                 if rewrite {
                     request(ctx);
                 }
+                let marked = ctx.input(|input| marked_after(&input.raw.events));
                 let mut probe = ctx.data_mut(|data| *data.get_temp_mut_or_default::<Session>(id()));
+                probe.follow(marked);
                 discarded.push(probe.advance(ctx.output(|output| output.ime.is_some())));
                 finish_frame(ctx);
             });
         }
-        assert_eq!(discarded, [false, true, false]);
+        assert_eq!(discarded, [false, true, false, false, false, true, false]);
     }
 }
