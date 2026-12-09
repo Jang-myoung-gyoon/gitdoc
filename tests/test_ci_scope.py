@@ -95,6 +95,23 @@ class CIScopeTests(unittest.TestCase):
                 with self.subTest(check=entry["name"], pattern=pattern):
                     self.assertTrue(not prefix or (root / prefix).exists() or any(root.glob(pattern)))
 
+    def test_release_version_and_package_cache_inputs_follow_the_moved_manifest(self):
+        # The former graph release inspector and package cache read the desktop version
+        # and Cargo.lock beside the moved manifest; the release workflow now owns that.
+        import tomllib
+
+        manifest = ROOT / "apps/desktop/native/Cargo.toml"
+        package = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(package["package"]["name"], "gitdoc-desktop")
+        self.assertRegex(package["package"]["version"], r"^\d+\.\d+\.\d+$")
+        self.assertTrue(manifest.with_name("Cargo.lock").is_file())
+        self.assertTrue((manifest.parent / "src/main.rs").is_file())
+        pdf = next(entry for entry in package["bin"] if entry["name"] == "gitdoc-pdf")
+        self.assertTrue((manifest.parent / pdf["path"]).resolve().is_file())
+        self.assertFalse((ROOT / "desktop/native/Cargo.toml").exists())
+        self.assertNotRegex(RELEASE_WORKFLOW, r"(?<!apps/)desktop/native/Cargo\.toml")
+        self.assertGreaterEqual(RELEASE_WORKFLOW.count("apps/desktop/native/Cargo.toml"), 4)
+
     def test_office_matrix_runs_each_selected_family_in_a_separate_job(self):
         self.assertEqual(scope.document_matrix(["core", "office"], ["word", "slides", "spreadsheet"]), {
             "include": [
