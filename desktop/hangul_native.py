@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import zlib
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
@@ -22,6 +23,44 @@ DOCUMENT_LIMIT = 24 * 1024 * 1024
 PIXEL_LIMIT = 4 * 1024 * 1024
 UNPACKED_LIMIT = 96 * 1024 * 1024
 WORKER_FOOTPRINT_LIMIT = 768 * 1024 * 1024
+
+
+@dataclass(frozen=True, eq=False)
+class ResidentEdit:
+    op: str
+    identity: int
+    text: str
+    first: int
+    last: int
+    value: str | int
+
+    def apply(self, worker, *, defer_export):
+        params = ({"insert": self.value} if self.op == "text"
+                  else {"family": self.value} if self.op == "font"
+                  else {"property": self.op, "value": self.value})
+        op = self.op if self.op in ("text", "font") else "format"
+        return worker.edit(op, self.identity, self.text, self.first, self.last,
+                           defer_export=defer_export, **params)
+
+    @property
+    def address(self):
+        return self.identity >> 32, (self.identity & 0xffffffff) - 1
+
+    @property
+    def edited_text(self):
+        return self.text[:self.first] + self.value + self.text[self.last:]
+
+
+@dataclass(frozen=True, eq=False)
+class ResidentRevision:
+    """An immutable edit journal rooted in an existing package."""
+
+    source: bytes
+    source_key: str
+    key: str
+    edits: tuple[ResidentEdit, ...]
+    texts: dict
+    blank: frozenset
 
 
 def native_body_text(text, *, existing_breaks=True):
@@ -110,9 +149,11 @@ class NativeHangul:
         os.set_blocking(self.output, False)
         self.revision = 0
         self.digest = None
+        self.resident_protocol = False
         # Per-session request counts; "open" is a full reload of the document bytes.
         self.calls = {}
         self.last_edit = None
+        self.raster_base = None
 
     def close(self):
         if self.process.poll() is None:
@@ -172,6 +213,8 @@ class NativeHangul:
             raise ValueError("native worker revision mismatch")
         source_data, pixel_data = bytes(receive(source)), receive(pixels)
         check_memory()
+        if "error" in result:
+            raise ValueError(result["error"])
         return result, source_data, pixel_data
 
     def load(self, extension, data, digest):
@@ -180,21 +223,36 @@ class NativeHangul:
         if not supported_source(extension, data):
             raise ValueError("source outside native worker limits")
         self.revision += 1
-        self.request("open", data, format=extension, length=len(data))
+        result, _, _ = self.request("open", data, format=extension, length=len(data))
+        self.resident_protocol = result.get("residentProtocol") == 1
         self.calls["open"] = self.calls.get("open", 0) + 1
         self.digest = digest
+        self.raster_base = None
 
-    def edit(self, op, identity, text, first, last, **params):
-        """Apply one edit to the resident document and return its serialized checkpoint."""
+    def edit(self, op, identity, text, first, last, *, defer_export=False, **params):
+        """Apply a command at the next resident revision."""
         next_revision = self.revision + 1
         started = monotonic()
         result, data, _ = self.request(
             op, expected=next_revision, next=next_revision, section=identity >> 32,
-            paragraph=(identity & 0xffffffff) - 1, text=text, first=first, last=last, **params,
+            paragraph=(identity & 0xffffffff) - 1, text=text, first=first, last=last,
+            deferExport=defer_export, **params,
         )
         self.revision = next_revision
         self.calls[op] = self.calls.get(op, 0) + 1
         self.last_edit = dict(result.get("timings", {}), op=op, roundTripMs=(monotonic() - started) * 1000)
+        if defer_export and (data or self.last_edit.get("exports") != 0):
+            raise ValueError("resident edit returned a serialized checkpoint")
+        return data
+
+    def checkpoint(self, revision):
+        """Export only the explicitly requested resident revision."""
+        if revision != self.revision:
+            raise ValueError("cannot export a stale native revision")
+        result, data, pixels = self.request("checkpoint")
+        if not data or pixels or result.get("exports") != 1:
+            raise ValueError("invalid native checkpoint")
+        self.calls["checkpoint"] = self.calls.get("checkpoint", 0) + 1
         return data
 
     def font(self, identity, text, family, selection):
@@ -208,17 +266,52 @@ class NativeHangul:
     def text(self, identity, original, first, last, insert):
         return self.edit("text", identity, original, first, last, insert=insert)
 
-    def render(self, number, catalog, caret=None, *, passive=False, follow_caret=False):
+    def render(self, number, catalog, caret=None, *, passive=False, follow_caret=False, viewport=None,
+               reference_layout=False):
         started = monotonic()
+        viewport = viewport if isinstance(viewport, dict) else None
         params = {"caret": caret, "followCaret": follow_caret} if caret else {}
+        base = self.raster_base
+        zoom = viewport.get("zoom") if viewport else None
+        if reference_layout:
+            params["referenceLayout"] = True
+        if (base is not None and viewport and isinstance(viewport.get("bounds"), list)
+                and base[1:3] == (number, zoom) and not passive and not catalog and not reference_layout):
+            params["patch"] = {"baseRevision": base[0], "viewport": viewport["bounds"]}
         result, xml, pixels = self.request("render", page=number - 1, catalog=catalog, passive=passive, **params)
         kind = "passive_render" if passive else "render"
         self.calls[kind] = self.calls.get(kind, 0) + 1
         result.setdefault("timings", {})["roundTripMs"] = (monotonic() - started) * 1000
         if follow_caret and "caretPage" in result:
             number = result["caretPage"] + 1
+        if patch := result.get("patch"):
+            try:
+                pixels = self.apply_patch(result, patch, pixels, base, number, zoom)
+            except (KeyError, TypeError, ValueError):
+                self.raster_base = None
+                return self.render(number, catalog, caret, passive=passive, follow_caret=follow_caret,
+                                   viewport=viewport)
         self.validate_frame(result, pixels, number)
+        if not passive:
+            self.raster_base = (result["revision"], result["geometry"]["page"] + 1, zoom,
+                                result["width"], result["height"], pixels)
         return result, xml, pixels
+
+    @staticmethod
+    def apply_patch(frame, patch, pixels, base, page, zoom):
+        width, height = frame["width"], frame["height"]
+        x, y, w, h = (patch[key] for key in ("x", "y", "width", "height"))
+        if (base is None or base[:5] != (patch["baseRevision"], page, zoom, width, height)
+                or patch["baseRevision"] + 1 != frame["revision"]
+                or not all(type(v) is int for v in (x, y, w, h))
+                or not (0 <= x < x + w <= width and 0 <= y < y + h <= height)
+                or len(pixels) != 4 * w * h):
+            raise ValueError("native worker raster patch base or dimensions changed")
+        page_pixels = bytearray(base[5])
+        for row in range(h):
+            offset = 4 * ((y + row) * width + x)
+            page_pixels[offset:offset + 4 * w] = pixels[4 * row * w:4 * (row + 1) * w]
+        return page_pixels
 
     def render_draft(self, number, generation, identity, original, first, last, insert,
                      selection, focus, composition, follow_caret):

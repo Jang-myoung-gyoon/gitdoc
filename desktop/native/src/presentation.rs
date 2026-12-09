@@ -1385,6 +1385,12 @@ impl Editor {
         if self.format == Format::Hangul && operation == "font" && !self.edit_digest.is_empty() {
             params["font_revision"] = json!(self.edit_digest);
         }
+        if self.format == Format::Hangul
+            && let Some((page, zoom, bounds)) = self.hangul_pages.active_viewport
+            && page as u64 == number && zoom == self.zoom
+        {
+            params["hangul_viewport"] = json!({"zoom":zoom,"bounds":bounds});
+        }
         if let Some(span) = &word_span {
             params["text_span"] = span.clone();
         }
