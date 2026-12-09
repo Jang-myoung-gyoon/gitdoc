@@ -129,6 +129,7 @@ pub(super) struct Strip {
     previews: BTreeMap<usize, Preview>,
     active_geometry: Option<HitGeometry>,
     native: bool,
+    pub(super) active_viewport: Option<(usize, f32, [f32; 4])>,
     wanted: Vec<usize>,
     failed: Vec<usize>,
     in_flight: Option<(String, usize)>,
@@ -330,6 +331,10 @@ impl Strip {
 }
 
 impl Editor {
+    pub(crate) fn needs_font_preview(&self) -> bool {
+        !self.hangul_pages.native
+    }
+
     pub(crate) fn viewport_page(&self) -> usize {
         if self.format == Format::Hangul && self.hangul_pages.current > 0 {
             self.hangul_pages.current
@@ -428,6 +433,15 @@ impl Editor {
                 Rect::from_min_size(origin + vec2(0.0, slot.top), vec2(width, slot.height))
             };
             let active = rect(geometry.slots[self.page - 1]);
+            let clipped = active.intersect(ui.clip_rect());
+            self.hangul_pages.active_viewport = clipped.is_positive().then(|| (
+                self.page, self.zoom, [
+                    (clipped.left() - active.left()) / active.width(),
+                    (clipped.top() - active.top()) / active.height(),
+                    (clipped.right() - active.left()) / active.width(),
+                    (clipped.bottom() - active.top()) / active.height(),
+                ],
+            ));
             let visible = geometry.visible(viewport.top()..viewport.bottom());
             ui.set_min_size(vec2(left + width, geometry.height));
             let mut click = None;

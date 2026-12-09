@@ -67,7 +67,7 @@ impl TextEdit {
         self.first == self.last && self.inserted.is_empty()
     }
 
-    pub fn apply(&self, doc: &mut DocumentCore) -> Outcome<()> {
+    pub fn apply(&self, doc: &mut DocumentCore) -> Outcome<&'static str> {
         let Self {
             section,
             paragraph,
@@ -80,12 +80,32 @@ impl TextEdit {
             let before = &doc.document().sections[*section].paragraphs[*paragraph];
             body_insert::character_styles(before).collect::<Vec<_>>()
         });
-        if last > first {
-            doc.delete_text_native(*section, *paragraph, *first, last - first)?;
-        }
-        if !inserted.is_empty() {
-            doc.insert_text_native(*section, *paragraph, *first, inserted)?;
-        }
+        let model = &doc.document().sections[*section].paragraphs[*paragraph];
+        let layout_update = if last - first <= 8
+            && inserted.chars().count() <= 8
+            && model.line_segs.len() == 1
+            && model.controls.is_empty()
+            && model.field_ranges.is_empty()
+            && model.tab_extended.is_empty()
+            && !original.contains('\n')
+        {
+            let reply: Value = serde_json::from_str(&doc.replace_body_text_local_native(
+                *section, *paragraph, *first, last - first, inserted,
+            )?)?;
+            if reply["layoutReused"] == true {
+                "reuse-placements"
+            } else {
+                "section-text-flow-changed"
+            }
+        } else {
+            if last > first {
+                doc.delete_text_native(*section, *paragraph, *first, last - first)?;
+            }
+            if !inserted.is_empty() {
+                doc.insert_text_native(*section, *paragraph, *first, inserted)?;
+            }
+            "section-complex-text-replacement"
+        };
         let expected = original
             .chars()
             .take(*first)
@@ -102,7 +122,7 @@ impl TextEdit {
         if !(1..=128).contains(&doc.page_count()) {
             return Err("page limit".into());
         }
-        Ok(())
+        Ok(layout_update)
     }
 
     fn overlay(&self, range: &Value) -> Outcome<Value> {
@@ -133,6 +153,7 @@ pub(super) struct Draft {
     pub edit: TextEdit,
     snapshot: Option<u32>,
     damage: Value,
+    layout_update: &'static str,
 }
 
 impl Draft {
@@ -142,19 +163,20 @@ impl Draft {
                 edit,
                 snapshot: None,
                 damage: json!({"pages": []}),
+                layout_update: "unchanged",
             });
         }
         let address = [(edit.section, edit.paragraph)];
         let old_pages = doc
-            .pages_covering_paragraphs(&address)
+            .editor_cached_pages_covering_paragraphs(&address)
             .ok_or("draft target has no page")?;
         let old_count = doc.page_count();
         let old_flow = doc.document().sections[edit.section].paragraphs[edit.paragraph]
             .line_segs
             .clone();
         let snapshot = doc.save_snapshot_native();
-        edit.apply(doc)?;
-        let pages = doc.pages_covering_paragraphs(&address).unwrap_or_default();
+        let layout_update = edit.apply(doc)?;
+        let pages = doc.editor_cached_pages_covering_paragraphs(&address).unwrap_or_default();
         let new_flow = &doc.document().sections[edit.section].paragraphs[edit.paragraph].line_segs;
         let same_count = old_count == doc.page_count();
         let stable = same_count
@@ -178,6 +200,7 @@ impl Draft {
             edit,
             snapshot: Some(snapshot),
             damage,
+            layout_update,
         })
     }
 }
@@ -187,13 +210,13 @@ impl Session {
         &mut self, page: u32, catalog: bool, caret: &Value,
     ) -> Outcome<(Value, Vec<u8>, Vec<u8>)> {
         let Some(base) = self.draft.as_ref().and_then(|draft| draft.snapshot) else {
-            return self.render(page, catalog, caret, true);
+            return self.render(page, catalog, caret, true, &Value::Null);
         };
         // Passive scroll previews use committed layout and leave the draft available for promotion.
         let composed = self.doc.save_snapshot_native();
         let result = self.doc.restore_snapshot_native(base)
             .map_err(Into::into)
-            .and_then(|_| self.render(page, catalog, caret, true));
+            .and_then(|_| self.render(page, catalog, caret, true, &Value::Null));
         let restored = self.doc.restore_snapshot_native(composed);
         self.doc.discard_snapshot_native(composed);
         restored?;
@@ -208,12 +231,13 @@ impl Session {
         Ok(())
     }
 
-    pub fn apply_committed_text(&mut self, edit: TextEdit) -> Outcome<()> {
+    pub fn apply_committed_text(&mut self, edit: TextEdit) -> Outcome<&'static str> {
         if self.draft.as_ref().is_some_and(|draft| draft.edit == edit) {
-            if let Some(snapshot) = self.draft.take().and_then(|draft| draft.snapshot) {
+            let draft = self.draft.take().expect("matching draft");
+            if let Some(snapshot) = draft.snapshot {
                 self.doc.discard_snapshot_native(snapshot);
             }
-            return Ok(());
+            return Ok(draft.layout_update);
         }
         self.discard_draft()?;
         edit.validate_base(&self.doc)?;
@@ -260,7 +284,8 @@ impl Session {
         }
         let edit_ms = started.elapsed().as_secs_f64() * 1000.0;
         let damage = draft.damage.clone();
-        let (mut frame, xml, pixels) = self.render(page, false, &selection, true)?;
+        let layout_update = draft.layout_update;
+        let (mut frame, xml, pixels) = self.render(page, false, &selection, true, &Value::Null)?;
         let page = integer(&frame["geometry"], "page")?.try_into()?;
         frame["generation"] = json!(generation);
         frame["damage"] = damage;
@@ -274,6 +299,7 @@ impl Session {
             json!(rhwp::diagnostics::perf_counters::thread_page_tree_builds() - trees_before);
         frame["timings"]["draftMs"] = json!(edit_ms);
         frame["timings"]["exports"] = json!(0);
+        frame["timings"]["layoutUpdate"] = json!(layout_update);
         Ok((frame, xml, pixels))
     }
 }
