@@ -11,7 +11,7 @@ pub(super) struct KoreanFirstKey {
 
 #[derive(Debug)]
 enum Callback {
-    AwaitingInsert(char),
+    AwaitingInsert(Option<char>),
     InsertedJamo,
 }
 
@@ -20,16 +20,26 @@ impl KoreanFirstKey {
         self.invalidate();
         if !self.attempted {
             let mut chars = characters.chars();
-            if let (Some(jamo @ '\u{3131}'..='\u{3163}'), None) = (chars.next(), chars.next()) {
-                self.callback = Some(Callback::AwaitingInsert(jamo));
+            if let (Some(key), None) = (chars.next(), chars.next()) {
+                if is_jamo(key) {
+                    self.callback = Some(Callback::AwaitingInsert(Some(key)));
+                } else if key.is_ascii_alphabetic() {
+                    // Some AppKit input sessions put the Latin key in NSEvent
+                    // and supply the compatibility Jamo only in insertText.
+                    self.callback = Some(Callback::AwaitingInsert(None));
+                }
             }
         }
         self.generation
     }
 
     pub(super) fn insert(&mut self, text: &str) {
-        if let Some(Callback::AwaitingInsert(jamo)) = self.callback.take() {
-            if text.chars().eq([jamo]) {
+        if let Some(Callback::AwaitingInsert(expected)) = self.callback.take() {
+            let mut chars = text.chars();
+            if let (Some(jamo), None) = (chars.next(), chars.next()) {
+                if !is_jamo(jamo) || expected.is_some_and(|key| key != jamo) {
+                    return;
+                }
                 self.callback = Some(Callback::InsertedJamo);
             }
         }
@@ -61,6 +71,10 @@ impl KoreanFirstKey {
         self.invalidate();
         self.attempted = false;
     }
+}
+
+fn is_jamo(value: char) -> bool {
+    ('\u{3131}'..='\u{3163}').contains(&value)
 }
 
 #[cfg(test)]
@@ -101,6 +115,19 @@ mod tests {
         let ascii = first.begin("r");
         first.insert("r");
         assert!(!first.finish(ascii, true));
+    }
+
+    #[test]
+    fn recognizes_jamo_delivered_only_by_the_insert_callback() {
+        let mut first = KoreanFirstKey::default();
+        let r = first.begin("r");
+        first.insert("ㄱ");
+        assert!(first.finish(r, true));
+
+        first.reset();
+        let r = first.begin("r");
+        first.insert("가");
+        assert!(!first.finish(r, true));
     }
 
     #[test]

@@ -2459,6 +2459,7 @@
         "확정 프레임의 워커 리비전, 캐럿·선택 좌표와 픽셀이 같은 레이아웃에서 나왔는지 확인",
         "내보내기 없이 본문과 글꼴 편집 프레임을 받은 뒤 워커를 종료하고 같은 미저장 리비전의 픽셀을 복구",
         "합성 저장 실패 뒤 편집 리비전과 저장소 기준 버전이 유지되고 재시도한 패키지를 재열 수 있는지 확인",
+        "미리보기를 포함해 저장할 때 확정 프레임의 버전 SHA가 저장 패키지와 같고 픽셀이 편집 확정본·재열기와 일치하는지 확인",
         "동일 배치가 증명된 색 변경의 실제 조판 쪽 수 0, 래스터 영역과 전체 재빌드 픽셀·캐럿·문자 좌표 일치 확인",
         "인라인 표가 있는 합성 HWP·HWPX에서 입력으로 다음 쪽 이동 후 같은 리비전의 문단 조각 범위와 캐럿·픽셀을 대조하고 dump-pages 및 export-render-tree 호출이 없음을 확인",
         "원문과 대조할 수 없는 문단 조각은 기존 폴백을 사용하며 사유와 호출 시간을 기록하는지 확인",
@@ -2897,7 +2898,7 @@
         "hwpx"
       ],
       "entry_point": "도형 선택 → 한 글자 앞/뒤·크기·삭제",
-      "fixture": "같은 모양 두 개와 복합 문자 경계",
+      "fixture": "같은 모양 두 개와 복합 문자 경계, 쪽 나눔이 있는 문단의 2쪽 인라인 사각형",
       "steps": [
         "두 번째 도형 선택",
         "이동·크기·삭제",
@@ -2912,7 +2913,8 @@
       ],
       "source_evidence": [
         "apps/desktop/native/src/presentation/shape_tools.rs",
-        "desktop/document_objects.py"
+        "desktop/document_objects.py",
+        "tests/test_hangul_native_draft.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",

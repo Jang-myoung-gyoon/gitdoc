@@ -545,7 +545,7 @@ class CanvasSession:
     edit_sequence = 0
 
     def remember_frame(self, result):
-        if self.extension in ("docx", "hwpx") and ("image" in result or "native_frame" in result):
+        if self.extension in ("docx", "hwp", "hwpx") and ("image" in result or "native_frame" in result):
             self.frame = {key: result[key] for key in ("image", "native_frame", "page", "edit_digest")
                           if key in result}
         return result

@@ -49,6 +49,7 @@ class Crate:
     layers: dict
     default: str | None = None
     pure_crates: frozenset = field(default_factory=frozenset)
+    foreign_roots: dict = field(default_factory=dict)
 
 
 CRATES = (
@@ -74,6 +75,8 @@ CRATES = (
         "src/routing.rs": "domain",
         "src/main.rs": "entrypoints",
     }),
+    # build.sh injects editor-geometry.rs into the rhwp library. Only that
+    # fragment resolves the listed crate:: paths in rhwp.
     Crate("engines/hangul-native", ("src/main.rs", "editor-geometry.rs"), {
         "src/main.rs": "entrypoints",
         "src/application.rs": "application",
@@ -81,7 +84,7 @@ CRATES = (
         "src/size_ranges.rs": "domain",
         "src/adapters": "adapters",
         "editor-geometry.rs": "adapters",
-    }),
+    }, foreign_roots={"editor-geometry.rs": {"document_core", "model", "renderer"}}),
     # The PDF engine wraps lopdf and font shaping for the document application.
     Crate("engines/pdf-tools", ("src/main.rs",), {
         "src/main.rs": "entrypoints",
@@ -246,6 +249,9 @@ def resolve(segments, source, inline, aliases, declared, depth=0):
     root = segments[0]
     current = [*source.module, *inline]
     if root == "crate":
+        foreign = source.crate.foreign_roots.get(source.relative, ())
+        if len(segments) > 1 and segments[1] in foreign:
+            return "external", "rhwp"
         return "internal", segments[1:]
     if root == "self":
         return "internal", current + segments[1:]
@@ -443,6 +449,21 @@ class RustBoundaryTests(unittest.TestCase):
                       in dependency_violations(additional_sources={path: forbidden}) if file == path]
         self.assertEqual(violations, [
             (2, "stream::stdout"), (3, "std::io::*"), (4, "env!"), (5, "include_bytes!"),
+        ])
+
+    def test_rhwp_modules_are_available_only_to_the_injected_adapter(self):
+        root = "engines/hangul-native"
+        fragment = f"{root}/editor-geometry.rs"
+        worker = f"{root}/src/adapters/mod.rs"
+        sources = {
+            fragment: ("use crate::renderer as layout;\n"
+                       "fn valid(_: layout::Tree) {}\n"
+                       "fn invalid() { crate::main(); }"),
+            worker: "use crate::renderer::Tree;",
+        }
+        self.assertEqual(dependency_violations(additional_sources=sources), [
+            (fragment, 3, "crate::main", "adapters -> entrypoints"),
+            (worker, 1, "crate::renderer::Tree", "adapters -> entrypoints"),
         ])
 
     def test_inner_layer_rejects_absolute_paths_and_prelude_stdio(self):

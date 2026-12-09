@@ -77,6 +77,9 @@ class Body:
                         for element in run:
                             if element.tag in (tag + "t", tag + "rPr"):
                                 continue
+                            # rhwp omits empty HWPX control wrappers from layout indices.
+                            if self.hangul and element.tag == HANGUL + "ctrl" and not len(element):
+                                continue
                             shape = hangul_shape(child, element) if self.hangul else word_shape(child, element)
                             table = self.hangul and safe_hangul_table(element)
                             if shape is not None or table:

@@ -61,6 +61,36 @@ def make_fixtures(folder, rhwp, original="가A12  mixed 한글 Z89", style_start
 @unittest.skipUnless(native_worker() and os.environ.get("DOCVERS_RHWP"),
                      "requires the macOS native Hangul worker and rhwp v0.9.0")
 class NativeDraftFrames(unittest.TestCase):
+    def test_page_break_keeps_inline_shape_handle_in_both_formats(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            run = synthetic_converter(folder, os.environ["DOCVERS_RHWP"])
+            source = folder / "seed.hwpx"
+            source.write_bytes(rendered_sample(synthetic_blank(folder, run), "도형 앞뒤", page_height=48000))
+            with_shape = folder / "shape.hwpx"
+            run("edit", "insert-shape", source, "--para", "1", "--offset", "2", "--width", "3000",
+                "--height", "1800", "--treat-as-char", "-o", with_shape)
+            hwpx, hwp = folder / "page-break.hwpx", folder / "page-break.hwp"
+            with open_package(with_shape.read_bytes()) as archive:
+                section = parse_part(archive, SECTION)
+                host = section.findall(HANGUL + "p")[1]
+                host.set("pageBreak", "1")
+                run_node = host.find(HANGUL + "run")
+                run_node.insert(0, run_node.makeelement(HANGUL + "ctrl"))
+                hwpx.write_bytes(rewrite_package(archive, {SECTION: section}))
+            run("convert", hwpx, hwp)
+            for path in (hwpx, hwp):
+                with self.subTest(extension=path.suffix), closing(
+                        paged_editor.PagedEditor(path.suffix[1:], path.read_bytes())) as editor:
+                    first, second = editor.page(1), editor.page(2)
+                    self.assertEqual(first["shapes"], [])
+                    self.assertEqual(second["page"], 2)
+                    self.assertEqual([shape["address"] for shape in second["shapes"]], [[0, 1, 0]])
+                    handles = [move for move in second["object_moves"] if move["kind"] == "shape"]
+                    self.assertEqual([move["address"] for move in handles], [[0, 1, 0]])
+                    left, top, right, bottom = handles[0]["box"]
+                    self.assertTrue(0 < left < right < 1 and 0 < top < bottom < 1)
+
     def test_reflow_with_inline_table_host_uses_resident_fragments(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -508,8 +538,15 @@ class NativeDraftFrames(unittest.TestCase):
         self.assertEqual(capture("confirmed", confirmed).tobytes(), after_pixels.tobytes())
         self.assertEqual(capture("undo", canvas.page(number=1, operation="undo")).tobytes(), before.tobytes())
         self.assertEqual(capture("redo", canvas.page(number=1, operation="redo")).tobytes(), after_pixels.tobytes())
-        saved = canvas.save("Synthetic Hangul draft", 1)
-        self.assertIsNotNone(worker.process.poll())
+        saved = canvas.save("Synthetic Hangul draft", 1, include_preview=True)
+        committed = saved["committed_frame"]
+        saved_digest = sha256(content(doc, saved["id"])).hexdigest()
+        self.assertEqual(committed["edit_digest"], saved_digest)
+        self.assertEqual(committed["native_frame"]["revision"], saved_digest)
+        self.assertEqual(capture("saved", committed).tobytes(), after_pixels.tobytes())
+        saved_worker = canvas.saved_preview.native
+        canvas.close()
+        self.assertIsNotNone(saved_worker.process.poll())
         destination = path.with_name(f"saved{path.suffix}")
         extension = path.suffix[1:]
         save_file(doc, saved["id"], str(destination), extension)

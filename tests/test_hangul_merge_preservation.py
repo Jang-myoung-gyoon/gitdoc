@@ -120,8 +120,8 @@ class ResidentSaveFrame(unittest.TestCase):
         session = server.CanvasSession()
         session.working, session.extension, session.filename = working, extension, f"synthetic.{extension}"
         session.destination = "doc", "main", "base"
-        session.frame = {"native_frame": {"path": "frame.rgba", "revision": 4}, "page": 1,
-                         "edit_digest": frame_key}
+        session.remember_frame({"native_frame": {"path": "frame.rgba", "revision": 4}, "page": 1,
+                                "edit_digest": frame_key})
         upload = ("synthetic", extension, b"materialized package", "saved-sha")
         with patch.object(server, "prepare_upload", return_value=upload), \
                 patch.object(server, "save_proposal", return_value="v2") as proposal, \
@@ -131,13 +131,15 @@ class ResidentSaveFrame(unittest.TestCase):
         return session, working, result
 
     def test_resident_revision_frame_is_committed_under_the_saved_digest(self):
-        session, working, result = self.save("hwpx", "resident-revision", "resident-revision")
-        self.assertEqual(result["committed_frame"]["edit_digest"], "saved-sha")
-        self.assertEqual(result["committed_frame"]["native_frame"],
-                         {"path": "frame.rgba", "revision": "saved-sha"})
-        self.assertIs(session.saved_preview, working)
-        self.assertIsNone(session.working)
-        working.final_data.assert_called_once_with()
+        for extension in ("hwp", "hwpx"):
+            with self.subTest(extension=extension):
+                session, working, result = self.save(extension, "resident-revision", "resident-revision")
+                self.assertEqual(result["committed_frame"]["edit_digest"], "saved-sha")
+                self.assertEqual(result["committed_frame"]["native_frame"],
+                                 {"path": "frame.rgba", "revision": "saved-sha"})
+                self.assertIs(session.saved_preview, working)
+                self.assertIsNone(session.working)
+                working.final_data.assert_called_once_with()
 
     def test_stale_frame_is_not_reused_for_the_saved_version(self):
         session, working, result = self.save("hwpx", "older-revision", "resident-revision")
