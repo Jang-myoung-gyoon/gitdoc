@@ -78,28 +78,28 @@ pub(crate) fn requested(ctx: &Context) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn hwpx_body_id() -> Id {
-    Id::new("gitdoc-hwpx-native-body-ime")
+fn hangul_body_id() -> Id {
+    Id::new("gitdoc-hangul-native-body-ime")
 }
 
 /// Allows the macOS backend to retry a first-key fallback for this body editor.
 #[cfg(target_os = "macos")]
-pub(crate) fn accept_hwpx_body_input(ctx: &Context) {
+pub(crate) fn accept_hangul_body_input(ctx: &Context) {
     let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|data| data.insert_temp(hwpx_body_id(), pass));
+    ctx.data_mut(|data| data.insert_temp(hangul_body_id(), pass));
 }
 
 #[cfg(target_os = "macos")]
-fn hwpx_body_accepts_input(ctx: &Context) -> bool {
+pub(crate) fn hangul_body_accepts_input(ctx: &Context) -> bool {
     ctx.input(|input| input.focused)
-        && ctx.data(|data| data.get_temp(hwpx_body_id())) == Some(ctx.cumulative_pass_nr())
+        && ctx.data(|data| data.get_temp(hangul_body_id())) == Some(ctx.cumulative_pass_nr())
 }
 
 /// Call once at the end of each frame, after every widget has published its IME output.
 pub(crate) fn finish_frame(ctx: &Context) {
     let allowed = ctx.output(|output| output.ime.is_some());
     #[cfg(target_os = "macos")]
-    winit::platform::macos::set_korean_first_key_retry(allowed && hwpx_body_accepts_input(ctx));
+    winit::platform::macos::set_korean_first_key_retry(allowed && hangul_body_accepts_input(ctx));
     // Raw events still hold IME input that widgets consumed or deferred this frame.
     let marked = ctx.input(|input| marked_after(&input.raw.events));
     let discard = ctx.data_mut(|data| {
@@ -142,19 +142,19 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn hwpx_first_key_retry_requires_the_current_focused_body() {
+    fn hangul_first_key_retry_requires_the_current_focused_body() {
         let ctx = Context::default();
         let _ = ctx.run(RawInput::default(), |ctx| {
-            assert!(!hwpx_body_accepts_input(ctx));
-            accept_hwpx_body_input(ctx);
-            assert!(hwpx_body_accepts_input(ctx));
+            assert!(!hangul_body_accepts_input(ctx));
+            accept_hangul_body_input(ctx);
+            assert!(hangul_body_accepts_input(ctx));
         });
         let _ = ctx.run(RawInput::default(), |ctx| {
-            assert!(!hwpx_body_accepts_input(ctx));
+            assert!(!hangul_body_accepts_input(ctx));
         });
         let _ = ctx.run(RawInput { focused: false, ..Default::default() }, |ctx| {
-            accept_hwpx_body_input(ctx);
-            assert!(!hwpx_body_accepts_input(ctx));
+            accept_hangul_body_input(ctx);
+            assert!(!hangul_body_accepts_input(ctx));
         });
     }
 

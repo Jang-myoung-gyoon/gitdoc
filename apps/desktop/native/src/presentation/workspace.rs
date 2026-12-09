@@ -2532,14 +2532,20 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
-    fn hwpx_first_click_keeps_the_input_method_on_for_the_first_syllable() {
+    fn hangul_first_click_keeps_the_input_method_on_for_the_first_syllable() {
+        for extension in ["HWP", "HWPX"] {
+            check_hangul_first_click(extension);
+        }
+    }
+
+    fn check_hangul_first_click(extension: &str) {
         // eframe repaints only on events. If the click frames dropped the IME request,
         // the first key could reach macOS with the input method off and 2-Set Korean
         // would deliver r and k as ㄱ and a new ㅏ syllable instead of 가.
         let ctx = Context::default();
         let size = vec2(1100.0, 900.0);
         let mut editor = fixture(Format::Hangul, &ctx);
-        editor.extension = "HWPX".into();
+        editor.extension = extension.into();
         editor.zoom = 125.0;
         editor.objects[0] = Object::read(&json!({
             "id": 1, "box": [0.2, 0.25, 0.8, 0.29], "ink": [0.20, 0.25, 0.24, 0.29],
@@ -2557,10 +2563,24 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let button = |pressed| Event::PointerButton {
             pos: point, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
         };
-        let (pressed, command) = frame(&ctx, &mut editor, size, vec![Event::PointerMoved(point), button(true)]);
-        assert!(command.is_none());
-        let (released, command) = frame(&ctx, &mut editor, size, vec![button(false)]);
-        assert!(command.is_none());
+        let mut click_frame = |events| {
+            ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            }, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    assert!(editor.show(ui, "Sample", "main · v1.0.0").is_none());
+                });
+                #[cfg(target_os = "macos")]
+                assert!(
+                    crate::ime_reset::hangul_body_accepts_input(ctx),
+                    "{extension} must opt into the AppKit retry before the first key"
+                );
+            })
+        };
+        let pressed = click_frame(vec![Event::PointerMoved(point), button(true)]);
+        let released = click_frame(vec![button(false)]);
         assert_eq!(editor.selection(&ctx), Some([2, 2]));
         for (name, output) in [("press", &pressed), ("release", &released)] {
             assert!(output.platform_output.ime.is_some(), "the input method stays on during the {name} frame");
@@ -2571,6 +2591,8 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         ]);
         assert!(command.is_none());
         assert!(typed.platform_output.ime.is_some());
+        // The text widget can defer its first IME batch until focus settles.
+        frame(&ctx, &mut editor, size, vec![]);
         assert!(editor.text.as_ref().unwrap().history.composing());
         frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Preedit("가".into()))]);
         frame(&ctx, &mut editor, size, vec![
