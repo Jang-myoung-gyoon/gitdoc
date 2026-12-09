@@ -457,10 +457,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run workflow and change-selection tests
+      - name: Validate graph configuration and change selection
         run: |
-          python -m pip install -e 'dev/langgraph[studio]'
-          python -m unittest discover -s dev/langgraph/tests -v
+          python - <<'PY'
+          import json
+          import re
+          import tomllib
+          from pathlib import Path
+
+          root = Path("dev/langgraph")
+          revision = (root / "graprogramer-revision").read_text().strip()
+          assert re.fullmatch(r"[0-9a-f]{40}", revision), "Pin a graprogramer commit."
+          manifest = json.loads((root / "langgraph.json").read_text())
+          assert manifest["graphs"] == {"gitdoc_workflow": "graprogramer.workflow:graph"}
+          assert manifest["dependencies"] == ["."] and manifest["python_version"] == "3.12"
+          project = tomllib.loads((root / "project.toml").read_text())
+          assert project["base"] == "refs/remotes/origin/main" and project["fetch_remote"] == "origin"
+          names = [entry["name"] for entry in project["checks"]]
+          assert names and len(set(names)) == len(names)
+          for command in [*project["workers"].values(), *(entry["command"] for entry in project["checks"])]:
+              assert isinstance(command, list) and command and command[0].strip()
+              assert all(isinstance(argument, str) for argument in command)
+          PY
           python -m unittest discover -s tests -p test_ci_scope.py -v
 
   required-regression:

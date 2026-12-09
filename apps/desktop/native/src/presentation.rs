@@ -2567,6 +2567,8 @@ impl Editor {
             return Some(command);
         }
         let mapped_cell = !handling_move && !picking && self.track_hangul_cell_pointer(ui, canvas);
+        // A body click or drag only places the caret; it is not an object move or cell edit.
+        let body_pointer = !handling_move && !mapped_cell && self.inline_cell.is_none();
         let mapped_pointer = handling_move || mapped_cell || (!picking
             && (!cell_pointer || self.text_drag.is_some())
             && self.inline_cell.is_none()
@@ -2996,6 +2998,8 @@ impl Editor {
                 .show(&mut child);
             if hangul && can_type && !mapped_pointer && !picking {
                 hangul_pages::keep_ime_on_clipped_page(ui, &rendered);
+            } else if hangul && can_type && mapped_pointer && body_pointer && !picking {
+                hangul_pages::keep_ime_through_caret_click(ui, &rendered);
             }
             if !native_input && std::mem::take(&mut self.hangul_reveal_caret)
                 && let Some(range) = rendered.cursor_range

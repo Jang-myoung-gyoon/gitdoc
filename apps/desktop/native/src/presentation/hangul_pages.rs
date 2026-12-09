@@ -620,12 +620,29 @@ impl Editor {
 }
 
 pub(super) fn keep_ime_on_clipped_page(ui: &Ui, rendered: &text_edit::TextEditOutput) {
-    if !rendered.response.has_focus() || ui.ctx().output(|output| output.ime.is_some()) {
+    if rendered.response.has_focus() && let Some(range) = rendered.cursor_range {
+        publish_caret_ime(ui, rendered, range);
+    }
+}
+
+/// A click that places the body caret makes the text widget hover-only for the
+/// press and release frames, so egui publishes no IME request and winit turns the
+/// OS input method off. eframe only runs another frame when an event arrives, so
+/// the first key after the click could reach the window with the input method still
+/// off: 2-Set Korean then delivers `r` as a bare ㄱ, and the next key starts a new
+/// syllable (ㄱㅏ instead of 가). Keep the input method on at the caret the click
+/// is placing; keyboard input of these frames is replayed to the focused editor.
+pub(super) fn keep_ime_through_caret_click(ui: &Ui, rendered: &text_edit::TextEditOutput) {
+    let range = rendered.cursor_range
+        .or_else(|| TextEdit::load_state(ui.ctx(), rendered.response.id)?.cursor.char_range())
+        .unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(0)));
+    publish_caret_ime(ui, rendered, range);
+}
+
+fn publish_caret_ime(ui: &Ui, rendered: &text_edit::TextEditOutput, range: text::CCursorRange) {
+    if ui.ctx().output(|output| output.ime.is_some()) {
         return;
     }
-    let Some(range) = rendered.cursor_range else {
-        return;
-    };
     let caret = rendered
         .galley
         .pos_from_cursor(range.primary)

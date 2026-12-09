@@ -2532,6 +2532,56 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn hwpx_first_click_keeps_the_input_method_on_for_the_first_syllable() {
+        // eframe repaints only on events. If the click frames dropped the IME request,
+        // the first key could reach macOS with the input method off and 2-Set Korean
+        // would deliver r and k as ㄱ and a new ㅏ syllable instead of 가.
+        let ctx = Context::default();
+        let size = vec2(1100.0, 900.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.extension = "HWPX".into();
+        editor.zoom = 125.0;
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.25, 0.8, 0.29], "ink": [0.20, 0.25, 0.24, 0.29],
+            "text": "가A", "name": "가A", "native_body": true, "size": 10,
+            "glyph_boxes": [[0, [0.20, 0.26, 0.22, 0.28]], [1, [0.22, 0.26, 0.24, 0.28]]],
+        })).unwrap();
+        let texture = editor.image.as_ref().unwrap().id();
+        frame(&ctx, &mut editor, size, vec![]);
+        let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+        let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        }).expect("rendered page texture");
+        let point = canvas.min + canvas.size() * vec2(0.237, 0.27);
+        let button = |pressed| Event::PointerButton {
+            pos: point, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        let (pressed, command) = frame(&ctx, &mut editor, size, vec![Event::PointerMoved(point), button(true)]);
+        assert!(command.is_none());
+        let (released, command) = frame(&ctx, &mut editor, size, vec![button(false)]);
+        assert!(command.is_none());
+        assert_eq!(editor.selection(&ctx), Some([2, 2]));
+        for (name, output) in [("press", &pressed), ("release", &released)] {
+            assert!(output.platform_output.ime.is_some(), "the input method stays on during the {name} frame");
+        }
+
+        let (typed, command) = frame(&ctx, &mut editor, size, vec![
+            Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("ㄱ".into())),
+        ]);
+        assert!(command.is_none());
+        assert!(typed.platform_output.ime.is_some());
+        assert!(editor.text.as_ref().unwrap().history.composing());
+        frame(&ctx, &mut editor, size, vec![Event::Ime(ImeEvent::Preedit("가".into()))]);
+        frame(&ctx, &mut editor, size, vec![
+            Event::Ime(ImeEvent::Preedit(String::new())), Event::Ime(ImeEvent::Commit("가".into())),
+        ]);
+        let edit = editor.text.as_ref().unwrap();
+        assert_eq!(edit.value, "가A가");
+        assert!(!edit.value.contains(['ㄱ', 'ㅏ']));
+    }
+
+    #[test]
     fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
         let ctx = Context::default();
         let size = vec2(1080.0, 870.0);

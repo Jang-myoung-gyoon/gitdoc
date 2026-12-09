@@ -67,7 +67,8 @@ class CIScopeTests(unittest.TestCase):
             ({"requirements.txt"}, set(scope.CHECKS)),
             ({"store.py"}, set(scope.CHECKS)),
             ({"mcp_server.py"}, set(scope.CHECKS)),
-            ({"dev/langgraph/gitdoc_dev_graph/github_release.py"}, {"graph"}),
+            ({"dev/langgraph/langgraph.json"}, {"graph"}),
+            ({"dev/langgraph/project.toml"}, {"graph"}),
             ({"apps/desktop/native/src/updates.rs", "desktop/update_windows.py", "tests/test_desktop_updates.py"}, set()),
             ({".github/workflows/document-objects.yml"}, set(scope.CHECKS)),
             ({"src/gitdoc/entrypoints/web/static/viewer.js", "apps/desktop/native/src/screen.rs"}, {"browser", "desktop"}),
@@ -76,6 +77,23 @@ class CIScopeTests(unittest.TestCase):
         ):
             with self.subTest(paths=paths):
                 self.assertEqual({key for key, enabled in scope.select(paths).items() if enabled}, checks)
+
+    def test_graph_project_checks_follow_the_moved_layout(self):
+        import tomllib
+
+        root = Path(__file__).resolve().parents[1]
+        project = tomllib.loads((root / "dev/langgraph/project.toml").read_text())
+        checks = {entry["name"]: entry for entry in project["checks"]}
+        desktop = checks["Desktop Rust"]
+        manifest = desktop["command"][desktop["command"].index("--manifest-path") + 1]
+        self.assertEqual(manifest, "apps/desktop/native/Cargo.toml")
+        self.assertTrue((root / manifest).is_file())
+        self.assertIn("apps/desktop/native/*", desktop["paths"])
+        for entry in project["checks"]:
+            for pattern in entry["paths"]:
+                prefix = pattern.split("*", 1)[0].rstrip("/")
+                with self.subTest(check=entry["name"], pattern=pattern):
+                    self.assertTrue(not prefix or (root / prefix).exists() or any(root.glob(pattern)))
 
     def test_office_matrix_runs_each_selected_family_in_a_separate_job(self):
         self.assertEqual(scope.document_matrix(["core", "office"], ["word", "slides", "spreadsheet"]), {

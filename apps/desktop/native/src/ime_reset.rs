@@ -7,9 +7,10 @@
 //! IME session ends while the input method still shows marked text, the OS
 //! composition is discarded so the next keystroke starts a fresh syllable.
 //!
-//! An IME session that ends without marked text has nothing to discard. The editor
-//! briefly turns the IME off while a click places the caret, including the first
-//! click into a document. `discardMarkedText` reaches the out-of-process input method
+//! An IME session that ends without marked text has nothing to discard. Body caret
+//! clicks in Hangul documents keep the IME on (see `keep_ime_through_caret_click`),
+//! but other pointer-owned frames, such as table cell clicks, can still turn it off
+//! briefly. `discardMarkedText` reaches the out-of-process input method
 //! asynchronously, so a needless discard can land after the next key has already
 //! started a syllable and split it (ㄱ is committed alone and ㅏ starts a new one).
 
