@@ -408,7 +408,7 @@ The [desktop skill](.agents/skills/document-versions-desktop/SKILL.md) describes
 
 ## Development workflow
 
-The [GitDoc development graph](dev/langgraph/README.md) coordinates design, parallel implementation in feature worktrees, independent verification, and GitHub batch releases. Open the four stages in LangSmith Studio or use the live status view to inspect worker branches, research evidence, and rework. The GitHub merge queue automatically merges selected feature PRs into main once their GitHub checks pass. A separately approved batch tracks the verified release through publication. Locally verified candidates can be handed to the configured GitHub delivery worker automatically.
+The [GitDoc development graph](dev/langgraph/README.md) coordinates design, parallel implementation in feature worktrees, independent verification, and GitHub batch releases. Open the four stages in LangSmith Studio or use the live status view to inspect worker branches, research evidence, and rework. The GitHub merge queue automatically merges selected feature PRs into main once their GitHub checks pass. A separately approved batch tracks the verified release through publication. Locally verified candidates can be handed to the configured GitHub delivery worker automatically. The [graprogramer repository](https://github.com/Jang-myoung-gyoon/graprogramer) provides the reusable graph engine.
 
 The [DOCX preview experiment](docs/docx-writer-preview-experiment.ko.md) compares LibreOffice process reuse and coalescing of pending previews with a synthetic database.
 

@@ -408,7 +408,7 @@ CLI 인쇄는 macOS와 Linux에서 CUPS의 `lp`를 사용하고, Windows에서 �
 
 ## 개발 워크플로
 
-[GitDoc 개발 그래프](dev/langgraph/README.md)는 설계, 기능별 워크트리 병렬 구현, 독립 검증, GitHub 묶음 출시를 연결합니다. LangSmith Studio의 네 단계와 진행 화면에서 작업 브랜치, 검색·REA 결과, 재작업을 확인할 수 있습니다. GitHub 병합 대기열에서 선택한 기능 PR의 GitHub 검증을 통과하면 main에 자동 병합하고, 별도로 승인한 묶음은 공개 출시와 업데이트 피드까지 확인합니다. 로컬 검증을 마친 후보는 설정된 GitHub 배포 워커에 자동으로 인계할 수 있습니다.
+[GitDoc 개발 그래프](dev/langgraph/README.md)는 설계, 기능별 워크트리 병렬 구현, 독립 검증, GitHub 묶음 출시를 연결합니다. LangSmith Studio의 네 단계와 진행 화면에서 작업 브랜치, 검색·REA 결과, 재작업을 확인할 수 있습니다. GitHub 병합 대기열에서 선택한 기능 PR의 GitHub 검증을 통과하면 main에 자동 병합하고, 별도로 승인한 묶음은 공개 출시와 업데이트 피드까지 확인합니다. 로컬 검증을 마친 후보는 설정된 GitHub 배포 워커에 자동으로 인계할 수 있습니다. 공용 실행 엔진은 [graprogramer 저장소](https://github.com/Jang-myoung-gyoon/graprogramer)에서 관리합니다.
 
 [DOCX 미리보기 대조 실험](docs/docx-writer-preview-experiment.ko.md)은 합성 데이터베이스에서 LibreOffice 프로세스 재사용과 대기 미리보기 병합을 비교합니다.
 

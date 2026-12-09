@@ -66,7 +66,7 @@ class CIScopeTests(unittest.TestCase):
             ({"requirements.txt"}, set(scope.CHECKS)),
             ({"store.py"}, set(scope.CHECKS)),
             ({"mcp_server.py"}, set(scope.CHECKS)),
-            ({"dev/langgraph/gitdoc_dev_graph/github_release.py"}, {"graph"}),
+            ({"dev/langgraph/langgraph.json"}, {"graph"}),
             ({"desktop/native/src/updates.rs", "desktop/update_windows.py", "tests/test_desktop_updates.py"}, set()),
             ({".github/workflows/document-objects.yml"}, set(scope.CHECKS)),
             ({"static/viewer.js", "desktop/native/src/screen.rs"}, {"browser", "desktop"}),

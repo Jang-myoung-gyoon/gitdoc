@@ -1,0 +1,14 @@
+header = "body > header"
+primary = "main > nav:first-child"
+secondary = "#run-view > nav.views"
+actions = "#main-preview"
+shortcuts = "#worker-shortcuts"
+
+[embedded_view]
+link = "http://127.0.0.1:2074/gitdoc-progress/reports"
+source = "http://127.0.0.1:2074/gitdoc-progress/reports?embed=1"
+control = "problem-reports"
+heading = "problem-reports-title"
+label = "보고서"
+frame_title = "판단 요청"
+existing_title = "문제 보고"
