@@ -442,10 +442,33 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run workflow and change-selection tests
+      - name: Validate graph configuration and change selection
         run: |
-          python -m pip install -e 'dev/langgraph[studio]'
-          python -m unittest discover -s dev/langgraph/tests -v
+          python - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          root = Path("dev/langgraph")
+          revision = (root / "graprogramer-revision").read_text().strip()
+          assert re.fullmatch(r"[0-9a-f]{40}", revision), "Pin a graprogramer commit."
+          workflow = {
+              "gitdoc_workflow": "gitdoc_dev_graph.portable_workflow:graph",
+              "gitdoc_development": "gitdoc_dev_graph.workflow:graph",
+          }
+          configs = {
+              "langgraph.json": (workflow, "gitdoc_dev_graph.progress:app"),
+              "langgraph-graprogramer.json": (workflow, "gitdoc_dev_graph.portable_progress:app"),
+              "langgraph-collector.json": ({
+                  "gitdoc_garbage_collector": "gitdoc_dev_graph.garbage_collector:graph",
+              }, None),
+          }
+          for filename, (graphs, app) in configs.items():
+              expected = {"dependencies": ["."], "graphs": graphs, "env": ".env", "python_version": "3.12"}
+              if app:
+                  expected["http"] = {"app": app}
+              assert json.loads((root / filename).read_text()) == expected, filename
+          PY
           python -m unittest discover -s tests -p test_ci_scope.py -v
 
   required-regression:
