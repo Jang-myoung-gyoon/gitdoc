@@ -14,18 +14,21 @@ use rhwp::document_core::native_interaction::{
 };
 use rhwp::document_core::queries::table_extract::extract_tables;
 use rhwp::model::control::Control;
-use rhwp::paint::{GroupKind, LayerNode, LayerNodeKind, PaintOp, RenderProfile};
+use rhwp::paint::{GroupKind, LayerNode, LayerNodeKind, PageLayerTree, PaintOp, RenderProfile};
 use rhwp::renderer::{
     layer_renderer::RasterRenderOptions, skia::SkiaLayerRenderer,
+    raster_pixels::RasterRegion,
+    render_tree::BoundingBox,
     style_resolver::detect_lang_category,
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     error::Error,
     io::{self, Cursor},
     ops::Range,
     path::PathBuf,
+    sync::Arc,
     time::Instant,
 };
 
@@ -139,6 +142,38 @@ fn body_baselines(
     }
 }
 
+fn body_damage(node: &LayerNode, section: usize, paragraph: usize) -> Option<[f64; 4]> {
+    match &node.kind {
+        LayerNodeKind::Group { children, group_kind, .. } => {
+            if let GroupKind::TextLine(line) = group_kind {
+                if line.section_index != Some(section) || line.para_index != Some(paragraph)
+                    || line.caption_owner.is_some() || first_body_run(node, section, paragraph).is_none()
+                {
+                    return None;
+                }
+                let BoundingBox { x, y, width, height } = node.visual_bounds(true);
+                return Some([x, y, x + width, y + height]);
+            }
+            children.iter().filter_map(|child| body_damage(child, section, paragraph))
+                .reduce(union_damage)
+        }
+        LayerNodeKind::ClipRect { child, .. } | LayerNodeKind::ClipPath { child, .. } => {
+            body_damage(child, section, paragraph)
+        }
+        LayerNodeKind::Leaf { .. } => None,
+    }
+}
+
+fn union_damage(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+struct RenderedPage {
+    revision: u64,
+    number: u32,
+    tree: Arc<PageLayerTree>,
+}
+
 struct Session {
     doc: DocumentCore,
     renderer: SkiaLayerRenderer,
@@ -147,7 +182,13 @@ struct Session {
     edits: u32,
     families: HashMap<String, Vec<i32>>,
     checkpoint: Vec<u8>,
+    edited_sections: HashSet<usize>,
+    edited_doc_info: bool,
     active_page: u32,
+    recent_pages: VecDeque<u32>,
+    layout_update: &'static str,
+    rendered: Option<RenderedPage>,
+    body_damage: Option<(usize, usize)>,
     draft: Option<Draft>,
     draft_generation: u64,
 }
@@ -180,7 +221,13 @@ impl Session {
             edits: 0,
             families: HashMap::new(),
             checkpoint: if hwp { bytes.to_vec() } else { vec![] },
+            edited_sections: HashSet::new(),
+            edited_doc_info: false,
             active_page: 0,
+            recent_pages: VecDeque::new(),
+            layout_update: "open",
+            rendered: None,
+            body_damage: None,
             draft: None,
             draft_generation: 0,
         })
@@ -222,14 +269,27 @@ impl Session {
         Ok((next, section, paragraph, first, last))
     }
 
-    /// Serializes the edited revision. HWP keeps every stream except the changed ones verbatim.
-    fn commit(&mut self, next: u64, section: usize, doc_info: bool) -> Outcome<Vec<u8>> {
+    fn commit(&mut self, next: u64, section: usize, doc_info: bool) {
+        self.edited_sections.insert(section);
+        self.edited_doc_info |= doc_info;
+        self.edits += 1;
+        self.revision = next;
+        self.body_damage = None;
+    }
+
+    /// Materialize the current committed revision without changing it or its recovery base.
+    fn serialize_committed(&mut self) -> Outcome<Vec<u8>> {
+        self.discard_draft()?;
         let bytes = if self.hwp {
             let mut updated = cfb::CompoundFile::open(Cursor::new(self.doc.export_hwp_native()?))?;
             let mut original =
-                cfb::CompoundFile::open(Cursor::new(std::mem::take(&mut self.checkpoint)))?;
-            let mut streams = vec![format!("/BodyText/Section{section}")];
-            if doc_info {
+                cfb::CompoundFile::open(Cursor::new(self.checkpoint.clone()))?;
+            let mut sections: Vec<_> = self.edited_sections.iter().copied().collect();
+            sections.sort_unstable();
+            let mut streams: Vec<_> = sections.iter()
+                .map(|section| format!("/BodyText/Section{section}"))
+                .collect();
+            if self.edited_doc_info {
                 streams.push("/DocInfo".to_owned());
             }
             for stream in streams {
@@ -246,16 +306,23 @@ impl Session {
         if bytes.len() > DOCUMENT {
             return Err("checkpoint size limit".into());
         }
-        if self.hwp {
-            self.checkpoint = bytes.clone();
+        Ok(bytes)
+    }
+
+    fn checked_checkpoint(&mut self) -> Outcome<Vec<u8>> {
+        let bytes = self.serialize_committed()?;
+        let reopened = DocumentCore::from_bytes(&bytes)?;
+        let paragraphs = |core: &DocumentCore| core.document().sections.iter()
+            .map(|section| section.paragraphs.iter().map(|paragraph| paragraph.text.clone()).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        if paragraphs(&self.doc) != paragraphs(&reopened) {
+            return Err("native checkpoint did not preserve the committed body text".into());
         }
-        self.edits += 1;
-        self.revision = next;
         Ok(bytes)
     }
 
     /// Character format on a body range: `font` (family), `size` (pt) or `color` (RRGGBB).
-    fn format(&mut self, request: &Value, fonts: &mut FontCatalog) -> Outcome<Vec<u8>> {
+    fn format(&mut self, request: &Value, fonts: &mut FontCatalog) -> Outcome<()> {
         self.discard_draft()?;
         let (next, section, paragraph, first, last) = self.target(request)?;
         let property = if request["op"] == "font" {
@@ -265,6 +332,7 @@ impl Session {
                 .as_str()
                 .ok_or("missing format property")?
         };
+        let mut environment_changed = false;
         let props = match property {
             "font" => {
                 let face = request["family"]
@@ -280,7 +348,7 @@ impl Session {
                         return Err("font registration failed".into());
                     }
                     let env = fonts.environment(&self.doc.document().doc_info)?;
-                    self.doc.set_font_environment(env)?;
+                    environment_changed = self.doc.set_font_environment(env)?;
                     self.families.insert(face.into(), ids);
                 }
                 json!({"fontIds": self.families[face]})
@@ -301,13 +369,23 @@ impl Session {
             }
             _ => return Err("unsupported format property".into()),
         };
-        self.doc
-            .apply_char_format_native(section, paragraph, first, last, &props.to_string())?;
-        self.commit(next, section, true)
+        let props = props.to_string();
+        self.layout_update = if property == "color" {
+            self.doc.editor_apply_body_color(section, paragraph, first, last, &props)?
+        } else if self.doc.editor_apply_body_metrics(section, paragraph, first, last, &props)? {
+            if environment_changed { "document-font-environment" } else { "reuse-placements" }
+        } else {
+            "section-font-metrics"
+        };
+        self.commit(next, section, true);
+        if self.layout_update == "reuse-placements" {
+            self.body_damage = Some((section, paragraph));
+        }
+        Ok(())
     }
 
     /// Replaces scalar range `[first, last)` of one body paragraph with single-line text.
-    fn text(&mut self, request: &Value) -> Outcome<Vec<u8>> {
+    fn text(&mut self, request: &Value) -> Outcome<()> {
         let next = integer(request, "next")?;
         if self.edits >= MAX_EDITS || self.revision.checked_add(1) != Some(next) {
             return Err("revision or edit limit".into());
@@ -316,12 +394,16 @@ impl Session {
         if edit.first == edit.last && edit.inserted.is_empty() {
             return Err("empty text edit".into());
         }
-        let section = edit.section;
-        self.apply_committed_text(edit)?;
-        self.commit(next, section, false)
+        let (section, paragraph) = (edit.section, edit.paragraph);
+        self.layout_update = self.apply_committed_text(edit)?;
+        self.commit(next, section, false);
+        if self.layout_update == "reuse-placements" {
+            self.body_damage = Some((section, paragraph));
+        }
+        Ok(())
     }
 
-    fn sizes(&mut self, request: &Value) -> Outcome<Vec<u8>> {
+    fn sizes(&mut self, request: &Value) -> Outcome<()> {
         self.discard_draft()?;
         let (next, section, paragraph, _, _) = self.target(request)?;
         let sizes = serde_json::from_value(request["sizes"].clone())?;
@@ -338,7 +420,10 @@ impl Session {
             sizes,
             count,
         )?;
-        self.commit(next, section, true)
+        // Multi-run size changes alter line metrics; keep the section reflow path.
+        self.layout_update = "section-font-metrics";
+        self.commit(next, section, true);
+        Ok(())
     }
 
     fn saved_pdf(&self, paths: &[PathBuf]) -> Outcome<Vec<u8>> {
@@ -424,13 +509,19 @@ impl Session {
         catalog: bool,
         caret: &Value,
         passive: bool,
+        patch_request: &Value,
     ) -> Outcome<(Value, Vec<u8>, Vec<u8>)> {
         let page = page.min(self.doc.page_count().saturating_sub(1));
         if !passive {
             self.active_page = page;
         }
-        self.doc
-            .editor_retain_pages(&[self.active_page, page, page.saturating_sub(1), page + 1]);
+        self.recent_pages.retain(|&cached| cached != page && cached != self.active_page);
+        self.recent_pages.push_front(page);
+        if page != self.active_page {
+            self.recent_pages.push_front(self.active_page);
+        }
+        self.recent_pages.truncate(4);
+        self.doc.editor_retain_pages(self.recent_pages.make_contiguous());
         let before = rhwp::diagnostics::perf_counters::thread_page_tree_builds();
         let started = Instant::now();
         let tree = self
@@ -457,16 +548,30 @@ impl Session {
         };
         let glyph_ms = started.elapsed().as_secs_f64() * 1000.0 - layout_ms;
         let raster_started = Instant::now();
-        let raster = self.renderer.render_pixels_at_width(
-            &tree,
-            1167,
-            RasterRenderOptions {
-                max_dimension: 4096,
-                max_pixels: PIXELS,
-                transparent: false,
-                ..Default::default()
-            },
-        )?;
+        let options = RasterRenderOptions {
+            max_dimension: 4096,
+            max_pixels: PIXELS,
+            transparent: false,
+            ..Default::default()
+        };
+        let patch = if passive || catalog {
+            None
+        } else {
+            self.patch_region(page, &tree, patch_request).and_then(|(region, scale, base)| {
+                self.renderer.editor_render_patch(&tree, region, RasterRenderOptions { scale, ..options })
+                    .ok().map(|patch| (patch, base, scale))
+            })
+        };
+        let (raster, dimensions, patch) = if let Some((patch, base, scale)) = patch {
+            let h = (tree.page_height * scale).ceil() as i32;
+            let metadata = json!({"baseRevision":base,"x":patch.origin_x,"y":patch.origin_y,
+                                  "width":patch.pixels.width,"height":patch.pixels.height});
+            (patch.pixels, (1167, h), metadata)
+        } else {
+            let full = self.renderer.render_pixels_at_width(&tree, 1167, options)?;
+            let dimensions = (full.width, full.height);
+            (full, dimensions, Value::Null)
+        };
         if raster.stride != raster.width as usize * 4
             || raster.bytes.len() != raster.stride * raster.height as usize
         {
@@ -483,7 +588,8 @@ impl Session {
             return Err("catalog size limit".into());
         }
         let tables = catalog.then(|| extract_tables(self.doc.document()));
-        let page_sizes = if catalog {
+        // Resident revisions have no exported package to measure, so report sizes after edits too.
+        let page_sizes = if catalog || !self.edited_sections.is_empty() {
             (0..self.doc.page_count())
                 .map(|index| {
                     let info: Value = serde_json::from_str(&self.doc.get_page_info_native(index)?)?;
@@ -500,15 +606,55 @@ impl Session {
             "geometry": geometry, "glyphs": glyphs, "fragments": fragments, "cell_rows": cell_rows,
             "tables": tables, "revision": self.revision, "draftProtocol": 1, "draftPreservesSoftBreaks": true,
             "page_sizes": page_sizes,
-            "width": raster.width, "height": raster.height, "caret": caret,
+            "width": dimensions.0, "height": dimensions.1, "caret": caret, "patch": patch,
             "treeBuilds": rhwp::diagnostics::perf_counters::thread_page_tree_builds() - before,
             "timings": {
                 "layoutMs": layout_ms, "glyphMs": glyph_ms, "rasterMs": raster_ms,
                 "catalogMs": catalog_started.elapsed().as_secs_f64() * 1000.0,
                 "catalogExports": u32::from(self.hwp && catalog),
+                "rasterPixels": i64::from(raster.width) * i64::from(raster.height),
             },
         });
+        if !passive {
+            self.rendered = Some(RenderedPage { revision: self.revision, number: page, tree });
+        }
         Ok((reply, xml, raster.bytes))
+    }
+
+    fn patch_region(&self, page: u32, tree: &PageLayerTree, request: &Value)
+        -> Option<(RasterRegion, f64, u64)>
+    {
+        let previous = self.rendered.as_ref()?;
+        let (section, paragraph) = self.body_damage?;
+        let base = request["baseRevision"].as_u64()?;
+        let viewport = request["viewport"].as_array()?;
+        if previous.revision != base || base.checked_add(1) != Some(self.revision)
+            || previous.number != page || previous.tree.page_width != tree.page_width
+            || previous.tree.page_height != tree.page_height || viewport.len() != 4
+        {
+            return None;
+        }
+        let [left, top, right, bottom] = union_damage(
+            body_damage(&previous.tree.root, section, paragraph)?,
+            body_damage(&tree.root, section, paragraph)?,
+        );
+        let scale = 1167.0 / tree.page_width;
+        let guard = 2.0 / scale;
+        let left = (left - guard).max(0.0);
+        let top = (top - guard).max(0.0);
+        let right = (right + guard).min(tree.page_width);
+        let bottom = (bottom + guard).min(tree.page_height);
+        // Any damage outside the current clip needs a full replacement so that
+        // scrolling can never reveal pixels from the base revision.
+        if left < viewport[0].as_f64()? * tree.page_width
+            || top < viewport[1].as_f64()? * tree.page_height
+            || right > viewport[2].as_f64()? * tree.page_width
+            || bottom > viewport[3].as_f64()? * tree.page_height
+            || !(left < right && top < bottom)
+        {
+            return None;
+        }
+        Some((RasterRegion { x: left, y: top, width: right - left, height: bottom - top }, scale, base))
     }
 
     fn visual_text(
@@ -745,6 +891,7 @@ impl Session {
             }
             let (rows, boxes) = self.visual_text(page, position, &model.text, span.clone())?;
             let mut styles = Vec::new();
+            let mut faces = Vec::with_capacity(count);
             let info = &self.doc.document().doc_info;
             let mut previous_style = None;
             for (offset, ch) in model.text.chars().enumerate() {
@@ -752,6 +899,11 @@ impl Session {
                     .char_shape_id_at(offset)
                     .and_then(|id| info.char_shapes.get(id as usize))
                 {
+                    let language = usize::from(ch.is_ascii());
+                    let face = info.font_faces.get(language)
+                        .and_then(|fonts| fonts.get(usize::from(style.font_ids[language])))
+                        .map_or("", |font| font.name.as_str());
+                    faces.push(face);
                     let relative = style.relative_sizes[detect_lang_category(ch)];
                     let size = f64::from(style.base_size) * f64::from(relative) / 10_000.0;
                     let color = style.text_color;
@@ -763,6 +915,8 @@ impl Session {
                         ));
                         previous_style = Some((size, color));
                     }
+                } else {
+                    faces.push("");
                 }
             }
             let mut baselines = baselines.remove(&(paragraph as usize)).unwrap_or_default();
@@ -770,7 +924,7 @@ impl Session {
             baselines.dedup_by_key(|(index, _, _)| *index);
             output.push(json!({
                 "paragraph":paragraph, "text":model.text, "boxes":boxes,
-                "styles":styles, "baselines":baselines, "rows":rows,
+                "styles":styles, "faces":faces, "baselines":baselines, "rows":rows,
                 "first":span.start, "last":span.end,
                 "softBreakAddresses": model.text.contains('\n') && body_insert::has_scalar_addresses(model),
             }));
@@ -836,14 +990,15 @@ impl Worker {
                 &self.paths,
                 &mut self.fonts,
             )?);
-            return Ok((json!({"revision":revision}), vec![], vec![]));
+            return Ok((json!({"revision":revision, "residentProtocol":1}), vec![], vec![]));
         }
         let current = self.session.as_mut().ok_or("no session")?;
         if current.revision != revision {
             return Err("stale revision".into());
         }
         let started = Instant::now();
-        let edited = match request["op"].as_str() {
+        let typeset_before = rhwp::diagnostics::perf_counters::thread_editor_typeset_pages();
+        match request["op"].as_str() {
             Some("font" | "format") => current.format(request, &mut self.fonts)?,
             Some("sizes") => current.sizes(request)?,
             Some("text") => current.text(request)?,
@@ -854,6 +1009,13 @@ impl Worker {
                     vec![],
                 ));
             }
+            Some("checkpoint") => {
+                // A failed export keeps the resident revision; the caller may retry saving.
+                return Ok(match current.checked_checkpoint() {
+                    Ok(bytes) => (json!({"revision": revision, "exports": 1}), bytes, vec![]),
+                    Err(error) => (json!({"revision": revision, "error": error.to_string()}), vec![], vec![]),
+                });
+            }
             Some("renderDraft") => return current.render_draft(request),
             Some("render") => {
                 let requested = integer(request, "page")?.try_into()?;
@@ -863,6 +1025,10 @@ impl Worker {
                     return current.render_committed_preview(requested, catalog, caret);
                 }
                 current.discard_draft()?;
+                if request["referenceLayout"] == true {
+                    current.doc.editor_rebuild_reference_layout();
+                    current.rendered = None;
+                }
                 let destination = if request["followCaret"] == true {
                     (|| -> Outcome<u32> {
                         let position = NativeTextPosition {
@@ -877,20 +1043,36 @@ impl Worker {
                 } else {
                     None
                 };
-                let (mut frame, xml, pixels) =
-                    current.render(destination.unwrap_or(requested), catalog, caret, false)?;
+                let (mut frame, xml, pixels) = current.render(
+                    destination.unwrap_or(requested), catalog, caret, false, &request["patch"],
+                )?;
                 if let Some(page) = destination {
                     frame["caretPage"] = json!(page);
                 }
                 return Ok((frame, xml, pixels));
             }
             _ => return Err("unsupported command".into()),
+        }
+        let deferred = request["deferExport"] == true;
+        let typeset_pages =
+            rhwp::diagnostics::perf_counters::thread_editor_typeset_pages() - typeset_before;
+        let edited = if deferred {
+            vec![]
+        } else {
+            let bytes = current.serialize_committed()?;
+            if current.hwp {
+                current.checkpoint = bytes.clone();
+            }
+            current.edited_sections.clear();
+            current.edited_doc_info = false;
+            bytes
         };
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         Ok((
             json!({
                 "revision": current.revision, "pageCount": current.doc.page_count(),
-                "timings": {"editMs": elapsed, "exports": 1},
+                "timings": {"editMs": elapsed, "exports": u32::from(!deferred), "typesetPages": typeset_pages,
+                            "layoutUpdate": current.layout_update},
             }),
             edited,
             vec![],

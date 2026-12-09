@@ -8,10 +8,11 @@ import hashlib
 import io
 import tempfile
 import unittest
+from unittest.mock import Mock
 from zipfile import ZipFile
 
 from desktop.hangul_format import HH
-from desktop.hangul_native import native_preserves_breaks
+from desktop.hangul_native import NativeHangul, ResidentEdit, native_preserves_breaks
 from desktop.hangul_paragraphs import has_plain_soft_breaks, soft_break_checkpoint
 from desktop.paged_editor import NATIVE_FORMATS, NATIVE_HANGUL_REQUIRED, PagedEditor, hwp_id
 from preview import PreviewError
@@ -25,6 +26,42 @@ def package(section, header="<head/>", other="<settings/>"):
         archive.writestr("Contents/section0.xml", section)
         archive.writestr("settings.xml", other)
     return buffer.getvalue()
+
+
+class ResidentProtocolTests(unittest.TestCase):
+    def test_patch_copies_only_the_revision_bound_rectangle(self):
+        base = (2, 1, 100, 3, 2, bytes(range(24)))
+        frame = {"revision": 3, "width": 3, "height": 2}
+        patch = {"baseRevision": 2, "x": 1, "y": 0, "width": 1, "height": 2}
+        pixels = bytes([255] * 8)
+        self.assertEqual(NativeHangul.apply_patch(frame, patch, pixels, base, 1, 100),
+                         base[5][:4] + pixels[:4] + base[5][8:16] + pixels[4:] + base[5][20:])
+        for page, zoom in ((2, 100), (1, 125)):
+            with self.subTest(page=page, zoom=zoom), self.assertRaises(ValueError):
+                NativeHangul.apply_patch(frame, patch, pixels, base, page, zoom)
+
+    def test_deferred_wire_edit_has_no_bytes_and_checkpoint_is_revision_bound(self):
+        worker = NativeHangul.__new__(NativeHangul)
+        worker.revision = 1
+        worker.calls = {}
+        worker.request = Mock(side_effect=[
+            ({"timings": {"exports": 0, "editMs": 1}}, b"", b""),
+            ValueError("synthetic export failure"),
+            ({"exports": 1}, b"synthetic package", b""),
+        ])
+        edit = ResidentEdit("color", hwp_id(0, 2), "Synthetic", 1, 3, "D01559")
+        self.assertEqual(edit.apply(worker, defer_export=True), b"")
+        worker.request.assert_called_once_with("format", expected=2, next=2, section=0, paragraph=2,
+                                               text="Synthetic", first=1, last=3, deferExport=True,
+                                               property="color", value="D01559")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            worker.checkpoint(1)
+        self.assertEqual(worker.request.call_count, 1)
+        with self.assertRaisesRegex(ValueError, "synthetic export failure"):
+            worker.checkpoint(2)
+        self.assertEqual(worker.revision, 2)
+        self.assertEqual(worker.checkpoint(2), b"synthetic package")
+        self.assertEqual(worker.calls, {"format": 1, "checkpoint": 1})
 
 
 class FakeWorker:

@@ -686,9 +686,16 @@ class CanvasSession:
             if frames := working.take_saved_docx_frames(upload[3]):
                 self.saved_docx_frames = self.destination[0], upload[3], frames
         result = saved_version(self.destination[0], version)
-        if include_preview and self.frame is not None and self.frame["edit_digest"] == upload[3]:
+        frame_key = self.frame["edit_digest"] if self.frame is not None else None
+        # A resident HWP/HWPX frame is keyed by its worker revision, not the package digest.
+        resident_save = (self.extension in ("hwp", "hwpx") and frame_key is not None
+                         and frame_key == getattr(working, "current_key", None))
+        if include_preview and self.frame is not None and (frame_key == upload[3] or resident_save):
             # Keep the frame file alive until the desktop bridge copies it.
-            result["committed_frame"] = self.frame
+            committed_frame = dict(self.frame, edit_digest=upload[3])
+            if resident_save and committed_frame.get("native_frame"):
+                committed_frame["native_frame"] = dict(committed_frame["native_frame"], revision=upload[3])
+            result["committed_frame"] = committed_frame
             if self.extension == "docx":
                 working.close_writer()
             self.saved_preview, self.working = working, None

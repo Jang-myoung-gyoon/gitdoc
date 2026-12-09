@@ -221,7 +221,7 @@ class NativeOdpTests(unittest.TestCase):
         doc = bridge.register(str(source), "범위 밖 ODP")
         base = bridge.detail(doc)["branch"]["head_id"]
         with patch("editing.convert_for_edit", side_effect=ValueError("LibreOffice 필요")) as convert, \
-                patch("desktop.bridge.inspect_preview", return_value=(0, "미리보기 없음", None, [])) as preview:
+                patch("desktop.bridge.inspect_preview", return_value=(0, "미리보기 없음", None, [], None)) as preview:
             with self.assertRaisesRegex(ValueError, "LibreOffice"):
                 bridge.edit_contents(doc, base)
             result = bridge.view(doc, [base])

@@ -2500,6 +2500,7 @@ impl GitDoc {
                         }
                         let args = deck.sequence_request(args);
                         if operation == "deck_page" && args["operation"] == "font"
+                            && deck.needs_font_preview()
                             && let Some(family) = args["value"].as_str()
                         {
                             self.request("deck_font_preview", self.canvas_generation, json!({"family": family}));

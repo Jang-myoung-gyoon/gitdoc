@@ -62,7 +62,8 @@ from desktop.hangul_paragraphs import (
     soft_break_checkpoint, split_hwpx, split_plan, verify_split,
 )
 from desktop.hangul_native import (
-    HWP_READ_ONLY, NativeHangul, draft_page_frame, hwp_id, native_body_replacement, native_body_text,
+    HWP_READ_ONLY, NativeHangul, ResidentEdit, ResidentRevision, draft_page_frame, hwp_id,
+    native_body_replacement, native_body_text,
     native_fonts, native_frame_rects, native_glyph_lines,
     native_text_replacement, native_visual_rows, native_worker, supported_source,
 )
@@ -813,7 +814,8 @@ def verify_hwp_streams(source, output, section, message=GRID_MISMATCH, *, doc_in
     with olefile.OleFileIO(io.BytesIO(source)) as old, olefile.OleFileIO(output) as new:
         if old.listdir(streams=True, storages=True) != new.listdir(streams=True, storages=True):
             raise ValueError(message)
-        excluded = {("BodyText", f"Section{section}")}
+        sections = (section,) if isinstance(section, int) else section
+        excluded = {("BodyText", f"Section{index}") for index in sections}
         if doc_info:
             excluded.add(("DocInfo",))
         for path in old.listdir():
@@ -1085,6 +1087,8 @@ class PagedEditor:
             verify_word_shapes(self.data, reopened)
 
     def final_data(self):
+        if isinstance(state := self.states[self.position], ResidentRevision):
+            return self.materialize_hangul(state)
         if self.extension != "doc":
             return self.data
         digest = hashlib.sha256(self.data).digest()
@@ -1172,6 +1176,201 @@ class PagedEditor:
         return self.native.render(max(1, number), key != self.current_key, caret,
                                   follow_caret=bool(follow_hangul))
 
+    def activate_hangul(self, state):
+        """Replay from the compatibility checkpoint only when the resident base changed."""
+        if self.native is None:
+            self.native = NativeHangul(self.native_executable)
+        if self.native.digest == state.key:
+            return
+        self.native.load(self.extension, state.source, state.source_key)
+        for edit in state.edits:
+            edit.apply(self.native, defer_export=True)
+        self.native.digest = state.key
+
+    def materialize_hangul(self, state):
+        """Export the immutable revision and validate the original package boundaries."""
+        if not state.edits:
+            return state.source
+        try:
+            self.activate_hangul(state)
+            data = self.native.checkpoint(self.native.revision)
+        except (OSError, TimeoutError, KeyError, ValueError):
+            self.reset_hangul_worker()
+            raise
+        sections = {edit.address[0] for edit in state.edits}
+        doc_info = any(edit.op != "text" for edit in state.edits)
+        if self.extension == "hwp":
+            verify_hwp_streams(state.source, io.BytesIO(data), sections, doc_info=doc_info)
+            return data
+        data, _ = self.native_checkpoint(state.source, data, sections, doc_info=doc_info, mark_loaded=False)
+        expected = dict(state.texts)
+        for edit in state.edits:
+            if edit.op == "text":
+                expected[edit.address] = edit.edited_text
+        if dict(hwp_paragraphs(data)) != expected:
+            raise ValueError("native checkpoint changed unrelated body text")
+        return data
+
+    def reset_hangul_worker(self):
+        if self.native is not None:
+            self.native.close()
+            self.native = None
+
+    def show_resident_hangul(self, state, number, caret=None, *, follow=False, passive=False, viewport=None):
+        """Pair the current raster and interaction geometry before publishing the revision."""
+        try:
+            self.activate_hangul(state)
+            frame, catalog, pixels = self.native.render(
+                number, False, caret, follow_caret=follow, passive=passive, viewport=viewport)
+        except (OSError, TimeoutError, KeyError, ValueError):
+            self.reset_hangul_worker()
+            self.activate_hangul(state)
+            frame, catalog, pixels = self.native.render(
+                number, False, caret, follow_caret=follow, passive=passive, viewport=viewport)
+        if catalog or frame.get("timings", {}).get("catalogExports") != 0:
+            raise ValueError("resident Hangul frame returned a serialized catalog")
+        return self.render_page(
+            state.source, number, state.key, state.key != self.current_key, None, False,
+            keep_inline_shape=None, table_layout=None, follow_word=None, follow_hangul=None,
+            moved_object=None, preserve_hangul_text=False, passive=passive,
+            resident=(state, (frame, catalog, pixels)),
+        )
+
+    def resident_hangul_page(self, number, operation, text_edit, target, value, selection, viewport):
+        state = self.states[self.position]
+        resident = isinstance(state, ResidentRevision)
+        if resident and self.native is None:
+            self.activate_hangul(state)
+        if operation in ("undo", "redo") and not text_edit:
+            index = max(0, min(len(self.states) - 1, self.position + (1 if operation == "redo" else -1)))
+            next_state = self.states[index]
+            if isinstance(next_state, ResidentRevision) and next_state.source is self.data:
+                result = self.show_resident_hangul(next_state, number, viewport=viewport)
+                self.position = index
+                return dict(result, undo=index > 0, redo=index + 1 < len(self.states), dirty=index > 0)
+        if resident and operation in (None, "page") and not text_edit:
+            result = self.show_resident_hangul(state, number, viewport=viewport)
+            return dict(result, undo=self.position > 0, redo=self.position + 1 < len(self.states),
+                        dirty=self.position > 0)
+        if not getattr(self.native, "resident_protocol", False):
+            return None
+        pending = None
+        if operation in NATIVE_FORMATS and text_edit:
+            pending = self.hangul_edit_command(number, None, text_edit, target, None, None)
+            if pending is None:
+                return None
+        edit = self.hangul_edit_command(number, operation, None if pending else text_edit, target, value,
+                                        selection, pending=pending)
+        commands = (pending, edit) if pending else (edit,)
+        if edit is None or (resident and len(state.edits) + len(commands) > 96):
+            return None
+        if resident:
+            source, source_key, edits, base_texts, blank = (
+                state.source, state.source_key, state.edits, state.texts, state.blank)
+        else:
+            source, source_key, edits = self.data, self.current_key, ()
+            base_texts, blank = dict(self.texts), frozenset(self.hangul_blank_paragraphs)
+        base_state = ResidentRevision(source, source_key, source_key, (), base_texts, blank)
+        def advance(*commands):
+            return ResidentRevision(source, source_key, uuid4().hex, (*edits, *commands), base_texts, blank)
+
+        next_state = advance(*commands)
+        if edit.op != "text":
+            first, last = edit.first, edit.last
+            fragment = None
+        else:
+            selected = self.native_selected({"id": edit.identity}, None, body=True)
+            fragment = selected.get("hangul_fragment")
+            first = last = edit.first + len(edit.value)
+            if type(offset := text_edit.get("hangul_caret")) is int:
+                fragment_first = (fragment or (0, 0))[0]
+                if 0 <= fragment_first + offset <= len(edit.edited_text):
+                    first = last = fragment_first + offset
+        caret = dict(section=edit.address[0], paragraph=edit.address[1], first=first, last=last)
+        try:
+            for command in commands:
+                command.apply(self.native, defer_export=True)
+            self.native.digest = next_state.key
+        except (OSError, TimeoutError, KeyError, ValueError):
+            self.reset_hangul_worker()
+        try:
+            result = self.show_resident_hangul(next_state, number, caret, follow=edit.op == "text", viewport=viewport)
+        except (OSError, TimeoutError, KeyError, ValueError):
+            self.reset_hangul_worker()
+            raise
+        history = []
+        if edit.op == "text" and isinstance(text_edit.get("undo"), list):
+            for step in text_edit["undo"][-22:]:
+                if isinstance(step, dict) and step.get("sizes"):
+                    continue
+                value = step.get("text") if isinstance(step, dict) else step
+                if not isinstance(value, str):
+                    continue
+                if fragment is not None:
+                    value = edit.text[:fragment[0]] + value + edit.text[fragment[1]:]
+                if value == edit.text:
+                    continue
+                start, end, insert = native_text_replacement(edit.text, value)
+                if native_body_replacement(edit.text, value, start, end, insert, inferred=True):
+                    history.append(advance(ResidentEdit("text", edit.identity, edit.text, start, end, insert)))
+        if not resident:
+            self.states[self.position] = base_state
+        if pending:
+            history.append(advance(pending))
+        for previous in (*history, next_state):
+            self.position = append_edit(self.states, self.position, self.data, previous)
+        result["text_backend" if edit.op == "text" else "format_backend"] = "native-rhwp"
+        if edit.op == "font":
+            result["font_backend"] = "native-rhwp"
+        if item := next((item for item in result["objects"] if item["id"] == edit.identity), None):
+            offset, end = item.get("hangul_fragment") or (0, len(item["text"]))
+            result.update(selected={"id": edit.identity},
+                          hangul_selection=[min(max(i, offset), end) - offset for i in (first, last)])
+        return dict(result, undo=True, redo=False, dirty=True)
+
+    def hangul_edit_command(self, number, operation, text_edit, target, value, selection, *, pending=None):
+        if not self.native or self.current_page != number or not self.hwp_shapes_allowed:
+            return None
+        if operation in NATIVE_FORMATS and not text_edit:
+            selected = self.native_selected(target, None)
+            if selected is None or not (operation == "font" and isinstance(value, str) and 0 < len(value) <= 256
+                    or operation == "size" and type(value) is int and 7 <= value <= 72
+                    or operation == "color" and isinstance(value, str) and re.fullmatch("[0-9A-Fa-f]{6}", value)):
+                return None
+            first, last = selected.get("hangul_fragment") or (0, len(selected["text"]))
+            identity = selected["id"]
+            address = identity >> 32, (identity & 0xffffffff) - 1
+            original = self.texts[address]
+            if pending and identity == pending.identity:
+                original = pending.edited_text
+                last += len(original) - len(pending.text)
+            span = selection or [0, last - first]
+            if (not isinstance(span, list) or len(span) != 2 or any(type(i) is not int for i in span)
+                    or not 0 <= span[0] <= span[1] <= last - first):
+                return None
+            if span[0] == span[1] or selection is None:
+                if operation == "color":
+                    return None
+                span = [0, last - first]
+            return ResidentEdit(operation, identity, original, first + span[0], first + span[1], value)
+        if text_edit and operation in (None, "page") and not text_edit.get("sizes"):
+            selected = self.native_selected(text_edit.get("target") or target, None, body=True)
+            if selected is None or not selected.get("native_body"):
+                return None
+            identity = selected["id"]
+            original = self.texts[identity >> 32, (identity & 0xffffffff) - 1]
+            first, last = selected.get("hangul_fragment") or (0, len(original))
+            value = valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
+            replacement = text_edit.get("hangul_replacement")
+            start, end, inserted = native_text_replacement(original[first:last], value, replacement)
+            edited = original[:first] + value + original[last:]
+            start, end = start + first, end + first
+            if (edited != original and (self.extension == "hwp" or "\n" not in original)
+                    and native_body_replacement(
+                    original, edited, start, end, inserted, inferred=replacement is None)):
+                return ResidentEdit("text", identity, original, start, end, inserted)
+        return None
+
     def native_selected(self, target, source, *, body=False):
         """The visible body paragraph that the resident worker may edit, or None."""
         identity = (target or {}).get("id")
@@ -1185,12 +1384,13 @@ class PagedEditor:
             return selected
         return None
 
-    def native_checkpoint(self, source, data, section, *, doc_info):
+    def native_checkpoint(self, source, data, section, *, doc_info, mark_loaded=True):
         if self.extension == "hwp":
             verify_hwp_streams(source, io.BytesIO(data), section, doc_info=doc_info)
         else:
-            changed_section = f"Contents/section{section}.xml"
-            mutable = {changed_section, HANGUL_HEADER}
+            sections = (section,) if isinstance(section, int) else section
+            changed_sections = {f"Contents/section{index}.xml" for index in sections}
+            mutable = changed_sections | {HANGUL_HEADER}
             with open_package(source) as before, open_package(data) as after:
                 entries = set(before.namelist())
                 if entries != set(after.namelist()) or any(
@@ -1213,9 +1413,10 @@ class PagedEditor:
                     # different order. Keep the exact source header for text edits.
                     if header_signature(before) != header_signature(after):
                         raise ValueError("native HWPX text edit changed the header")
-                    data = rewrite_package(before, {changed_section: after.read(changed_section)})
+                    data = rewrite_package(before, {name: after.read(name) for name in changed_sections})
         key = hashlib.sha256(data).hexdigest()
-        self.native.digest = key
+        if mark_loaded:
+            self.native.digest = key
         return data, key
 
     def native_format(self, number, source, target, operation, value, selection):
@@ -1283,6 +1484,9 @@ class PagedEditor:
                 or not self.native_draft_generation < draft_generation < 2**64
                 or not isinstance(text, str)):
             return rejected
+        state = self.states[self.position]
+        if self.native is None and isinstance(state, ResidentRevision):
+            self.activate_hangul(state)
         selected = self.native_selected(target, None, body=True)
         if selected is None or not selected.get("native_body"):
             return rejected
@@ -1486,6 +1690,8 @@ class PagedEditor:
         if (self.extension not in HANGUL_EXTENSIONS or not self.current_key or revision != self.current_key
                 or type(number) is not int or not 1 <= number <= self.page_count):
             raise ValueError("한글 미리보기 쪽 또는 리비전이 변경되었습니다.")
+        if isinstance(state := self.states[self.position], ResidentRevision):
+            return self.show_resident_hangul(state, number, passive=True)
         return self.render_page(
             self.data, number, revision, False, None, False, passive=True,
             keep_inline_shape=None, table_layout=None, follow_word=None, follow_hangul=None,
@@ -1494,7 +1700,7 @@ class PagedEditor:
 
     def render_page(self, data, number, key, changed, docx_preview, cached_pdf, *,
                     keep_inline_shape, table_layout, follow_word, follow_hangul, moved_object,
-                    preserve_hangul_text, passive=False):
+                    preserve_hangul_text, passive=False, resident=None):
         requested_page = number
         extension = self.source_extension
         direct_hangul_layout = True
@@ -1502,7 +1708,9 @@ class PagedEditor:
         geometry_fallback = None
         sizes = None
         if extension in HANGUL_EXTENSIONS:
-            if passive:
+            if resident is not None:
+                state, native_frame = resident
+            elif passive:
                 if self.hangul_pdf is not None:
                     pdf, sizes, direct_hangul_layout = self.hangul_pdf
                 elif self.native is not None and self.native.digest == key:
@@ -1544,7 +1752,7 @@ class PagedEditor:
         word_move_boxes = self.word_move_boxes
         hwp_move_xml = self.hwp_move_xml
         inline_limits = {}
-        native_cells = None if changed else self.cell_catalog
+        native_cells = None if changed and resident is None else self.cell_catalog
         word_cell_boxes, word_tables_base = self.word_cell_boxes, self.word_tables
         with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
             folder = Path(work)
@@ -1552,7 +1760,17 @@ class PagedEditor:
                 source = folder/f"document.{extension}"
                 if not native_frame:
                     source.write_bytes(data)
-                if changed:
+                if resident is not None:
+                    texts = dict(state.texts)
+                    blank_texts = set(state.blank)
+                    for edit in state.edits:
+                        if edit.op == "text":
+                            texts[edit.address] = edit.edited_text
+                            if edit.edited_text:
+                                blank_texts.discard(edit.address)
+                            else:
+                                blank_texts.add(edit.address)
+                elif changed:
                     content = (native_xml if extension == "hwp" else data) if native_frame else hangul_xml(source)
                     texts = dict(hwp_paragraphs(content))
                     blank_texts = blank_paragraphs(content)
@@ -1598,6 +1816,8 @@ class PagedEditor:
                                      for column in placement["columns"] for item in column["items"])
                 needs_legacy_follow = follow_hangul and (not native_frame or "caretPage" not in native)
                 if needs_legacy_follow or unresolved:
+                    if resident is not None:
+                        raise ValueError("resident Hangul geometry is unavailable")
                     if native_frame:
                         geometry_fallback = (
                             "caret and fragment geometry" if needs_legacy_follow and unresolved else
@@ -1683,7 +1903,7 @@ class PagedEditor:
                         width_limit = min(widths)
                         height_limit = area["height"] * 25.4 / 96
                         inline_limits[(placement["section"], item["paraIndex"])] = (width_limit, height_limit)
-                if native_frame and changed and self.hwp_shapes_allowed:
+                if native_frame and resident is None and changed and self.hwp_shapes_allowed:
                     native_cells = cell_catalog(content, native["tables"])
                 elif tables and native_cells is None:
                     native_cells = {}
@@ -1868,6 +2088,16 @@ class PagedEditor:
             for item in objects:
                 if item.get("hangul_format") and has_effects(item["id"]):
                     item["hangul_character_effects"] = True
+        if resident is not None:
+            fallback = declared_fonts
+            current_faces = {
+                hwp_id(placement["section"], glyph["paragraph"]):
+                    glyph["faces"][glyph["first"]:glyph["last"]]
+                for glyph in native["glyphs"]
+            }
+
+            def declared_fonts(identity, value):
+                return current_faces.get(identity) or (fallback(identity, value) if fallback else [])
         font_directory = Path(self.directory.name) / "fonts"
         if native_frame:
             editable_paragraphs = {
@@ -1890,6 +2120,7 @@ class PagedEditor:
             background = {"native_frame": {"path": str(raw), "width": native["width"], "height": native["height"],
                                            "revision": key, "page": number, "tree_builds": native["treeBuilds"],
                                            "worker_revision": native["revision"],
+                                           "raster_patch": native.get("patch"),
                                            "timings": native.get("timings", {}),
                                            "edit": self.native.last_edit if self.native else None,
                                            "calls": dict(self.native.calls) if self.native else {}}}
@@ -1982,10 +2213,29 @@ class PagedEditor:
                 "hangul_font_families": hangul_families}
 
     def page(self, number, operation=None, text_edit=None, target=None, value=None, selection=None,
-             text_span=None, font_revision=None, **_):
+             text_span=None, font_revision=None, hangul_viewport=None, **_):
         if (operation == "font" and self.extension in HANGUL_EXTENSIONS and font_revision is not None
                 and (font_revision != self.current_key or number != self.current_page)):
             raise ValueError("문서가 변경되었습니다. 글꼴을 바꿀 범위를 다시 선택하세요.")
+        if self.extension in HANGUL_EXTENSIONS:
+            state = self.states[self.position]
+            if frame := self.resident_hangul_page(number, operation, text_edit, target, value,
+                                                  selection, hangul_viewport):
+                return frame
+            if isinstance(state, ResidentRevision):
+                if operation not in ("undo", "redo"):
+                    # Compatibility commands consume bytes and rebuild their catalogs.
+                    previous_key = self.current_key
+                    previous_layout = self.move_layout
+                    self.data = self.materialize_hangul(state)
+                    self.states[self.position] = self.data
+                    self.render(self.data, self.current_page)
+                    if isinstance(value, dict) and value.get("digest") == previous_key:
+                        value = dict(value, digest=self.current_key)
+                    if isinstance(value, dict) and value.get("layout") == previous_layout:
+                        value = dict(value, layout=self.move_layout)
+                else:
+                    self.data = state.source
         started = time.perf_counter()
         index = self.position
         source = self.data
@@ -2117,9 +2367,15 @@ class PagedEditor:
         elif operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
+            if isinstance(updated, ResidentRevision):
+                updated = self.materialize_hangul(updated)
+                self.states[index] = updated
         elif operation == "redo":
             index = min(len(self.states)-1, index+1)
             updated = self.states[index]
+            if isinstance(updated, ResidentRevision):
+                updated = self.materialize_hangul(updated)
+                self.states[index] = updated
         elif operation == "find":
             updated = self.apply(source, None, text_edit, target, None) if text_edit else source
             number, found = self.find_text(updated, number, value)

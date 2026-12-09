@@ -20,6 +20,10 @@ unsafe extern "C" {
     fn CGLCreateContext(format: *mut c_void, shared: *mut c_void, context: *mut *mut c_void)
     -> i32;
     fn CGLDestroyPixelFormat(format: *mut c_void) -> i32;
+    fn CGLDescribePixelFormat(
+        format: *mut c_void, screen: i32, attribute: i32, value: *mut i32,
+    ) -> i32;
+    fn CGLGetVirtualScreen(context: *mut c_void, screen: *mut i32) -> i32;
     fn CGLSetCurrentContext(context: *mut c_void) -> i32;
     fn CGLDestroyContext(context: *mut c_void) -> i32;
 }
@@ -35,6 +39,7 @@ pub(crate) struct Offscreen {
     framebuffer: glow::Framebuffer,
     buffer: glow::Renderbuffer,
     size: [u32; 2],
+    accelerated: bool,
 }
 
 pub(crate) struct Submission {
@@ -48,18 +53,33 @@ impl Offscreen {
         unsafe {
             // kCGLPFAOpenGLProfile / kCGLOGLPVersion_3_2_Core, then
             // kCGLPFAAllowOfflineRenderers for test processes without a display.
-            let attributes = [99, 0x3200, 96, 0];
             let mut pixel_format = ptr::null_mut();
             let mut count = 0;
-            assert_eq!(
-                CGLChoosePixelFormat(attributes.as_ptr(), &mut pixel_format, &mut count),
-                0
-            );
+            // Try the accelerated renderer first. A background session can
+            // expose only the software renderer, which is measured separately.
+            let accelerated_attributes = [99, 0x3200, 96, 73, 0];
+            if CGLChoosePixelFormat(accelerated_attributes.as_ptr(), &mut pixel_format, &mut count) != 0
+                || pixel_format.is_null()
+                || count == 0
+            {
+                if !pixel_format.is_null() {
+                    CGLDestroyPixelFormat(pixel_format);
+                    pixel_format = ptr::null_mut();
+                }
+                let attributes = [99, 0x3200, 96, 0];
+                assert_eq!(CGLChoosePixelFormat(attributes.as_ptr(), &mut pixel_format, &mut count), 0);
+                assert!(count > 0 && !pixel_format.is_null());
+            }
             let mut context = ptr::null_mut();
             assert_eq!(
                 CGLCreateContext(pixel_format, ptr::null_mut(), &mut context),
                 0
             );
+            let mut screen = 0;
+            let mut accelerated = 0;
+            assert_eq!(CGLGetVirtualScreen(context, &mut screen), 0);
+            // kCGLPFAAccelerated is a property of the selected virtual screen.
+            assert_eq!(CGLDescribePixelFormat(pixel_format, screen, 73, &mut accelerated), 0);
             CGLDestroyPixelFormat(pixel_format);
             assert_eq!(CGLSetCurrentContext(context), 0);
             let gl = Arc::new(glow::Context::from_loader_function(|name| {
@@ -94,6 +114,7 @@ impl Offscreen {
                 framebuffer,
                 buffer,
                 size,
+                accelerated: accelerated != 0,
             }
         }
     }
@@ -106,6 +127,10 @@ impl Offscreen {
 
     pub fn renderer(&self) -> String {
         unsafe { self.gl.get_parameter_string(glow::RENDERER) }
+    }
+
+    pub fn accelerated(&self) -> bool {
+        self.accelerated
     }
 
     pub fn render(&mut self, ctx: &egui::Context, output: egui::FullOutput) -> RgbaImage {

@@ -126,6 +126,11 @@ fn native_canvas_rejects_stale_revision_and_wrong_page() {
         "native_frame": { "page": 2, "revision": revision },
     });
     let bounds_error = decode_canvas_preview(&value).unwrap_err();
+    let resident_revision = "a".repeat(32);
+    value["edit_digest"] = json!(resident_revision);
+    value["native_frame"]["revision"] = json!(resident_revision);
+    assert_eq!(decode_canvas_preview(&value).unwrap_err(), bounds_error);
+    value["edit_digest"] = json!(revision);
 
     value["native_frame"]["revision"] = json!("b".repeat(64));
     let stale_error = decode_canvas_preview(&value).unwrap_err();
