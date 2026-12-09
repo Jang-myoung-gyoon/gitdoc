@@ -4043,6 +4043,45 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn hangul_cell_arrows_right_after_click_keep_the_cell_focused() {
+        // Arrows arrive in the frame after the pointer release, before any idle frame.
+        for extension in ["HWP", "HWPX"] {
+            let ctx = Context::default();
+            let size = vec2(1100.0, 850.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.extension = extension.into();
+            editor.edit_digest = "snapshot".into();
+            editor.page_tables = serde_json::from_value(json!([{
+                "address": [0, 2, 1], "box": [0.1, 0.43, 0.8, 0.49], "rows": 1, "columns": 2,
+                "cells": [
+                    {"coordinate":[0,0], "box":[0.1,0.43,0.45,0.49],
+                     "inline":{"text":"셀20","rows":[[0,0.46,[0.12,0.135,0.15,0.165]]],
+                               "size":11.0,"ink":[0.12,0.45,0.165,0.47]}},
+                    {"coordinate":[0,1], "box":[0.45,0.43,0.8,0.49],
+                     "inline":{"text":"","rows":[[0,0.46,[0.47]]],"size":11.0}}
+                ]}])).unwrap();
+            frame(&ctx, &mut editor, size, vec![]);
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            let texture = editor.image.as_ref().unwrap().id();
+            let canvas = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                _ => None,
+            }).unwrap();
+            let hit = canvas.min + canvas.size() * vec2(0.135, 0.46);
+            assert!(click(&ctx, &mut editor, size, hit).is_none());
+            let cursor = |editor: &Editor| editor.inline_cell.as_ref().unwrap().selected_range();
+            assert_eq!(cursor(&editor), [1, 1], "{extension} click");
+            for (key, expected) in [(Key::ArrowRight, 2), (Key::ArrowLeft, 1), (Key::ArrowLeft, 0),
+                                    (Key::ArrowRight, 1)] {
+                frame(&ctx, &mut editor, size, doc_key(key, Modifiers::NONE));
+                assert_eq!(cursor(&editor), [expected, expected], "{extension} {key:?}");
+            }
+            frame(&ctx, &mut editor, size, vec![Event::Text("가".into())]);
+            assert_eq!(editor.inline_cell.as_ref().unwrap().request("snapshot")["text"], "셀가20");
+        }
+    }
+
+    #[test]
     fn hangul_grid_ribbon_adds_relative_to_cell_and_confirms_removal() {
         let ctx = Context::default();
         let size = vec2(560.0, 650.0);

@@ -769,6 +769,17 @@ impl InlineCell {
     }
 }
 
+fn cell_key_filter() -> EventFilter {
+    EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false }
+}
+
+fn owned_cell_key(event: &Event) -> bool {
+    matches!(event, Event::Key {
+        key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Tab,
+        pressed: true, ..
+    })
+}
+
 fn changed_span(before: &CellSnapshot, after: &str, cursor: usize) -> CellChange {
     let old: Vec<_> = before.value.chars().collect();
     let new: Vec<_> = after.chars().collect();
@@ -997,7 +1008,19 @@ impl Editor {
             let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
             state.cursor.set_char_range(Some(edit.selection));
             state.store(&ctx, id);
-            ctx.memory_mut(|memory| memory.request_focus(id));
+            ctx.memory_mut(|memory| {
+                memory.request_focus(id);
+                // A pointer-mapped frame shows the widget without interaction, so
+                // it cannot lock its keys itself before the next keyboard frame.
+                memory.set_focus_lock_filter(id, cell_key_filter());
+            });
+        }
+        if ready && ctx.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
+            && ctx.input(|input| input.events.iter().any(owned_cell_key))
+        {
+            // The cell editor owns arrows and Tab. egui schedules directional focus
+            // movement from raw input, which would leave the next arrow unhandled.
+            ctx.memory_mut(|memory| memory.move_focus(FocusDirection::None));
         }
         if hangul && ready {
             // Process at most one vertical key against the last painted layout.
