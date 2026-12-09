@@ -1,6 +1,8 @@
 header = "body > header"
 primary = "main > nav:first-child"
 secondary = "#run-view > nav.views"
+actions = "#main-preview"
+shortcuts = "#worker-shortcuts"
 
 [embedded_view]
 link = "http://127.0.0.1:2074/gitdoc-progress/reports"
