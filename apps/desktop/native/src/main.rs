@@ -7,6 +7,7 @@ mod editor_fonts;
 mod frame_identity;
 #[cfg(all(test, target_os = "macos"))]
 mod hangul_saved_qa;
+mod ime_reset;
 mod office_editor;
 mod pages;
 mod paper;

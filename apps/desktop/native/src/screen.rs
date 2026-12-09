@@ -3153,6 +3153,7 @@ impl eframe::App for GitDoc {
         );
         if self.updates.dialog(ctx) {
             status_bar(ctx, &self.notice, self.error);
+            crate::ime_reset::finish_frame(ctx);
             return;
         }
         if self.form.is_none()
@@ -3189,6 +3190,7 @@ impl eframe::App for GitDoc {
         if let Some(request) = self.bug_report.show(ctx) {
             self.request_bug_report(request);
         }
+        crate::ime_reset::finish_frame(ctx);
     }
 
     /// eframe calls this only after the close was confirmed (an update approval can still

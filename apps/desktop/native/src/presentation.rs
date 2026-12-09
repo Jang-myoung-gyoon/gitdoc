@@ -2265,10 +2265,13 @@ impl Editor {
             edit.rendered_range = Some(snapshot.cursor);
             edit.cursor = None;
             edit.focus = true;
+            // The restored text replaces whatever the OS input method last saw.
+            crate::ime_reset::request(ctx);
             ctx.memory_mut(|memory| memory.request_focus(id));
             ctx.request_repaint();
             return None;
         }
+        crate::ime_reset::request(ctx);
         Some(self.request(ctx, if redo { "redo" } else { "undo" }, Value::Null))
     }
 
@@ -2792,6 +2795,7 @@ impl Editor {
                 let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
                 state.cursor.set_char_range(Some(snapshot.cursor));
                 state.store(&ctx, id);
+                crate::ime_reset::request(&ctx);
                 ctx.input_mut(|input| {
                     let disabled = input.events.iter().any(|event| matches!(event,
                         Event::Ime(ImeEvent::Disabled) | Event::Ime(ImeEvent::Commit(_))));
