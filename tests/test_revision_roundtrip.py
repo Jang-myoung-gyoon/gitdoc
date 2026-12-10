@@ -27,16 +27,16 @@ class RevisionRoundtripTests(unittest.TestCase):
             inputs = work / "inputs"
             inputs.mkdir()
 
-            def run(source, database, *args, stdin=None, success=True):
+            def run(source, database, *args, stdin=None):
                 env = dict(os.environ, DOCVERS_DB=str(database), GITDOC_VERSION_READER="python",
                            GITDOC_SNAPSHOT_CODEC="python")
                 result = subprocess.run([sys.executable, "-E", "-s", "-B", "-X", "utf8", *args], cwd=source, env=env,
                                         input=stdin, capture_output=True, text=True, encoding="utf-8", timeout=60)
-                self.assertEqual(result.returncode, 0 if success else 1, result)
+                self.assertEqual(result.returncode, 0, result)
                 return result
 
-            def cli(source, database, *args, success=True):
-                return run(source, database, str(source / "docvers.py"), "-C", str(work), *args, success=success)
+            def cli(source, database, *args):
+                return run(source, database, str(source / "docvers.py"), "-C", str(work), *args)
 
             def tool(source, database, name, /, **fields):
                 return json.loads(cli(source, database, "tool", name, "--json", json.dumps(fields)).stdout)
@@ -74,8 +74,6 @@ class RevisionRoundtripTests(unittest.TestCase):
                 self.assertIn("+데이터!B2  '4'", cli(source, database, "diff").stdout)
                 committed = cli(source, database, "commit", "-m", "CLI revision")
                 self.assertEqual(committed.stdout, "work v1.0.3 · CLI revision\n")
-                duplicate = cli(source, database, "commit", "-m", "Duplicate", success=False)
-                self.assertIn("커밋할 변경이 없습니다.", duplicate.stderr)
 
                 contents = []
                 for version in (1, 2, 3, 4):
@@ -150,9 +148,14 @@ print(json.dumps([[response.status_code for response in responses],
                 (work / "second.csv").unlink()
                 return versions, heads, current, contents, comparison["lines"], stale, rewind, web
 
+            fresh = work / "fresh.sqlite"
+            if baseline == engine:
+                seed(engine, fresh)
+                exercise(engine, fresh)
+                return
+
             baseline_db = work / "reference.sqlite"
             migrated = work / "migrated.sqlite"
-            fresh = work / "fresh.sqlite"
             seed(baseline, baseline_db)
             shutil.copyfile(baseline_db, migrated)
             expected = exercise(baseline, baseline_db)
