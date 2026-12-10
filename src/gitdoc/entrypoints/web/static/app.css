@@ -209,8 +209,20 @@ body.document-reader { height: 100dvh; overflow: clip; }
 }
 .reader-home, .reader-more > summary { display: inline-grid; place-items: center; text-decoration: none; font-size: 18px; }
 .reader-review { flex: none; white-space: nowrap; }
-.reader-controls .fullscreen-toolbar { flex: none; }
-.reader-popover .fullscreen-mobile { display: none; margin-block-end: 8px; }
+.reader-controls :is(.fullscreen-toolbar, .print-toolbar, .print-mobile) { flex: none; }
+.reader-popover :is(.fullscreen-mobile, .print-mobile) { display: none; margin-block-end: 8px; }
+.print-versions { display: grid; gap: 8px; }
+.print-versions button { text-align: start; overflow-wrap: anywhere; }
+.print-document { display: none; }
+@media print {
+  html:has(.print-document), body.document-reader:has(.print-document) {
+    height: auto; margin: 0; overflow: visible; background: white;
+  }
+  body:has(> .print-document) > :not(.print-document) { display: none; }
+  .print-document { display: block; }
+  .print-page { display: block; break-inside: avoid; break-after: page; }
+  .print-page:last-child { break-after: auto; }
+}
 .review-compact { display: none; }
 a.reader-review { font-size: 12px; font-weight: 600; }
 .reader-home { border-radius: 6px; color: var(--accent); background: #edf3fb; }
@@ -262,6 +274,7 @@ a.reader-review { font-size: 12px; font-weight: 600; }
 }
 .reader-message:empty { display: none; }
 [data-fullscreen-message] { z-index: 7; }
+[data-print-message] { z-index: 7; }
 .reading-viewport > .viewer-scroll {
   height: 100%; min-height: 0; min-width: 0; margin: 0; padding: 0;
   scrollbar-gutter: auto; scrollbar-width: thin; overscroll-behavior: contain;
@@ -281,6 +294,10 @@ a.reader-review { font-size: 12px; font-weight: 600; }
 .reader-controls [data-sheet-tabs] { flex: 0 1 auto; min-width: 50px; max-width: 140px; text-overflow: ellipsis; }
 @media (max-height: 480px) {
   .reading-viewport { --reader-toolbar-height: 30px; }
+}
+@media (max-width: 700px) {
+  .reader-controls .print-toolbar { display: none; }
+  .reader-popover .print-mobile { display: inline-block; }
 }
 @media (max-width: 570px) {
   .reader-controls { gap: 3px; padding-inline: 3px; }

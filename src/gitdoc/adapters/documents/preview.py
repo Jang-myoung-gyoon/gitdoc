@@ -149,11 +149,12 @@ class WriterPreviewSession:
             record_conversion("docx", None, started, ok, reused=True)
 
 
-def convert(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
+def convert(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False,
+            paginated_sheet=False):
     started, ok = time.perf_counter(), False
     try:
         convert_once(source, destination, extension, page_range=page_range,
-                     hidden_slides=hidden_slides, hangul_editor=hangul_editor)
+                     hidden_slides=hidden_slides, hangul_editor=hangul_editor, paginated_sheet=paginated_sheet)
         ok = True
     finally:
         record_conversion(extension, page_range, started, ok)
@@ -171,12 +172,14 @@ def record_conversion(extension, page_range, started, ok, *, reused=False):
                         else "process_start+document_load+layout+pdf_export")
 
 
-def convert_once(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
+def convert_once(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False,
+                 paginated_sheet=False):
     env = font_environment(CACHE)
     if extension in ("hwp", "hwpx"):
         convert_hangul(source, destination, env, hangul_editor=hangul_editor)
     else:
-        convert_office(source, extension, env, page_range=page_range, hidden_slides=hidden_slides)
+        convert_office(source, extension, env, page_range=page_range, hidden_slides=hidden_slides,
+                       paginated_sheet=paginated_sheet)
 
 
 def convert_hangul(source, destination, env, *, hangul_editor):
@@ -193,13 +196,13 @@ def convert_hangul(source, destination, env, *, hangul_editor):
     run_converter(args, source.parent, env)
 
 
-def convert_office(source, extension, env, *, page_range, hidden_slides):
+def convert_office(source, extension, env, *, page_range, hidden_slides, paginated_sheet=False):
     folder = source.parent
     command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
     profile = office_profile(folder, office_replacements(source))
     options = OFFICE_FILTERS[extension]
     properties = {}
-    if extension in WORKBOOK_EXTENSIONS and extension not in DELIMITED_EXTENSIONS:
+    if extension in WORKBOOK_EXTENSIONS and extension not in DELIMITED_EXTENSIONS and not paginated_sheet:
         properties["SinglePageSheets"] = {"type": "boolean", "value": "true"}
     if page_range:
         properties["PageRange"] = {"type": "string", "value": page_range}
@@ -301,6 +304,11 @@ def preview_path(extension, digest, load_content, *, hangul_editor=False, writer
                                     writer=writer, cache=cache)[0]
 
 
+def workbook_print_path(extension, digest, load_content):
+    """Export Calc's printed pages, with their print ranges and page styles."""
+    return _cached_preview_path(extension, digest, load_content, paginated_sheet=True)[0]
+
+
 def preview_with_cache_state(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):
     """Return the preview path and whether it existed before the request."""
     with render_trace.span("pdf_ready", extension=extension, version=render_trace.version(digest)) as trace:
@@ -314,13 +322,13 @@ def render_pdf_source(extension, content, destination, *, hangul_editor, writer)
     destination.write_bytes(content)
 
 
-def render_converted_source(extension, content, destination, *, hangul_editor, writer):
+def render_converted_source(extension, content, destination, *, hangul_editor, writer, paginated_sheet=False):
     source = destination.with_suffix(f".{extension}")
     if extension in DELIMITED_EXTENSIONS:
         content = normalized_table(extension, content)
     source.write_bytes(content)
     if writer is None or not writer.convert(source, destination):
-        convert(source, destination, extension, hangul_editor=hangul_editor)
+        convert(source, destination, extension, hangul_editor=hangul_editor, paginated_sheet=paginated_sheet)
 
 
 PREVIEW_RENDERERS = {
@@ -333,8 +341,11 @@ PREVIEW_RENDERERS = {
 }
 
 
-def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):
+def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None,
+                         paginated_sheet=False):
     cache_digest = f"{digest}-hangul-editor" if hangul_editor else digest
+    if paginated_sheet:
+        cache_digest += "-print-pages"
     path = preview_cache_path(extension, cache_digest, cache=cache)
     if path.is_file():
         return path, True
@@ -345,8 +356,12 @@ def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False
         with tempfile.TemporaryDirectory(dir=path.parent) as directory:
             folder = Path(directory)
             output = folder / "document.pdf"
-            render_preview(PREVIEW_RENDERERS, extension, load_content(), output,
-                           hangul_editor=hangul_editor, writer=writer)
+            if paginated_sheet:
+                render_converted_source(extension, load_content(), output, hangul_editor=False, writer=None,
+                                        paginated_sheet=True)
+            else:
+                render_preview(PREVIEW_RENDERERS, extension, load_content(), output,
+                               hangul_editor=hangul_editor, writer=writer)
             if not output.is_file() or not 0 < output.stat().st_size <= MAX_PREVIEW:
                 raise PreviewError("미리보기를 생성할 수 없거나 변환 결과가 너무 큽니다.")
             read_page_dimensions(output)

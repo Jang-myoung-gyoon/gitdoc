@@ -7,16 +7,61 @@ from pathlib import Path
 from unicodedata import normalize
 from unittest.mock import patch
 
+from pypdf import PdfWriter
+
 from app import aligned_tables, app, approval_token, workbook_token
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
 from delimited import TABLE_NAME, table_rows
 from desktop.bridge import desktop_workspace, open_browser_view
 import store
+import preview
 from uploads import prepare_upload
 from workflow import save_proposal
 
 
 class BrowserWorkspaceTests(unittest.TestCase):
+    def test_workbook_print_uses_paginated_layout_without_replacing_preview(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "print.sqlite"):
+            store.initialize()
+            with store.database(write=True) as db:
+                doc = store.create_document(db, "Print settings", prepare_upload("fixture.csv", b"a,b\n1,2\n"))
+                version = store.find_document(db, doc)["current_id"]
+                # The distinct paths stand in for Calc's sheet preview and paginated export.
+                db.execute("UPDATE versions SET extension = 'xlsx' WHERE id = ?", (version,))
+            paths = [Path(folder) / name for name in ("sheet.pdf", "print.pdf")]
+            for path, count in zip(paths, (1, 2)):
+                writer = PdfWriter()
+                for _ in range(count):
+                    writer.add_blank_page(840, 594)
+                writer.write(path)
+
+            url = f"{WORKSPACE_PREFIX}/documents/{doc}/versions/{version}/preview"
+            with app.test_client() as client, patch("app.preview_version", return_value=paths[0]), \
+                    patch("app.workbook_print_path", return_value=paths[1]), \
+                    patch("app.preview_png", return_value=b"page") as raster:
+                self.assertEqual(client.get(url).json["pages"], 1)
+                info = client.get(url + "?print=1").json
+                self.assertEqual(info["dimensions"], [[840, 594], [840, 594]])
+                self.assertEqual(info["pdf"], url + "/export.pdf?print=1")
+                self.assertEqual(client.get(url + "/2.png").status_code, 404)
+                self.assertEqual(client.get(url + "/2.png?print=1").data, b"page")
+                raster.assert_called_once_with(paths[1], 2, prefer_pdfium=True)
+
+    def test_calc_print_export_keeps_saved_page_settings(self):
+        with tempfile.TemporaryDirectory() as folder, patch("preview.executable", return_value="soffice"), \
+                patch("preview.run_office_converter") as converter:
+            for paginated, expected in ((True, "pdf:calc_pdf_Export"), (False, "SinglePageSheets")):
+                target = Path(folder) / str(paginated)
+                target.mkdir()
+                preview.convert_office(target / "fixture.xlsx", "xlsx", {}, page_range=None,
+                                       hidden_slides=False, paginated_sheet=paginated)
+                options = converter.call_args.args[1]
+                filter_value = options[options.index("--convert-to") + 1]
+                if paginated:
+                    self.assertEqual(filter_value, expected)
+                else:
+                    self.assertIn(expected, filter_value)
+
     def test_workspace_label_composes_a_decomposed_database_filename(self):
         title = "커서 동작 확인"
         path = Path(normalize("NFD", title) + ".sqlite3")
