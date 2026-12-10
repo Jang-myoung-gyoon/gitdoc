@@ -19,6 +19,7 @@ from pypdf import PdfReader
 import docvers
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge
 from desktop.document_objects import word_table
@@ -78,7 +79,7 @@ class LegacyWordTests(unittest.TestCase):
         cache = patch.object(preview, "CACHE", self.case / "cache")
         cache.start()
         self.addCleanup(cache.stop)
-        store.initialize()
+        self.enterContext(document_repository())
         self.register_fixture("original", self.source)
         self.session = bridge.CanvasSession()
         self.addCleanup(self.session.close)
@@ -281,7 +282,7 @@ class LegacyWordTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "DOC 변환 후"):
             self.save_edits([{"op": "field", "paragraph": 1, "kind": "toc", "levels": 2}])
         with store.database(readonly=True) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM versions").fetchone()[0], 1)
+            self.assertEqual(len(db.versions), 1)
         output = self.export(self.save_edits([
             {"op": "page_break", "paragraph": 1, "kind": "cover", "text": "Synthetic Cover"},
             {"op": "page_break", "paragraph": 3, "kind": "blank"},

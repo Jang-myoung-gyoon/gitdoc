@@ -1,0 +1,185 @@
+# GitDoc 제품 검사와 외부 엔진 계약
+
+기준 워크트리와 로컬 `origin/main`은 `58b6a0387059214d3bd2e0ad3d741fa3d36f2706`이었다. 이 커밋에는 공식 기준 `d58184e94d56b2a94496186d0012c37b2e8744ad`와 클린 아키텍처 기준 `40ceab042818a49660df336da42db479c327bb46`을 두 부모로 갖는 병합 `455fdefaecc38ac56840ba0538202b0d0bcb2e56`이 포함돼 있다. 이 작업은 미배정 모킹 카드 `e96f79e2-ee4d-5eb5-b637-63a19b93e18a`의 대체 범위다. 카드의 실제 상태는 할당된 그래프에서 관리한다.
+
+## 실행 조건
+
+```sh
+python -B -m qa.engine_contracts.product_tests -- discover -s tests -p 'test_revision_*.py' -v
+python -B -m qa.engine_contracts.product_tests -- discover -s tests -p 'test_branch_*.py' -v
+python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_entrypoint_integration.py -v
+python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_browser_workspace.py -v
+python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_mcp_document_tools.py -v
+python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_hangul_port_contract.py -v
+python -B -m qa.engine_contracts.product_tests -- discover -s tests
+python -B -m qa.engine_contracts.product_tests --command -- python -B -m qa.release.web.check_local_contract --wsgi
+python -B -m unittest qa.engine_contracts.test_product_guard -v
+python -B -m unittest qa.engine_contracts.test_sqlite -v
+GITDOC_RHWP_CONTRACT_ARCHIVE=dist/cache/rhwp-v0.9.0-macos-aarch64.tar.gz \
+  python -B -m unittest qa.engine_contracts.test_rhwp -v
+PYTHONPATH=tests DOCVERS_RHWP=/path/to/pinned/rhwp \
+  python -B -m unittest discover -s qa/engine_contracts/hangul_regressions -v
+```
+
+- 제품 명령에는 가드 활성 로그가 있어야 하며 차단 시도가 0건이어야 한다. 가드는 Python SQLite 연결, 등록된 엔진 실행 경로와 자식 `PATH`의 심볼릭 링크, SQLite ctypes 심볼, 보호 설정을 잃은 Python 자식 실행을 감지한다. 음성 대조에는 메모리·파일 연결, Python 자식, SQLite CLI, ctypes, Rust 읽기 엔진, rhwp 직접·셸·별칭·네이티브 워커 실행을 포함했다. 인터프리터 밖의 직접 링크나 임의 네이티브 프로세스의 후손은 이 Python 가드로 관찰할 수 없다.
+- SQLite 계약은 SQLite 3.53.1의 `sqlite_source_id()`, 초기화된 `sqlite_schema`의 SHA-256과 합성 입력 SHA-256을 확인한다. 파일 DB는 각 사례에서 새로 생성하고 트랜잭션마다 다시 연결한다. 동시에는 같은 기준 head에서 독립 연결 두 개가 경쟁한다. Rust 읽기 호환성은 `Cargo.lock`의 `libsqlite3-sys 0.35.0`에 번들된 SQLite 3.50.2를 사용했다. Rust 경계는 별도 바이너리의 SHA-256과 호환성 결과를 남긴다. [SQLite 계약](../../qa/engine_contracts/sqlite-v1.json)
+- rhwp 계약은 공식 0.9.0 아카이브 SHA-256과 출력 버전을 확인한다. 두 형식은 해시가 선언된 스캐폴드에서 생성한다. 산출 포맷, 재열기 텍스트, 페이지 수, 섹션 배치, 열의 존재와 GitDoc 오류를 대조한다. 제품 더블에서 시간 초과를 주입하고 임시 산출물 삭제를 확인했다. 실엔진의 시간 초과 및 네이티브 워커와의 동등성은 미확인이다. 로컬 다운로드는 DNS 오류로 실패했고 작업 트리에서 고정 아카이브를 찾지 못했다. [rhwp 계약](../../qa/engine_contracts/rhwp-v1.json)
+- 격리 CI는 선언, 어댑터, 엔진 소스, 패키징 버전 입력 또는 검사 변경에서 실행한다. SQLite와 rhwp 작업을 각각 실행하며 로그를 서로 다른 아티팩트로 올린다. GitHub 실행 결과는 아직 관측하지 않았다. [엔진 계약 워크플로](../../.github/workflows/engine-contracts.yml)
+
+## 사건 대조
+
+| 이관 전 사례 | 제품 확인 | 격리 계약 확인 |
+| --- | --- | --- |
+| `test_revision_transactions` 저장·재시도, 승인 실패, 같은 기준에서 두 저장, 반려 및 이전 본문 읽기 | 동일 테스트 이름과 메모리 RevisionRepository, `test_revision_write_failures.test_write_failure_atomicity` | `review_commit`, `write_rollback`, `head_race`, 상태·중복·외래 키 제약 사례 |
+| `test_revision_boundaries` 저장소 정상·stale, 쪽 나눈 이력, 누락 기록, 비교와 브랜치 | 가짜 포트와 같은 사용자 오류·이력·비교 단언 | `review_commit`, `head_race`, `history_and_lookup` |
+| `test_desktop_review` 자동 확정, 검토 설정 변경, 기존 대기 승인 | `test_desktop_review`의 정책 규칙과 `test_revision_entrypoint_contract`의 실제 브리지 JSON·Flask HTTP·등록 MCP 도구 입력/출력 | `review_commit` |
+| `test_branch_reset`, `test_branch_split` 동시 복원, 복구 브랜치, 분리 시 원본 보존·검토 기록·롤백·중복 방지 | 기존 테스트를 업무 유스케이스와 `MemoryBranches`로 실행. `test_revision_entrypoint_contract.SplitEntrypointContractTests`에서 분리 확인, 데스크톱·웹 이전 링크와 등록 MCP 응답 대조 | `compatibility/test_branch_reset.py`, `compatibility/test_branch_split.py`의 기존 파일 DB·트리거·외래 키·MCP stdio 검사 7건 |
+| `test_entrypoint_integration`의 게시 런처, CLI 등록, 이력·비교·브랜치, 원본·PDF 내보내기와 잘못된 확장자 | 같은 테스트 ID와 단언을 구성한 합성 응답 및 렌더 포트로 실행. 가드는 런처 검사의 자식 Python에서도 활성화 | SQLite 재열기와 물리 저장은 `test_sqlite`와 `compatibility/` |
+| `test_browser_workspace`의 붙여넣기, 정책 전환, 앞선 버전 요청에서 충돌 | 같은 테스트 ID와 Flask 라우트·HTML 단언을 메모리 포트에서 실행. 클립보드, 분기·기준 ID, 정책 적용 인수 검증 | `review_commit`, `head_race` |
+| `test_mcp_document_tools` PDF 페이지 이동·삽입, 미리보기 이미지, 내보내기 충돌 | 기존 테스트 ID, 등록된 MCP 도구와 PDF 처리. GitDoc 버전과 조판 이력은 메모리 포트에서 읽는다 | 초안과 부모 유지 조건은 `review_commit`, 실제 PDF 엔진은 제품 검사에서 유지 |
+| `test_revision_roundtrip`, `test_engine_contract` 실제 stdio와 DB 파일, 다른 작업 공간, CLI 상태·오류 | 검토 진입점 대표 사례에서 정상·잘못된 입력과 호출 인수 확인 | 같은 원래 테스트를 `compatibility/`에서 실행 |
+| `test_version_storage`, `test_version_reader`, 실 Rust 스냅샷·재열기 | 저장 오류를 더블로 주입하고 검토·버전 상태 대조 | `compatibility/`의 원래 단언과 `RustParityTests.test_experimental_rust_snapshots_reopen_in_both_readers` |
+| HWP·HWPX 기존 텍스트 편집/재열기 및 조판 | `test_hangul_port_contract`의 대표 편집, 실패 및 정리. `test_layout_use_cases`의 조판 포트와 `test_hangul_native_edits`의 워커 프로토콜 | `hwp_reopen`, `hwpx_reopen` 및 오류 사례는 아직 실엔진 미검증. 설치본 네이티브 소스 테스트를 `hangul_native/`로 이동 |
+| 출시 카탈로그 등록 목록 및 웹 사전 검사 | `test_catalog` 목록 더블, `test_web_preflight` 자식 프로세스 결과 더블. 등록 집합, 실제 경로와 종료 코드별 로그 단언 유지 | 후보 앱 조작은 설치본 검증에서 별도로 필요 |
+
+## 최초 이관 후의 점검
+
+| 엔트리 | 엔진 접근 경로 | 상태 |
+| --- | --- | --- |
+| Python 기본 검색 `unittest discover -s tests` | 문서 객체, Office·PDF·한글 편집 및 MCP 시나리오가 저장소 초기화·실제 어댑터를 호출 | 브랜치·게시 런처·브라우저 작업 공간·저장/검토의 이관 및 개별 가드 검증 완료. 전체 기본 명령 이관 대기 |
+| Office·PDF 회귀와 브라우저 Docker | Office·PDF의 일부 편집·저장 경로는 메모리 저장소로 전환했다. 브라우저 스크롤 서버는 합성 미리보기와 메모리 저장소를 사용한다. `qa/release/web/check_axum_contract.py`는 SQLite 파일 복제로 두 서버를 대조한다. | 선택 검사만 통과. 전체 Office 실행, Chromium 및 Axum 대조 미검증 |
+| 기존 한글 회귀 | `document-objects.yml`의 Hangul 그룹 → 합성 스캐폴드·렌더·편집·네이티브 워커 | 빈 문서의 제품 등록·저장과 설치본 왕복을 분리했다. 문서 객체·표·레이아웃의 실엔진 CI 경로가 남아 있다. |
+| 데스크톱 Rust와 FFI | `apps/desktop/native`의 브리지/네이티브 실행, `engines/version-reader`의 번들 SQLite, Python ctypes. Rust reader 계약만 격리 실행, Python 가드의 알려진 CLI 호출과 ctypes 음성 대조만 확인 | 네이티브 전체 및 직접 링크 검출 미확인 |
+| 설치·조작 | `packaging/smoke.py`, `packaging/smoke-hangul.py`, `qa/release/installed.py`의 설치 후보 실제 DB·포맷. macOS native layout은 `qa/engine_contracts/hangul_native`에 연결 | 제품 입력/업무 결과와 후보 엔진 관찰의 나머지 이관 및 실제 설치 검증 대기 |
+| Hub | `hub/test/database.mjs`의 Node SQLite 저장소와 `hub/test/hub.test.mjs` 호출 | 별도 서비스 테스트에서 발견. 이관 미확인 |
+| 개발 그래프 운영 DB | `dev/langgraph/`의 프로젝트 설정과 그래프 운영 저장소 | 제품 테스트 이관 범위 밖 |
+
+## 로컬 결과
+
+합성 SQLite 계약 사례 7개와 변이 대조를 통과했다. 롤백이 없는 더블은 `write_rollback`에서, 잘못된 기대 head는 실제 SQLite의 `review_commit`에서 실패했다. rhwp 제품 더블이 손상 형식을 성공으로 취급하도록 바꾼 변이도 `unsupported`에서 실패했다.
+
+전후의 동일 사건 네 가지를 같은 macOS arm64와 CPython 3.12.14에서 각 9회 실행했다. 새 바이트코드 캐시 경로와 새 임시 저장소를 사용하고, 인터프리터 시작부터 종료까지 측정했다. 운영체제 파일 캐시는 삭제하지 않았다. 이 표본은 저장·검토 수직 단위이며 전체 제품 검사 백분위와 실제 rhwp 시간은 미측정이다. 기존 전체 revision 패턴 21건은 실행 기록을 보존했고 기존 Rust 빌드 조건에 따른 스킵 1건은 후보의 격리 Python·Rust 호환성 검사 21건에서 확인했다. Rust 단위 검사 10건도 통과했다. [측정 원자료](../../qa/perf/engine-separation/timings.json) · [기존 revision 검사 원자료](../../qa/perf/engine-separation/revision-suite-baseline.json) · [revision 가드](../../qa/perf/engine-separation/revision-audit.json) · [한글 가드](../../qa/perf/engine-separation/hangul-audit.json)
+
+
+| 같은 저장·검토 사건 4건 | p50(초) | p95(초) |
+| --- | ---: | ---: |
+| 이관 전 제품 검사 | 1.261 | 1.899 |
+| 이관 후 제품 검사 | 1.083 | 1.705 |
+| 격리 SQLite 계약 | 1.120 | 1.629 |
+
+게시 런처 시나리오를 같은 기기에서 별도로 9회씩 실행했다. 이관 전 p50은 3.784초, p95는 4.607초였다. 가드 시작 시간을 포함한 이관 후 p50은 3.898초, p95는 4.679초였다. 매번 새 임시 폴더와 바이트코드 경로를 사용했고 운영체제 파일 캐시는 유지했다. [게시 런처 측정 원자료](../../qa/perf/engine-separation/launcher-timings.json)
+
+후보 revision 29건, 브랜치 6건, 게시 런처 3건, 브라우저 작업 공간 12건, MCP 문서 도구 2건, 대표 한글 어댑터 2건에서 SQLite·rhwp 호출 시도 0회를 기록했다. 게시 런처 가드 로그에는 부모·자식 Python의 활성화가 모두 있다. 격리 브랜치 검사 7건, 가드 음성 대조, CI 변경 선택 15건, 출시 QA 검사 21건도 통과했다. [브랜치 가드](../../qa/perf/engine-separation/branch-audit.json) · [게시 런처 가드](../../qa/perf/engine-separation/entrypoint-audit.json) · [브라우저 작업 공간 가드](../../qa/perf/engine-separation/browser-workspace-audit.json) · [MCP 문서 도구 가드](../../qa/perf/engine-separation/mcp-tools-audit.json)
+
+## 추가 이관과 확인
+
+| 이관 전 사건 | 제품 검사 | 격리 엔진 관찰 |
+| --- | --- | --- |
+| PDF 이동·선별 추출·충돌 롤백·웹과 MCP에서 내보내기 | `test_pdf_edit`의 기존 JSON 메시지와 단언을 같은 메모리 저장소에서 처리. `test_recorded_insertions`는 같은 네 검증 사건에서 조판 계보와 페이지 위치를 확인 | 물리 DB 쓰기·재열기와 head 경합은 SQLite 계약. PDF 바이트와 파일 출력은 제품 테스트에서 그대로 검증 |
+| ODT 편집·거절·저장·재등록 | `test_office_odt`의 가드가 적용된 데스크톱 자식 프로세스, 기존 ZIP 구조와 원본 보존 단언 | 메모리 저장소를 사용해 실제 ODT 파일을 처리 |
+| ODP·ODS 재열기와 데스크톱·웹·MCP 조회 | `test_odp_native`, `test_ods_direct_read`에서 유스케이스 및 실제 입출력 형식을 메모리 저장소와 함께 실행 | 파일 DB 호환성은 SQLite 계약에서 확인 |
+| 설치 스킬 갱신과 읽기 전용 MCP 도구 등록 | `test_agent_setup`의 가드 적용 MCP stdio와 에이전트 CLI 상태 더블 | 설치된 에이전트 자체의 실행은 미검증 |
+| 신고 전송 동의·예약·재시도·응답 분실 후 중복 억제 | `test_bug_report`가 합성 HTTP 응답과 예약 기록 더블에 같은 네 사례 적용 | `compatibility/test_report_ledger.py`가 동일 사례를 임시 SQLite 파일에서 실행 |
+| 브라우저 HWP 다중 페이지 스크롤과 미리보기 | 메모리 저장소와 합성 HWP 더블의 11쪽 PDF를 브라우저 fixture에 입력. Flask 제목·대조·마지막 페이지 PNG를 확인 | Chromium 스크롤 동작과 실제 다중 페이지 HWP 레이아웃은 각각 검증 대기 |
+| 빈 HWP/HWPX 데스크톱·MCP 등록과 반복 저장 | `test_blank_documents.test_hangul_desktop_and_mcp_register_and_save_synthetic_versions`에서 등록 ID·버전·브랜치·원본 보존 확인 | 설치 검사의 `test_blank_hangul_roundtrip.py`에 실제 OLE·ZIP 구조, 캔버스 편집, 미리보기, MCP stdio의 원래 단언을 보존. 설치 후보에서 실행 대기 |
+| 여러 문서 형식의 실제 변환·내보내기와 과거 구현 대조 | `test_format_migration`의 형식 포트, 특수 편집 및 워크북 경계 6건 | `python -B -m unittest qa.engine_contracts.format_regressions.test_format_replay -v`로 별도 실행. 이번 환경에서 변환기 전체 실행 미확인 |
+
+제품 선택 검사 124건과 빈 한글 문서 선택 검사 2건이 모두 통과했고, 각 명령에서 SQLite·rhwp 차단 시도는 0건이었다. SQLite 실엔진 사례 7개와 변이, 가드 음성 대조, 신고 예약 실엔진 사례가 포함된 10개 검사도 통과했다. Rust reader는 오프라인 잠금 빌드 뒤 단위 검사 10건과 SQLite 호환 검사 9건이 통과했다. [제품 호출 기록](../../qa/perf/engine-separation/product-audit.json) · [빈 한글 문서 호출 기록](../../qa/perf/engine-separation/blank-hangul-audit.json) · [SQLite 사례 결과](../../qa/perf/engine-separation/sqlite-isolated.json)
+
+전체 기본 검색은 `test_document_objects`의 한글 클래스 설정에서 rhwp 실행 시도 1건을 차단하고 실패했다. [전체 검색의 실패 기록](../../qa/perf/engine-separation/full-discovery-failed-audit.json)
+
+전체 기본 검사의 가드 증명은 미완료다. 네이티브 직접 링크와 임의 자식 프로세스에 대한 검출기, 남은 한글 문서 객체·레이아웃 회귀, Axum 리플레이, Hub 및 출시 후보 검사를 위 표의 부분 결과로 대체할 수 없다. 라이브 브라우저와 설치 후보도 이 샌드박스에서 검증하지 못했다. rhwp 실엔진 명령은 공식 아카이브가 없어 준비 단계에서 중단됐다. 고정된 아카이브를 내려받을 수 있는 격리 실행 환경에서 정상·오류 및 계약 변이 결과를 확인해야 한다.
+
+PDF 페이지 삽입·삭제와 이력 대조 동일 4건을 기준 SHA와 후보에서 번갈아 9회씩 실행했다. 실행마다 새 합성 저장소와 바이트코드 캐시 경로를 사용했고 운영체제 파일 캐시는 유지했다. 프로세스 시작부터 종료까지의 시간에 제품 가드 시작 비용을 포함했다. 기준 p50/p95는 3.540/8.081초, 후보는 7.190/13.779초였다. 전체 제품 검사 성능과 rhwp 계약 검사 시간은 미측정이다. [페이지 이력 측정 원자료](../../qa/perf/engine-separation/insertion-timings.json)
+
+## 후속 이관과 검증 상태
+
+| 이전 경로와 사건 | 제품 검사 | 격리 검사와 확인 상태 |
+| --- | --- | --- |
+| HWP/HWPX 물리 왕복과 서식, 표, 글리프, 연속 페이지, 조판 워커 | 합성 HWPX의 문자 범위·Undo/Redo·저장과 재등록, 표 복사·잘라내기·붙여넣기와 보호 조건, 문단 나누기, 표·도형 이동과 워커 프로토콜 | 이전 사례 45개를 `hangul_regressions/`에서 수집했다. 로컬 바이너리로 문단 저장·재열기, 입력 Undo/Redo, 빈 셀 과정을 각각 확인했다. 전체 격리 실행 및 네이티브 macOS 워커 검증은 대기 중이다. [이전·이후 사례 목록](../../qa/perf/engine-separation/hangul-physical-case-map.json) |
+| PDF 색·본문·텍스트 상자와 보호 픽셀 | 저장소 더블의 컨텍스트를 실제로 시작하도록 고쳐 기존 8건을 실행했다. 호출 시도 0건이었다. | 물리 저장과 재연결은 SQLite 계약에서 확인했다. [가드 기록](../../qa/perf/engine-separation/pdf-preservation-audit.json) |
+| 웹 대조의 SQLite 시드와 복제 | 같은 합성 버전·브랜치를 프로세스별 메모리 저장소에 등록한다. Flask WSGI에서 기존 라우트와 정책 변경 응답을 확인했다. | Axum은 오프라인 빌드가 됐다. 루프백 바인딩이 거부돼 Flask와 Axum의 실제 HTTP 재생은 시작하지 못했다. [WSGI 응답 원자료](../../qa/perf/engine-separation/web-wsgi-replay.log) · [WSGI 가드](../../qa/perf/engine-separation/web-wsgi-audit.json) |
+| 기본 Python 검색과 자식 프로세스 | 한글 제품 검사 35건과 출시 QA 21건이 각각 통과했다. 제품 기본 검색은 437건을 실행했고 대상 엔진 호출 시도가 0건이었다. LibreOffice·Poppler의 중첩 샌드박스 실행이 종료 코드 71을 반환해 오류 21건, 건너뛴 사례 17건을 기록했다. | 가드 음성 대조가 Python 자식, POSIX 손자 프로세스의 PATH 명령과 최상위 래퍼의 절대 네이티브 경로를 감지했다. 정적 링크와 임의 네이티브 라이브러리 호출에 대한 실행 차단은 미완료다. [전체 검색 결과](../../qa/perf/engine-separation/full-discovery-zero-attempts.json) · [가드 음성 대조](../../qa/perf/engine-separation/sqlite-and-guard.log) |
+| 출시 후보 패키지 및 실제 설치 | 등록·편집·저장·재열기와 MCP/웹 응답은 위 제품 검사에서 확인한다. | 설치본의 실제 DB와 네이티브 워커를 함께 쓰는 패키지·브라우저·데스크톱 시나리오가 남아 있다. 출시 후보 전체에서 제품·엔진 관찰을 분리한 검증은 미완료다. |
+| Hub의 Node SQLite와 D1 바인딩 | 제품 Python 검색 및 로컬 Flask/Axum과 별도 엔트리다. | `hub/test/database.mjs`의 `node:sqlite` 사용과 해당 업무 검사 이관이 남아 있다. |
+
+로컬에 이미 설치된 rhwp 0.9.0 CLI의 SHA-256은 `5edc3303a56b6e5c9e4c364dccd1ae239cd61f6bb78358e6d00e8b7e803b50e3`였다. 합성 HWP/HWPX 재열기, 검색 불일치, 손상 입력, 미지원 포맷의 공통 사례 5개와 틀린 레이아웃 기대값 변이를 확인했다. 실엔진 시간초과 등가성은 미확인이다. 로컬 진단에는 외부 프로세스 샌드박스를 유지하고 중첩된 `sandbox-exec` 호출을 테스트 프로세스에서 생략했다. 공식 아카이브 해시 검증과 CI 실행 결과는 대기 중이다.
+
+같은 macOS arm64와 CPython 3.12.14에서 각 실엔진 계약을 별도 프로세스로 9회 실행했다. 각 실행에는 새 캐시·DB 경로를 부여하고 운영체제 파일 캐시는 유지했다. 프로세스 시작에서 종료까지의 p50/p95는 SQLite 0.690/0.920초, 로컬 rhwp 진단 1.242/1.383초였다. 전체 제품 검사의 성공한 전후 표본을 확보한 뒤 별도로 비교해야 한다. [격리 검사 시도별 시간과 결과](../../qa/perf/engine-separation/isolated-timings.json)
+
+## 네이티브·Hub·설치본 후속 검증
+
+| 이전 검사 | 기본 제품 검사와 합격 조건 | 격리 검증과 합격 조건 |
+| --- | --- | --- |
+| Rust 데스크톱 제어 및 픽셀 검사 | `qa.engine_contracts.native_product_tests`가 Cargo 테스트 실행 파일의 정의·미정의 심볼을 확인한 뒤 합성 UI 테스트를 실행한다. 엔진 심볼 또는 PATH·Python 가드의 차단이 있으면 실패한다. | 실제 캔버스·저장·재열기는 `desktop/test-text-pixels.sh engine-canvas` 및 `engine-docx-rust-canvas`에서 각각 검사한다. 기존 픽셀과 재열기 단언을 유지했다. |
+| Hub HTTP, 동시 CRDT 편집, 권한, 체크포인트·브랜치 병합과 MCP | `npm test`가 동일 시나리오에서 메모리 D1을 사용한다. Node의 SQLite·자식 프로세스·네이티브 애드온 차단과 SQLite 로딩 시도 계수를 확인한다. | `npm run test:sqlite-contract`가 같은 시나리오와 D1 커밋·롤백 사례를 임시 파일 DB에서 재생한다. Node·SQLite source ID·마이그레이션 해시가 고정값과 같아야 한다. |
+| 설치 파일·Python·리소스, CLI 도구 등록, 웹 상태와 정적 경로 | `packaging/smoke.py`의 기본 호출에서 패키지 구조와 웹·CLI 진입점을 확인한다. CLI 초기화만 더블로 교체한다. 격리 옵션을 적용한 Python 자식 셋이 가드를 활성화하고 DB가 생기지 않아야 한다. | 설치본 바이트와 서명은 플랫폼별 패키지 검사에서 확인한다. |
+| 설치 브리지·CLI·MCP가 동일 PDF 등록을 조회하는 케이스와 PDF 재흐름 비교 | `test_entrypoint_integration`, `test_pdf_edit`, `test_mcp_document_tools`에서 원래 진입점의 합성 저장소·응답을 확인한다. | `packaging/smoke.py --installed-engine-contract`에서 패키지 런타임이 사용자 경로를 합성 프로필로 지정하고 같은 디스크 DB를 다시 읽으며 앱 설치 디렉터리를 보존해야 한다. |
+| 설치 HWP/HWPX와 네이티브 조판 | `test_blank_documents`, `test_hangul_port_contract`, `test_layout_use_cases`가 등록·저장·응답·조판 포트를 확인한다. | `packaging/smoke-hangul.py` 및 설치 네이티브 조판 계약에서 물리 포맷 재열기와 조판 워커 응답을 확인한다. |
+| Windows 서명 업데이트와 설치 실패 복구 | `packaging/test-windows-update.ps1`가 합성 저장 파일과 설정의 해시를 업그레이드·복구 뒤 대조한다. DB 파일 경로에는 고정된 합성 바이트를 쓴다. | 설치본의 실제 DB 재열기는 `packaging/smoke.py --installed-engine-contract`에 포함한다. |
+| 이전 릴리스에서 생성한 문서·검토 설정을 후보에서 재열기 | 저장·검토·이력 결과는 `test_revision_transactions`와 `test_entrypoint_integration`에서 확인한다. | `packaging/desktop-migration.py seed`와 `verify`가 격리된 이전 앱과 후보에서 DB를 공유하며 기존·변경 버전, 검토 설정, PDF 회전을 확인한다. |
+| `desktop.docx.selection-save-reopen`, `web.docx.compare-saved`, `mcp.stdio.edit-reopen` | `test_docx_editor_selection`, `test_browser_workspace`, `test_revision_entrypoint_contract`에서 편집 요청·기준 버전·저장 결과를 확인한다. | `qa/release/installed.py`는 후보 앱·브라우저·MCP의 같은 파일 DB 연동을 별도 설치 어댑터 단계에서 확인한다. 기존 출시 보고서와 합격 조건을 유지했다. |
+| 데스크톱 출시 컨트롤러의 중복 생성 방지·저장·재열기와 웹 인계 | `qa/release/desktop/test_desktop_qa.py`가 메모리 저장 포트와 파일 복사 더블을 통해 실제 컨트롤러·인계 검사를 실행한다. 기존 성공·오류·재시도 단언을 유지했다. | `compatibility/test_release_handoff.py`가 같은 합성 DOCX 6개로 원본·저장 버전을 실제 SQLite 파일에서 읽고 웹 복제본을 다시 연다. 손상 사례 5개는 인계 조건을 위반해야 한다. |
+
+macOS에서 Rust 제품 테스트 139건이 통과했다. 기존 무시 24건과 업데이트 검사 3건을 별도로 집계했다. 링크 검사와 알려진 Python·PATH 실행 경계에서 차단 시도는 0건이었다. 별도로 실행한 가드에 합성 직접 링크 프로브와 번들 SQLite Rust reader를 각각 입력했을 때 `sqlite3_open`과 `sqlite3_exec`를 검출해 실행 전에 거부했다. Axum 바이너리도 심볼 검사를 통과했다. 임의 자식의 절대 실행 경로, 임의 라이브러리의 동적 로딩, Windows 네이티브 링크 검출은 이 결과로 검증되지 않았다. [네이티브·Hub·패키지 결과](../../qa/perf/engine-separation/native-hub-package.log)
+
+Hub의 커밋·롤백 두 사례는 메모리 제품 가드와 고정 Node 24.20.0의 SQLite 3.53.4에서 각각 통과했다. SQLite 모듈 동적 import를 시도한 별도 음성 대조는 호출자가 오류를 처리한 뒤에도 종료 코드 1을 반환했다. 골격 검사에 사용한 합성 설치 트리는 SQLite·rhwp 시도 0건으로 통과했다. Hub 전체 Worker·MCP 회귀는 npm 의존성 다운로드의 DNS 오류로 시작하지 못했다. Axum HTTP 재생과 실제 설치 후보는 미검증이다. [Hub·패키지 원자료](../../qa/perf/engine-separation/native-hub-package.log)
+
+최신 Python 기본 검색은 437건, 대상 엔진 차단 시도 0건, 오류 22건, 조건부 스킵 27건이었다. LibreOffice와 Poppler의 중첩 샌드박스 실행에 실패했다. 앞서 실행한 전체 검색과 도구 탐지 조건이 달라 스킵 수가 달랐다. 두 실행의 완료 여부와 검증 범위를 분리해 기록했다. [검색 가드 및 오류 목록](../../qa/perf/engine-separation/product-run-observations.json)
+
+rhwp 공식 릴리스의 macOS arm64와 Linux x86_64 아카이브 게시 해시는 계약의 두 값과 일치했다. 로컬 CLI 진단에서 반복 관측한 HWP/HWPX 생성 입력 해시와 실패 종료 코드 1을 계약에서 확인하도록 했다. 공식 아카이브의 실행은 다운로드 DNS 오류로 준비에서 중단됐고, 위 생성 해시는 공식 빌드에 아직 대조하지 못했다. [rhwp v0.9.0 공식 자산](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0)
+
+전체 전후 제품 검사의 성공 표본과 p50/p95는 확보되지 않았다. 위 수직 단위와 엔진 계약의 p50/p95는 각 명령 범위에서만 비교할 수 있다.
+
+기준 SHA에서 원본 Python 검색을 새 합성 홈·DB·바이트코드 경로로 한 번 실행했다. 프로세스 종료까지 125.281초였고 476건 중 오류 38건과 스킵 46건이었다. 이 값과 후보 실패 실행 시간은 백분위 비교에 사용하지 않았다. 기준 소스에 정의된 Python 검사 ID 504개의 후보 위치도 대조했다. 소스 대조는 수집과 단언의 통과를 보증하지 않는다. [기준 실행 기록](../../qa/perf/engine-separation/full-baseline-attempt.json) · [Python 검사 ID 대조](../../qa/perf/engine-separation/python-case-inventory.json)
+
+같은 네이티브 가드로 macOS 업데이트 제어 3건도 통과했고 차단 시도는 0건이었다. 출시 QA 21건, CI 변경 선택 15건, revision 29건, 한글 계약 더블 2건도 각각 제품 가드에서 통과했다.
+
+## 가드 재검증과 측정 재현
+
+- Python 가드는 SQLite와 rhwp의 ctypes 라이브러리 로드 및 심볼 조회도 확인한다. 네이티브 가드는 macOS와 Linux에서 바이너리의 심볼과 직접 링크 라이브러리를 검사하고 Windows CI에서 MSVC 링크 맵을 검사한다. Python 가드의 음성 대조 9건이 통과했다. 합성 PE 파일의 실제 링크 맵에서도 `sqlite3_open`이 실행 전에 거부됐다. Windows에서 Rust를 빌드하고 실행하는 CI는 이 워크트리에서 검증하지 못했다.
+- macOS Rust 제품 검색은 142건이 통과했고 기존 격리 조건으로 24건을 실행하지 않았다. 링크 검사와 알려진 실행 경계의 차단 시도는 0건이었다. Windows의 임의 자식 프로세스가 절대 경로로 실행하는 파일과 임의 FFI 라이브러리는 링크 맵 검사 범위 밖이다.
+- 저장·브랜치·Rust/Python 읽기 및 MCP 격리 호환성 검사 32건이 통과했다. 제품 모드의 revision·한글·CI 선택 검사 47건과 출시 QA 검사 21건, Flask WSGI 재생에서 SQLite와 rhwp 호출 시도는 0건이었다.
+- 데스크톱 출시 컨트롤러에서 처음 차단된 SQLite 연결 시도 21건을 메모리 포트와 복사 더블로 이관했다. 다시 실행한 출시 컨트롤러 검사 64건이 차단 시도 없이 통과했고 격리 SQLite에서도 공통 인계 사례 6개를 확인했다.
+- Axum의 잘못된 경로 분류와 다운로드 요청·응답 전달 검사 2건을 네이티브 가드로 실행했다. 대상 엔진 호출 시도는 0건이었다. 소켓을 여는 Flask/Axum 대조와 Chromium 조작은 별도 실행이 필요하다.
+- Hub의 메모리 D1과 실제 SQLite에서 공통 커밋·롤백 사례가 통과했다. 별도 음성 대조에서 SQLite 모듈, 자식 프로세스, 네이티브 애드온 접근을 시도하고 예외를 처리해도 제품 검사 종료 코드는 1이었다. Hub 전체 Worker·MCP 검사에 필요한 잠금 npm 패키지는 오프라인 캐시에서 찾지 못했고 레지스트리 DNS가 응답하지 않았다.
+- 공식 rhwp 아카이브를 가져오는 CI 명령에는 해시 검증이 포함돼 있다. 로컬에서는 같은 버전의 해시가 기록된 CLI로 공통 정상·오류 5개와 레이아웃 변이를 재검증했다. 기존 물리 한글 회귀 45건 중 38건이 통과했고 상주 네이티브 워커가 필요한 7건은 건너뛰었다. 중첩 변환기 샌드박스 시작이 제한돼 이 진단과 로컬 물리 한글 회귀에서는 기존 프로세스 샌드박스 안에서 변환기를 직접 실행했다. 공식 아카이브와의 동등성 및 실엔진 시간초과는 미확인이다.
+
+[가드 재검증과 합성 엔진 실행 원자료](../../qa/perf/engine-separation/recheck-observations.json)
+
+PDF 보조 바이너리를 오프라인 빌드하고 링크를 확인한 뒤 기본 Python 명령 전체를 다시 실행했다. 437건에서 SQLite·rhwp 호출 시도는 0건이었다. 22건은 macOS 중첩 변환기 샌드박스가 종료 코드 71을 반환해 오류가 났고 27건은 각 검사의 실행 조건에 따라 건너뛰었다. 중첩 샌드박스를 뺀 진단에서는 빈 문서 13건과 Word 객체 회귀를 확인했다. 기준 진단은 오류 발생 뒤 중단했고 후보 진단은 선택 검증 뒤 중단했다. 이 시도는 성공한 전체 전후 표본에서 제외했다.
+
+전체 전후 제품 검색은 아래 명령으로 같은 기기에서 재현할 수 있다. 기준 커밋을 임시 폴더에 풀고 두 명령을 차례를 바꿔 실행하며 합성 홈·캐시·DB 경로를 실행마다 새로 만든다. 실패가 포함된 검사에는 백분위를 기록하지 않는다. 정상적으로 변환기를 실행할 수 있는 환경과 격리된 도구 경로를 준비한 뒤 실행한다.
+
+```sh
+python -B qa/perf/measure_engine_separation.py --output /tmp/gitdoc-engine-separation-timings.json
+```
+
+## 작업 트리 최종 재검증
+
+- rhwp 계약의 사례별 CLI 호출 순서를 더블과 실엔진에 공통으로 적용했다. 한글 더블의 정상·오류 사례와 변이, 저장·검토, CLI, MCP, 브라우저 진입점과 CI 선택을 포함한 제품 검사 45건이 통과했다. 출시 QA 21건, 데스크톱 출시 컨트롤러 64건, Flask WSGI 재생과 Axum Rust 라우팅 검사 2건에서도 대상 엔진 호출 시도가 0건이었다.
+- SQLite 공통 사례 7개, 기대값 변이 및 Python·네이티브 가드 대조가 통과했다. 동적 링크 음성 대조는 버전과 이름 접미사가 있는 rhwp 라이브러리를 사용했다. macOS 데스크톱 Rust 검사 142건이 링크 검사와 실행 가드에서 통과했고 기존 격리 대상 24건은 기본 실행에서 제외됐다. Hub의 메모리·실제 SQLite 공통 사례 2개가 통과했고, SQLite 호출 오류를 처리한 뒤 명시적으로 성공 종료를 요청하는 Node 대조도 종료 코드 1로 실패했다.
+- 전체 Python 제품 검색은 437건을 실행했다. 대상 엔진 시도가 0건이었으며, 변환기 실행 오류 22건과 조건부 스킵 27건을 기록했다. Hub의 전체 검사는 npm 오프라인 캐시에 `yjs@13.6.33`이 없어 재실행하지 못했다. 공식 rhwp 격리 검사는 아카이브가 필요하며 GitHub 호스트 DNS 조회가 실패했다. 전체 제품 검사의 성공한 전후 표본과 출시 후보 실제 설치 검증은 계속 미확인이다.
+- 기준선의 Python 검사 ID 504개가 가리키는 후보 메서드와 계약 사례가 소스에 존재함을 확인했다. 검사 수집과 실행 결과는 위 실행별 기록을 따른다.
+- 같은 macOS arm64에서 `test_recorded_insertions.py`를 기준과 후보 각각 9회 실행했다. 모든 실행이 통과했으며 후보의 대상 엔진 호출 시도는 0건이었다. 프로세스 기준 p50/p95는 기준 1.121/1.322초, 후보 2.118/2.348초였다. 전체 제품 검사 백분위와 별개로 해석한다. [재검증 실행별 원자료](../../qa/perf/engine-separation/recorded-insertions-recheck.json)
+
+## 자식 프로세스 가드 보완
+
+- Python 가드는 값이 있는 옵션 뒤의 `-I`, `-E`, `-S`도 검사한다. `-X dev -I` 뒤에서 합성 SQLite 파일에 연결하는 시도를 실행 전에 차단했고, 경고 옵션과 인라인 명령을 사용하는 정상 Python 자식은 통과했다. Windows에서는 실행 파일 이름이 생략될 수 있는 감사 이벤트에서 Windows 명령줄을 분해해 같은 검사를 적용한다. Windows CI에 가드 검사를 등록했으며 해당 플랫폼의 실행 결과는 미확인이다.
+- 저장·검토, 브랜치, 한글 더블, 브라우저·CLI·MCP와 CI 선택 검사 51건, 출시 QA 21건, 데스크톱 출시 컨트롤러 64건이 통과했다. 각 제품 검사에서 SQLite·rhwp 시도는 0건이었다. 격리 SQLite와 가드 검사 11건, Node 제품 가드의 D1 검사 3건, 격리 Node SQLite와 가드 검사 5건도 통과했다.
+- 새 합성 홈·DB·캐시 경로의 전체 Python 검색은 437건을 실행했다. 10개 Python 프로세스에서 가드가 활성화됐고 대상 엔진 시도는 0건이었다. DOCX 렌더링과 PDF 검사 오류 7건, 건너뛴 검사 35건이 있었으며 프로세스 기준 61.429초였다. 실패 실행이라 p50/p95 표본에서 제외했다.
+- GitHub와 npm 레지스트리는 다시 조회했으나 DNS가 응답하지 않았다. 공식 rhwp 아카이브, 전체 Hub 검사에 필요한 `yjs@13.6.33`, 설치 후보의 실제 실행, 성공한 전체 전후 시간 표본은 확보하지 못했다.
+
+## 최종 가드와 성능 표본
+
+- 제품 검색이 검사 0건을 보고하면 가드가 활성화된 경우에도 실패한다. 합성 Rust 바이너리의 `rusqlite::connection_open` 심볼을 실행 전에 차단했다. macOS에서 실제 SQLite 공통 사례 7개와 기대값 변이, 가드 음성 대조를 포함한 unittest 12건이 통과했다.
+- 표적 제품 검사는 77건 중 76건을 통과했다. Word 변경 이력의 DOCX 렌더 검사 1건은 표적 실행 환경에서 LibreOffice를 찾지 못해 건너뛰었다. 출시 QA 21건과 데스크톱 출시 컨트롤러 64건이 통과했다. 각 실행의 SQLite·rhwp 호출 시도는 0건이었다. Hub 공통 D1 사례는 메모리 제품 검사와 격리 SQLite 양쪽에서 통과했다.
+- 네이티브 PDF 도구의 링크를 확인한 뒤 전체 Python 검사를 재실행했다. 437건과 Python 가드 활성화 10건을 기록했고 대상 엔진 시도는 0건이었다. 건너뛴 27건과 별도로 22건 모두 LibreOffice 또는 Poppler를 실행하는 중첩 `sandbox-exec` 종료 코드 71에서 실패했다. 공식 rhwp 아카이브 다운로드는 GitHub DNS 조회에서 다시 막혔다. [검사별 가드 및 오류 원자료](../../qa/perf/engine-separation/final-guard-observations.json)
+- `test_recorded_insertions.py`의 기준과 후보를 동일 macOS arm64에서 각각 9회, 매번 새 합성 홈·캐시·DB 경로로 번갈아 실행했다. 전부 통과했고 후보의 대상 엔진 시도는 0건이었다. 프로세스 시작부터 종료까지의 p50/p95는 기준 1.413/1.536초, 후보 2.852/3.023초였다. 전체 제품 검사 전후 백분위는 성공한 표본을 확보한 뒤 산출할 수 있다. [실행별 시간·가드 원자료](../../qa/perf/engine-separation/recorded-insertions-final.json)
+
+## 인계 검증
+
+- 제품 실행기가 검사 전체를 건너뛴 경우에는 실패한다. 같은 검사 메서드에서 하위 사례 하나를 건너뛰고 다른 하위 사례를 실행하는 경우는 통과했다. Windows PATH의 `.cmd` 차단기를 추가해 스크립트에서 이름으로 호출하는 SQLite·rhwp를 기록하고 중단하도록 했다. 이 음성 대조는 macOS에서 통과했고 Windows에서의 실제 실행은 미확인이다.
+- 저장·검토·브랜치·한글 어댑터·브라우저·CLI·CI 선택을 포함한 제품 검색은 81건 중 80건을 통과했고 기존 조건부 검사 1건을 건너뛰었다. 출시 카탈로그 21건, 데스크톱 출시 컨트롤러 64건, Flask WSGI 요청 재생에서도 대상 엔진 시도는 0건이었다. Rust는 142건이 통과했고 격리 대상 24건이 제외됐다. SQLite 공통 계약·가드 13건과 Python·Rust 저장 호환성 33건은 격리 실행에서 통과했다. Hub의 D1 제품 검사 3건과 격리 D1·가드 검사 5건도 통과했다. [제품·계약 실행 원자료](../../qa/perf/engine-separation/assignment-verification.json)
+- 설치본의 상주 한글 워커 검사 7건을 macOS 설치 엔진 계약에 포함시켰다. 실제 출시 후보와 그 바이너리의 해시 기록은 해당 환경의 검증이 필요하다. 공식 rhwp 아카이브와 전체 Hub에 필요한 npm 패키지는 DNS 오류로 확보하지 못했다.
+- 같은 기기에서 전체 검색을 각각 한 번 더 실행했다. 기준은 476건, 오류 53건, 스킵 48건으로 133.473초에 종료했다. 후보는 437건, 오류 22건, 스킵 27건으로 21.783초에 종료했다. 후보에서 Python 10개 프로세스의 가드가 활성화됐고 SQLite·rhwp 호출 시도는 0건이었다. 두 실행 모두 실패해 전체 p50/p95 산출에서 제외했다. [전체 검색 전후 실행 원자료](../../qa/perf/engine-separation/assignment-full-pair.json)

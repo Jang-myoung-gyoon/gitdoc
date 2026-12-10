@@ -1,0 +1,1678 @@
+{
+  "base": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+  "scope": "Static Python source test IDs. This inventory does not certify collection, assertions, or execution.",
+  "command_roots": {
+    "tests/": "python -B -m qa.engine_contracts.product_tests -- discover -s tests",
+    "qa/engine_contracts/compatibility/": "PYTHONPATH=tests python -B -m unittest discover -s qa/engine_contracts/compatibility",
+    "qa/engine_contracts/hangul_regressions/": "PYTHONPATH=tests python -B -m unittest discover -s qa/engine_contracts/hangul_regressions",
+    "qa/engine_contracts/hangul_native/": "Installed Mac/Windows QA with explicit prerequisites in the release workflow"
+  },
+  "cases": {
+    "tests/test_additional_formats.py": {
+      "AdditionalFormatTests.test_direct_formats_create_edit_and_reopen": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_direct_formats_create_edit_and_reopen"
+      ],
+      "AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen"
+      ],
+      "AdditionalFormatTests.test_macro_files_keep_all_unedited_package_parts": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_macro_files_keep_all_unedited_package_parts"
+      ],
+      "AdditionalFormatTests.test_macro_signature_inspection_and_same_format_bridge_save": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_macro_signature_inspection_and_same_format_bridge_save"
+      ],
+      "AdditionalFormatTests.test_macro_signature_status_distinguishes_absent_incomplete_and_unreadable": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_macro_signature_status_distinguishes_absent_incomplete_and_unreadable"
+      ],
+      "AdditionalFormatTests.test_macro_status_detects_corrupt_vba_members_after_same_format_save": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_macro_status_detects_corrupt_vba_members_after_same_format_save"
+      ],
+      "AdditionalFormatTests.test_mcp_pastes_a_range_in_one_revision_and_keeps_a_workbook_formula_outside_it": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_mcp_pastes_a_range_in_one_revision_and_keeps_a_workbook_formula_outside_it"
+      ],
+      "AdditionalFormatTests.test_package_signature_structure_survives_same_format_save_and_blocks_edits": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_package_signature_structure_survives_same_format_save_and_blocks_edits"
+      ],
+      "AdditionalFormatTests.test_table_edit_keeps_other_values_and_the_original_encoding": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_table_edit_keeps_other_values_and_the_original_encoding"
+      ],
+      "AdditionalFormatTests.test_workbook_add_sheet_avoids_name_id_and_part_collisions_without_resolving_external_target": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_workbook_add_sheet_avoids_name_id_and_part_collisions_without_resolving_external_target"
+      ],
+      "AdditionalFormatTests.test_workbook_add_sheet_rejects_structure_lock_and_unsupported_formats": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_workbook_add_sheet_rejects_structure_lock_and_unsupported_formats"
+      ],
+      "AdditionalFormatTests.test_workbook_add_sheet_saves_and_reopens_without_touching_existing_sheets": [
+        "tests/test_additional_formats.py::AdditionalFormatTests.test_workbook_add_sheet_saves_and_reopens_without_touching_existing_sheets"
+      ]
+    },
+    "tests/test_agent_setup.py": {
+      "AgentSetupTests.test_confirmation_and_collision_leave_agent_entry_intact": [
+        "tests/test_agent_setup.py::AgentSetupTests.test_confirmation_and_collision_leave_agent_entry_intact"
+      ],
+      "AgentSetupTests.test_read_only_server_advertises_no_write_tools": [
+        "tests/test_agent_setup.py::AgentSetupTests.test_read_only_server_advertises_no_write_tools"
+      ],
+      "AgentSetupTests.test_registered_workspace_can_update_its_installed_skill": [
+        "tests/test_agent_setup.py::AgentSetupTests.test_registered_workspace_can_update_its_installed_skill"
+      ],
+      "AgentSetupTests.test_skills_upgrade_only_a_recognized_unchanged_copy": [
+        "tests/test_agent_setup.py::AgentSetupTests.test_skills_upgrade_only_a_recognized_unchanged_copy"
+      ]
+    },
+    "tests/test_blank_documents.py": {
+      "BlankDocumentTests.test_blank_preview_and_object_insertion": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_blank_preview_and_object_insertion"
+      ],
+      "BlankDocumentTests.test_both_entry_points_create_real_empty_documents": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_both_entry_points_create_real_empty_documents"
+      ],
+      "BlankDocumentTests.test_first_content_edit_uses_the_normal_version_workflow": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_first_content_edit_uses_the_normal_version_workflow"
+      ],
+      "BlankDocumentTests.test_hangul_creation_and_editing_choose_the_same_current_tool": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_hangul_creation_and_editing_choose_the_same_current_tool"
+      ],
+      "BlankDocumentTests.test_hangul_desktop_canvas_and_mcp_protocol_round_trip": [
+        "qa/engine_contracts/hangul_native/test_blank_hangul_roundtrip.py::BlankHangulRoundTripTests.test_hangul_desktop_canvas_and_mcp_protocol_round_trip"
+      ],
+      "BlankDocumentTests.test_hwp_extraction_fallback_uses_selected_tool_offline": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_hwp_extraction_fallback_uses_selected_tool_offline"
+      ],
+      "BlankDocumentTests.test_invalid_inputs_leave_the_library_empty": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_invalid_inputs_leave_the_library_empty"
+      ],
+      "BlankDocumentTests.test_invalid_word_templates_leave_library_empty": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_invalid_word_templates_leave_library_empty"
+      ],
+      "BlankDocumentTests.test_linked_worktree_rhwp_prefers_a_compatible_project_tool": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_linked_worktree_rhwp_prefers_a_compatible_project_tool"
+      ],
+      "BlankDocumentTests.test_missing_or_old_rhwp_does_not_register_a_document": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_missing_or_old_rhwp_does_not_register_a_document"
+      ],
+      "BlankDocumentTests.test_packaged_rhwp_precedes_path_and_data_tools_but_respects_override": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_packaged_rhwp_precedes_path_and_data_tools_but_respects_override"
+      ],
+      "BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render"
+      ],
+      "BlankDocumentTests.test_word_template_creation_preserves_source_and_package_parts": [
+        "tests/test_blank_documents.py::BlankDocumentTests.test_word_template_creation_preserves_source_and_package_parts"
+      ]
+    },
+    "tests/test_branch_reset.py": {
+      "BranchResetTests.test_concurrent_restores_from_the_same_head_insert_one_revision": [
+        "qa/engine_contracts/compatibility/test_branch_reset.py::BranchResetTests.test_concurrent_restores_from_the_same_head_insert_one_revision",
+        "tests/test_branch_reset.py::BranchResetTests.test_concurrent_restores_from_the_same_head_insert_one_revision"
+      ],
+      "BranchResetTests.test_rewind_updates_main_and_keeps_removed_commits_and_drafts_in_recovery": [
+        "qa/engine_contracts/compatibility/test_branch_reset.py::BranchResetTests.test_rewind_updates_main_and_keeps_removed_commits_and_drafts_in_recovery",
+        "tests/test_branch_reset.py::BranchResetTests.test_rewind_updates_main_and_keeps_removed_commits_and_drafts_in_recovery"
+      ]
+    },
+    "tests/test_branch_split.py": {
+      "BranchSplitTests.test_branch_with_only_a_shared_snapshot_can_be_split": [
+        "qa/engine_contracts/compatibility/test_branch_split.py::BranchSplitTests.test_branch_with_only_a_shared_snapshot_can_be_split",
+        "tests/test_branch_split.py::BranchSplitTests.test_branch_with_only_a_shared_snapshot_can_be_split"
+      ],
+      "BranchSplitTests.test_confirm_main_stale_pending_dependency_and_cross_branch_restore": [
+        "qa/engine_contracts/compatibility/test_branch_split.py::BranchSplitTests.test_confirm_main_stale_pending_dependency_and_cross_branch_restore",
+        "tests/test_branch_split.py::BranchSplitTests.test_confirm_main_stale_pending_dependency_and_cross_branch_restore"
+      ],
+      "BranchSplitTests.test_failure_after_clone_rolls_back_and_concurrent_retry_creates_one_document": [
+        "qa/engine_contracts/compatibility/test_branch_split.py::BranchSplitTests.test_failure_after_clone_rolls_back_and_concurrent_retry_creates_one_document",
+        "tests/test_branch_split.py::BranchSplitTests.test_failure_after_clone_rolls_back_and_concurrent_retry_creates_one_document"
+      ],
+      "BranchSplitTests.test_saved_history_remains_independent_and_old_version_links_work": [
+        "qa/engine_contracts/compatibility/test_branch_split.py::BranchSplitTests.test_saved_history_remains_independent_and_old_version_links_work"
+      ],
+      "BranchSplitTests.test_split_tool_through_mcp_stdio": [
+        "qa/engine_contracts/compatibility/test_branch_split.py::BranchSplitTests.test_split_tool_through_mcp_stdio"
+      ]
+    },
+    "tests/test_browser_workspace.py": {
+      "BrowserWorkspaceTests.test_default_ports_are_ordered_and_wrap_at_end_of_dynamic_range": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_default_ports_are_ordered_and_wrap_at_end_of_dynamic_range"
+      ],
+      "BrowserWorkspaceTests.test_existing_viewer_is_reused_even_when_preferred_port_is_free": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_existing_viewer_is_reused_even_when_preferred_port_is_free"
+      ],
+      "BrowserWorkspaceTests.test_foreground_entry_point_passes_loopback_and_selected_port_to_flask": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_foreground_entry_point_passes_loopback_and_selected_port_to_flask"
+      ],
+      "BrowserWorkspaceTests.test_native_copy_uses_workspace_url_without_launching_browser": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_native_copy_uses_workspace_url_without_launching_browser"
+      ],
+      "BrowserWorkspaceTests.test_occupied_default_leaves_first_free_alternate_for_startup": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_occupied_default_leaves_first_free_alternate_for_startup"
+      ],
+      "BrowserWorkspaceTests.test_occupied_fixed_port_has_no_fallback": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_occupied_fixed_port_has_no_fallback"
+      ],
+      "BrowserWorkspaceTests.test_row_key_comparison_preserves_the_original_cell_row": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_row_key_comparison_preserves_the_original_cell_row"
+      ],
+      "BrowserWorkspaceTests.test_web_approval_uses_the_same_head_when_desktop_review_is_off": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_web_approval_uses_the_same_head_when_desktop_review_is_off"
+      ],
+      "BrowserWorkspaceTests.test_web_paste_follows_the_shared_policy_and_requires_the_current_head": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_web_paste_follows_the_shared_policy_and_requires_the_current_head"
+      ],
+      "BrowserWorkspaceTests.test_web_viewer_limits_its_write_routes": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_web_viewer_limits_its_write_routes"
+      ],
+      "BrowserWorkspaceTests.test_workspace_label_composes_a_decomposed_database_filename": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_workspace_label_composes_a_decomposed_database_filename"
+      ],
+      "BrowserWorkspaceTests.test_workspace_mount_keeps_links_scoped_and_rejects_a_foreign_store": [
+        "tests/test_browser_workspace.py::BrowserWorkspaceTests.test_workspace_mount_keeps_links_scoped_and_rejects_a_foreign_store"
+      ]
+    },
+    "tests/test_bug_report.py": {
+      "BugReportTests.test_confirmation_and_success_do_not_send_extra_fields_or_repeat": [
+        "tests/test_bug_report.py::BugReportTests.test_confirmation_and_success_do_not_send_extra_fields_or_repeat"
+      ],
+      "BugReportTests.test_connection_lost_after_send_is_never_retried_even_after_restart": [
+        "tests/test_bug_report.py::BugReportTests.test_connection_lost_after_send_is_never_retried_even_after_restart"
+      ],
+      "BugReportTests.test_definite_auth_failure_can_retry_after_reauth": [
+        "tests/test_bug_report.py::BugReportTests.test_definite_auth_failure_can_retry_after_reauth"
+      ],
+      "BugReportTests.test_device_poll_throttles_and_cancel_stops_requests": [
+        "tests/test_bug_report.py::BugReportTests.test_device_poll_throttles_and_cancel_stops_requests"
+      ]
+    },
+    "tests/test_ci_scope.py": {
+      "CIScopeTests.test_changed_areas_select_their_checks": [
+        "tests/test_ci_scope.py::CIScopeTests.test_changed_areas_select_their_checks"
+      ],
+      "CIScopeTests.test_graph_project_checks_follow_the_moved_layout": [
+        "tests/test_ci_scope.py::CIScopeTests.test_graph_project_checks_follow_the_moved_layout"
+      ],
+      "CIScopeTests.test_invalid_events_request_conservative_fallback": [
+        "tests/test_ci_scope.py::CIScopeTests.test_invalid_events_request_conservative_fallback"
+      ],
+      "CIScopeTests.test_main_and_manual_hangul_cache_warming_share_the_release_worker": [
+        "tests/test_ci_scope.py::CIScopeTests.test_main_and_manual_hangul_cache_warming_share_the_release_worker"
+      ],
+      "CIScopeTests.test_office_groups_preserve_shared_consumers": [
+        "tests/test_ci_scope.py::CIScopeTests.test_office_groups_preserve_shared_consumers"
+      ],
+      "CIScopeTests.test_office_matrix_keeps_all_word_jobs_in_scope_and_has_one_cache_writer": [
+        "tests/test_ci_scope.py::CIScopeTests.test_office_matrix_keeps_all_word_jobs_in_scope_and_has_one_cache_writer"
+      ],
+      "CIScopeTests.test_office_matrix_runs_each_selected_family_in_a_separate_job": [
+        "tests/test_ci_scope.py::CIScopeTests.test_office_matrix_runs_each_selected_family_in_a_separate_job"
+      ],
+      "CIScopeTests.test_pull_request_uses_merge_base_and_push_uses_before_range": [
+        "tests/test_ci_scope.py::CIScopeTests.test_pull_request_uses_merge_base_and_push_uses_before_range"
+      ],
+      "CIScopeTests.test_release_gate_requires_all_tag_jobs_and_package_identities": [
+        "tests/test_ci_scope.py::CIScopeTests.test_release_gate_requires_all_tag_jobs_and_package_identities"
+      ],
+      "CIScopeTests.test_release_packages_are_tag_only_and_prs_keep_read_only_checks": [
+        "tests/test_ci_scope.py::CIScopeTests.test_release_packages_are_tag_only_and_prs_keep_read_only_checks"
+      ],
+      "CIScopeTests.test_release_version_and_package_cache_inputs_follow_the_moved_manifest": [
+        "tests/test_ci_scope.py::CIScopeTests.test_release_version_and_package_cache_inputs_follow_the_moved_manifest"
+      ],
+      "CIScopeTests.test_required_gate_blocks_a_failed_or_missing_word_job": [
+        "tests/test_ci_scope.py::CIScopeTests.test_required_gate_blocks_a_failed_or_missing_word_job"
+      ],
+      "CIScopeTests.test_word_jobs_keep_isolation_unique_artifacts_and_single_cache_writer": [
+        "tests/test_ci_scope.py::CIScopeTests.test_word_jobs_keep_isolation_unique_artifacts_and_single_cache_writer"
+      ],
+      "CIScopeTests.test_word_jobs_run_each_former_word_case_exactly_once": [
+        "tests/test_ci_scope.py::CIScopeTests.test_word_jobs_run_each_former_word_case_exactly_once"
+      ]
+    },
+    "tests/test_desktop_review.py": {
+      "DesktopReviewTests.test_workspace_policy_keeps_existing_drafts_reviewable": [
+        "tests/test_desktop_review.py::DesktopReviewTests.test_workspace_policy_keeps_existing_drafts_reviewable"
+      ]
+    },
+    "tests/test_desktop_updates.py": {
+      "ReleaseLookupTests.test_current_requires_valid_stable_metadata": [
+        "tests/test_desktop_updates.py::ReleaseLookupTests.test_current_requires_valid_stable_metadata"
+      ],
+      "ReleaseLookupTests.test_read_only_lookup_bypasses_windows_installation_configuration": [
+        "tests/test_desktop_updates.py::ReleaseLookupTests.test_read_only_lookup_bypasses_windows_installation_configuration"
+      ],
+      "ReleaseLookupTests.test_same_version_and_approved_windows_manual_path_fetch_metadata_only": [
+        "tests/test_desktop_updates.py::ReleaseLookupTests.test_same_version_and_approved_windows_manual_path_fetch_metadata_only"
+      ],
+      "ReleaseLookupTests.test_transport_invalid_payload_and_size_fail_as_errors": [
+        "tests/test_desktop_updates.py::ReleaseLookupTests.test_transport_invalid_payload_and_size_fail_as_errors"
+      ],
+      "WindowsUpdatesTests.test_install_checks_approval_digest_download_integrity_and_trust_before_launch": [
+        "tests/test_desktop_updates.py::WindowsUpdatesTests.test_install_checks_approval_digest_download_integrity_and_trust_before_launch"
+      ],
+      "WindowsUpdatesTests.test_packaged_unsigned_check_and_approval_never_fetch_installer": [
+        "tests/test_desktop_updates.py::WindowsUpdatesTests.test_packaged_unsigned_check_and_approval_never_fetch_installer"
+      ],
+      "WindowsUpdatesTests.test_rejects_redirect_outside_github_https": [
+        "tests/test_desktop_updates.py::WindowsUpdatesTests.test_rejects_redirect_outside_github_https"
+      ],
+      "WindowsUpdatesTests.test_stable_newer_correct_asset_only": [
+        "tests/test_desktop_updates.py::WindowsUpdatesTests.test_stable_newer_correct_asset_only"
+      ]
+    },
+    "tests/test_document_objects.py": {
+      "DocumentObjectChecks.test_delete_selected_existing_table": [
+        "tests/test_document_objects.py::DocumentObjectChecks.test_delete_selected_existing_table"
+      ],
+      "DocumentObjectChecks.test_existing_adjacent_shapes_are_edited_by_source_address": [
+        "tests/test_document_objects.py::DocumentObjectChecks.test_existing_adjacent_shapes_are_edited_by_source_address"
+      ],
+      "DocumentObjectChecks.test_move_existing_objects_to_text_and_resize_through_the_bridge": [
+        "tests/test_document_objects.py::DocumentObjectChecks.test_move_existing_objects_to_text_and_resize_through_the_bridge"
+      ],
+      "DocumentObjectChecks.test_move_existing_page_objects_through_the_bridge": [
+        "tests/test_document_objects.py::DocumentObjectChecks.test_move_existing_page_objects_through_the_bridge"
+      ],
+      "DocumentObjectChecks.test_native_objects_save_reopen_and_render": [
+        "tests/test_document_objects.py::DocumentObjectChecks.test_native_objects_save_reopen_and_render"
+      ],
+      "DocumentObjectChecks.test_paged_canvas_find_and_replace_keep_pending_text_and_undo": [
+        "tests/test_document_objects.py::DocumentObjectChecks.test_paged_canvas_find_and_replace_keep_pending_text_and_undo"
+      ],
+      "HangulDocumentObjectTests.test_hangul_insertion_preserves_multiline_draft_and_restores_caret": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_hangul_insertion_preserves_multiline_draft_and_restores_caret"
+      ],
+      "HangulDocumentObjectTests.test_hangul_objects_insert_at_the_middle_of_rendered_text": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_hangul_objects_insert_at_the_middle_of_rendered_text"
+      ],
+      "HangulDocumentObjectTests.test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph"
+      ],
+      "HangulDocumentObjectTests.test_move_and_resize_the_selected_hangul_inline_shape": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_move_and_resize_the_selected_hangul_inline_shape"
+      ],
+      "HangulDocumentObjectTests.test_resize_of_a_natively_inserted_hwp_shape_patches_only_its_section": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_resize_of_a_natively_inserted_hwp_shape_patches_only_its_section"
+      ],
+      "HangulPageBreakShapeTests.test_inline_shape_in_page_break_paragraph_takes_canvas_handles": [
+        "tests/test_document_objects.py::HangulPageBreakShapeTests.test_inline_shape_in_page_break_paragraph_takes_canvas_handles"
+      ],
+      "HangulPageBreakShapeTests.test_moving_and_resizing_keep_one_page_break_on_the_host": [
+        "tests/test_document_objects.py::HangulPageBreakShapeTests.test_moving_and_resizing_keep_one_page_break_on_the_host"
+      ],
+      "HangulParagraphBoundaryTests.test_drop_into_gap_reorders_only_the_moving_table": [
+        "tests/test_document_objects.py::HangulParagraphBoundaryTests.test_drop_into_gap_reorders_only_the_moving_table"
+      ],
+      "HangulParagraphBoundaryTests.test_line_break_paragraph_keeps_boundaries_and_each_gap_is_one_band": [
+        "tests/test_document_objects.py::HangulParagraphBoundaryTests.test_line_break_paragraph_keeps_boundaries_and_each_gap_is_one_band"
+      ],
+      "ObjectBoundaryTests.test_docx_shape_moves_within_a_styled_run_without_moving_its_text": [
+        "tests/test_document_objects.py::ObjectBoundaryTests.test_docx_shape_moves_within_a_styled_run_without_moving_its_text"
+      ],
+      "ObjectBoundaryTests.test_wrapped_line_drop_splits_the_native_runs_and_preserves_the_table": [
+        "tests/test_document_objects.py::ObjectBoundaryTests.test_wrapped_line_drop_splits_the_native_runs_and_preserves_the_table"
+      ],
+      "WordDocumentObjectTests.test_adjacent_tables_stay_distinct_in_saved_doc": [
+        "tests/test_document_objects.py::WordDocumentObjectTests.test_adjacent_tables_stay_distinct_in_saved_doc"
+      ],
+      "WordDocumentObjectTests.test_docx_table_width_options_round_trip_as_native_properties": [
+        "tests/test_document_objects.py::WordDocumentObjectTests.test_docx_table_width_options_round_trip_as_native_properties"
+      ]
+    },
+    "tests/test_docx_commands.py": {
+      "DocxCommandTests.test_bookmark_link_and_shape_colors": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_bookmark_link_and_shape_colors"
+      ],
+      "DocxCommandTests.test_bridge_round_trip_with_renderer": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_bridge_round_trip_with_renderer"
+      ],
+      "DocxCommandTests.test_commands_respect_tracking_in_document_settings": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_commands_respect_tracking_in_document_settings"
+      ],
+      "DocxCommandTests.test_common_character_actions_use_the_selected_range": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_common_character_actions_use_the_selected_range"
+      ],
+      "DocxCommandTests.test_native_comment_range_and_part": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_native_comment_range_and_part"
+      ],
+      "DocxCommandTests.test_notes_and_table_description": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_notes_and_table_description"
+      ],
+      "DocxCommandTests.test_numbered_list_continue_restart_and_remove": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_numbered_list_continue_restart_and_remove"
+      ],
+      "DocxCommandTests.test_properties_target_exact_runs_and_preserve_neighbor": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_properties_target_exact_runs_and_preserve_neighbor"
+      ],
+      "DocxCommandTests.test_section_selection_and_protected_or_ambiguous_targets": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_section_selection_and_protected_or_ambiguous_targets"
+      ],
+      "DocxCommandTests.test_text_break_replaces_selection_preserves_runs_and_section": [
+        "tests/test_docx_commands.py::DocxCommandTests.test_text_break_replaces_selection_preserves_runs_and_section"
+      ]
+    },
+    "tests/test_docx_editor_selection.py": {
+      "DocxEditorSelectionTests.test_collapsed_color_is_rejected_and_single_range_keeps_mixed_runs": [
+        "tests/test_docx_editor_selection.py::DocxEditorSelectionTests.test_collapsed_color_is_rejected_and_single_range_keeps_mixed_runs"
+      ],
+      "DocxEditorSelectionTests.test_multiblock_font_and_size_bridge_save_and_reopen": [
+        "tests/test_docx_editor_selection.py::DocxEditorSelectionTests.test_multiblock_font_and_size_bridge_save_and_reopen"
+      ],
+      "DocxEditorSelectionTests.test_multiblock_font_and_size_save_and_render_reopened_docx": [
+        "tests/test_docx_editor_selection.py::DocxEditorSelectionTests.test_multiblock_font_and_size_save_and_render_reopened_docx"
+      ],
+      "DocxEditorSelectionTests.test_multiblock_font_rejects_a_field_without_partially_applying": [
+        "tests/test_docx_editor_selection.py::DocxEditorSelectionTests.test_multiblock_font_rejects_a_field_without_partially_applying"
+      ],
+      "DocxEditorSelectionTests.test_render_and_save_reopen_keeps_native_range_and_prior_version": [
+        "tests/test_docx_editor_selection.py::DocxEditorSelectionTests.test_render_and_save_reopen_keeps_native_range_and_prior_version"
+      ],
+      "DocxEditorSelectionTests.test_reverse_multiblock_color_updates_only_selected_characters": [
+        "tests/test_docx_editor_selection.py::DocxEditorSelectionTests.test_reverse_multiblock_color_updates_only_selected_characters"
+      ],
+      "DocxEditorSelectionTests.test_reverse_multiblock_font_and_size_share_selection_and_history": [
+        "tests/test_docx_editor_selection.py::DocxEditorSelectionTests.test_reverse_multiblock_font_and_size_share_selection_and_history"
+      ]
+    },
+    "tests/test_docx_preview_experiment.py": {
+      "PreviewExperimentTests.test_failed_reuse_discards_partial_pdf_and_retries_identical_bytes": [
+        "tests/test_docx_preview_experiment.py::PreviewExperimentTests.test_failed_reuse_discards_partial_pdf_and_retries_identical_bytes"
+      ],
+      "PreviewExperimentTests.test_merge_is_limited_to_newer_pending_snapshots_of_the_same_target": [
+        "tests/test_docx_preview_experiment.py::PreviewExperimentTests.test_merge_is_limited_to_newer_pending_snapshots_of_the_same_target"
+      ],
+      "PreviewExperimentTests.test_save_failure_preserves_applied_edit_and_rejects_older_commands": [
+        "tests/test_docx_preview_experiment.py::PreviewExperimentTests.test_save_failure_preserves_applied_edit_and_rejects_older_commands"
+      ]
+    },
+    "tests/test_docx_rust_layout.py": {
+      "EligibilityTests.test_accepts_mixed_plain_body_and_rejects_unhandled_layout": [
+        "tests/test_docx_rust_layout.py::EligibilityTests.test_accepts_mixed_plain_body_and_rejects_unhandled_layout"
+      ],
+      "RustRoundTripTests.test_automatic_wrapping_keeps_one_ooxml_paragraph": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_automatic_wrapping_keeps_one_ooxml_paragraph"
+      ],
+      "RustRoundTripTests.test_desktop_reader_and_saved_comparison_use_searchable_native_pages": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_desktop_reader_and_saved_comparison_use_searchable_native_pages"
+      ],
+      "RustRoundTripTests.test_exact_font_variant_and_paragraph_alignment_use_rust_geometry": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_exact_font_variant_and_paragraph_alignment_use_rust_geometry"
+      ],
+      "RustRoundTripTests.test_first_open_partial_format_undo_redo_and_fresh_reopen": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_first_open_partial_format_undo_redo_and_fresh_reopen"
+      ],
+      "RustRoundTripTests.test_font_policy_refreshes_page_locations_and_search_index": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_font_policy_refreshes_page_locations_and_search_index"
+      ],
+      "RustRoundTripTests.test_kept_chain_uses_existing_converter": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_kept_chain_uses_existing_converter"
+      ],
+      "RustRoundTripTests.test_kept_pair_reflows_downstream_and_reuses_saved_frame": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_kept_pair_reflows_downstream_and_reuses_saved_frame"
+      ],
+      "RustRoundTripTests.test_reopen_rebuilds_when_saved_bytes_or_font_policy_differ": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_reopen_rebuilds_when_saved_bytes_or_font_policy_differ"
+      ],
+      "RustRoundTripTests.test_soft_and_hard_break_with_real_page_transition": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_soft_and_hard_break_with_real_page_transition"
+      ],
+      "RustRoundTripTests.test_unsupported_table_uses_converter_and_sentinel_records_it": [
+        "tests/test_docx_rust_layout.py::RustRoundTripTests.test_unsupported_table_uses_converter_and_sentinel_records_it"
+      ]
+    },
+    "tests/test_docx_tracked_changes.py": {
+      "DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx": [
+        "tests/test_docx_tracked_changes.py::DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx"
+      ],
+      "DocxTrackedChangeTests.test_four_decisions_preserve_other_changes_and_untouched_parts": [
+        "tests/test_docx_tracked_changes.py::DocxTrackedChangeTests.test_four_decisions_preserve_other_changes_and_untouched_parts"
+      ],
+      "DocxTrackedChangeTests.test_mcp_lists_edits_reopens_and_checks_the_branch_head": [
+        "tests/test_docx_tracked_changes.py::DocxTrackedChangeTests.test_mcp_lists_edits_reopens_and_checks_the_branch_head"
+      ],
+      "DocxTrackedChangeTests.test_restricted_and_unsupported_inputs_are_refused": [
+        "tests/test_docx_tracked_changes.py::DocxTrackedChangeTests.test_restricted_and_unsupported_inputs_are_refused"
+      ]
+    },
+    "tests/test_engine_contract.py": {
+      "EngineContractTests.test_default_server_initializes_workspace_and_lists_all_tools": [
+        "qa/engine_contracts/compatibility/test_engine_contract.py::EngineContractTests.test_default_server_initializes_workspace_and_lists_all_tools"
+      ],
+      "EngineContractTests.test_each_entry_point_reads_only_the_selected_workspace": [
+        "qa/engine_contracts/compatibility/test_engine_contract.py::EngineContractTests.test_each_entry_point_reads_only_the_selected_workspace"
+      ],
+      "EngineContractTests.test_invalid_input_and_missing_records_report_errors": [
+        "qa/engine_contracts/compatibility/test_engine_contract.py::EngineContractTests.test_invalid_input_and_missing_records_report_errors"
+      ],
+      "EngineContractTests.test_read_only_server_denies_writes_and_unknown_options": [
+        "qa/engine_contracts/compatibility/test_engine_contract.py::EngineContractTests.test_read_only_server_denies_writes_and_unknown_options"
+      ],
+      "EngineContractTests.test_representative_reads_match_between_stdio_and_cli": [
+        "qa/engine_contracts/compatibility/test_engine_contract.py::EngineContractTests.test_representative_reads_match_between_stdio_and_cli"
+      ],
+      "EngineContractTests.test_stdio_initialization_and_read_only_tool_schemas": [
+        "qa/engine_contracts/compatibility/test_engine_contract.py::EngineContractTests.test_stdio_initialization_and_read_only_tool_schemas"
+      ]
+    },
+    "tests/test_entrypoint_integration.py": {
+      "EngineLocationTests.test_pdf_and_docx_workers_build_from_the_desktop_manifest_and_engine_sources": [
+        "tests/test_entrypoint_integration.py::EngineLocationTests.test_pdf_and_docx_workers_build_from_the_desktop_manifest_and_engine_sources"
+      ],
+      "EngineLocationTests.test_version_reader_binary_defaults_to_engines": [
+        "tests/test_entrypoint_integration.py::EngineLocationTests.test_version_reader_binary_defaults_to_engines"
+      ],
+      "EntrypointIntegrationTests.test_published_launchers_run_entrypoints_through_use_cases": [
+        "tests/test_entrypoint_integration.py::EntrypointIntegrationTests.test_published_launchers_run_entrypoints_through_use_cases"
+      ]
+    },
+    "tests/test_font_policy.py": {
+      "FontPolicyTests.test_editor_keeps_pdf_baselines_at_source_character_offsets": [
+        "tests/test_font_policy.py::FontPolicyTests.test_editor_keeps_pdf_baselines_at_source_character_offsets"
+      ],
+      "FontPolicyTests.test_editor_loads_matching_nanum_faces_without_system_fonts": [
+        "tests/test_font_policy.py::FontPolicyTests.test_editor_loads_matching_nanum_faces_without_system_fonts"
+      ],
+      "FontPolicyTests.test_editor_resolves_rendered_font_face_and_installed_fallback": [
+        "tests/test_font_policy.py::FontPolicyTests.test_editor_resolves_rendered_font_face_and_installed_fallback"
+      ],
+      "FontPolicyTests.test_editor_retains_mixed_font_spans_across_spaces": [
+        "tests/test_font_policy.py::FontPolicyTests.test_editor_retains_mixed_font_spans_across_spaces"
+      ],
+      "FontPolicyTests.test_fontconfig_and_cache_key_change_with_user_rules": [
+        "tests/test_font_policy.py::FontPolicyTests.test_fontconfig_and_cache_key_change_with_user_rules"
+      ],
+      "FontPolicyTests.test_office_profile_uses_declared_fonts_but_preserves_embedded_families": [
+        "tests/test_font_policy.py::FontPolicyTests.test_office_profile_uses_declared_fonts_but_preserves_embedded_families"
+      ],
+      "FontPolicyTests.test_office_profiles_disable_active_content_and_link_refresh": [
+        "tests/test_font_policy.py::FontPolicyTests.test_office_profiles_disable_active_content_and_link_refresh"
+      ],
+      "FontPolicyTests.test_preserves_installed_font_and_selects_script_fallback": [
+        "tests/test_font_policy.py::FontPolicyTests.test_preserves_installed_font_and_selects_script_fallback"
+      ]
+    },
+    "tests/test_format_migration.py": {
+      "FormatMigrationTests.test_compatible_exports_use_the_format_engine": [
+        "tests/test_format_migration.py::FormatMigrationTests.test_compatible_exports_use_the_format_engine"
+      ],
+      "FormatMigrationTests.test_export_route": [
+        "tests/test_format_migration.py::FormatMigrationTests.test_export_route"
+      ],
+      "FormatMigrationTests.test_mock_route": [
+        "tests/test_format_migration.py::FormatMigrationTests.test_mock_route"
+      ],
+      "FormatMigrationTests.test_real_engine_roundtrip_and_render_export": [
+        "qa/engine_contracts/format_regressions/test_format_replay.py::FormatMigrationTests.test_real_engine_roundtrip_and_render_export"
+      ],
+      "FormatMigrationTests.test_revision_pdf_edit_uses_format_port_with_source_and_page_metadata": [
+        "tests/test_format_migration.py::FormatMigrationTests.test_revision_pdf_edit_uses_format_port_with_source_and_page_metadata"
+      ],
+      "FormatMigrationTests.test_special_edits_use_format_ports": [
+        "tests/test_format_migration.py::FormatMigrationTests.test_special_edits_use_format_ports"
+      ],
+      "FormatMigrationTests.test_worker_contract": [
+        "tests/test_format_migration.py::FormatMigrationTests.test_worker_contract"
+      ]
+    },
+    "tests/test_hangul_continuous_pages.py": {
+      "HangulContinuousPagesTests.test_page_geometry_grows_and_undo_restores_it": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_page_geometry_grows_and_undo_restores_it"
+      ],
+      "HangulContinuousPagesTests.test_passive_frames_keep_the_active_revision_page_and_cell_coordinates": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_passive_frames_keep_the_active_revision_page_and_cell_coordinates"
+      ],
+      "HangulContinuousPagesTests.test_resident_body_then_hwp_cell_requires_an_exact_regenerated_preview": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_resident_body_then_hwp_cell_requires_an_exact_regenerated_preview"
+      ]
+    },
+    "tests/test_hangul_format.py": {
+      "HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break"
+      ],
+      "HangulFormattingTests.test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen"
+      ],
+      "HangulFormattingTests.test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs"
+      ],
+      "HangulFormattingTests.test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen"
+      ],
+      "HangulFormattingTests.test_language_font_round_trip_keeps_other_slots_and_adjacent_content": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_language_font_round_trip_keeps_other_slots_and_adjacent_content"
+      ],
+      "HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen"
+      ],
+      "HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save"
+      ]
+    },
+    "tests/test_hangul_merge_preservation.py": {
+      "CompatibilityWrappers.test_published_modules_alias_the_active_implementations": [
+        "tests/test_hangul_merge_preservation.py::CompatibilityWrappers.test_published_modules_alias_the_active_implementations"
+      ],
+      "HwpResizeRouting.test_resize_is_not_absorbed_into_the_deferred_resident_journal": [
+        "tests/test_hangul_merge_preservation.py::HwpResizeRouting.test_resize_is_not_absorbed_into_the_deferred_resident_journal"
+      ],
+      "HwpResizeRouting.test_wrapped_range_resize_stays_on_the_native_worker": [
+        "tests/test_hangul_merge_preservation.py::HwpResizeRouting.test_wrapped_range_resize_stays_on_the_native_worker"
+      ],
+      "NativeResizeContract.test_sizes_is_one_serialized_edit_at_the_next_revision": [
+        "tests/test_hangul_merge_preservation.py::NativeResizeContract.test_sizes_is_one_serialized_edit_at_the_next_revision"
+      ],
+      "ResidentSaveFrame.test_resident_revision_frame_is_committed_under_the_saved_digest": [
+        "tests/test_hangul_merge_preservation.py::ResidentSaveFrame.test_resident_revision_frame_is_committed_under_the_saved_digest"
+      ],
+      "ResidentSaveFrame.test_stale_frame_is_not_reused_for_the_saved_version": [
+        "tests/test_hangul_merge_preservation.py::ResidentSaveFrame.test_stale_frame_is_not_reused_for_the_saved_version"
+      ]
+    },
+    "tests/test_hangul_native_draft.py": {
+      "NativeDraftFrames.test_composition_cancel_commit_and_reopen": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_composition_cancel_commit_and_reopen"
+      ],
+      "NativeDraftFrames.test_existing_breaks_use_resident_renderer_until_reopen": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_existing_breaks_use_resident_renderer_until_reopen"
+      ],
+      "NativeDraftFrames.test_late_color_edit_keeps_prefix_layout_and_pixels": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_late_color_edit_keeps_prefix_layout_and_pixels"
+      ],
+      "NativeDraftFrames.test_page_break_keeps_inline_shape_handle_in_both_formats": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_page_break_keeps_inline_shape_handle_in_both_formats"
+      ],
+      "NativeDraftFrames.test_reflow_with_inline_table_host_uses_resident_fragments": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_reflow_with_inline_table_host_uses_resident_fragments"
+      ],
+      "NativeDraftFrames.test_resident_revision_replays_after_worker_exit_and_failed_save": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_resident_revision_replays_after_worker_exit_and_failed_save"
+      ]
+    },
+    "tests/test_hangul_native_edits.py": {
+      "ExistingSoftBreaks.test_hwpx_checkpoint_keeps_original_header_and_sibling_controls": [
+        "tests/test_hangul_native_edits.py::ExistingSoftBreaks.test_hwpx_checkpoint_keeps_original_header_and_sibling_controls"
+      ],
+      "ExistingSoftBreaks.test_plain_text_can_be_edited_on_either_side_of_the_break": [
+        "tests/test_hangul_native_edits.py::ExistingSoftBreaks.test_plain_text_can_be_edited_on_either_side_of_the_break"
+      ],
+      "ExistingSoftBreaks.test_source_proof_excludes_controls_the_engine_may_normalize": [
+        "tests/test_hangul_native_edits.py::ExistingSoftBreaks.test_source_proof_excludes_controls_the_engine_may_normalize"
+      ],
+      "NativeFormatRouting.test_collapsed_size_applies_to_whole_paragraph": [
+        "tests/test_hangul_native_edits.py::NativeFormatRouting.test_collapsed_size_applies_to_whole_paragraph"
+      ],
+      "NativeFormatRouting.test_invalid_or_collapsed_color_is_not_sent": [
+        "tests/test_hangul_native_edits.py::NativeFormatRouting.test_invalid_or_collapsed_color_is_not_sent"
+      ],
+      "NativeFormatRouting.test_size_and_color_use_resident_worker": [
+        "tests/test_hangul_native_edits.py::NativeFormatRouting.test_size_and_color_use_resident_worker"
+      ],
+      "NativeTextRouting.test_explicit_replacement_keeps_the_selected_repeated_glyph_boundary": [
+        "tests/test_hangul_native_edits.py::NativeTextRouting.test_explicit_replacement_keeps_the_selected_repeated_glyph_boundary"
+      ],
+      "NativeTextRouting.test_insert_and_delete_ranges": [
+        "tests/test_hangul_native_edits.py::NativeTextRouting.test_insert_and_delete_ranges"
+      ],
+      "NativeTextRouting.test_native_text_checkpoint_keeps_the_original_header_when_effect_order_changes": [
+        "tests/test_hangul_native_edits.py::NativeTextRouting.test_native_text_checkpoint_keeps_the_original_header_when_effect_order_changes"
+      ],
+      "NativeTextRouting.test_replacement_sends_minimal_range_and_same_revision_caret": [
+        "tests/test_hangul_native_edits.py::NativeTextRouting.test_replacement_sends_minimal_range_and_same_revision_caret"
+      ],
+      "NativeTextRouting.test_required_renderer_failure_stops_body_confirmation": [
+        "tests/test_hangul_native_edits.py::NativeTextRouting.test_required_renderer_failure_stops_body_confirmation"
+      ],
+      "NativeTextRouting.test_text_edit_may_not_touch_header": [
+        "tests/test_hangul_native_edits.py::NativeTextRouting.test_text_edit_may_not_touch_header"
+      ],
+      "NativeTextRouting.test_unrelated_part_change_falls_back_and_closes_worker": [
+        "tests/test_hangul_native_edits.py::NativeTextRouting.test_unrelated_part_change_falls_back_and_closes_worker"
+      ],
+      "NativeTextRouting.test_unsupported_text_stays_on_legacy_path": [
+        "tests/test_hangul_native_edits.py::NativeTextRouting.test_unsupported_text_stays_on_legacy_path"
+      ],
+      "ResidentProtocolTests.test_deferred_wire_edit_has_no_bytes_and_checkpoint_is_revision_bound": [
+        "tests/test_hangul_native_edits.py::ResidentProtocolTests.test_deferred_wire_edit_has_no_bytes_and_checkpoint_is_revision_bound"
+      ],
+      "ResidentProtocolTests.test_patch_copies_only_the_revision_bound_rectangle": [
+        "tests/test_hangul_native_edits.py::ResidentProtocolTests.test_patch_copies_only_the_revision_bound_rectangle"
+      ]
+    },
+    "tests/test_hangul_paragraph_break.py": {
+      "DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx"
+      ],
+      "SplitStructureTests.test_line_break_lost_format_or_new_paragraph_style_is_rejected": [
+        "tests/test_hangul_paragraph_break.py::SplitStructureTests.test_line_break_lost_format_or_new_paragraph_style_is_rejected"
+      ],
+      "SplitStructureTests.test_paragraph_with_inline_tab_or_bad_caret_is_not_split": [
+        "tests/test_hangul_paragraph_break.py::SplitStructureTests.test_paragraph_with_inline_tab_or_bad_caret_is_not_split"
+      ],
+      "SplitStructureTests.test_shift_enter_line_break_counts_as_one_caret_position": [
+        "tests/test_hangul_paragraph_break.py::SplitStructureTests.test_shift_enter_line_break_counts_as_one_caret_position"
+      ],
+      "SplitStructureTests.test_split_keeps_characters_styles_and_paragraph_format": [
+        "tests/test_hangul_paragraph_break.py::SplitStructureTests.test_split_keeps_characters_styles_and_paragraph_format"
+      ]
+    },
+    "tests/test_hangul_table_cells.py": {
+      "HangulTableCellTests.test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles"
+      ],
+      "HangulTableCellTests.test_cell_layout_roundtrip_regular_and_merged_in_both_formats": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_cell_layout_roundtrip_regular_and_merged_in_both_formats"
+      ],
+      "HangulTableCellTests.test_edit_exact_cell_save_and_reopen_both_formats": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_edit_exact_cell_save_and_reopen_both_formats"
+      ],
+      "HangulTableCellTests.test_merge_and_split_preserve_order_and_styles_in_both_formats": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_merge_and_split_preserve_order_and_styles_in_both_formats"
+      ],
+      "HangulTableCellTests.test_native_row_and_column_edits_move_only_the_intended_cells": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_native_row_and_column_edits_move_only_the_intended_cells"
+      ],
+      "HangulTableCellTests.test_range_format_and_table_page_mode_save_and_reopen_in_both_formats": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_range_format_and_table_page_mode_save_and_reopen_in_both_formats"
+      ],
+      "HangulTableCellTests.test_repeated_header_toggles_second_page_in_both_formats": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_repeated_header_toggles_second_page_in_both_formats"
+      ],
+      "HangulTableCellTests.test_subdivide_one_regular_cell_in_both_formats": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_subdivide_one_regular_cell_in_both_formats"
+      ],
+      "HangulTableCellTests.test_unsafe_tables_are_blocked_without_changing_the_snapshot": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_unsafe_tables_are_blocked_without_changing_the_snapshot"
+      ]
+    },
+    "tests/test_hangul_table_clipboard.py": {
+      "HangulTableClipboardTests.test_cross_format_and_style_mismatch_are_rejected": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_clipboard_roundtrip.py::HangulTableClipboardTests.test_cross_format_and_style_mismatch_are_rejected"
+      ],
+      "HangulTableClipboardTests.test_native_shortcuts_copy_cut_and_paste_whole_tables": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_clipboard_roundtrip.py::HangulTableClipboardTests.test_native_shortcuts_copy_cut_and_paste_whole_tables"
+      ],
+      "HangulTableClipboardTests.test_protected_cells_are_not_copied_as_tables": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_clipboard_roundtrip.py::HangulTableClipboardTests.test_protected_cells_are_not_copied_as_tables"
+      ]
+    },
+    "tests/test_hangul_text_edit_preservation.py": {
+      "HangulRangePreservationTests.test_color_on_later_part_of_same_line": [
+        "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_color_on_later_part_of_same_line"
+      ],
+      "HangulRangePreservationTests.test_color_on_other_line": [
+        "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_color_on_other_line"
+      ],
+      "HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages"
+      ],
+      "HangulRangePreservationTests.test_rendered_later_line_size_and_reopened_version": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_rendered_later_line_size_and_reopened_version"
+      ],
+      "HangulRangePreservationTests.test_size_on_later_part_of_same_line": [
+        "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_size_on_later_part_of_same_line"
+      ],
+      "HangulRangePreservationTests.test_size_on_other_line": [
+        "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_size_on_other_line"
+      ],
+      "HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property"
+      ]
+    },
+    "tests/test_inline_table_cells.py": {
+      "InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save": [
+        "tests/test_inline_table_cells.py::InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save"
+      ],
+      "InlineTableCellTests.test_docx_refuses_complex_or_write_protected_cells": [
+        "tests/test_inline_table_cells.py::InlineTableCellTests.test_docx_refuses_complex_or_write_protected_cells"
+      ],
+      "InlineTableCellTests.test_hwp_and_hwpx_distinct_cells_and_empty_save": [
+        "qa/engine_contracts/hangul_regressions/test_hangul_inline_cells.py::HangulInlineCellTests.test_hwp_and_hwpx_distinct_cells_and_empty_save"
+      ],
+      "InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells": [
+        "tests/test_inline_table_cells.py::InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells"
+      ]
+    },
+    "tests/test_installed_text_qa.py": {
+      "InstalledTextQaTests.test_required_cases_cover_every_supported_extension": [
+        "tests/test_installed_text_qa.py::InstalledTextQaTests.test_required_cases_cover_every_supported_extension"
+      ],
+      "InstalledTextQaTests.test_requires_both_app_versions_both_exact_packages_and_every_result": [
+        "tests/test_installed_text_qa.py::InstalledTextQaTests.test_requires_both_app_versions_both_exact_packages_and_every_result"
+      ]
+    },
+    "tests/test_layout_native_entrypoints.py": {
+      "NativeEntrypointParityTests.test_range_resize_preserves_earlier_lines_and_reflows_hwp": [
+        "qa/engine_contracts/hangul_native/test_layout_native_entrypoints.py::NativeEntrypointParityTests.test_range_resize_preserves_earlier_lines_and_reflows_hwp"
+      ],
+      "NativeEntrypointParityTests.test_synthetic_saved_web_mcp_and_desktop_use_one_layout": [
+        "qa/engine_contracts/hangul_native/test_layout_native_entrypoints.py::NativeEntrypointParityTests.test_synthetic_saved_web_mcp_and_desktop_use_one_layout"
+      ]
+    },
+    "tests/test_layout_use_cases.py": {
+      "LayoutEngineContractTests.test_double_contract": [
+        "tests/test_layout_use_cases.py::LayoutEngineContractTests.test_double_contract"
+      ],
+      "LayoutEngineContractTests.test_installed_worker_discovery_honors_an_explicit_override": [
+        "tests/test_layout_use_cases.py::LayoutEngineContractTests.test_installed_worker_discovery_honors_an_explicit_override"
+      ],
+      "LayoutEngineContractTests.test_native_worker_contract": [
+        "qa/engine_contracts/hangul_native/test_layout_native_entrypoints.py::NativeEntrypointParityTests.test_native_worker_contract"
+      ],
+      "LayoutEngineContractTests.test_signed_package_falls_back_before_opening_the_worker": [
+        "tests/test_layout_use_cases.py::LayoutEngineContractTests.test_signed_package_falls_back_before_opening_the_worker"
+      ],
+      "LayoutEntrypointTests.test_preview_info_reports_the_layout_engine": [
+        "tests/test_layout_use_cases.py::LayoutEntrypointTests.test_preview_info_reports_the_layout_engine"
+      ],
+      "LayoutEntrypointTests.test_render_page_uses_the_shared_layout_and_reports_fallbacks": [
+        "tests/test_layout_use_cases.py::LayoutEntrypointTests.test_render_page_uses_the_shared_layout_and_reports_fallbacks"
+      ],
+      "SavedLayoutUnitTests.test_fallback_reasons_protect_the_original_and_skip_the_engine": [
+        "tests/test_layout_use_cases.py::SavedLayoutUnitTests.test_fallback_reasons_protect_the_original_and_skip_the_engine"
+      ],
+      "SavedLayoutUnitTests.test_least_recently_used_sessions_close": [
+        "tests/test_layout_use_cases.py::SavedLayoutUnitTests.test_least_recently_used_sessions_close"
+      ],
+      "SavedLayoutUnitTests.test_matching_mode_falls_back_when_the_page_list_disagrees": [
+        "tests/test_layout_use_cases.py::SavedLayoutUnitTests.test_matching_mode_falls_back_when_the_page_list_disagrees"
+      ],
+      "SavedLayoutUnitTests.test_page_range_is_enforced_from_the_engine_page_count": [
+        "tests/test_layout_use_cases.py::SavedLayoutUnitTests.test_page_range_is_enforced_from_the_engine_page_count"
+      ],
+      "SavedLayoutUnitTests.test_pdf_and_png_share_the_session_and_drop_it_on_failure": [
+        "tests/test_layout_use_cases.py::SavedLayoutUnitTests.test_pdf_and_png_share_the_session_and_drop_it_on_failure"
+      ],
+      "SavedLayoutUnitTests.test_render_failure_closes_the_session_and_reports_the_reason": [
+        "tests/test_layout_use_cases.py::SavedLayoutUnitTests.test_render_failure_closes_the_session_and_reports_the_reason"
+      ],
+      "SavedLayoutUnitTests.test_saved_pages_cache_by_sha_and_policy_and_reuse_the_memory_session": [
+        "tests/test_layout_use_cases.py::SavedLayoutUnitTests.test_saved_pages_cache_by_sha_and_policy_and_reuse_the_memory_session"
+      ]
+    },
+    "tests/test_legacy_slides.py": {
+      "LegacySlideTests.test_comparison_aligns_moved_hidden_slide_by_id": [
+        "tests/test_legacy_slides.py::LegacySlideTests.test_comparison_aligns_moved_hidden_slide_by_id"
+      ],
+      "LegacySlideTests.test_damaged_or_foreign_input_is_not_supported": [
+        "tests/test_legacy_slides.py::LegacySlideTests.test_damaged_or_foreign_input_is_not_supported"
+      ],
+      "LegacySlideTests.test_desktop_view_opens_and_compares_two_versions": [
+        "tests/test_legacy_slides.py::LegacySlideTests.test_desktop_view_opens_and_compares_two_versions"
+      ],
+      "LegacySlideTests.test_parser_reads_text_order_and_hidden_state": [
+        "tests/test_legacy_slides.py::LegacySlideTests.test_parser_reads_text_order_and_hidden_state"
+      ],
+      "LegacySlideTests.test_supported_extraction_uses_slide_records_without_converter": [
+        "tests/test_legacy_slides.py::LegacySlideTests.test_supported_extraction_uses_slide_records_without_converter"
+      ],
+      "LegacySlideTests.test_unsupported_deck_keeps_existing_path_and_original": [
+        "tests/test_legacy_slides.py::LegacySlideTests.test_unsupported_deck_keeps_existing_path_and_original"
+      ]
+    },
+    "tests/test_legacy_word_objects.py": {
+      "LegacyObjectBridgeTests.test_picture_and_shape_edits_survive_native_doc_save_and_reopen": [
+        "tests/test_legacy_word_objects.py::LegacyObjectBridgeTests.test_picture_and_shape_edits_survive_native_doc_save_and_reopen"
+      ],
+      "LegacyObjectModelTests.test_embed_replace_resize_position_and_delete_one_picture": [
+        "tests/test_legacy_word_objects.py::LegacyObjectModelTests.test_embed_replace_resize_position_and_delete_one_picture"
+      ],
+      "LegacyObjectModelTests.test_shape_paint_targets_the_selected_identical_shape": [
+        "tests/test_legacy_word_objects.py::LegacyObjectModelTests.test_shape_paint_targets_the_selected_identical_shape"
+      ]
+    },
+    "tests/test_legacy_word_review.py": {
+      "LegacyWordReviewTests.test_protection_blocks_editing_and_failed_round_trip_creates_no_version": [
+        "tests/test_legacy_word_review.py::LegacyWordReviewTests.test_protection_blocks_editing_and_failed_round_trip_creates_no_version"
+      ],
+      "LegacyWordReviewTests.test_review_resolution_checks_binary_even_after_removing_the_last_mark": [
+        "tests/test_legacy_word_review.py::LegacyWordReviewTests.test_review_resolution_checks_binary_even_after_removing_the_last_mark"
+      ],
+      "LegacyWordReviewTests.test_track_undo_review_and_reopen_doc_with_form_and_format": [
+        "tests/test_legacy_word_review.py::LegacyWordReviewTests.test_track_undo_review_and_reopen_doc_with_form_and_format"
+      ],
+      "LegacyWordReviewTests.test_turning_off_tracking_checks_binary_even_without_marks_or_forms": [
+        "tests/test_legacy_word_review.py::LegacyWordReviewTests.test_turning_off_tracking_checks_binary_even_without_marks_or_forms"
+      ]
+    },
+    "tests/test_legacy_word_structure.py": {
+      "LegacyWordTests.test_canvas_structure_save_and_independent_reopen": [
+        "tests/test_legacy_word_structure.py::LegacyWordTests.test_canvas_structure_save_and_independent_reopen"
+      ],
+      "LegacyWordTests.test_cli_links_live_fields_and_notes": [
+        "tests/test_legacy_word_structure.py::LegacyWordTests.test_cli_links_live_fields_and_notes"
+      ],
+      "LegacyWordTests.test_cover_blank_page_and_loss_leave_original_unchanged": [
+        "tests/test_legacy_word_structure.py::LegacyWordTests.test_cover_blank_page_and_loss_leave_original_unchanged"
+      ],
+      "LegacyWordTests.test_multi_section_edit_keeps_other_sections_and_objects": [
+        "tests/test_legacy_word_structure.py::LegacyWordTests.test_multi_section_edit_keeps_other_sections_and_objects"
+      ]
+    },
+    "tests/test_legacy_word_tables.py": {
+      "LegacyTableBridgeTests.test_desktop_bridge_draft_export_and_independent_reopen": [
+        "tests/test_legacy_word_tables.py::LegacyTableBridgeTests.test_desktop_bridge_draft_export_and_independent_reopen"
+      ],
+      "TableModelTests.test_merge_split_moves_text_in_order_and_keeps_neighbors": [
+        "tests/test_legacy_word_tables.py::TableModelTests.test_merge_split_moves_text_in_order_and_keeps_neighbors"
+      ],
+      "TableModelTests.test_sort_keeps_header_and_rows_together_and_split_keeps_order": [
+        "tests/test_legacy_word_tables.py::TableModelTests.test_sort_keeps_header_and_rows_together_and_split_keeps_order"
+      ],
+      "TableModelTests.test_table_guard_rejects_text_or_geometry_loss": [
+        "tests/test_legacy_word_tables.py::TableModelTests.test_table_guard_rejects_text_or_geometry_loss"
+      ]
+    },
+    "tests/test_legacy_word_text.py": {
+      "LegacyWordPackageTests.test_case_conversion_across_runs_preserves_context_and_interleaved_styles": [
+        "tests/test_legacy_word_text.py::LegacyWordPackageTests.test_case_conversion_across_runs_preserves_context_and_interleaved_styles"
+      ],
+      "LegacyWordPackageTests.test_character_mark_toggle_uses_selected_runs_and_leaves_neighbors": [
+        "tests/test_legacy_word_text.py::LegacyWordPackageTests.test_character_mark_toggle_uses_selected_runs_and_leaves_neighbors"
+      ],
+      "LegacyWordPackageTests.test_default_font_changes_only_default_style": [
+        "tests/test_legacy_word_text.py::LegacyWordPackageTests.test_default_font_changes_only_default_style"
+      ],
+      "LegacyWordPackageTests.test_length_changing_commands_restore_each_history_selection": [
+        "tests/test_legacy_word_text.py::LegacyWordPackageTests.test_length_changing_commands_restore_each_history_selection"
+      ],
+      "LegacyWordPackageTests.test_numbering_is_added_to_a_package_without_a_list": [
+        "tests/test_legacy_word_text.py::LegacyWordPackageTests.test_numbering_is_added_to_a_package_without_a_list"
+      ],
+      "LegacyWordPackageTests.test_rich_paste_policies_move_exact_text_and_preserve_link_destination_and_suffix": [
+        "tests/test_legacy_word_text.py::LegacyWordPackageTests.test_rich_paste_policies_move_exact_text_and_preserve_link_destination_and_suffix"
+      ],
+      "LegacyWordTextTests.test_case_conversion_updates_the_selection_and_preserves_runs_in_doc": [
+        "tests/test_legacy_word_text.py::LegacyWordTextTests.test_case_conversion_updates_the_selection_and_preserves_runs_in_doc"
+      ],
+      "LegacyWordTextTests.test_lists_style_paragraph_and_replace_current_round_trip": [
+        "tests/test_legacy_word_text.py::LegacyWordTextTests.test_lists_style_paragraph_and_replace_current_round_trip"
+      ],
+      "LegacyWordTextTests.test_rich_clipboard_and_named_style_round_trip": [
+        "tests/test_legacy_word_text.py::LegacyWordTextTests.test_rich_clipboard_and_named_style_round_trip"
+      ],
+      "LegacyWordTextTests.test_selected_format_paint_and_history_round_trip": [
+        "tests/test_legacy_word_text.py::LegacyWordTextTests.test_selected_format_paint_and_history_round_trip"
+      ]
+    },
+    "tests/test_mcp_document_tools.py": {
+      "DocumentToolTests.test_move_via_mcp_saves_a_pending_draft_and_preserves_the_original": [
+        "tests/test_mcp_document_tools.py::DocumentToolTests.test_move_via_mcp_saves_a_pending_draft_and_preserves_the_original"
+      ],
+      "DocumentToolTests.test_recorded_insertion_returns_a_real_mcp_image_and_export_is_exclusive": [
+        "tests/test_mcp_document_tools.py::DocumentToolTests.test_recorded_insertion_returns_a_real_mcp_image_and_export_is_exclusive"
+      ]
+    },
+    "tests/test_odp_native.py": {
+      "NativeOdpTests.test_native_block_ids_map_to_the_matching_converted_paragraph": [
+        "tests/test_odp_native.py::NativeOdpTests.test_native_block_ids_map_to_the_matching_converted_paragraph"
+      ],
+      "NativeOdpTests.test_open_and_compare_two_versions_without_converter": [
+        "tests/test_odp_native.py::NativeOdpTests.test_open_and_compare_two_versions_without_converter"
+      ],
+      "NativeOdpTests.test_out_of_scope_odp_keeps_existing_handling_and_original": [
+        "tests/test_odp_native.py::NativeOdpTests.test_out_of_scope_odp_keeps_existing_handling_and_original"
+      ],
+      "NativeOdpTests.test_parser_reads_stored_order_hidden_state_and_slide_text_only": [
+        "tests/test_odp_native.py::NativeOdpTests.test_parser_reads_stored_order_hidden_state_and_slide_text_only"
+      ],
+      "NativeOdpTests.test_save_as_odp_and_reopen_in_a_clean_database": [
+        "tests/test_odp_native.py::NativeOdpTests.test_save_as_odp_and_reopen_in_a_clean_database"
+      ],
+      "NativeOdpTests.test_text_and_slide_order_are_detected_independently": [
+        "tests/test_odp_native.py::NativeOdpTests.test_text_and_slide_order_are_detected_independently"
+      ]
+    },
+    "tests/test_odp_native_edit.py": {
+      "NativeODPReplaceTests.test_app_new_version_save_and_clean_reopen": [
+        "tests/test_odp_native_edit.py::NativeODPReplaceTests.test_app_new_version_save_and_clean_reopen"
+      ],
+      "NativeODPReplaceTests.test_macro_package_keeps_existing_refusal_without_converter": [
+        "tests/test_odp_native_edit.py::NativeODPReplaceTests.test_macro_package_keeps_existing_refusal_without_converter"
+      ],
+      "NativeODPReplaceTests.test_single_node_replace_runs_without_converter": [
+        "tests/test_odp_native_edit.py::NativeODPReplaceTests.test_single_node_replace_runs_without_converter"
+      ],
+      "NativeODPReplaceTests.test_unsupported_edits_use_existing_path": [
+        "tests/test_odp_native_edit.py::NativeODPReplaceTests.test_unsupported_edits_use_existing_path"
+      ]
+    },
+    "tests/test_ods_direct_read.py": {
+      "OdsDirectReadTests.test_cell_limit_still_applies_to_repeated_values": [
+        "tests/test_ods_direct_read.py::OdsDirectReadTests.test_cell_limit_still_applies_to_repeated_values"
+      ],
+      "OdsDirectReadTests.test_converter_discovery_failure_is_a_non_destructive_message_only_for_unsupported_input": [
+        "tests/test_ods_direct_read.py::OdsDirectReadTests.test_converter_discovery_failure_is_a_non_destructive_message_only_for_unsupported_input"
+      ],
+      "OdsDirectReadTests.test_default_build_keeps_the_converter_until_installed_builds_pass": [
+        "tests/test_ods_direct_read.py::OdsDirectReadTests.test_default_build_keeps_the_converter_until_installed_builds_pass"
+      ],
+      "OdsDirectReadTests.test_desktop_web_and_mcp_entry_points_share_the_direct_reader": [
+        "tests/test_ods_direct_read.py::OdsDirectReadTests.test_desktop_web_and_mcp_entry_points_share_the_direct_reader"
+      ],
+      "OdsDirectReadTests.test_editing_still_uses_the_existing_conversion": [
+        "tests/test_ods_direct_read.py::OdsDirectReadTests.test_editing_still_uses_the_existing_conversion"
+      ],
+      "OdsDirectReadTests.test_reader_matches_sheets_cells_repeats_and_merges_without_converter": [
+        "tests/test_ods_direct_read.py::OdsDirectReadTests.test_reader_matches_sheets_cells_repeats_and_merges_without_converter"
+      ],
+      "OdsDirectReadTests.test_unchanged_same_format_save_reopens_with_identical_bytes": [
+        "tests/test_ods_direct_read.py::OdsDirectReadTests.test_unchanged_same_format_save_reopens_with_identical_bytes"
+      ],
+      "OdsDirectReadTests.test_unsupported_inputs_keep_the_existing_converter_path": [
+        "tests/test_ods_direct_read.py::OdsDirectReadTests.test_unsupported_inputs_keep_the_existing_converter_path"
+      ]
+    },
+    "tests/test_office_blocks.py": {
+      "OfficeBlockTests.test_separate_line_breaks_and_typing_keep_word_font_runs": [
+        "tests/test_office_blocks.py::OfficeBlockTests.test_separate_line_breaks_and_typing_keep_word_font_runs"
+      ],
+      "OfficeBlockTests.test_text_change_preserves_other_runs_and_can_style_only_one_block": [
+        "tests/test_office_blocks.py::OfficeBlockTests.test_text_change_preserves_other_runs_and_can_style_only_one_block"
+      ],
+      "OfficeBlockTests.test_word_font_after_a_line_break_in_the_same_run": [
+        "tests/test_office_blocks.py::OfficeBlockTests.test_word_font_after_a_line_break_in_the_same_run"
+      ],
+      "OfficeBlockTests.test_word_font_only_changes_the_selected_part_of_one_run": [
+        "tests/test_office_blocks.py::OfficeBlockTests.test_word_font_only_changes_the_selected_part_of_one_run"
+      ]
+    },
+    "tests/test_office_docm_editing.py": {
+      "DocmEditingTests.test_canvas_commands_save_and_reopen_an_export_with_untouched_vba_and_neighbors": [
+        "tests/test_office_docm_editing.py::DocmEditingTests.test_canvas_commands_save_and_reopen_an_export_with_untouched_vba_and_neighbors"
+      ],
+      "DocmEditingTests.test_invalid_or_protected_packages_fail_before_render_and_preserve_original": [
+        "tests/test_office_docm_editing.py::DocmEditingTests.test_invalid_or_protected_packages_fail_before_render_and_preserve_original"
+      ],
+      "DocmEditingTests.test_replacement_stops_at_hyperlinks_and_keeps_unlinked_parts": [
+        "tests/test_office_docm_editing.py::DocmEditingTests.test_replacement_stops_at_hyperlinks_and_keeps_unlinked_parts"
+      ],
+      "DocmEditingTests.test_review_and_direct_replace_keep_unsupported_markup": [
+        "tests/test_office_docm_editing.py::DocmEditingTests.test_review_and_direct_replace_keep_unsupported_markup"
+      ]
+    },
+    "tests/test_office_odt.py": {
+      "NativeODTTests.test_multilevel_list_and_plain_text_table_round_trip": [
+        "tests/test_office_odt.py::NativeODTTests.test_multilevel_list_and_plain_text_table_round_trip"
+      ],
+      "NativeODTTests.test_native_desktop_revision_preserves_original_and_neighbors": [
+        "tests/test_office_odt.py::NativeODTTests.test_native_desktop_revision_preserves_original_and_neighbors"
+      ],
+      "NativeODTTests.test_permissions_and_bad_targets_do_not_create_revisions": [
+        "tests/test_office_odt.py::NativeODTTests.test_permissions_and_bad_targets_do_not_create_revisions"
+      ],
+      "NativeODTTests.test_structural_edits_and_range_replace_preserve_styles_and_other_objects": [
+        "tests/test_office_odt.py::NativeODTTests.test_structural_edits_and_range_replace_preserve_styles_and_other_objects"
+      ]
+    },
+    "tests/test_office_text_edit_data_preservation.py": {
+      "BlockFormTextPreservationTests.test_documents_and_slides_keep_the_other_block_and_run_styles": [
+        "tests/test_office_text_edit_data_preservation.py::BlockFormTextPreservationTests.test_documents_and_slides_keep_the_other_block_and_run_styles"
+      ],
+      "DelimitedTextPreservationTests.test_bom_like_first_value_is_quoted_and_unencodable_edits_fail": [
+        "tests/test_office_text_edit_data_preservation.py::DelimitedTextPreservationTests.test_bom_like_first_value_is_quoted_and_unencodable_edits_fail"
+      ],
+      "DelimitedTextPreservationTests.test_cp949_edit_cannot_reopen_as_different_utf8_text": [
+        "tests/test_office_text_edit_data_preservation.py::DelimitedTextPreservationTests.test_cp949_edit_cannot_reopen_as_different_utf8_text"
+      ],
+      "DelimitedTextPreservationTests.test_mixed_record_endings_and_append_after_unterminated_row": [
+        "tests/test_office_text_edit_data_preservation.py::DelimitedTextPreservationTests.test_mixed_record_endings_and_append_after_unterminated_row"
+      ],
+      "DelimitedTextPreservationTests.test_multiline_text_keeps_neighbor_fields_and_original_encoding": [
+        "tests/test_office_text_edit_data_preservation.py::DelimitedTextPreservationTests.test_multiline_text_keeps_neighbor_fields_and_original_encoding"
+      ],
+      "DelimitedTextPreservationTests.test_record_endings_and_bom_survive_edit_export_and_reopen": [
+        "tests/test_office_text_edit_data_preservation.py::DelimitedTextPreservationTests.test_record_endings_and_bom_survive_edit_export_and_reopen"
+      ],
+      "WorkbookTextPreservationTests.test_multiline_cell_edit_keeps_neighbor_rich_runs": [
+        "tests/test_office_text_edit_data_preservation.py::WorkbookTextPreservationTests.test_multiline_cell_edit_keeps_neighbor_rich_runs"
+      ]
+    },
+    "tests/test_office_text_edit_style_ranges.py": {
+      "CenteredLineTranslationTests.test_whole_line_translation_passes_and_single_glyph_translation_fails": [
+        "tests/test_office_text_edit_style_ranges.py::CenteredLineTranslationTests.test_whole_line_translation_passes_and_single_glyph_translation_fails"
+      ],
+      "SlideRangePreservationTests.test_centered_line_end_enter_preserves_alignment_and_original_runs": [
+        "tests/test_office_text_edit_style_ranges.py::SlideRangePreservationTests.test_centered_line_end_enter_preserves_alignment_and_original_runs"
+      ],
+      "SlideRangePreservationTests.test_centered_line_end_enter_rendered_and_reopened": [
+        "tests/test_office_text_edit_style_ranges.py::SlideRangePreservationTests.test_centered_line_end_enter_rendered_and_reopened"
+      ],
+      "SlideRangePreservationTests.test_color_on_later_part_of_same_line": [
+        "tests/test_office_text_edit_style_ranges.py::SlideRangePreservationTests.test_color_on_later_part_of_same_line"
+      ],
+      "SlideRangePreservationTests.test_color_on_other_line": [
+        "tests/test_office_text_edit_style_ranges.py::SlideRangePreservationTests.test_color_on_other_line"
+      ],
+      "SlideRangePreservationTests.test_grouped_frame_and_table_cell_ranges": [
+        "tests/test_office_text_edit_style_ranges.py::SlideRangePreservationTests.test_grouped_frame_and_table_cell_ranges"
+      ],
+      "SlideRangePreservationTests.test_size_on_later_part_of_same_line": [
+        "tests/test_office_text_edit_style_ranges.py::SlideRangePreservationTests.test_size_on_later_part_of_same_line"
+      ],
+      "SlideRangePreservationTests.test_size_on_other_line": [
+        "tests/test_office_text_edit_style_ranges.py::SlideRangePreservationTests.test_size_on_other_line"
+      ],
+      "SlideRangePreservationTests.test_style_ranges_rendered_and_reopened": [
+        "tests/test_office_text_edit_style_ranges.py::SlideRangePreservationTests.test_style_ranges_rendered_and_reopened"
+      ],
+      "WordRangePreservationTests.test_line_end_enter_rendered_and_reopened": [
+        "tests/test_office_text_edit_style_ranges.py::WordRangePreservationTests.test_line_end_enter_rendered_and_reopened"
+      ],
+      "WordRangePreservationTests.test_line_end_enter_through_canvas_history_and_same_format_save": [
+        "tests/test_office_text_edit_style_ranges.py::WordRangePreservationTests.test_line_end_enter_through_canvas_history_and_same_format_save"
+      ],
+      "WordRangePreservationTests.test_size_on_later_part_of_same_line": [
+        "tests/test_office_text_edit_style_ranges.py::WordRangePreservationTests.test_size_on_later_part_of_same_line"
+      ],
+      "WordRangePreservationTests.test_size_on_other_line": [
+        "tests/test_office_text_edit_style_ranges.py::WordRangePreservationTests.test_size_on_other_line"
+      ],
+      "WordRangePreservationTests.test_size_ranges_in_table_cell": [
+        "tests/test_office_text_edit_style_ranges.py::WordRangePreservationTests.test_size_ranges_in_table_cell"
+      ],
+      "WordRangePreservationTests.test_size_ranges_rendered_and_reopened": [
+        "tests/test_office_text_edit_style_ranges.py::WordRangePreservationTests.test_size_ranges_rendered_and_reopened"
+      ]
+    },
+    "tests/test_office_word_fidelity.py": {
+      "WordFidelityTests.test_docm_converter_disables_active_content": [
+        "tests/test_office_word_fidelity.py::WordFidelityTests.test_docm_converter_disables_active_content"
+      ],
+      "WordFidelityTests.test_docm_round_trip_and_converter_policy": [
+        "tests/test_office_word_fidelity.py::WordFidelityTests.test_docm_round_trip_and_converter_policy"
+      ],
+      "WordFidelityTests.test_docx_fidelity_cases": [
+        "tests/test_office_word_fidelity.py::WordFidelityTests.test_docx_fidelity_cases"
+      ],
+      "WordFidelityTests.test_structure_and_persistence": [
+        "tests/test_office_word_fidelity.py::WordFidelityTests.test_structure_and_persistence"
+      ]
+    },
+    "tests/test_page_alignment.py": {
+      "PageAlignmentTests.test_an_edit_and_a_later_insertion_are_separate": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_an_edit_and_a_later_insertion_are_separate"
+      ],
+      "PageAlignmentTests.test_comparison_ignores_only_generated_page_or_slide_headings": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_comparison_ignores_only_generated_page_or_slide_headings"
+      ],
+      "PageAlignmentTests.test_duplicates_remain_in_order": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_duplicates_remain_in_order"
+      ],
+      "PageAlignmentTests.test_fingerprints_survive_a_fresh_process_cache_and_recover_from_corruption": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_fingerprints_survive_a_fresh_process_cache_and_recover_from_corruption"
+      ],
+      "PageAlignmentTests.test_footer_hints_require_repeated_shifted_footers_and_preserve_body_edits": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_footer_hints_require_repeated_shifted_footers_and_preserve_body_edits"
+      ],
+      "PageAlignmentTests.test_middle_insertion_and_deletion_use_original_page_numbers": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_middle_insertion_and_deletion_use_original_page_numbers"
+      ],
+      "PageAlignmentTests.test_pptx_reorder_pairs_same_slides_without_reporting_page_gaps": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_pptx_reorder_pairs_same_slides_without_reporting_page_gaps"
+      ],
+      "PageAlignmentTests.test_repeated_pages_keep_the_maximum_number_of_ordered_matches": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_repeated_pages_keep_the_maximum_number_of_ordered_matches"
+      ],
+      "PageAlignmentTests.test_small_visual_differences_do_not_hide_a_page_deletion": [
+        "tests/test_page_alignment.py::PageAlignmentTests.test_small_visual_differences_do_not_hide_a_page_deletion"
+      ]
+    },
+    "tests/test_page_text.py": {
+      "PageTextTests.test_pdf_glyph_positions_follow_crop_and_rotation": [
+        "tests/test_page_text.py::PageTextTests.test_pdf_glyph_positions_follow_crop_and_rotation"
+      ],
+      "PageTextTests.test_sparse_embedded_text_keeps_original_words_and_adds_missing_ocr_lines": [
+        "tests/test_page_text.py::PageTextTests.test_sparse_embedded_text_keeps_original_words_and_adds_missing_ocr_lines"
+      ]
+    },
+    "tests/test_paged_editor_rendering.py": {
+      "PageRasterTests.test_fallback_raster_reuse_is_scoped_to_its_pdf": [
+        "tests/test_paged_editor_rendering.py::PageRasterTests.test_fallback_raster_reuse_is_scoped_to_its_pdf"
+      ],
+      "PageRasterTests.test_hangul_bridge_follows_wrapped_body_across_four_pages": [
+        "tests/test_paged_editor_rendering.py::PageRasterTests.test_hangul_bridge_follows_wrapped_body_across_four_pages"
+      ],
+      "PageRasterTests.test_hangul_pdf_fallback_reflow_saves_and_reopens": [
+        "tests/test_paged_editor_rendering.py::PageRasterTests.test_hangul_pdf_fallback_reflow_saves_and_reopens"
+      ],
+      "PageRasterTests.test_legacy_doc_does_not_use_docx_optimization": [
+        "tests/test_paged_editor_rendering.py::PageRasterTests.test_legacy_doc_does_not_use_docx_optimization"
+      ],
+      "PageRasterTests.test_page_navigation_reuses_snapshots_until_document_revision_changes": [
+        "tests/test_paged_editor_rendering.py::PageRasterTests.test_page_navigation_reuses_snapshots_until_document_revision_changes"
+      ],
+      "PageRasterTests.test_preview_cache_state_distinguishes_initial_and_reused_pdf": [
+        "tests/test_paged_editor_rendering.py::PageRasterTests.test_preview_cache_state_distinguishes_initial_and_reused_pdf"
+      ],
+      "PageRasterTests.test_visual_identity_tracks_resources_and_rejects_annotations": [
+        "tests/test_paged_editor_rendering.py::PageRasterTests.test_visual_identity_tracks_resources_and_rejects_annotations"
+      ],
+      "PageRasterTests.test_word_format_preserves_other_page_and_persists": [
+        "tests/test_paged_editor_rendering.py::PageRasterTests.test_word_format_preserves_other_page_and_persists"
+      ]
+    },
+    "tests/test_pdf_edit.py": {
+      "PdfContentExportTests.test_annotation_formats_render_pdf_text_as_literal_content": [
+        "tests/test_pdf_edit.py::PdfContentExportTests.test_annotation_formats_render_pdf_text_as_literal_content"
+      ],
+      "PdfContentExportTests.test_bridge_exports_embedded_png_text_and_annotation_summary": [
+        "tests/test_pdf_edit.py::PdfContentExportTests.test_bridge_exports_embedded_png_text_and_annotation_summary"
+      ],
+      "PdfContentExportTests.test_empty_and_encrypted_content_exports_are_explicit": [
+        "tests/test_pdf_edit.py::PdfContentExportTests.test_empty_and_encrypted_content_exports_are_explicit"
+      ],
+      "PdfEditTests.test_delete_rejects_removing_the_last_page": [
+        "tests/test_pdf_edit.py::PdfEditTests.test_delete_rejects_removing_the_last_page"
+      ],
+      "PdfEditTests.test_encrypted_and_signed_originals_remain_read_only": [
+        "tests/test_pdf_edit.py::PdfEditTests.test_encrypted_and_signed_originals_remain_read_only"
+      ],
+      "PdfEditTests.test_import_preserves_inherited_geometry_and_renderable_content": [
+        "tests/test_pdf_edit.py::PdfEditTests.test_import_preserves_inherited_geometry_and_renderable_content"
+      ],
+      "PdfEditTests.test_move_preserves_page_references_and_inherited_properties_after_reopen": [
+        "tests/test_pdf_edit.py::PdfEditTests.test_move_preserves_page_references_and_inherited_properties_after_reopen"
+      ],
+      "PdfEditTests.test_move_rejects_invalid_positions": [
+        "tests/test_pdf_edit.py::PdfEditTests.test_move_rejects_invalid_positions"
+      ],
+      "PdfEditTests.test_move_stays_within_one_leaf_parent": [
+        "tests/test_pdf_edit.py::PdfEditTests.test_move_stays_within_one_leaf_parent"
+      ],
+      "PdfEditTests.test_rotation_and_unicode_note_preserve_an_existing_annotation": [
+        "tests/test_pdf_edit.py::PdfEditTests.test_rotation_and_unicode_note_preserve_an_existing_annotation"
+      ],
+      "PdfExtractionTests.test_invalid_selection_and_unsafe_sources": [
+        "tests/test_pdf_edit.py::PdfExtractionTests.test_invalid_selection_and_unsafe_sources"
+      ],
+      "PdfExtractionTests.test_move_then_extract_preserves_original_and_web_pdf_export": [
+        "tests/test_pdf_edit.py::PdfExtractionTests.test_move_then_extract_preserves_original_and_web_pdf_export"
+      ],
+      "PdfExtractionTests.test_round_trip_mixed_pages_through_desktop_bridge": [
+        "tests/test_pdf_edit.py::PdfExtractionTests.test_round_trip_mixed_pages_through_desktop_bridge"
+      ],
+      "PdfExtractionTests.test_separate_files_preserve_selected_pages_and_roll_back_on_collision": [
+        "tests/test_pdf_edit.py::PdfExtractionTests.test_separate_files_preserve_selected_pages_and_roll_back_on_collision"
+      ]
+    },
+    "tests/test_pdf_objects.py": {
+      "PdfObjectsTests.test_desktop_canvas_save_review_and_reopen": [
+        "tests/test_pdf_objects.py::PdfObjectsTests.test_desktop_canvas_save_review_and_reopen"
+      ],
+      "PdfObjectsTests.test_image_accepts_jpeg_and_rejects_invalid_or_animated_input": [
+        "tests/test_pdf_objects.py::PdfObjectsTests.test_image_accepts_jpeg_and_rejects_invalid_or_animated_input"
+      ],
+      "PdfObjectsTests.test_insert_image_on_rotated_crop_save_and_reopen": [
+        "tests/test_pdf_objects.py::PdfObjectsTests.test_insert_image_on_rotated_crop_save_and_reopen"
+      ],
+      "PdfObjectsTests.test_invalid_fit_and_protection_fail_without_an_output": [
+        "tests/test_pdf_objects.py::PdfObjectsTests.test_invalid_fit_and_protection_fail_without_an_output"
+      ],
+      "PdfObjectsTests.test_move_and_delete_selected_duplicates_on_a_rotated_crop": [
+        "tests/test_pdf_objects.py::PdfObjectsTests.test_move_and_delete_selected_duplicates_on_a_rotated_crop"
+      ]
+    },
+    "tests/test_pdf_ocr.py": {
+      "PDFOCRTests.test_desktop_saves_multiple_pages_as_one_revision_or_leaves_history_unchanged": [
+        "tests/test_pdf_ocr.py::PDFOCRTests.test_desktop_saves_multiple_pages_as_one_revision_or_leaves_history_unchanged"
+      ],
+      "PDFOCRTests.test_existing_gitdoc_shapes_remain_editable": [
+        "tests/test_pdf_ocr.py::PDFOCRTests.test_existing_gitdoc_shapes_remain_editable"
+      ],
+      "PDFOCRTests.test_mcp_creates_a_searchable_draft_at_the_recognized_position": [
+        "tests/test_pdf_ocr.py::PDFOCRTests.test_mcp_creates_a_searchable_draft_at_the_recognized_position"
+      ],
+      "PDFOCRTests.test_no_text_protected_pdf_and_repeated_ocr_return_no_output": [
+        "tests/test_pdf_ocr.py::PDFOCRTests.test_no_text_protected_pdf_and_repeated_ocr_return_no_output"
+      ]
+    },
+    "tests/test_pdf_text_edit.py": {
+      "PdfTextEditTests.test_encrypted_pdf_has_no_editable_targets": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_encrypted_pdf_has_no_editable_targets"
+      ],
+      "PdfTextEditTests.test_paragraph_rejects_wrong_line_count_overflow_and_cross_group_selection": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_paragraph_rejects_wrong_line_count_overflow_and_cross_group_selection"
+      ],
+      "PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor"
+      ],
+      "PdfTextEditTests.test_range_keeps_another_page_using_the_same_content_stream_intact": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_range_keeps_another_page_using_the_same_content_stream_intact"
+      ],
+      "PdfTextEditTests.test_range_rejects_ambiguous_unsupported_or_invisible_text": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_range_rejects_ambiguous_unsupported_or_invisible_text"
+      ],
+      "PdfTextEditTests.test_range_rejects_signed_and_encrypted_pdf": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_range_rejects_signed_and_encrypted_pdf"
+      ],
+      "PdfTextEditTests.test_recolor_literal_ascii_keeps_stream_neighbors_and_restores_fill": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_recolor_literal_ascii_keeps_stream_neighbors_and_restores_fill"
+      ],
+      "PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft"
+      ],
+      "PdfTextEditTests.test_recolor_preserves_partial_opacity_and_rejects_invisible_fill": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_recolor_preserves_partial_opacity_and_rejects_invisible_fill"
+      ],
+      "PdfTextEditTests.test_recolor_rotated_crop_and_reject_encrypted_input": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_recolor_rotated_crop_and_reject_encrypted_input"
+      ],
+      "PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version"
+      ],
+      "PdfTextEditTests.test_rotated_page_and_unrenderable_new_glyph": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_rotated_page_and_unrenderable_new_glyph"
+      ],
+      "PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render": [
+        "tests/test_pdf_text_edit.py::PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render"
+      ]
+    },
+    "tests/test_pdf_text_edit_preservation.py": {
+      "PdfColorPreservationTests.test_other_line_color_keeps_the_entire_reference": [
+        "tests/test_pdf_text_edit_preservation.py::PdfColorPreservationTests.test_other_line_color_keeps_the_entire_reference"
+      ],
+      "PdfColorPreservationTests.test_rejects_stale_raster_and_saves_failure_evidence": [
+        "tests/test_pdf_text_edit_preservation.py::PdfColorPreservationTests.test_rejects_stale_raster_and_saves_failure_evidence"
+      ],
+      "PdfColorPreservationTests.test_same_line_color_keeps_text_before_selection": [
+        "tests/test_pdf_text_edit_preservation.py::PdfColorPreservationTests.test_same_line_color_keeps_text_before_selection"
+      ],
+      "PdfTextBoxPreservationTests.test_multiline_insertion_keeps_existing_body_in_preview_and_after_reopen": [
+        "tests/test_pdf_text_edit_preservation.py::PdfTextBoxPreservationTests.test_multiline_insertion_keeps_existing_body_in_preview_and_after_reopen"
+      ],
+      "PdfTextReplacementPreservationTests.test_line_near_page_end_accepts_a_replacement_without_reflowing_to_next_page": [
+        "tests/test_pdf_text_edit_preservation.py::PdfTextReplacementPreservationTests.test_line_near_page_end_accepts_a_replacement_without_reflowing_to_next_page"
+      ],
+      "PdfTextReplacementPreservationTests.test_replaces_embedded_korean_body_text_and_keeps_mixed_style_neighbors": [
+        "tests/test_pdf_text_edit_preservation.py::PdfTextReplacementPreservationTests.test_replaces_embedded_korean_body_text_and_keeps_mixed_style_neighbors"
+      ],
+      "PdfTextReplacementPreservationTests.test_replaces_one_existing_line": [
+        "tests/test_pdf_text_edit_preservation.py::PdfTextReplacementPreservationTests.test_replaces_one_existing_line"
+      ],
+      "PdfTextReplacementPreservationTests.test_replaces_one_line_in_an_existing_paragraph": [
+        "tests/test_pdf_text_edit_preservation.py::PdfTextReplacementPreservationTests.test_replaces_one_line_in_an_existing_paragraph"
+      ]
+    },
+    "tests/test_pdf_visual_changes.py": {
+      "PdfVisualChangesTests.test_a_small_raster_shift_in_identical_text_is_ignored": [
+        "tests/test_pdf_visual_changes.py::PdfVisualChangesTests.test_a_small_raster_shift_in_identical_text_is_ignored"
+      ],
+      "PdfVisualChangesTests.test_changed_text_color_and_graphics_still_show": [
+        "tests/test_pdf_visual_changes.py::PdfVisualChangesTests.test_changed_text_color_and_graphics_still_show"
+      ],
+      "PdfVisualChangesTests.test_inserted_reference_does_not_highlight_the_reflowed_lines": [
+        "tests/test_pdf_visual_changes.py::PdfVisualChangesTests.test_inserted_reference_does_not_highlight_the_reflowed_lines"
+      ],
+      "PdfVisualChangesTests.test_no_text_edit_does_not_hide_a_deliberate_move": [
+        "tests/test_pdf_visual_changes.py::PdfVisualChangesTests.test_no_text_edit_does_not_hide_a_deliberate_move"
+      ]
+    },
+    "tests/test_presentation_edit.py": {
+      "PresentationEditorTests.test_alignment_updates_one_text_box_without_invoking_slide_render": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_alignment_updates_one_text_box_without_invoking_slide_render"
+      ],
+      "PresentationEditorTests.test_cannot_delete_the_only_slide": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_cannot_delete_the_only_slide"
+      ],
+      "PresentationEditorTests.test_committed_typing_groups_survive_an_alignment_change": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_committed_typing_groups_survive_an_alignment_change"
+      ],
+      "PresentationEditorTests.test_duplicate_preserves_formatted_notes_and_retargets_the_backlink": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_duplicate_preserves_formatted_notes_and_retargets_the_backlink"
+      ],
+      "PresentationEditorTests.test_duplicate_retains_shapes_and_relationships_and_navigation_commits_other_slide": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_duplicate_retains_shapes_and_relationships_and_navigation_commits_other_slide"
+      ],
+      "PresentationEditorTests.test_enter_preserves_existing_font_runs_and_new_paragraph_inheritance": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_enter_preserves_existing_font_runs_and_new_paragraph_inheritance"
+      ],
+      "PresentationEditorTests.test_find_next_wraps_across_slides_and_replacement_is_undoable": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_find_next_wraps_across_slides_and_replacement_is_undoable"
+      ],
+      "PresentationEditorTests.test_group_ungroup_and_table_cell_edit": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_group_ungroup_and_table_cell_edit"
+      ],
+      "PresentationEditorTests.test_move_object_to_front_and_back": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_move_object_to_front_and_back"
+      ],
+      "PresentationEditorTests.test_slide_reorder_preserves_slide_ids_notes_and_undo": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_slide_reorder_preserves_slide_ids_notes_and_undo"
+      ],
+      "PresentationEditorTests.test_typing_and_selection_format_keep_other_runs": [
+        "tests/test_presentation_edit.py::PresentationEditorTests.test_typing_and_selection_format_keep_other_runs"
+      ],
+      "SlideLifecycleTests.test_pptx_slide_lifecycle_saves_and_reopens_through_bridge": [
+        "tests/test_presentation_edit.py::SlideLifecycleTests.test_pptx_slide_lifecycle_saves_and_reopens_through_bridge"
+      ]
+    },
+    "tests/test_recorded_insertions.py": {
+      "RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages": [
+        "tests/test_recorded_insertions.py::RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages"
+      ],
+      "RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons": [
+        "tests/test_recorded_insertions.py::RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons"
+      ],
+      "RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit": [
+        "tests/test_recorded_insertions.py::RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit"
+      ],
+      "RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count": [
+        "tests/test_recorded_insertions.py::RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count"
+      ]
+    },
+    "tests/test_render_trace.py": {
+      "HarnessTest.test_fixture_is_deterministic_and_multi_page": [
+        "tests/test_render_trace.py::HarnessTest.test_fixture_is_deterministic_and_multi_page"
+      ],
+      "HarnessTest.test_percentiles_and_target_verdict": [
+        "tests/test_render_trace.py::HarnessTest.test_percentiles_and_target_verdict"
+      ],
+      "RenderTraceTest.test_canvas_requests_trace_open_edit_and_save": [
+        "tests/test_render_trace.py::RenderTraceTest.test_canvas_requests_trace_open_edit_and_save"
+      ],
+      "RenderTraceTest.test_events_keep_scalars_and_append_json_lines": [
+        "tests/test_render_trace.py::RenderTraceTest.test_events_keep_scalars_and_append_json_lines"
+      ],
+      "RenderTraceTest.test_nested_spans_share_the_request": [
+        "tests/test_render_trace.py::RenderTraceTest.test_nested_spans_share_the_request"
+      ],
+      "RenderTraceTest.test_pdf_trace_uses_the_cache_state_returned_to_the_editor": [
+        "tests/test_render_trace.py::RenderTraceTest.test_pdf_trace_uses_the_cache_state_returned_to_the_editor"
+      ],
+      "RenderTraceTest.test_raster_events_name_operating_backend_and_fallback": [
+        "tests/test_render_trace.py::RenderTraceTest.test_raster_events_name_operating_backend_and_fallback"
+      ]
+    },
+    "tests/test_revision_boundaries.py": {
+      "RevisionBoundaryTests.test_business_save_only_calls_its_ports": [
+        "tests/test_revision_boundaries.py::RevisionBoundaryTests.test_business_save_only_calls_its_ports"
+      ],
+      "RevisionBoundaryTests.test_editor_ports_share_workbook_paste_contract": [
+        "tests/test_revision_boundaries.py::RevisionBoundaryTests.test_editor_ports_share_workbook_paste_contract"
+      ],
+      "RevisionBoundaryTests.test_history_and_comparison_contract_with_fake_and_sqlite": [
+        "tests/test_revision_boundaries.py::RevisionBoundaryTests.test_history_and_comparison_contract_with_fake",
+        "qa/engine_contracts/sqlite-v1.json::history_and_lookup"
+      ],
+      "RevisionBoundaryTests.test_repository_ports_share_stale_base_and_approval_contract": [
+        "tests/test_revision_boundaries.py::RevisionBoundaryTests.test_repository_ports_share_stale_base_and_approval_contract"
+      ],
+      "RevisionBoundaryTests.test_root_layout_has_no_stale_package_and_shims_alias_the_src_modules": [
+        "tests/test_revision_boundaries.py::RevisionBoundaryTests.test_root_layout_has_no_stale_package_and_shims_alias_the_src_modules"
+      ],
+      "RevisionBoundaryTests.test_write_dependency_direction": [
+        "tests/test_revision_boundaries.py::RevisionBoundaryTests.test_write_dependency_direction"
+      ]
+    },
+    "tests/test_revision_roundtrip.py": {
+      "RevisionRoundtripTests.test_write_path_legacy_roundtrip": [
+        "qa/engine_contracts/compatibility/test_revision_roundtrip.py::RevisionRoundtripTests.test_write_path_legacy_roundtrip"
+      ]
+    },
+    "tests/test_revision_transactions.py": {
+      "RevisionTransactionTests.test_concurrent_auto_approvals_allow_one_save_from_the_same_head": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_concurrent_auto_approvals_allow_one_save_from_the_same_head"
+      ],
+      "RevisionTransactionTests.test_experimental_rust_snapshots_reopen_in_both_readers": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_experimental_rust_snapshots_reopen_in_both_readers"
+      ],
+      "RevisionTransactionTests.test_failed_rust_process_falls_back_and_commits_a_readable_version": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_failed_rust_process_falls_back_and_commits_a_readable_version"
+      ],
+      "RevisionTransactionTests.test_hwpx_proposal_reopens_in_its_original_format": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_hwpx_proposal_reopens_in_its_original_format"
+      ],
+      "RevisionTransactionTests.test_invalid_external_codec_result_falls_back_before_storage": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_invalid_external_codec_result_falls_back_before_storage"
+      ],
+      "RevisionTransactionTests.test_review_failure_rolls_back_the_decision_and_both_heads": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_review_failure_rolls_back_the_decision_and_both_heads"
+      ],
+      "RevisionTransactionTests.test_save_rollback_includes_object_and_version_and_can_retry": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_save_rollback_includes_object_and_version_and_can_retry"
+      ],
+      "RevisionTransactionTests.test_stale_draft_can_be_rejected_without_moving_the_approved_head": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_stale_draft_can_be_rejected_without_moving_the_approved_head"
+      ]
+    },
+    "tests/test_revision_use_cases.py": {
+      "RevisionUseCaseTests.test_proposal_preserves_policy_and_numbering": [
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_proposal_preserves_policy_and_numbering"
+      ],
+      "RevisionUseCaseTests.test_registration_validates_title_and_assigns_initial_label": [
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_registration_validates_title_and_assigns_initial_label"
+      ],
+      "RevisionUseCaseTests.test_rejects_missing_stale_identical_and_inconsistent_uploads_before_writing": [
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_rejects_missing_stale_identical_and_inconsistent_uploads_before_writing"
+      ],
+      "RevisionUseCaseTests.test_render_runs_outside_transaction_and_head_is_rechecked": [
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_render_runs_outside_transaction_and_head_is_rechecked"
+      ],
+      "RevisionUseCaseTests.test_review_uses_clock_and_allows_rejecting_a_stale_draft": [
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_review_uses_clock_and_allows_rejecting_a_stale_draft"
+      ]
+    },
+    "tests/test_revision_write_failures.py": {
+      "WriteFailureAtomicityTests.test_write_failure_atomicity": [
+        "tests/test_revision_write_failures.py::WriteFailureAtomicityTests.test_write_failure_atomicity"
+      ]
+    },
+    "tests/test_rust_boundaries.py": {
+      "RustBoundaryTests.test_injected_violations_fail_the_check": [
+        "tests/test_rust_boundaries.py::RustBoundaryTests.test_injected_violations_fail_the_check"
+      ],
+      "RustBoundaryTests.test_inner_layer_rejects_absolute_paths_and_prelude_stdio": [
+        "tests/test_rust_boundaries.py::RustBoundaryTests.test_inner_layer_rejects_absolute_paths_and_prelude_stdio"
+      ],
+      "RustBoundaryTests.test_inner_layer_rejects_aliased_stdio_and_compile_time_inputs": [
+        "tests/test_rust_boundaries.py::RustBoundaryTests.test_inner_layer_rejects_aliased_stdio_and_compile_time_inputs"
+      ],
+      "RustBoundaryTests.test_layered_crate_files_are_all_classified": [
+        "tests/test_rust_boundaries.py::RustBoundaryTests.test_layered_crate_files_are_all_classified"
+      ],
+      "RustBoundaryTests.test_parser_expands_nested_use_trees_and_ignores_literals": [
+        "tests/test_rust_boundaries.py::RustBoundaryTests.test_parser_expands_nested_use_trees_and_ignores_literals"
+      ],
+      "RustBoundaryTests.test_repository_has_no_outward_rust_dependency": [
+        "tests/test_rust_boundaries.py::RustBoundaryTests.test_repository_has_no_outward_rust_dependency"
+      ],
+      "RustBoundaryTests.test_rhwp_modules_are_available_only_to_the_injected_adapter": [
+        "tests/test_rust_boundaries.py::RustBoundaryTests.test_rhwp_modules_are_available_only_to_the_injected_adapter"
+      ]
+    },
+    "tests/test_slide_isolation.py": {
+      "ConversionLogTests.test_convert_records_range_duration_and_failure": [
+        "tests/test_slide_isolation.py::ConversionLogTests.test_convert_records_range_duration_and_failure"
+      ],
+      "IsolatedSlideTests.test_neighbour_dependent_slides_are_not_isolated": [
+        "tests/test_slide_isolation.py::IsolatedSlideTests.test_neighbour_dependent_slides_are_not_isolated"
+      ],
+      "IsolatedSlideTests.test_sections_and_custom_shows_are_removed_from_copy": [
+        "tests/test_slide_isolation.py::IsolatedSlideTests.test_sections_and_custom_shows_are_removed_from_copy"
+      ],
+      "IsolatedSlideTests.test_single_slide_copy_keeps_target_slide_layout_and_size": [
+        "tests/test_slide_isolation.py::IsolatedSlideTests.test_single_slide_copy_keeps_target_slide_layout_and_size"
+      ],
+      "SourcePageTests.test_changed_slide_renders_from_one_slide_copy_and_reuses_cache": [
+        "tests/test_slide_isolation.py::SourcePageTests.test_changed_slide_renders_from_one_slide_copy_and_reuses_cache"
+      ],
+      "SourcePageTests.test_full_deck_failure_is_still_reported": [
+        "tests/test_slide_isolation.py::SourcePageTests.test_full_deck_failure_is_still_reported"
+      ],
+      "SourcePageTests.test_isolated_converter_failure_falls_back": [
+        "tests/test_slide_isolation.py::SourcePageTests.test_isolated_converter_failure_falls_back"
+      ],
+      "SourcePageTests.test_isolation_can_be_disabled_for_comparison": [
+        "tests/test_slide_isolation.py::SourcePageTests.test_isolation_can_be_disabled_for_comparison"
+      ],
+      "SourcePageTests.test_size_mismatch_against_base_preview_falls_back": [
+        "tests/test_slide_isolation.py::SourcePageTests.test_size_mismatch_against_base_preview_falls_back"
+      ],
+      "SourcePageTests.test_unexpected_isolated_output_falls_back_to_full_deck_page": [
+        "tests/test_slide_isolation.py::SourcePageTests.test_unexpected_isolated_output_falls_back_to_full_deck_page"
+      ]
+    },
+    "tests/test_slide_native.py": {
+      "NativeSlideTests.test_click_edit_save_and_reopen_preserve_pixels_and_package": [
+        "tests/test_slide_native.py::NativeSlideTests.test_click_edit_save_and_reopen_preserve_pixels_and_package"
+      ],
+      "NativeSlideTests.test_disabled_by_default_keeps_libreoffice_frame": [
+        "tests/test_slide_native.py::NativeSlideTests.test_disabled_by_default_keeps_libreoffice_frame"
+      ],
+      "NativeSlideTests.test_fallback_without_converter_reports_error_and_keeps_original": [
+        "tests/test_slide_native.py::NativeSlideTests.test_fallback_without_converter_reports_error_and_keeps_original"
+      ],
+      "NativeSlideTests.test_supported_slide_renders_without_converter_discovery": [
+        "tests/test_slide_native.py::NativeSlideTests.test_supported_slide_renders_without_converter_discovery"
+      ],
+      "NativeSlideTests.test_unsupported_slides_fall_back_before_drawing": [
+        "tests/test_slide_native.py::NativeSlideTests.test_unsupported_slides_fall_back_before_drawing"
+      ]
+    },
+    "tests/test_slide_rust_pilot.py": {
+      "RustTextPilotTests.test_ambiguous_mismatched_or_failed_rust_edits_fall_back": [
+        "tests/test_slide_rust_pilot.py::RustTextPilotTests.test_ambiguous_mismatched_or_failed_rust_edits_fall_back"
+      ],
+      "RustTextPilotTests.test_disabled_by_default_keeps_python_output": [
+        "tests/test_slide_rust_pilot.py::RustTextPilotTests.test_disabled_by_default_keeps_python_output"
+      ],
+      "RustTextPilotTests.test_matching_rust_package_is_used_saved_and_undoable": [
+        "tests/test_slide_rust_pilot.py::RustTextPilotTests.test_matching_rust_package_is_used_saved_and_undoable"
+      ],
+      "RustTextPilotTests.test_real_office_oxide_round_trip_preserves_other_parts": [
+        "tests/test_slide_rust_pilot.py::RustTextPilotTests.test_real_office_oxide_round_trip_preserves_other_parts"
+      ],
+      "RustTextPilotTests.test_unsupported_text_edits_never_call_office_oxide": [
+        "tests/test_slide_rust_pilot.py::RustTextPilotTests.test_unsupported_text_edits_never_call_office_oxide"
+      ]
+    },
+    "tests/test_version_reader.py": {
+      "PythonContractTests.test_python_reader_matches_store_and_reports_missing": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::PythonContractTests.test_python_reader_matches_store_and_reports_missing"
+      ],
+      "PythonContractTests.test_unusable_rust_reader_falls_back_to_python": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::PythonContractTests.test_unusable_rust_reader_falls_back_to_python"
+      ],
+      "PythonContractTests.test_web_download_and_detail_keep_python_results": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::PythonContractTests.test_web_download_and_detail_keep_python_results"
+      ],
+      "RustParityTests.test_bytes_history_and_missing_items_match": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_bytes_history_and_missing_items_match"
+      ],
+      "RustParityTests.test_corruption_messages_match": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_corruption_messages_match"
+      ],
+      "RustParityTests.test_desktop_bridge_uses_rust_for_list_and_save": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_desktop_bridge_uses_rust_for_list_and_save"
+      ],
+      "RustParityTests.test_legacy_inline_schema_reads_without_migration": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_legacy_inline_schema_reads_without_migration"
+      ],
+      "RustParityTests.test_rust_reads_committed_snapshot_while_python_writer_holds_lock": [
+        "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_rust_reads_committed_snapshot_while_python_writer_holds_lock"
+      ]
+    },
+    "tests/test_version_storage.py": {
+      "VersionStorageTests.test_depth_fallback_dedup_restore_and_branch_split": [
+        "qa/engine_contracts/compatibility/test_version_storage.py::VersionStorageTests.test_depth_fallback_dedup_restore_and_branch_split"
+      ],
+      "VersionStorageTests.test_desktop_stdio_mcp_stdio_and_web_download": [
+        "qa/engine_contracts/compatibility/test_version_storage.py::VersionStorageTests.test_desktop_stdio_mcp_stdio_and_web_download"
+      ],
+      "VersionStorageTests.test_failed_insert_rolls_back_object_and_corruption_fails_closed": [
+        "qa/engine_contracts/compatibility/test_version_storage.py::VersionStorageTests.test_failed_insert_rolls_back_object_and_corruption_fails_closed"
+      ],
+      "VersionStorageTests.test_legacy_status_read_then_interrupted_migration_and_retry": [
+        "qa/engine_contracts/compatibility/test_version_storage.py::VersionStorageTests.test_legacy_status_read_then_interrupted_migration_and_retry"
+      ],
+      "VersionStorageTests.test_split_packs_legacy_sources_and_keeps_original_bytes": [
+        "qa/engine_contracts/compatibility/test_version_storage.py::VersionStorageTests.test_split_packs_legacy_sources_and_keeps_original_bytes"
+      ]
+    },
+    "tests/test_web_qa_cleanup.py": {
+      "WindowsWebQaCleanupTests.test_already_exited_grandchild_race": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_already_exited_grandchild_race"
+      ],
+      "WindowsWebQaCleanupTests.test_handle_timeout_cannot_pass_even_if_a_snapshot_would_show_all_pids_exited": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_handle_timeout_cannot_pass_even_if_a_snapshot_would_show_all_pids_exited"
+      ],
+      "WindowsWebQaCleanupTests.test_handle_wait_and_final_snapshot_share_one_deadline": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_handle_wait_and_final_snapshot_share_one_deadline"
+      ],
+      "WindowsWebQaCleanupTests.test_identity_check_failure_only_cleans_up_the_owned_root": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_identity_check_failure_only_cleans_up_the_owned_root"
+      ],
+      "WindowsWebQaCleanupTests.test_other_taskkill_errors_still_fail_when_all_observed_pids_exited": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_other_taskkill_errors_still_fail_when_all_observed_pids_exited"
+      ],
+      "WindowsWebQaCleanupTests.test_race_is_rejected_if_exit_cannot_be_verified": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_race_is_rejected_if_exit_cannot_be_verified"
+      ],
+      "WindowsWebQaCleanupTests.test_real_windows_tree_preserves_unrelated_process": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_real_windows_tree_preserves_unrelated_process"
+      ],
+      "WindowsWebQaCleanupTests.test_success_records_observed_termination": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_success_records_observed_termination"
+      ],
+      "WindowsWebQaCleanupTests.test_success_status_cannot_hide_a_live_child": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_success_status_cannot_hide_a_live_child"
+      ],
+      "WindowsWebQaCleanupTests.test_taskkill_success_waits_for_original_root_handle_and_lagging_child": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_taskkill_success_waits_for_original_root_handle_and_lagging_child"
+      ],
+      "WindowsWebQaCleanupTests.test_taskkill_timeout_remains_a_failure_after_exit_check": [
+        "tests/test_web_qa_cleanup.py::WindowsWebQaCleanupTests.test_taskkill_timeout_remains_a_failure_after_exit_check"
+      ]
+    },
+    "tests/test_worksheet_desktop.py": {
+      "WorksheetDesktopTests.test_active_sheet_follows_stored_tab_and_skips_hidden_sheets": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_active_sheet_follows_stored_tab_and_skips_hidden_sheets"
+      ],
+      "WorksheetDesktopTests.test_csv_and_tsv_save_with_literal_fields_and_same_row_order": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_csv_and_tsv_save_with_literal_fields_and_same_row_order"
+      ],
+      "WorksheetDesktopTests.test_native_batch_saves_across_sheets_and_keeps_neighbors": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_native_batch_saves_across_sheets_and_keeps_neighbors"
+      ],
+      "WorksheetDesktopTests.test_ooxml_active_sheet_edit_saves_and_reopens_without_office_converter": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_ooxml_active_sheet_edit_saves_and_reopens_without_office_converter"
+      ],
+      "WorksheetDesktopTests.test_ooxml_roundtrip_preserves_hidden_and_protected_sheets": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_ooxml_roundtrip_preserves_hidden_and_protected_sheets"
+      ],
+      "WorksheetDesktopTests.test_pilot_preview_save_and_reopen_keep_package_parts_and_neighbor": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_pilot_preview_save_and_reopen_keep_package_parts_and_neighbor"
+      ],
+      "WorksheetDesktopTests.test_pilot_rejects_inexact_round_trip_and_preserves_number_literal": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_pilot_rejects_inexact_round_trip_and_preserves_number_literal"
+      ],
+      "WorksheetDesktopTests.test_pilot_routes_unsupported_inputs_to_existing_writer_before_opening_oxide": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_pilot_routes_unsupported_inputs_to_existing_writer_before_opening_oxide"
+      ],
+      "WorksheetDesktopTests.test_plain_sheet_uses_existing_writer_for_formula_new_cell_and_disjoint_edits": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_plain_sheet_uses_existing_writer_for_formula_new_cell_and_disjoint_edits"
+      ],
+      "WorksheetDesktopTests.test_preservation_gate_rejects_changes_outside_edited_parts": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_preservation_gate_rejects_changes_outside_edited_parts"
+      ],
+      "WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip"
+      ],
+      "WorksheetDesktopTests.test_xlsm_preview_disables_active_content_in_isolated_converter_profile": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_xlsm_preview_disables_active_content_in_isolated_converter_profile"
+      ],
+      "WorksheetDesktopTests.test_xlsm_roundtrip_preserves_vba_bytes_relationship_and_content_types": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_xlsm_roundtrip_preserves_vba_bytes_relationship_and_content_types"
+      ],
+      "WorksheetDesktopTests.test_xlsm_save_copies_vba_and_preserves_adjacent_formula": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_xlsm_save_copies_vba_and_preserves_adjacent_formula"
+      ],
+      "WorksheetDesktopTests.test_xlsm_with_broken_vba_relationship_is_not_saved": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_xlsm_with_broken_vba_relationship_is_not_saved"
+      ],
+      "WorksheetDesktopTests.test_xlsx_features_preserve_structure_on_save_and_reopen": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_xlsx_features_preserve_structure_on_save_and_reopen"
+      ],
+      "WorksheetDesktopTests.test_xlsx_formula_edit_preserves_reference_and_removes_previous_cache": [
+        "tests/test_worksheet_desktop.py::WorksheetDesktopTests.test_xlsx_formula_edit_preserves_reference_and_removes_previous_cache"
+      ]
+    }
+  }
+}

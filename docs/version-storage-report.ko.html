@@ -62,7 +62,7 @@
       </table>
     </div>
     <p>페이로드 수치에는 메타데이터와 인덱스를 포함하지 않는다. 파일 수치는 WAL을 체크포인트하고 VACUUM한 뒤 실제 파일 크기로 확인했다. 이전 직후에는 재사용할 페이지가 남아 파일이 일시적으로 커질 수 있다. 측정 범위는 SQLite 본체이며 WAL 최대 크기, 캐시, 처리 시간은 측정하지 않았다.</p>
-    <pre><code>PYTHONPATH=. python tests/benchmark_version_storage.py</code></pre>
+    <pre><code>python -m qa.engine_contracts.benchmark_version_storage</code></pre>
     <p>벤치마크는 임시 디렉터리의 합성 DB를 사용해 인라인 저장을 구성한 뒤 이전과 VACUUM을 수행한다. 복원 바이트, SQLite 무결성 검사, 외래 키 검사를 확인한다.</p>
   </section>
   <section aria-labelledby="verification">

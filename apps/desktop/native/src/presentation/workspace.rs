@@ -5752,9 +5752,10 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
 import sys
 from pathlib import Path
 sys.path.insert(0, "tests")
-from test_hangul_text_edit_preservation import mixed_effects_sample
+from qa.engine_contracts.hwpx_ranges import mixed_effects_sample
+from blank_documents import blank_hangul
 from desktop.exporting import convert_format
-data, _ = mixed_effects_sample()
+data, _ = mixed_effects_sample(blank_hangul("hwpx"))
 folder = Path(sys.argv[1])
 for extension in sys.argv[2:]:
     source = data if extension == "hwpx" else convert_format("hwpx", "hwp", data)
@@ -7047,7 +7048,7 @@ for extension in sys.argv[2:]:
 import sys
 from pathlib import Path
 sys.path.insert(0, 'tests')
-from test_hangul_continuous_pages import continuous_hangul_sample
+from qa.engine_contracts.hangul_regressions.test_hangul_continuous_pages import continuous_hangul_sample
 continuous_hangul_sample(Path(sys.argv[1]))
 "#]).arg(directory).status().unwrap().success());
         let ctx = Context::default();
@@ -7406,7 +7407,9 @@ if path.suffix == '.docx':
             run(paragraph, value)
         path.write_bytes(rewrite_package(package, {PART: root}))
 else:
-    from test_hangul_text_edit_preservation import blank_hangul, convert_format, rendered_sample
+    from blank_documents import blank_hangul
+    from desktop.exporting import convert_format
+    from qa.engine_contracts.hwpx_ranges import rendered_sample
     data = rendered_sample(blank_hangul('hwpx'), body)
     path.write_bytes(convert_format('hwpx', 'hwp', data) if path.suffix == '.hwp' else data)
 "#]).arg(&path).arg(&body).status().unwrap().success());

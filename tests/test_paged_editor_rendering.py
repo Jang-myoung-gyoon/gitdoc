@@ -16,6 +16,7 @@ from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, Na
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession, content, detail, register
 from desktop.paged_editor import PagedEditor
@@ -71,8 +72,7 @@ class PageRasterTests(unittest.TestCase):
                     etree.SubElement(etree.SubElement(paragraph, w + "r"), w + "t").text = label
                 source.write_bytes(rewrite_package(package, {part: document}))
             with patch.object(store, "DATABASE", root / "synthetic.sqlite3"), \
-                    patch.object(preview, "CACHE", root / "previews"), closing(CanvasSession()) as canvas:
-                store.initialize()
+                    patch.object(preview, "CACHE", root / "previews"), closing(CanvasSession()) as canvas, document_repository():
                 store.set_desktop_review(False)
                 doc = register(str(source), "Synthetic Word formatting")
                 head = detail(doc, "main")["branch"]["head_id"]
@@ -231,8 +231,7 @@ class PageRasterTests(unittest.TestCase):
                         store, "DATABASE", path.with_suffix(path.suffix + ".sqlite3")
                 ), patch("desktop.paged_editor.native_worker", return_value=None), patch.object(
                         preview, "CACHE", root / (path.suffix[1:] + "-previews")
-                ), closing(CanvasSession()) as canvas:
-                    store.initialize()
+                ), closing(CanvasSession()) as canvas, document_repository():
                     store.set_desktop_review(False)
                     doc = register(str(path), "Synthetic pagination fixture")
                     head = detail(doc, "main")["branch"]["head_id"]
@@ -287,8 +286,7 @@ class PageRasterTests(unittest.TestCase):
             for extension in ("hwp", "hwpx"):
                 with self.subTest(extension=extension), patch.object(
                         store, "DATABASE", root / f"{extension}.sqlite3"
-                ), patch.object(preview, "CACHE", root / "previews"), closing(CanvasSession()) as canvas:
-                    store.initialize()
+                ), patch.object(preview, "CACHE", root / "previews"), closing(CanvasSession()) as canvas, document_repository():
                     store.set_desktop_review(False)
                     stored = root / f"stored.{extension}"
                     doc = register(str(stored), "Stored four-page fixture")

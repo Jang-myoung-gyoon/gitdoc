@@ -1,13 +1,49 @@
 import json
-import socket
+import io
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 from desktop.bug_report import DEVICE_URL, ISSUE_PATH, IssueReporter
+
+
+class AttemptLedger:
+    """Model only the report adapter's reservation statements."""
+
+    def __init__(self, reservations):
+        self.reservations = reservations
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def execute(self, statement, parameters=()):
+        if statement == "CREATE TABLE IF NOT EXISTS attempts (digest TEXT PRIMARY KEY, issue INTEGER)":
+            return None
+        if statement == "INSERT OR IGNORE INTO attempts VALUES (?, NULL)":
+            digest, = parameters
+            fresh = digest not in self.reservations
+            self.reservations.setdefault(digest, None)
+            return SimpleNamespace(rowcount=int(fresh))
+        if statement == "SELECT issue FROM attempts WHERE digest = ?":
+            digest, = parameters
+            return SimpleNamespace(fetchone=lambda: (self.reservations[digest],))
+        if statement == "DELETE FROM attempts WHERE digest = ? AND issue IS NULL":
+            digest, = parameters
+            if self.reservations.get(digest) is None:
+                self.reservations.pop(digest, None)
+            return None
+        if statement == "UPDATE attempts SET issue = ? WHERE digest = ?":
+            number, digest = parameters
+            self.reservations[digest] = number
+            return None
+        raise AssertionError(f"Unexpected report ledger statement: {statement}")
 
 
 class BugReportTests(unittest.TestCase):
@@ -18,36 +54,36 @@ class BugReportTests(unittest.TestCase):
         self.responses = []
         self.requests = []
         self.clock = 100.0
-        case = self
+        self.base = "https://fixture.invalid"
+        self.reservations = {}
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_):
-                pass
+        def open_response(request, *, timeout):
+            self.assertEqual(timeout, 8)
+            url = urlsplit(request.full_url)
+            self.assertEqual(url.netloc, "fixture.invalid")
+            raw = request.data
+            body = (parse_qs(raw.decode()) if request.get_header("Content-type") == "application/x-www-form-urlencoded"
+                    else json.loads(raw) if raw else None)
+            self.requests.append((request.get_method(), url.path, body, request.get_header("Authorization")))
+            code, data = self.responses.pop(0)
+            if code is None:
+                raise ConnectionResetError("synthetic lost response")
+            if code >= 400:
+                raise HTTPError(request.full_url, code, "synthetic HTTP error", {}, None)
+            response = io.BytesIO(json.dumps(data).encode())
+            response.status = code
+            return response
 
-            def reply(self):
-                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                body = (parse_qs(raw.decode()) if self.headers.get("Content-Type") == "application/x-www-form-urlencoded"
-                        else json.loads(raw) if raw else None)
-                case.requests.append((self.command, self.path, body, self.headers.get("Authorization")))
-                code, data = case.responses.pop(0)
-                if code is None:
-                    self.connection.shutdown(socket.SHUT_RDWR)
-                    return
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps(data).encode())
-
-            do_GET = do_POST = reply
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=self.server.serve_forever)
-        thread.start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(thread.join)
-        self.addCleanup(self.server.shutdown)
-        self.base = "http://127.0.0.1:" + str(self.server.server_port)
+        self.enterContext(patch("desktop.bug_report.build_opener", return_value=SimpleNamespace(open=open_response)))
+        self.enterContext(self.ledger())
         self.reporter = self.new_reporter()
+
+    def ledger(self):
+        def connect(path):
+            self.assertEqual(path, self.attempts)
+            return AttemptLedger(self.reservations)
+
+        return patch("desktop.bug_report.sqlite3.connect", side_effect=connect)
 
     def new_reporter(self):
         return IssueReporter("AppIdTest", self.attempts, now=lambda: self.clock,

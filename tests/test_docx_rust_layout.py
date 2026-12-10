@@ -20,6 +20,7 @@ from PIL import Image, ImageChops
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge, docx_layout
 from desktop.document_objects import word_table
@@ -137,7 +138,7 @@ class RustRoundTripTests(unittest.TestCase):
         self.enterContext(patch.object(preview, "CACHE", self.cache))
         self.enterContext(patch.object(bridge, "CACHE", self.cache))
         self.enterContext(patch.object(store, "DATABASE", self.root / "synthetic.sqlite3"))
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(False)
         sentinel = self.root / ("soffice.cmd" if os.name == "nt" else "soffice")
         self.sentinel_log = self.root / "soffice.log"

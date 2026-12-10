@@ -12,6 +12,7 @@ from pypdf import PdfReader
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge
 from desktop.exporting import convert_format
@@ -71,7 +72,7 @@ class LegacyWordReviewTests(unittest.TestCase):
             override = patch.object(module, name, value)
             override.start()
             self.addCleanup(override.stop)
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(True)
         self.canvas = bridge.CanvasSession()
         self.addCleanup(self.canvas.close)

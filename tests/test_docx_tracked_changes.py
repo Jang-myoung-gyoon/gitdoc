@@ -10,6 +10,7 @@ from lxml import etree
 from mcp.server.fastmcp.exceptions import ToolError
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession
 from editing import WORD, XML_SPACE, docx_tracked_changes, modify_document, rewrite_package
@@ -122,8 +123,7 @@ class DocxTrackedChangeTests(unittest.TestCase):
             folder = Path(directory)
             source = folder / "typing.docx"
             source.write_bytes(initial)
-            with patch.object(store, "DATABASE", folder / "canvas.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", folder / "canvas.sqlite3"), document_repository():
                 store.set_desktop_review(True)
                 version = register_document(str(source), "Generated tracked DOCX")["version"]
                 doc, base = version["document_id"], version["id"]
@@ -169,8 +169,7 @@ class DocxTrackedChangeTests(unittest.TestCase):
             folder = Path(directory)
             source = folder / "review.docx"
             source.write_bytes(tracked_document())
-            with patch.object(store, "DATABASE", folder / "test.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", folder / "test.sqlite3"), document_repository():
                 original = call("register_document", file_path=str(source), title="DOCX review")["version"]
                 document, base = original["document_id"], original["id"]
                 capabilities = call("get_document_capabilities")["formats"]

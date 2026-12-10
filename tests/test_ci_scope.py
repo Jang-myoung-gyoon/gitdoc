@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -28,8 +29,9 @@ def office_suite_commands():
         if label:
             current = label.group(1)
             arms[current] = []
-        if current and "python -m unittest" in line:
-            command = line.split("python -m unittest", 1)[1].rstrip(" \\")
+        launcher = "python -B -m qa.engine_contracts.product_tests --"
+        if current and launcher in line:
+            command = line.split(launcher, 1)[1].rstrip(" \\")
             arms[current].append(command.split("||")[0].strip())
         elif current and arms[current] and line.strip().startswith(("-k ", "test_document_objects.")):
             arms[current][-1] += " " + line.split("||")[0].strip().rstrip(" \\")
@@ -77,6 +79,35 @@ class CIScopeTests(unittest.TestCase):
         ):
             with self.subTest(paths=paths):
                 self.assertEqual({key for key, enabled in scope.select(paths).items() if enabled}, checks)
+
+    def test_engine_inputs_select_isolated_contracts(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        fixtures = (
+            "engines/version-reader/Cargo.lock",
+            "engines/hangul-native/src/adapters/draft.rs",
+            "packaging/bundle-rhwp.py",
+            ".github/actions/macos-hangul-worker/action.yml",
+            "src/gitdoc/adapters/storage/sqlite_repository.py",
+            "src/gitdoc/adapters/documents/rhwp.py",
+            "apps/desktop/native/src/bridge.rs",
+            "hub/sqlite-d1.mjs",
+            "qa/engine_contracts/sqlite-v1.json",
+            "qa/engine_contracts/rhwp-v1.json",
+        )
+        for event in ("pull_request", "push"):
+            block = re.search(rf"^  {event}:\n((?:    .+\n)+)", workflow, re.MULTILINE)
+            self.assertIsNotNone(block, event)
+            patterns = re.findall(r"^      - '([^']+)'$", block[1], re.MULTILINE)
+            for path in fixtures:
+                with self.subTest(event=event, path=path):
+                    self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns))
+            self.assertFalse(any(fnmatchcase("dev/langgraph/project.toml", pattern) for pattern in patterns))
+        self.assertIn("qa.engine_contracts.test_sqlite", workflow_step_script(
+            workflow, "Run the SQLite reference, mutation and guard probes"))
+        self.assertIn("qa.engine_contracts.test_rhwp", workflow_step_script(workflow, "Run the pinned rhwp contract"))
+        windows_probe = workflow.split("  windows-guard:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("runs-on: windows-latest", windows_probe)
+        self.assertIn("-m unittest qa.engine_contracts.test_product_guard", windows_probe)
 
     def test_graph_project_checks_follow_the_moved_layout(self):
         import tomllib
@@ -192,8 +223,9 @@ class CIScopeTests(unittest.TestCase):
                     )
                     self.assertEqual(failed_tests.returncode, 23)
                     result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=True)
-                    module_flag, module_name, verbose, *cases = result.stdout.splitlines()
-                    self.assertEqual([module_flag, module_name, verbose], ["-m", "unittest", "-v"])
+                    arguments = result.stdout.splitlines()
+                    self.assertEqual(arguments[:5], ["-B", "-m", "qa.engine_contracts.product_tests", "--", "-v"])
+                    cases = arguments[5:]
                     self.assertTrue(cases)
                     actual_cases.extend(cases)
         self.assertCountEqual(actual_cases, expected_cases)

@@ -1,20 +1,23 @@
-"""Start the normal GitDoc browser app with disposable PDF, XLSX and HWP versions."""
+"""Serve synthetic PDF, workbook and Hangul preview observations through the reader."""
 
 import json
-import os
 import sys
+from contextlib import ExitStack, contextmanager
+from hashlib import sha256
+from unittest.mock import patch
 from pathlib import Path
 
-from openpyxl import Workbook
+from office_oxide import XlsxWriter
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 from app import app
-from extract import matches_format
-from preview import rhwp_command, run_converter
-from store import initialize
-from mcp_server import register_document
+from gitdoc import bootstrap
+from gitdoc.domain.layout import LayoutFallback, fallback
+from gitdoc.entrypoints import formats
+from preview import pdfium_png
+from qa.engine_contracts.document_repository import document_repository
 from uploads import load_local_file
 from workflow import save_proposal
 from browser_viewer import WORKSPACE_PREFIX
@@ -39,34 +42,24 @@ def make_pdf(path, changed):
 
 
 def make_sheet(path, changed):
-    book = Workbook()
-    book.active.title = "Entries"
-    book.create_sheet("Summary")
-    for sheet in book:
+    book = XlsxWriter()
+    for name in ("Entries", "Summary"):
+        sheet = book.add_sheet(name)
         for row in range(1, 101):
-            for col in range(1, 19):
-                sheet.cell(row, col, f"{row}:{col}")
-        if changed:
-            sheet["D26"] = "updated"
-    book.save(path)
+            for column in range(1, 19):
+                value = "updated" if changed and (row, column) == (26, 4) else f"{row}:{column}"
+                book.set_cell(sheet, row - 1, column - 1, value)
+    path.write_bytes(book.to_bytes())
 
 
-def make_hwp(path, changed):
-    spec = path.with_suffix(".json")
-    hwpx = path.with_suffix(".hwpx")
-    blocks = []
-    for number in range(1, 161):
-        label = "수정한 문장을 확인합니다." if changed and number == 54 else "한글 페이지의 스크롤을 검증합니다."
-        blocks.append({"type": "paragraph", "text": f"{number:03d} {label}"})
-    spec.write_text(json.dumps({"version": "1", "blocks": blocks}, ensure_ascii=False), encoding="utf-8")
-    command = rhwp_command()
-    env = dict(os.environ, RHWP_WEBFONT_OFFLINE="1")
-    run_converter([command, "scaffold", str(spec), "-o", str(hwpx)], path.parent, env)
-    run_converter([command, "convert", str(hwpx), str(path), "--verify", "--verify-pages"], path.parent, env)
-    info = json.loads(run_converter([command, "info", str(path), "--json"], path.parent, env))
-    if not matches_format("hwp", path.read_bytes()) or info["format"] != "hwp5" or info["pageCount"] < 3:
-        raise RuntimeError(f"Expected a native multi-page HWP 5 fixture: {path.name}")
-    return info["pageCount"]
+def hangul_upload(path, changed, previews):
+    text = "수정한 문장" if changed else "합성 페이지의 스크롤을 검증합니다."
+    content = text.encode("utf-8")
+    digest = sha256(content).hexdigest()
+    pdf = path.with_suffix(".pdf")
+    make_pdf(pdf, changed)
+    previews[digest] = pdf
+    return path.name, "hwp", len(content), digest, "", text, content
 
 
 class QuietRequests(WSGIRequestHandler):
@@ -75,30 +68,59 @@ class QuietRequests(WSGIRequestHandler):
             super().log_request(code, size)
 
 
-def main():
-    folder = Path(sys.argv[1])
-    initialize()
+def browser_fixture(folder):
     routes = {}
+    previews = {}
     hwp = {}
-    for suffix, create in (("pdf", make_pdf), ("xlsx", make_sheet), ("hwp", make_hwp)):
+    for suffix, create in (("pdf", make_pdf), ("xlsx", make_sheet), ("hwp", None)):
         long_name = "아주 긴 한글 파일 이름과 버전 변경 내용을 확인하는 테스트 문서 " * 2
         original, modified = (folder / f"{long_name}{name}.{suffix}" for name in ("원본", "수정본"))
-        pages = create(original, False)
-        revised_pages = create(modified, True)
-        title = "아주 긴 한글 문서 제목에서 확정 버전과 파일 이름 표시를 확인 " * 2
-        base = register_document(str(original), title)["version"]
-        doc = base["document_id"]
-        target = save_proposal(doc, "main", base["id"], load_local_file(str(modified)), "Fixture difference")
+        title = ("아주 긴 한글 문서 제목에서 확정 버전과 파일 이름 표시를 확인 " * 2).strip()
+        if create is None:
+            before, after = (hangul_upload(path, changed, previews)
+                             for path, changed in ((original, False), (modified, True)))
+            hwp = {"pages": 11, "title": title, "filenames": [original.name, modified.name]}
+        else:
+            create(original, False)
+            create(modified, True)
+            before, after = load_local_file(str(original)), load_local_file(str(modified))
+        doc, base = bootstrap.register_document(title, before)
+        target = save_proposal(doc, "main", base, after, "Fixture difference")
         base_path = f"{WORKSPACE_PREFIX}/documents/{doc}"
-        routes[suffix] = [f"{base_path}?version={base['id']}",
-                          f"{base_path}/compare?base={base['id']}&target={target}"]
-        if suffix == "hwp":
-            if pages != revised_pages:
-                raise RuntimeError("The HWP revision must retain the fixture's page count")
-            hwp = {"pages": pages, "title": title.strip(), "filenames": [original.name, modified.name]}
+        routes[suffix] = [f"{base_path}?version={base}",
+                          f"{base_path}/compare?base={base}&target={target}"]
+    return previews, routes, hwp
 
-    with make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietRequests) as server:
-        print(json.dumps({"origin": f"http://127.0.0.1:{server.server_port}", "routes": routes, "hwp": hwp}), flush=True)
+
+@contextmanager
+def reader_fixture(folder):
+    with ExitStack() as stack:
+        stack.enter_context(document_repository())
+        stack.enter_context(patch("preview.CACHE", folder / "previews"))
+        previews, routes, hwp = browser_fixture(folder)
+        render = formats.preview_path
+
+        def render_fixture(extension, digest, load):
+            if extension == "hwp":
+                assert sha256(load()).hexdigest() == digest
+                return previews[digest]
+            return render(extension, digest, load)
+
+        layout = fallback(LayoutFallback.ENGINE_UNAVAILABLE)
+        stack.enter_context(patch.object(formats, "preview_path", render_fixture))
+        stack.enter_context(patch.object(bootstrap, "saved_hangul_preview_pdf", return_value=(None, layout)))
+        stack.enter_context(patch("app.render_saved_hangul_page", return_value=layout))
+        stack.enter_context(patch("app.preview_png", lambda path, number, **_: pdfium_png(path, number)))
+        yield routes, hwp
+
+
+def main():
+    folder = Path(sys.argv[1])
+    with reader_fixture(folder) as (routes, hwp), make_server(
+        "127.0.0.1", 0, app, threaded=True, request_handler=QuietRequests,
+    ) as server:
+        print(json.dumps({"origin": f"http://127.0.0.1:{server.server_port}", "routes": routes, "hwp": hwp}),
+              flush=True)
         server.serve_forever()
 
 

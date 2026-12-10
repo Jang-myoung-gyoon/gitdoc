@@ -11,6 +11,7 @@ from zipfile import ZipFile
 from lxml import etree
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from delimited import TABLE_NAME, table_rows
 from desktop import bridge
@@ -90,7 +91,7 @@ class AdditionalFormatTests(unittest.TestCase):
         database = patch.object(store, "DATABASE", Path(directory.name) / "formats.sqlite3")
         database.start()
         self.addCleanup(database.stop)
-        store.initialize()
+        self.enterContext(document_repository())
 
     def call(self, name, **arguments):
         return asyncio.run(server.call_tool(name, arguments))[1]

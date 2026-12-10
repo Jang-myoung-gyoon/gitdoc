@@ -16,6 +16,7 @@ from editing import open_package, parse_part, rewrite_package
 from extract import matches_format
 from preview import BUNDLED_BIN, PreviewError, executable
 import store
+from qa.engine_contracts.document_repository import document_repository
 
 
 def sample(*, neighbor=False):
@@ -122,8 +123,7 @@ class LegacyTableBridgeTests(unittest.TestCase):
             original.write_bytes(initial)
             session = CanvasSession()
             self.addCleanup(session.close)
-            with patch.object(store, "DATABASE", directory / "db.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", directory / "db.sqlite3"), document_repository():
                 doc = register(str(original), "Synthetic DOC")
                 with store.database(readonly=True) as db:
                     base = store.find_document(db, doc)["current_id"]

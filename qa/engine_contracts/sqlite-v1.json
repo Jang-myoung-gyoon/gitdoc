@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "engine": {
+    "version": "3.53.1",
+    "source_id": "2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9"
+  },
+  "original": "header\noriginal\n",
+  "updated": "header\nupdated\n",
+  "contender": "header\ncontender\n",
+  "cases": {
+    "review_commit": {
+      "before": {
+        "branch_head": 1,
+        "document_head": 1,
+        "version_count": 2,
+        "object_count": 2
+      },
+      "after": {
+        "branch_head": 2,
+        "document_head": 2,
+        "version_count": 2,
+        "object_count": 2
+      },
+      "version": [
+        2,
+        "approved",
+        "checked",
+        "2026-01-02 03:04:05",
+        "header\nupdated\n"
+      ]
+    },
+    "write_rollback": {
+      "after": {
+        "branch_head": 1,
+        "document_head": 1,
+        "version_count": 1,
+        "object_count": 1
+      }
+    },
+    "head_race": {
+      "errors": [
+        "stale"
+      ],
+      "after": {
+        "branch_head": 2,
+        "document_head": 2,
+        "version_count": 2,
+        "object_count": 2
+      }
+    },
+    "invalid_status": {
+      "error": "status",
+      "after": {
+        "branch_head": 1,
+        "document_head": 1,
+        "version_count": 1,
+        "object_count": 1
+      }
+    },
+    "duplicate_number": {
+      "error": "unique",
+      "after": {
+        "branch_head": 1,
+        "document_head": 1,
+        "version_count": 1,
+        "object_count": 1
+      }
+    },
+    "missing_parent": {
+      "error": "foreign_key",
+      "after": {
+        "branch_head": 1,
+        "document_head": 1,
+        "version_count": 1,
+        "object_count": 1
+      }
+    },
+    "history_and_lookup": {
+      "history": [
+        3,
+        2,
+        1
+      ],
+      "second_page": [
+        2
+      ],
+      "original": "header\noriginal\n",
+      "missing": null,
+      "comparison": [
+        "header\noriginal\n",
+        "header\nupdated\n"
+      ],
+      "branch_head": 1,
+      "main_head": 2
+    }
+  },
+  "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+  "input_sha256": {
+    "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+    "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+    "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+  }
+}

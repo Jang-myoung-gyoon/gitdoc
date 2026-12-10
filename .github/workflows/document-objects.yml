@@ -32,9 +32,11 @@ jobs:
             sh -n "$script" || exit 1
           done
       - name: Check catalog coverage and release gate contracts
-        run: python -B -m unittest discover -s qa/release -p 'test_*.py'
+        run: python -B -m qa.engine_contracts.product_tests -- discover -s qa/release -p 'test_*.py'
+      - name: Check the desktop release controller with a synthetic repository
+        run: python -B -m qa.engine_contracts.product_tests -- discover -s qa/release/desktop -p 'test_*.py'
       - name: Check Python and Rust dependency direction
-        run: python -B -m unittest discover -s tests -p 'test_*_boundaries.py' -v
+        run: python -B -m qa.engine_contracts.product_tests -- discover -s tests -p 'test_*_boundaries.py' -v
 
   windows-web-qa-cleanup:
     runs-on: windows-latest
@@ -58,7 +60,7 @@ jobs:
             if ($errors) { throw "$($script.Name): $errors" }
           }
       - name: Verify cleanup of an isolated Windows process tree
-        run: python -B -m unittest discover -s tests -p test_web_qa_cleanup.py -v
+        run: python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_web_qa_cleanup.py -v
 
   scope:
     runs-on: ubuntu-24.04
@@ -181,13 +183,13 @@ jobs:
           key: ${{ steps.office-cache.outputs.cache-primary-key }}
       - name: Refresh converter package lists
         id: converter-lists
-        if: matrix.suite == 'pdf' || matrix.suite == 'hangul'
+        if: matrix.suite == 'pdf'
         env:
           PROFILE: reader
         run: .github/scripts/install_converter_packages.sh update "$PROFILE"
       - name: Install converter packages
         id: converter-install
-        if: matrix.suite == 'pdf' || matrix.suite == 'hangul'
+        if: matrix.suite == 'pdf'
         env:
           PROFILE: reader
         run: .github/scripts/install_converter_packages.sh install "$PROFILE"
@@ -198,49 +200,64 @@ jobs:
           name: converter-install-${{ matrix.suite }}
           path: ${{ runner.temp }}/gitdoc-converters/*.log
           if-no-files-found: error
-      - if: matrix.suite == 'hangul'
-        name: Install rhwp 0.9.0 for native Hangul tests
-        run: |
-          archive="$RUNNER_TEMP/rhwp.tar.gz"
-          curl --fail --location --retry 3 -o "$archive" "https://github.com/edwardkim/rhwp/releases/download/v0.9.0/rhwp-v0.9.0-linux-x86_64.tar.gz"
-          echo "837910d858162537f3f04b35ae8f5ad65fb42cc8e3582b1e174ce605b6ac7952  $archive" | sha256sum --check
-          mkdir "$RUNNER_TEMP/rhwp"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/rhwp"
-          rhwp="$(find "$RUNNER_TEMP/rhwp" -type f -name rhwp -print -quit)"
-          "$rhwp" --version
-          echo "DOCVERS_RHWP=$rhwp" >> "$GITHUB_ENV"
       - name: Install Python dependencies
         if: matrix.suite != 'office'
         run: python -m pip install -r requirements.txt -r requirements-mcp.txt
-      - name: Verify the Rust version reader with the SQLite adapter
+      - name: Verify revisions and review entry points without external engines
         if: matrix.suite == 'core'
         run: |
-          cargo test --locked --manifest-path engines/version-reader/Cargo.toml
-          cargo build --locked --manifest-path engines/version-reader/Cargo.toml
-          GITDOC_VERSION_READER_BIN="$PWD/engines/version-reader/target/debug/gitdoc-version-reader" \
-            python -m unittest discover -s tests -p test_version_reader.py -v
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$DOCVERS_QA_ARTIFACTS/revision-engine-audit.json" \
+            -- discover -s tests -p 'test_revision_*.py' -v
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$DOCVERS_QA_ARTIFACTS/branch-engine-audit.json" \
+            -- discover -s tests -p 'test_branch_*.py' -v
+          for pattern in test_desktop_review.py test_layout_use_cases.py test_entrypoint_integration.py; do
+            python -B -m qa.engine_contracts.product_tests \
+              --evidence "$DOCVERS_QA_ARTIFACTS/${pattern%.py}-engine-audit.json" \
+              -- discover -s tests -p "$pattern" -v
+          done
+      - name: Verify the Hangul adapter without the rhwp executable
+        if: matrix.suite == 'hangul'
+        run: |
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$DOCVERS_QA_ARTIFACTS/blank-hangul-engine-audit.json" \
+            -- discover -s tests -p test_blank_documents.py -k hangul -v
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$DOCVERS_QA_ARTIFACTS/hangul-object-boundaries-engine-audit.json" \
+            -- discover -s tests -p test_document_objects.py -k HangulPageBreakShapeTests -k HangulParagraphBoundaryTests -v
+          for pattern in test_hangul_port_contract.py test_hangul_native_edits.py; do
+            python -B -m qa.engine_contracts.product_tests \
+              --evidence "$DOCVERS_QA_ARTIFACTS/${pattern%.py}-engine-audit.json" \
+              -- discover -s tests -p "$pattern" -v
+          done
+      - name: Verify MCP document tools without SQLite or rhwp
+        if: matrix.suite == 'pdf'
+        run: |
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$DOCVERS_QA_ARTIFACTS/mcp-tools-engine-audit.json" \
+            -- discover -s tests -p test_mcp_document_tools.py -v
       - name: Run editor regressions
         if: matrix.suite != 'office'
         env:
           SUITE: ${{ matrix.suite }}
         run: |
           case "$SUITE" in
-            core) patterns=(test_agent_setup.py test_bug_report.py 'test_branch_*.py' 'test_revision_*.py' 'test_layout_*.py' test_rust_boundaries.py test_desktop_review.py test_font_policy.py test_engine_contract.py test_entrypoint_integration.py) ;;
-            hangul)
-              python -m unittest discover -s tests -p test_document_objects.py -k HangulDocumentObjectTests -v || exit
-              python -m unittest discover -s tests -p test_blank_documents.py -k hangul -v || exit
-              patterns=('test_hangul_*.py')
-              ;;
-            pdf) patterns=('test_page_*.py' 'test_pdf_*.py' test_recorded_insertions.py test_mcp_document_tools.py) ;;
+            core) patterns=(test_agent_setup.py test_bug_report.py test_rust_boundaries.py test_font_policy.py) ;;
+            hangul) patterns=(test_hangul_merge_preservation.py test_hangul_paragraph_break.py
+                              test_hangul_table_clipboard.py test_hangul_text_edit_preservation.py) ;;
+            pdf) patterns=('test_page_*.py' 'test_pdf_*.py' test_recorded_insertions.py) ;;
             *) printf '%s\n' "Unknown regression suite: $SUITE" >&2; exit 1 ;;
           esac
           for pattern in "${patterns[@]}"; do
-            python -m unittest discover -s tests -p "$pattern" -v || exit
+            python -B -m qa.engine_contracts.product_tests \
+              --evidence "$DOCVERS_QA_ARTIFACTS/${pattern//\*/all}-engine-audit.json" \
+              -- discover -s tests -p "$pattern" -v || exit
           done
 
       - name: Verify the installed-editor QA report checker
         if: ${{ !matrix.suite || matrix.suite == 'core' }}
-        run: python -m unittest discover -s tests -p test_installed_text_qa.py -v
+        run: python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_installed_text_qa.py -v
 
       - name: Check text preservation for the selected Office groups
         if: matrix.suite == 'office' && (matrix.group == 'slides' || matrix.group == 'spreadsheet')
@@ -253,7 +270,7 @@ jobs:
               -e DOCVERS_QA_RENDER_WORD=1 -e DOCVERS_QA_RENDER_PPTX=1 \
               -e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1 \
               -v "$PWD:/workspace:ro" -v "$DOCVERS_QA_ARTIFACTS:/text-qa" gitdoc-office-ci:ci \
-              python -m unittest discover -s tests "$@" -v
+              python -B -m qa.engine_contracts.product_tests -- discover -s tests "$@" -v
           }
           failed=0
           case " $OFFICE_GROUPS " in
@@ -304,7 +321,7 @@ jobs:
           workspaces: apps/desktop/native
       - name: Test the desktop editor controls
         if: needs.scope.outputs.desktop == 'true'
-        run: cargo test --locked --manifest-path apps/desktop/native/Cargo.toml -- --skip updates::tests
+        run: python3 -B -m qa.engine_contracts.native_product_tests --manifest-path apps/desktop/native/Cargo.toml -- --skip updates::tests
       - uses: actions/setup-python@v5
         if: needs.scope.outputs.native_pdf == 'true'
         with:
@@ -314,8 +331,9 @@ jobs:
         run: |
           python -m pip install -r requirements.txt -r requirements-mcp.txt
           cargo build --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-pdf
-          python -m unittest discover -s tests -p test_pdf_edit.py -v
-          python -m unittest discover -s tests -p test_mcp_document_tools.py -k move_via_mcp -v
+          python -B -m qa.engine_contracts.native_link_guard apps/desktop/native/target/debug/gitdoc-pdf
+          python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_pdf_edit.py -v
+          python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_mcp_document_tools.py -k move_via_mcp -v
       - name: Verify native DOCX body preview and persistence
         if: needs.scope.outputs.native_pdf == 'true'
         env:
@@ -327,7 +345,7 @@ jobs:
           export DOCVERS_DB="$evidence/unused.sqlite3"
           export GITDOC_DOCX_RUST_EVIDENCE="$evidence"
           set -o pipefail
-          python -m unittest discover -s tests -p test_docx_rust_layout.py -v 2>&1 | tee "$evidence/bridge.log"
+          python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_docx_rust_layout.py -v 2>&1 | tee "$evidence/bridge.log"
       - name: Upload desktop pixel evidence
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
         uses: actions/upload-artifact@v4
@@ -368,9 +386,12 @@ jobs:
       - name: Replay the local web contract through Flask and Axum
         run: |
           cargo build --manifest-path apps/local-web/Cargo.toml
+          python3 -B -m qa.engine_contracts.native_product_tests --manifest-path apps/local-web/Cargo.toml
+          python3 -B -m qa.engine_contracts.native_link_guard apps/local-web/target/debug/gitdoc-local-web
           docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$PWD:/workspace:ro" gitdoc-browser-reader-ci:ci \
-            python -B qa/release/web/check_axum_contract.py apps/local-web/target/debug/gitdoc-local-web
+            python -B -m qa.engine_contracts.product_tests --command -- \
+            python -B -m qa.release.web.check_axum_contract apps/local-web/target/debug/gitdoc-local-web
       - name: Archive the verified browser-reader image
         if: >-
           steps.browser-cache.outputs.cache-hit != 'true' &&
@@ -479,7 +500,7 @@ jobs:
               assert isinstance(command, list) and command and command[0].strip()
               assert all(isinstance(argument, str) for argument in command)
           PY
-          python -m unittest discover -s tests -p test_ci_scope.py -v
+          python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_ci_scope.py -v
 
   required-regression:
     if: ${{ always() }}

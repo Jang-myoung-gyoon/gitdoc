@@ -241,20 +241,20 @@ def installed_native_round_trip(app, install, home, env):
     folder = home / "native"
     folder.mkdir()
     binaries = install / "Contents/MacOS"
-    tests = Path(__file__).resolve().parents[1] / "tests"
+    source = Path(__file__).resolve().parents[1]
     # Generate the same disposable fixtures as the source-level draft and cell suites.
     output = subprocess.check_output([sys.executable, *ISOLATED, "-c", """
 import sys
 from pathlib import Path
-sys.path.append(sys.argv[1])
-from test_hangul_native_draft import make_fixtures
-from test_hangul_continuous_pages import continuous_hangul_sample
+sys.path.extend((sys.argv[1], str(Path(sys.argv[1]) / "tests")))
+from qa.engine_contracts.hangul_regressions.test_hangul_native_draft import make_fixtures
+from qa.engine_contracts.hangul_regressions.test_hangul_continuous_pages import continuous_hangul_sample
 from preview import rhwp_command
 root = Path(sys.argv[2])
 _, original, _ = make_fixtures(root, rhwp_command(require_current=True))
 continuous_hangul_sample(root)
 print(original)
-""", str(tests), str(folder)], cwd=app, env=env, timeout=180, text=True, encoding="utf-8")
+""", str(source), str(folder)], cwd=app, env=env, timeout=180, text=True, encoding="utf-8")
     original = output.strip()
     expected = binaries / "gitdoc-hangul-native"
     with bridge(app, env, binaries / "gitdoc-desktop") as (request, bridge_pid):
