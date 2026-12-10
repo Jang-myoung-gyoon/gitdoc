@@ -230,6 +230,7 @@ struct PagePreview {
 #[derive(Default)]
 struct Pane {
     data: Value,
+    doc_body_draft: Option<String>,
     ratios: Vec<Vec<f32>>,
     page_pairs: Vec<Vec<Option<usize>>>,
     previews: HashMap<usize, Option<PagePreview>>,
@@ -740,7 +741,7 @@ impl GitDoc {
             "deck_close" => return,
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
             | "edit_contents" | "pdf_text_targets" | "docx_revision_targets"
-            | "sheet_open" | "sheet_paste" | "sheet_preview" | "sheet_save" => {
+            | "sheet_open" | "sheet_paste" | "sheet_preview" | "sheet_save" | "doc_body_save" => {
                 reply.scope == self.epoch
             }
             _ => true,
@@ -972,6 +973,18 @@ impl GitDoc {
                 } else {
                     self.open_view(ids, place);
                 }
+            }
+            "doc_body_save" => {
+                self.refresh();
+                self.open_doc(
+                    self.doc,
+                    Destination {
+                        ids: vec![id(&result["id"])],
+                        branch: Some(self.branch.clone()),
+                        ..Default::default()
+                    },
+                );
+                self.notify(saved_message(&result), false);
             }
             "view" => {
                 self.pane.data = result;
@@ -1586,6 +1599,8 @@ impl GitDoc {
                     "pages":self.selection.pages, "open_tab":open_web}));
             }
             let edit_label = match extension.as_str() {
+                "doc" if self.pane.data.is_null() || self.pane.data["doc_body"].is_string()
+                    || self.pane.data["doc_body_note"].is_string() => None,
                 "pptx" => Some("슬라이드 편집"),
                 "ppt" | "pptm" | "odp" => Some("슬라이드 텍스트 편집"),
                 "doc" | "docx" | "docm" | "odt" | "hwp" | "hwpx" => Some("본문 편집"),
@@ -1701,7 +1716,58 @@ impl GitDoc {
         }
         ui.separator();
     }
+    fn doc_body(&mut self, ui: &mut Ui) {
+        let original = text(&self.pane.data["doc_body"]);
+        let note = text(&self.pane.data["doc_body_note"]);
+        let base = self.head();
+        let can_edit = self.pane.data["doc_body_editable"] == true && self.ids == [base];
+        if let Some(draft) = &mut self.pane.doc_body_draft {
+            let mut save = false;
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                save = ui
+                    .add_enabled(
+                        can_edit && self.busy == 0 && original != draft,
+                        Button::new("DOC 새 버전 저장"),
+                    )
+                    .clicked();
+                cancel = ui.add_enabled(self.busy == 0, Button::new("취소")).clicked();
+            });
+            ui.label("한 곳의 영문·숫자만 같은 길이로 바꾸세요.");
+            ScrollArea::both().id_salt("doc-body-edit").show(ui, |ui| {
+                ui.add_enabled(self.busy == 0, TextEdit::multiline(draft).code_editor());
+            });
+            if save {
+                let args = json!({"doc":self.doc, "branch":self.branch, "base":base, "body":draft});
+                self.request("doc_body_save", self.epoch, args);
+            } else if cancel {
+                self.pane.doc_body_draft = None;
+            }
+        } else {
+            if can_edit
+                && ui
+                    .add_enabled(self.busy == 0, Button::new("DOC 본문 바꾸기 (QA)"))
+                    .clicked()
+            {
+                self.pane.doc_body_draft = Some(original.to_owned());
+            } else if !can_edit {
+                ui.weak("DOC 본문 · 읽기 전용");
+            }
+            ScrollArea::both().id_salt("doc-body-preview").show(ui, |ui| {
+                if !note.is_empty() {
+                    ui.label(note);
+                } else {
+                    ui.add(Label::new(RichText::new(original).monospace()).extend().selectable(true));
+                }
+            });
+        }
+    }
+
     fn pager(&mut self, ui: &mut Ui) {
+        if self.pane.data["doc_body"].is_string() || self.pane.data["doc_body_note"].is_string() {
+            self.doc_body(ui);
+            return;
+        }
         let pages = count(&self.pane.data["pages"]);
         if pages == 0 {
             self.show_committed_canvas(ui);
@@ -3283,6 +3349,10 @@ fn sheet_changes(books: &[Value], names: &[String]) -> Vec<(String, String)> {
     }
     output
 }
+
+#[cfg(test)]
+#[path = "doc_body_qa.rs"]
+mod doc_body_qa;
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "worksheet_roundtrip_qa.rs"]

@@ -3139,6 +3139,39 @@
       }
     },
     {
+      "id": "editor.doc.native-body-save",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["doc"],
+      "entry_point": "DOC 본문 바꾸기 (QA) → DOC 새 버전 저장 → 버전 목록",
+      "fixture": "단일 UTF-16 런 합성 DOC, 두 쪽의 서식 있는 plain.doc, 검토 review.doc, 양식 form.doc, 양식과 검토 review_form.doc",
+      "steps": [
+        "후보 설치본마다 격리 문서함과 호출 추적을 사용해 ALPHA를 OMEGA로 치환",
+        "지원 조합은 버전 목록에서 새 버전을 다시 열고 편집 위치 밖 화면과 둘째 쪽 전체를 대조",
+        "FIB·CLX·OLE 구조와 변경 허용 범위 밖의 바이트를 대조하고 해당 검토와 양식의 내용·앵커·위치를 비교",
+        "길이가 달라지는 치환, 필드 경계를 가로지르는 치환, 보존이 확인되지 않은 입력의 내장 저장 거부를 확인",
+        "이전 버전을 다시 열어 본문과 SHA-256을 대조하고 외부 변환 호출 및 변환기 프로세스 0건 확인"
+      ],
+      "expected_target": "두 설치본에서 보존이 확인된 조합에만 바이너리 DOC 내장 저장 허용",
+      "expected_unchanged_neighbor": "편집 위치 밖의 화면과 바이너리, 검토와 양식 정보, 기준 버전과 원본",
+      "evidence": ["설치본별 화면·구조·데이터 대조", "새 버전 ID와 원본 SHA-256", "변환 호출과 자식 프로세스 추적 로그"],
+      "source_evidence": [
+        "src/gitdoc/adapters/documents/native_doc_body.py#replace",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#save_doc_body",
+        "apps/desktop/native/src/screen.rs",
+        "docs/qa/native-doc-body-save.ko.md"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {"bridge": ["doc_body_save"]},
+      "regression_sources": ["tests/test_native_doc_body.py", "apps/desktop/native/src/doc_body_qa.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "macOS와 Windows 후보 설치본에서 보존, 화면, 재열기 및 외부 변환 미호출 검사를 통과한 조합만 일반 실행에 허용한다."
+      }
+    },
+    {
       "id": "editor.doc.structure",
       "surface": [
         "cli"
@@ -4123,6 +4156,11 @@
     }
   ],
   "ui_mappings": [
+    {
+      "case_id": "editor.doc.native-body-save",
+      "source": "apps/desktop/native/src/screen.rs",
+      "tokens": ["Button::new(\"DOC 본문 바꾸기 (QA)\")", "Button::new(\"DOC 새 버전 저장\")"]
+    },
     {
       "case_id": "library.word-template",
       "source": "apps/desktop/native/src/screen.rs",
