@@ -7,6 +7,7 @@ import io
 from itertools import groupby
 import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -96,10 +97,10 @@ def rendered_sample(blank, body, *, page_height=None):
         return rewrite_package(package, {SECTION: root})
 
 
-def mixed_effects_sample():
+def mixed_effects_sample(blank):
     body = "가B1   다E2 " + "한글 Ab12 " * 4 + "이동 C34\n보호 R78"
     tail = body.index("이동")
-    data = rendered_sample(blank_hangul("hwpx"), body)
+    data = rendered_sample(blank, body)
     for operation, value, start, end in (
         ("bold", True, 0, 2), ("italic", True, 1, 3), ("underline", True, 0, 3),
         ("bold", True, 7, 10), ("italic", True, 6, 8), ("underline", True, 7, 8),
@@ -111,8 +112,8 @@ def mixed_effects_sample():
     return data, body
 
 
-def character_properties(path):
-    with open_package(hangul_xml(path)) as package:
+def character_properties(path, *, read_hwpx=hangul_xml):
+    with open_package(read_hwpx(path)) as package:
         header = parse_part(package, HEADER)
         section = parse_part(package, SECTION)
     styles = {style.get("id"): style for style in header.iter(HH + "charPr")}
@@ -135,16 +136,96 @@ def native_pixels(response):
                            Path(frame["path"]).read_bytes()).convert("RGB")
 
 
+def native_lines(response):
+    """Read the same glyphs, styles and baselines the canvas receives."""
+    lines = []
+    for item in response["objects"]:
+        boxes = dict(item.get("glyph_boxes", ()))
+        if not boxes:
+            continue
+        rows = item["hangul_rows"]
+        baselines = {start: (x, y) for start, x, y in item["baselines"]}
+        styles = item["fonts"]
+        stops = [span[0] for span in styles]
+        ends = [row[0] for row in rows[1:]] + [len(item["text"])]
+        for (start, y, _, _), end in zip(rows, ends, strict=True):
+            glyphs = [[item["text"][index], boxes[index], tuple(styles[bisect_right(stops, index) - 1][1:]),
+                       baselines[start]]
+                      for index in range(start, end) if index in boxes]
+            if glyphs:
+                lines.append((y, glyphs[0][1][0], glyphs))
+    return [glyphs for _, _, glyphs in sorted(lines, key=lambda line: line[:2])]
+
+
+def capture_page(response, working):
+    if "native_frame" in response:
+        return native_pixels(response), native_lines(response)
+    pdf = preview_path(working.extension, response["edit_digest"], working.final_data, hangul_editor=True)
+    with Image.open(response["image"]) as image:
+        return image.convert("RGB"), embedded_text(pdf, response["page"], styled=True, tight=True)
+
+
+def character_style(style):
+    """Treat the order of adjacent, independent effect markers as immaterial."""
+    style = deepcopy(style)
+    effects = {HH + name for name in ("bold", "italic", "underline")}
+    index = 0
+    for is_effect, run in groupby(list(style), key=lambda child: child.tag in effects):
+        nodes = list(run)
+        end = index + len(nodes)
+        if is_effect and len({node.tag for node in nodes}) == len(nodes):
+            style[index:end] = sorted(nodes, key=lambda node: node.tag)
+        index = end
+    return property_signature(style)
+
+
 class HangulRangePreservationTests(unittest.TestCase):
+    def require_converter(self, *, current=False):
+        if not os.environ.get("DOCVERS_NATIVE_HANGUL_QA_CONVERTER"):
+            try:
+                rhwp_command(require_current=current)
+            except PreviewError as error:
+                self.skipTest(str(error))
+
+    def fixture_command(self, folder, *args):
+        # This opt-in is for synthetic fixture creation and independent inspection,
+        # as in test_layout_native_entrypoints. Product conversion keeps its sandbox.
+        subprocess.run([os.environ["DOCVERS_NATIVE_HANGUL_QA_CONVERTER"], *args], cwd=folder,
+                       env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"), check=True, timeout=30,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def blank_fixture(self):
+        if not os.environ.get("DOCVERS_NATIVE_HANGUL_QA_CONVERTER"):
+            return blank_hangul("hwpx")
+        with TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "blank.json").write_text('{"version":"1","blocks":[]}', encoding="utf-8")
+            self.fixture_command(folder, "scaffold", "blank.json", "--format", "hwpx", "-o", "blank.hwpx")
+            return (folder / "blank.hwpx").read_bytes()
+
+    def hwp_fixture(self, data):
+        if not os.environ.get("DOCVERS_NATIVE_HANGUL_QA_CONVERTER"):
+            return convert_format("hwpx", "hwp", data)
+        with TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "source.hwpx").write_bytes(data)
+            self.fixture_command(folder, "convert", "source.hwpx", "source.hwp", "--verify", "--verify-pages")
+            return (folder / "source.hwp").read_bytes()
+
+    def inspect_hwpx(self, path):
+        if path.suffix == ".hwpx" or not os.environ.get("DOCVERS_NATIVE_HANGUL_QA_CONVERTER"):
+            return hangul_xml(path)
+        with TemporaryDirectory() as folder:
+            output = Path(folder) / "inspection.hwpx"
+            self.fixture_command(folder, "export-hwpx", str(path), str(output))
+            return output.read_bytes()
+
     def test_upper_line_size_preserves_each_saved_character_property(self):
-        try:
-            rhwp_command(require_current=True)
-        except PreviewError as error:
-            self.skipTest(str(error))
-        data, body = mixed_effects_sample()
+        self.require_converter(current=True)
+        data, body = mixed_effects_sample(self.blank_fixture())
 
         def signatures(paragraphs):
-            return [[(letter, property_signature(style)) for letter, style in chars] for chars in paragraphs]
+            return [[(letter, character_style(style)) for letter, style in chars] for chars in paragraphs]
 
         for extension in ("hwp", "hwpx"):
             with self.subTest(format=extension), TemporaryDirectory() as directory, patch.object(
@@ -154,9 +235,9 @@ class HangulRangePreservationTests(unittest.TestCase):
                 store.set_desktop_review(False)
                 folder = Path(directory)
                 source = folder / f"mixed.{extension}"
-                original = data if extension == "hwpx" else convert_format("hwpx", "hwp", data)
+                original = data if extension == "hwpx" else self.hwp_fixture(data)
                 source.write_bytes(original)
-                paragraphs = character_properties(source)
+                paragraphs = character_properties(source, read_hwpx=self.inspect_hwpx)
                 self.assertEqual("".join(letter for letter, _ in paragraphs[1]), body)
                 overlap = paragraphs[1][1][1]
                 self.assertIsNotNone(overlap.find(HH + "bold"))
@@ -181,8 +262,9 @@ class HangulRangePreservationTests(unittest.TestCase):
 
                 def verify(target_properties, stage):
                     check = folder / f"{stage}.{extension}"
-                    check.write_bytes(canvas.working.data)
-                    self.assertEqual(signatures(character_properties(check)), target_properties)
+                    check.write_bytes(canvas.working.final_data())
+                    self.assertEqual(signatures(character_properties(check, read_hwpx=self.inspect_hwpx)),
+                                     target_properties)
                     print(f"{extension}: {stage} matched all {sum(map(len, target_properties))} character properties")
 
                 result = canvas.page(number=1, operation="size", target=target, value=72, selection=[6, 9])
@@ -285,18 +367,15 @@ class HangulRangePreservationTests(unittest.TestCase):
                 self.assertAlmostEqual(old_row, new_row, delta=1)
 
     def test_rendered_later_line_size_and_reopened_version(self):
-        try:
-            rhwp_command()
-        except PreviewError as error:
-            self.skipTest(str(error))
+        self.require_converter()
         selection_text = "대상 B34"
-        blank = blank_hangul("hwpx")
+        blank = self.blank_fixture()
         for wrapped, separator in ((True, " "), (False, "\n")):
             prefix = "윗줄 A12 " * (12 if wrapped else 2)
             body = prefix.rstrip() + separator + selection_text + " / 뒤 C56"
             hwpx = rendered_sample(blank, body)
             for extension in ("hwp", "hwpx"):
-                original = convert_format("hwpx", "hwp", hwpx) if extension == "hwp" else hwpx
+                original = self.hwp_fixture(hwpx) if extension == "hwp" else hwpx
                 for size in (30, 7):
                     label = f"{extension}-{'wrap' if wrapped else 'break'}-{size}"
                     with self.subTest(case=label), TemporaryDirectory() as directory, patch.object(
@@ -310,23 +389,19 @@ class HangulRangePreservationTests(unittest.TestCase):
                         doc = register(str(path), label)
                         base = detail(doc, "main")["branch"]["head_id"]
 
-                        def capture(response):
-                            pdf = preview_path(extension, response["edit_digest"],
-                                               lambda: canvas.working.data, hangul_editor=True)
-                            with Image.open(response["image"]) as image:
-                                return image.convert("RGB"), embedded_text(pdf, 1, styled=True, tight=True)
-
                         opened = canvas.open(doc, "main", base, 1)
                         target = next((item for item in opened["objects"] if item["text"] == body), None)
                         self.assertIsNotNone(target, [item["text"] for item in opened["objects"]])
-                        before, lines = capture(opened)
+                        before, lines = capture_page(opened, canvas.working)
                         start = body.index(selection_text)
                         end = start + len(selection_text)
 
                         def line_text(line):
-                            return "".join(glyph[0] for glyph in line)
+                            return "".join(glyph[0] for glyph in line if not glyph[0].isspace())
 
-                        original_chars = characters(hangul_xml(path))
+                        visible_selection = selection_text.replace(" ", "")
+
+                        original_chars = characters(self.inspect_hwpx(path))
                         absolute = len("보호 R78") + start
                         self.assertEqual("".join(char[0] for char in original_chars[absolute:absolute + end - start]),
                                          selection_text)
@@ -335,13 +410,14 @@ class HangulRangePreservationTests(unittest.TestCase):
                             char, _, color, fonts, bold = expected[i]
                             expected[i] = char, str(size * 100), color, fonts, bold
 
-                        selected_line = next(i for i, line in enumerate(lines) if selection_text in line_text(line))
-                        self.assertEqual(selected_line, 2, list(map(line_text, lines)))
+                        selected_lines = [i for i, line in enumerate(lines) if visible_selection in line_text(line)]
+                        self.assertEqual(selected_lines, [2], list(map(line_text, lines)))
+                        selected_line, = selected_lines
                         protected = [glyph[1] for line in lines[:selected_line] for glyph in line]
                         region = [glyph[1] for glyph in lines[selected_line]]
 
                         def check(response, stage, changed=True):
-                            after, current = capture(response)
+                            after, current = capture_page(response, canvas.working)
                             if (artifacts := os.environ.get("DOCVERS_QA_ARTIFACTS")) and stage in ("bridge", "reopened"):
                                 before.save(Path(artifacts) / f"{label}-before.png")
                                 after.save(Path(artifacts) / f"{label}-{stage}.png")
@@ -356,13 +432,14 @@ class HangulRangePreservationTests(unittest.TestCase):
                             self.assertIsNone(geometry_error, report)
                             self.assertEqual(target_count > 0, changed, report)
                             current_file = folder / f"verification.{extension}"
-                            current_file.write_bytes(canvas.working.data)
-                            self.assertEqual(characters(hangul_xml(current_file)), expected if changed else original_chars)
+                            current_file.write_bytes(canvas.working.final_data())
+                            self.assertEqual(characters(self.inspect_hwpx(current_file)), expected if changed else original_chars)
                             if changed:
-                                rendered = next(line for line in current if selection_text in line_text(line))
-                                offset = line_text(rendered).index(selection_text)
-                                self.assertEqual({glyph[2][1] for glyph in rendered[offset:offset + len(selection_text)]
-                                                  if not glyph[0].isspace()}, {size})
+                                rendered = next(line for line in current if visible_selection in line_text(line))
+                                offset = line_text(rendered).index(visible_selection)
+                                visible = [glyph for glyph in rendered if not glyph[0].isspace()]
+                                self.assertEqual({glyph[2][1] for glyph in
+                                                  visible[offset:offset + len(visible_selection)]}, {size})
 
                         response = canvas.page(number=1, text_edit={"target": {"id": target["id"]},
                                                "text": body, "sizes": [[start, end, size]]})
@@ -381,12 +458,9 @@ class HangulRangePreservationTests(unittest.TestCase):
                         self.assertEqual(base_export.read_bytes(), original)
 
     def test_hwp_later_line_growth_can_reflow_following_pages(self):
-        try:
-            rhwp_command()
-        except PreviewError as error:
-            self.skipTest(str(error))
+        self.require_converter()
         body = "윗줄 A12\n대상 B34 / 뒤 C56"
-        original = convert_format("hwpx", "hwp", rendered_sample(blank_hangul("hwpx"), body, page_height=23500))
+        original = self.hwp_fixture(rendered_sample(self.blank_fixture(), body, page_height=23500))
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
         ), closing(CanvasSession()) as canvas:
@@ -398,16 +472,11 @@ class HangulRangePreservationTests(unittest.TestCase):
             initial = canvas.open(doc, "main", base, 1)
             target = next(item for item in initial["objects"] if item["text"] == body)
 
-            def capture(response):
-                pdf = preview_path("hwp", response["edit_digest"], lambda: canvas.working.data, hangul_editor=True)
-                with Image.open(response["image"]) as image:
-                    return image.convert("RGB"), embedded_text(pdf, 1, styled=True, tight=True)
-
-            before, lines = capture(initial)
+            before, lines = capture_page(initial, canvas.working)
             result = canvas.page(number=1, text_edit={
                 "target": {"id": target["id"]}, "text": body, "sizes": [[7, 13, 30]],
             })
-            after, current = capture(result)
+            after, current = capture_page(result, canvas.working)
             self.assertEqual((initial["count"], result["count"]), (2, 3))
             self.assertEqual(current, lines[:2])
             protected = [glyph[1] for line in lines[:2] for glyph in line]
@@ -455,7 +524,9 @@ class HangulRangePreservationTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas:
+        ), patch.dict(os.environ, DOCVERS_REQUIRE_NATIVE_HANGUL="0"), patch.object(
+            PagedEditor, "render", autospec=True, side_effect=capture
+        ), closing(CanvasSession()) as canvas:
             store.initialize()
             store.set_desktop_review(False)
             path = Path(directory) / "mixed-runs.hwpx"

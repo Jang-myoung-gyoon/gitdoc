@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import olefile
 from lxml import etree
 from PIL import Image, ImageChops
 from pypdfium2 import PdfDocument, raw
@@ -171,6 +172,102 @@ def hangul_boundary_package():
         package.writestr(HEADER, etree.tostring(etree.Element(HH + "head")))
         package.writestr("Contents/section0.xml", etree.tostring(section))
     return output.getvalue()
+
+
+def hangul_page_break_shape_package():
+    """An inline rectangle in the paragraph that starts page 2, as GitDoc inserts it."""
+    section = etree.Element("{http://www.hancom.co.kr/hwpml/2011/section}sec")
+    core = "{http://www.hancom.co.kr/hwpml/2011/core}"
+
+    def paragraph(index, text, **attributes):
+        node = etree.SubElement(section, HANGUL + "p", id=str(index), paraPrIDRef="0", **attributes)
+        run = etree.SubElement(node, HANGUL + "run", charPrIDRef="0")
+        etree.SubElement(run, HANGUL + "t").text = text
+        return run
+
+    paragraph(0, "Intro")
+    run = paragraph(1, "AB", pageBreak="1")
+    # rhwp writes an empty control wrapper ahead of the text of a page-break paragraph.
+    run.insert(0, etree.Element(HANGUL + "ctrl"))
+    rect = etree.SubElement(run, HANGUL + "rect", id="7", lock="0", groupLevel="0")
+    size = {"width": "9070", "height": "4252"}
+    etree.SubElement(rect, HANGUL + "sz", widthRelTo="ABSOLUTE", heightRelTo="ABSOLUTE", protect="0", **size)
+    etree.SubElement(rect, HANGUL + "pos", treatAsChar="1", holdAnchorAndSO="0")
+    for tag in ("orgSz", "curSz"):
+        etree.SubElement(rect, HANGUL + tag, **size)
+    etree.SubElement(rect, HANGUL + "flip", horizontal="0", vertical="0")
+    etree.SubElement(rect, HANGUL + "rotationInfo", angle="0", centerX="4535", centerY="2126")
+    matrices = etree.SubElement(rect, HANGUL + "renderingInfo")
+    for name in ("transMatrix", "scaMatrix", "rotMatrix"):
+        etree.SubElement(matrices, core + name, e1="1", e2="0", e3="0", e4="0", e5="1", e6="0")
+    for index, (x, y) in enumerate(((0, 0), (9070, 0), (9070, 4252), (0, 4252))):
+        etree.SubElement(rect, f"{core}pt{index}", x=str(x), y=str(y))
+    etree.SubElement(run, HANGUL + "t").text = "CD"
+    paragraph(2, "Tail")
+    output = io.BytesIO()
+    with ZipFile(output, "w") as package:
+        package.writestr("mimetype", "application/hwp+zip")
+        package.writestr("Contents/content.hpf", "<package/>")
+        package.writestr(HEADER, etree.tostring(etree.Element(HH + "head")))
+        package.writestr("Contents/section0.xml", etree.tostring(section))
+    return output.getvalue()
+
+
+class HangulPageBreakShapeTests(unittest.TestCase):
+    boxes = {
+        ("paragraph", (0, 0)): [.1, .10, .8, .12],
+        ("paragraph", (0, 1)): [.1, .10, .8, .16],
+        ("shape", (0, 1, 0)): [.2, .10, .4, .16],
+        ("paragraph", (0, 2)): [.1, .20, .8, .22],
+    }
+
+    def paragraphs(self, data):
+        with open_package(data) as archive:
+            root = parse_part(archive, "Contents/section0.xml")
+        return [(node.get("pageBreak", "0"), "".join(node.itertext()),
+                 [child.tag.removeprefix(HANGUL) for run in node for child in run])
+                for node in root.findall(HANGUL + "p")]
+
+    def test_inline_shape_in_page_break_paragraph_takes_canvas_handles(self):
+        data = hangul_page_break_shape_package()
+        with open_package(data) as archive:
+            _, _, body = object_move.source_body(archive, 0)
+            shape, = body.inline
+            self.assertEqual((shape.kind, shape.address), ("shape", (0, 1, 0)))
+            self.assertTrue(body.allowed(shape))
+            # The host paragraph itself still cannot move across its page break.
+            self.assertFalse(body.allowed(body.blocks[1]))
+            move = next(move for move in object_move.page_moves(body, self.boxes) if move["kind"] == "shape")
+        self.assertNotIn("reason", move)
+        self.assertTrue(move["resize"])
+        self.assertIn(([0, 2], "after"), [(t["address"], t["edge"]) for t in move["targets"]])
+
+    def test_moving_and_resizing_keep_one_page_break_on_the_host(self):
+        data = hangul_page_break_shape_package()
+        before = self.paragraphs(data)
+        self.assertEqual(before[1], ("1", "ABCD", ["ctrl", "t", "rect", "t"]))
+
+        within, address, _, _ = object_move.reorder(data, "shape", [0, 1, 0], [0, 1], "text",
+                                                    section=0, offset=1)
+        self.assertEqual(address, (0, 1, 0))
+        host = self.paragraphs(within)[1]
+        self.assertEqual(host[:2], ("1", "ABCD"))
+        self.assertEqual(host[2].count("rect"), 1)
+        self.assertEqual(host[2][0], "ctrl")
+
+        out, address, _, _ = object_move.reorder(data, "shape", [0, 1, 0], [0, 2], "after", section=0)
+        moved = self.paragraphs(out)
+        self.assertEqual(address, (0, 3))
+        self.assertEqual([page_break for page_break, _, _ in moved], ["0", "1", "0", "0"])
+        self.assertEqual(moved[1], ("1", "ABCD", ["ctrl", "t", "t"]))
+        self.assertEqual(moved[3][2], ["rect"])
+
+        resized, _ = object_move.page_resize(data, "shape", [0, 1, 0], (12 * 72 / 25.4, 0), 15, section=0)
+        with open_package(resized) as archive:
+            root = parse_part(archive, "Contents/section0.xml")
+        rect = root.find(f".//{HANGUL}rect")
+        self.assertEqual(round(int(rect.find(HANGUL + "sz").get("width")) * 25.4 / 7200), 44)
+        self.assertEqual(self.paragraphs(resized)[1][:2], ("1", "ABCD"))
 
 
 class HangulParagraphBoundaryTests(unittest.TestCase):
@@ -993,3 +1090,32 @@ class HangulDocumentObjectTests(DocumentObjectChecks, unittest.TestCase):
                 self.assertIn(3, [offset for offset, _ in item["glyph_boxes"]])
                 _, preview = render_document_page(doc, result["id"])
                 self.assertTrue(preview.data.startswith(b"\x89PNG"))
+
+    def test_resize_of_a_natively_inserted_hwp_shape_patches_only_its_section(self):
+        # rhwp writes the inserted shape directly. The HWPX converter serializes the other
+        # streams differently, so a resize must keep them from the current HWP bytes.
+        text = "앞문장한ABC 뒷문장"
+        rhwp(["edit", "insert-text", "blank.hwp", "--text", text, "-o", "native-inline.hwp"], self.folder)
+        editor = PagedEditor("hwp", (self.folder / "native-inline.hwp").read_bytes())
+        self.addCleanup(editor.close)
+        page = editor.page(1)
+        target = next({"id": obj["id"]} for obj in page["objects"] if obj["text"] == text)
+        inserted = editor.page(1, operation="shape", value="rectangle", target=target, selection=[3, 3])
+        before = editor.data
+        shape = next(shape for shape in inserted["shapes"] if len(shape["address"]) == 3)
+        resized = editor.page(1, operation="shape_size", value={
+            "address": shape["address"], "digest": inserted["edit_digest"], "size": [22, 10]})
+        self.assertEqual(next(item for item in resized["shapes"]
+                              if item["address"] == shape["address"])["size"], [22, 10])
+        section = ["BodyText", f"Section{shape['address'][0]}"]
+        with olefile.OleFileIO(io.BytesIO(before)) as old, olefile.OleFileIO(io.BytesIO(editor.data)) as new:
+            self.assertEqual(old.listdir(streams=True, storages=True), new.listdir(streams=True, storages=True))
+            for path in old.listdir():
+                if path != section:
+                    self.assertEqual(old.openstream(path).read(), new.openstream(path).read(), path)
+        text_before, _ = inline_state(before, "hwp")
+        text_after, geometry_after = inline_state(editor.data, "hwp")
+        self.assertEqual(text_after, text_before)
+        self.assertEqual(len(geometry_after), 1)
+        editor.page(1, operation="undo")
+        self.assertEqual(editor.data, before)

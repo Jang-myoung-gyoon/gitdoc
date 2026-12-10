@@ -1,5 +1,7 @@
 """Optional Rust reader with a Python SQLite fallback.
 
+The Rust adapter (``engines/version-reader``, rusqlite) is opt-in with ``GITDOC_VERSION_READER=rust``.
+
 Only original bytes and unpaged history may use a separate, read-only Rust connection.
 Reads participating in a write or paginated history use the caller's SQLite transaction.
 """
