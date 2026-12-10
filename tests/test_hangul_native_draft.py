@@ -88,6 +88,9 @@ class NativeDraftFrames(unittest.TestCase):
                     self.assertEqual([shape["address"] for shape in second["shapes"]], [[0, 1, 0]])
                     handles = [move for move in second["object_moves"] if move["kind"] == "shape"]
                     self.assertEqual([move["address"] for move in handles], [[0, 1, 0]])
+                    # The canvas selects only handles without a restriction reason.
+                    self.assertNotIn("reason", handles[0])
+                    self.assertTrue(handles[0]["resize"])
                     left, top, right, bottom = handles[0]["box"]
                     self.assertTrue(0 < left < right < 1 and 0 < top < bottom < 1)
 

@@ -98,7 +98,10 @@ class Body:
         if block.kind == "barrier":
             return False
         node = block.node
-        if self.hangul and any(node.get(flag, "0") != "0" for flag in FLAGS):
+        # An inline object leaves its host paragraph and that paragraph's page break in place,
+        # so a page break only blocks whole-paragraph blocks.
+        flags = FLAGS[1:] if block.inline is not None else FLAGS
+        if self.hangul and any(node.get(flag, "0") != "0" for flag in flags):
             return False
         if not self.hangul:
             if (docm_has_edit_barrier(node) or any(p in self.protected for p in node.iter(WORD_TAG + "p"))
@@ -214,6 +217,10 @@ def text_nodes(paragraph, hangul, *, skip=None, section_start=False):
                     or section_start and not texts and (
                         node.tag == tag + "secPr" or node.tag == tag + "ctrl" and
                         [child.tag for child in node] == [tag + "colPr"])):
+                continue
+            # rhwp writes an empty HWPX control wrapper in page-break paragraphs. It has no
+            # content or layout index and stays in place when text around it is split.
+            if hangul and node.tag == tag + "ctrl" and not len(node):
                 continue
             if node.tag != tag + "t" or len(node):
                 return []
@@ -869,6 +876,9 @@ def relocate(archive, part, root, body, source, target, edge, offset):
             node = source.node.makeelement(source.node.tag, attrib=dict(source.node.attrib))
             if body.hangul:
                 node.set("id", str(max(int(p.get("id", "0")) for p in body.parent) + 1))
+                # The page break stays with the host paragraph and is not duplicated.
+                if node.get("pageBreak", "0") != "0":
+                    node.set("pageBreak", "0")
             else:
                 for key in list(node.attrib):
                     if key.endswith(("}paraId", "}textId")):
@@ -889,6 +899,9 @@ def relocate(archive, part, root, body, source, target, edge, offset):
         right = paragraph.makeelement(paragraph.tag, attrib=dict(paragraph.attrib))
         if body.hangul:
             right.set("id", str(max(int(p.get("id", "0")) for p in body.parent) + 1))
+            # Only the first half of a split paragraph starts the page.
+            if right.get("pageBreak", "0") != "0":
+                right.set("pageBreak", "0")
         if not body.hangul:
             for key in list(right.attrib):
                 if key.endswith(("}paraId", "}textId")):
