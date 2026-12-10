@@ -4,11 +4,12 @@ import json
 import os
 import re
 import sys
+from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
-from openpyxl import Workbook
-from openpyxl.worksheet.pagebreak import Break
+from lxml import etree
+from office_oxide import XlsxWriter
 from PIL import Image, ImageChops, ImageStat
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
@@ -50,6 +51,8 @@ def make_pdf(path, changed, *, for_print=False):
 
 
 def make_sheet(path, changed):
+    from openpyxl import Workbook
+
     book = Workbook()
     book.active.title = "Entries"
     book.create_sheet("Summary")
@@ -63,24 +66,47 @@ def make_sheet(path, changed):
 
 
 def make_print_sheet(path, changed):
-    book = Workbook()
-    sheet = book.active
-    sheet.print_area = "A1:H40"
-    sheet.page_setup.orientation = "landscape"
-    sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
-    sheet.sheet_properties.pageSetUpPr.fitToPage = True
-    sheet.page_setup.fitToWidth = 1
-    sheet.page_setup.fitToHeight = 0
-    for side in ("left", "right", "top", "bottom"):
-        setattr(sheet.page_margins, side, 15 / 25.4)
-    sheet.row_breaks.append(Break(id=20))
-    for column in "ABCDEFGH":
-        sheet.column_dimensions[column].width = 25
-    for row in range(1, 41):
-        sheet.row_dimensions[row].height = 15
-    for address, value in {"A1": "PRINT START", "A21": "PRINT NEXT", "H40": "END", "I1": "EXCLUDED"}.items():
-        sheet[address] = f"{'B' if changed else 'A'} {value}"
-    book.save(path)
+    book = XlsxWriter()
+    book.add_sheet("Sheet1")
+    version = "B" if changed else "A"
+    for row, column, value in ((0, 0, "PRINT START"), (20, 0, "PRINT NEXT"),
+                               (39, 7, "END"), (0, 8, "EXCLUDED")):
+        book.set_cell(0, row, column, f"{version} {value}")
+
+    # Use the packaged writer and add the print settings its API does not expose.
+    sheet_part = "xl/worksheets/sheet1.xml"
+    book_part = "xl/workbook.xml"
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with ZipFile(BytesIO(book.to_bytes())) as source, ZipFile(path, "w") as destination:
+        workbook = etree.fromstring(source.read(book_part))
+        names = etree.SubElement(workbook, ns + "definedNames")
+        area = etree.SubElement(names, ns + "definedName", name="_xlnm.Print_Area", localSheetId="0")
+        area.text = "'Sheet1'!$A$1:$H$40"
+
+        worksheet = etree.fromstring(source.read(sheet_part))
+        properties = etree.Element(ns + "sheetPr")
+        etree.SubElement(properties, ns + "pageSetUpPr", fitToPage="1")
+        worksheet.insert(0, properties)
+        columns = etree.Element(ns + "cols")
+        etree.SubElement(columns, ns + "col", min="1", max="8", width="25", customWidth="1")
+        data = worksheet.find(ns + "sheetData")
+        data.addprevious(columns)
+        by_number = {int(row.get("r")): row for row in data}
+        data[:] = [by_number[number] if number in by_number else etree.Element(ns + "row", r=str(number))
+                   for number in range(1, 41)]
+        for row in data:
+            row.attrib.update({"ht": "15", "customHeight": "1"})
+        margins = dict.fromkeys(("left", "right", "top", "bottom"), str(15 / 25.4))
+        etree.SubElement(worksheet, ns + "pageMargins", **margins, header="0", footer="0")
+        etree.SubElement(worksheet, ns + "pageSetup", paperSize="9", orientation="landscape",
+                         fitToWidth="1", fitToHeight="0")
+        breaks = etree.SubElement(worksheet, ns + "rowBreaks", count="1", manualBreakCount="1")
+        etree.SubElement(breaks, ns + "brk", id="20", min="0", max="16383", man="1")
+
+        edited = {book_part: etree.tostring(workbook), sheet_part: etree.tostring(worksheet)}
+        for entry in source.infolist():
+            data_bytes = edited[entry.filename] if entry.filename in edited else source.read(entry)
+            destination.writestr(entry, data_bytes)
 
 
 def make_hwp(path, changed):
@@ -123,18 +149,27 @@ class QuietRequests(WSGIRequestHandler):
             super().log_request(code, size)
 
 
-def register_pair(folder, suffix, create, title):
+def generate_pair(folder, suffix, create, title):
     original, modified = (folder / f"{title} {name}.{suffix}" for name in ("원본", "수정본"))
     pages = create(original, False)
     revised_pages = create(modified, True)
     assert pages == revised_pages
+    return original, modified, pages
+
+
+def seed_pair(original, modified, title):
     with database(write=True) as db:
         doc = create_document(db, title, load_local_file(str(original)))
         base = find_document(db, doc)["current_id"]
     target = save_proposal(doc, "main", base, load_local_file(str(modified)), "Fixture difference")
     detail = f"{WORKSPACE_PREFIX}/documents/{doc}"
     return [f"{detail}?version={base}", f"{detail}/compare?base={base}&target={target}",
-            f"{detail}?version={target}"], pages, [original.name, modified.name]
+            f"{detail}?version={target}"]
+
+
+def register_pair(folder, suffix, create, title):
+    original, modified, pages = generate_pair(folder, suffix, create, title)
+    return seed_pair(original, modified, title), pages, [original.name, modified.name]
 
 
 def fixtures(folder):
