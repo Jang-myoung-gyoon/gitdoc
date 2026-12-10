@@ -580,10 +580,10 @@ class WorksheetDesktopTests(unittest.TestCase):
                 self.assertEqual(result[MANIFEST], before[MANIFEST])
 
     def test_xlsm_with_broken_vba_relationship_is_not_saved(self):
-        for index, target in enumerate(("missingProject.bin", "../outside/vbaProject.bin")):
+        for label, target in (("missing", "missingProject.bin"), ("outside", "../outside/vbaProject.bin")):
             with self.subTest(target=target):
                 source = active_fixture(2, "xlsm", vba_target=target)
-                path = self.folder / f"broken-{index}.xlsm"
+                path = self.folder / f"broken-{label}.xlsm"
                 path.write_bytes(source)
                 doc = register(str(path), "Broken VBA link")
                 with store.database(readonly=True) as db:

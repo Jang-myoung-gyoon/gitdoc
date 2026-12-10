@@ -28,7 +28,7 @@ from editing import (
     docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, office_macro_status, open_package,
     paste_cells, read_pdf_notes, rust_sheet_scope,
 )
-from extract import UnsupportedOdp, comparison_text, odp_lines, odp_slides
+from extract import UnsupportedOdp, comparison_text, extract_odt_comparison, odp_lines, odp_slides
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
@@ -36,6 +36,8 @@ from gitdoc.bootstrap import (
     reset_branch, resolve_view_branch, restore_revision, review_revision, save_document_edit, save_proposal,
     split_branch,
 )
+from gitdoc.adapters.storage.version_objects import CorruptVersion
+from gitdoc.domain.comparison import paragraph_diff
 from gitdoc.domain.layout import NATIVE_ENGINE, uses_hangul_layout
 from gitdoc.domain.revisions import require
 from gitdoc.entrypoints.formats import export_version, preview_version, preview_version_with_layout
@@ -131,18 +133,47 @@ def deck_text(slides):
         line.strip() for line in odp_lines(slides) if line.strip())})
 
 
+def odt_comparison(doc, records):
+    paragraphs, faults = [], []
+    for record in records:
+        try:
+            data = read_original(doc, record["id"])
+        except CorruptVersion:
+            data = None
+        if data is None:
+            lines, note = [], "저장된 원본 파일을 읽을 수 없습니다."
+        else:
+            lines, note = extract_odt_comparison(data)
+        paragraphs.append(lines)
+        if note:
+            faults.append(f"{record['version_label']} · 본문 비교 불가: {note}")
+    return dict(text_only=True, pages=0, diff_faults=faults,
+                diff="" if faults else format_odt_diff(*paragraph_diff(*paragraphs, limit=450)))
+
+
+def format_odt_diff(diff, truncated):
+    if truncated:
+        diff.append("… 일부 변경만 표시합니다.")
+    # Indent line breaks inside a paragraph so diff markers only label whole paragraphs.
+    return "\n".join(row.replace("\n", "\n  ") for row in diff)
+
+
 def view(doc, ids, mode="auto", row_key=None):
     records = versions(doc, ids, text=True)
     before, selected = records[0], records[-1]
+    result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
+              "save_as": export_formats(selected["extension"]),
+              "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
+    if len(records) == 2 and all(row["extension"] == "odt" for row in records):
+        result["odt_comparison"] = True
+        if mode == "auto":
+            return dict(result, **odt_comparison(doc, records))
     odp_decks = native_decks(doc, records) if mode == "auto" else None
     if odp_decks is not None:
         # The view and the comparison read the same stored slide order and hidden state.
         left, right = deck_text(odp_decks[0]), deck_text(odp_decks[-1])
     else:
         left, right = comparison_text(before), comparison_text(selected)
-    result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
-              "save_as": export_formats(selected["extension"]),
-              "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
     if mode == "auto" and selected["extension"] in DELIMITED_EXTENSIONS:
         try:
             tables = [table_rows(row["extension"], content(doc, row["id"])) for row in records]

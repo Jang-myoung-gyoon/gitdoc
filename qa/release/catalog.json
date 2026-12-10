@@ -835,6 +835,38 @@
       }
     },
     {
+      "id": "compare.odt.text",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows", "linux"],
+      "formats": ["odt"],
+      "entry_point": "두 버전 비교 → 추출 텍스트 차이",
+      "fixture": "가운데 문단의 글자·공백·빈 문단 여부가 다르거나 문단 안 줄바꿈이 문단 나눔으로 바뀐 합성 ODT 버전, 메모·각주·도형이 추가되거나 삭제 문단이 변경 추적 기록에 남은 ODT, content.xml이 손상되거나 중복되거나 최상위 요소가 잘못된 ODT, 빈 ODT, 텍스트 본문 요소가 없거나 중복된 ODT, 텍스트 본문과 다른 본문 형식이 섞인 ODT",
+      "steps": [
+        "두 버전의 본문 비교 및 반복 문단 중 하나만 바뀐 버전 비교",
+        "기준이나 비교 버전 또는 양쪽을 본문 추출이 불가능한 버전으로 교체",
+        "본문에 명시적 공백만 담긴 두 버전에서 공백 개수의 차이 확인",
+        "명시적 공백의 반복 횟수에 선행 0이나 양수 부호가 있는 버전을 비교해 공백 수가 동일하면 차이가 없는지 확인",
+        "한 공백 구간 또는 여러 공백 구간의 합이 문단 길이 한도를 넘거나 content.xml이 읽기 크기 한도를 넘는 버전에서 비교 한도 초과 사유 확인"
+      ],
+      "expected_target": "현재 본문의 변경 전후를 원래 문단 순서대로 표시하고 메모, 각주·미주, 도형 안의 텍스트, 변경 추적 기록에 저장된 삭제 문단은 제외한다. 빈 문단과 공백만 있는 문단을 포함하며, 문단 안에서 줄이 바뀌면 이어지는 줄을 들여쓴다. 추출 실패 시 각 실패 버전과 사유를 표시한다.",
+      "expected_unchanged_neighbor": "첫 문단과 끝 문단, 편집 전후에 그대로인 반복 문단 및 양쪽 원본 패키지 바이트",
+      "evidence": ["순서가 있는 차이 출력", "원본 바이트 일치", "외부 변환 호출 0회"],
+      "source_evidence": [
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:view",
+        "apps/desktop/native/src/screen.rs",
+        "extract.py"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_office_odt.py", "apps/desktop/native/src/screen.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "격리 합성 DB의 ODT 버전을 데스크톱 브리지로 비교해 차이, 실패 사유, 원본 바이트, 변환기 호출 수를 단언한다."
+      }
+    },
+    {
       "id": "compare.workbook",
       "surface": [
         "desktop",
