@@ -481,6 +481,47 @@ class RustRoundTripTests(unittest.TestCase):
         self.assertNotIn("soffice", self.calls)
         self.assertFalse(self.sentinel_log.exists())
 
+    def test_reader_comparison_marks_source_edits_across_layout_changes(self):
+        from gitdoc.bootstrap import read_original, save_proposal
+        from gitdoc.entrypoints.web.app import app
+        from uploads import load_local_file
+
+        initial = members(fixture(short=True))
+        initial[WORD_PART] = initial[WORD_PART].replace(b"<w:pPr>", b"<w:pPr><w:keepLines/>")
+        original = pack(initial)
+        for name, edit, expected in (
+            ("paragraph", f"<w:t>Target 123</w:t></w:r></w:p><w:p>{PARAGRAPH}"
+                          f"<w:r><w:rPr>{FONT}</w:rPr><w:t>삽입</w:t>", [(None, "삽입")]),
+            ("line", "<w:t>삽입</w:t><w:br/><w:t>Target 123</w:t>", [(None, "삽입")]),
+            ("underline", f"<w:t>T</w:t></w:r><w:r><w:rPr>{FONT}<w:sz w:val='24'/>"
+                          f"<w:u w:val='single'/></w:rPr><w:t>a</w:t></w:r><w:r>"
+                          f"<w:rPr>{FONT}<w:sz w:val='24'/></w:rPr><w:t>rget 123</w:t>", [("a", "a")]),
+        ):
+            with self.subTest(name=name):
+                parts = members(original)
+                parts[WORD_PART] = parts[WORD_PART].replace(b"<w:t>Target 123</w:t>", edit.encode())
+                updated = pack(parts)
+                doc, base = self.register(f"{name}-base.docx", original)
+                path = self.root / f"{name}-target.docx"
+                path.write_bytes(updated)
+                target = save_proposal(doc, "main", base, load_local_file(str(path)), "Synthetic " + name)
+                comparison = bridge.view(doc, [base, target])
+                self.assertTrue(all(comparison["paths"]), comparison["faults"])
+                self.assertTrue(all(Path(path).parent == self.cache / "docx-rust" for path in comparison["paths"]))
+                results = []
+                with app.test_client() as client:
+                    query = f"base={base}&target={target}"
+                    for pair in comparison["pairs"]:
+                        native = bridge.pdf_changes(comparison["paths"], pair)
+                        left, right = pair
+                        web = client.get(f"/documents/{doc}/pdf-page-changes?{query}"
+                                         f"&left={left or 0}&right={right or 0}")
+                        self.assertEqual(web.status_code, 200)
+                        self.assertEqual(web.json["marks"], [list(mark) for mark in native["marks"]])
+                        results.extend(tuple(mark and mark["text"] for mark in change) for change in native["marks"])
+                self.assertEqual(results, expected)
+                self.assertEqual((read_original(doc, base), read_original(doc, target)), (original, updated))
+
     def test_unsupported_table_uses_converter_and_sentinel_records_it(self):
         doc, base = self.register("table.docx", fixture(table=True))
         with self.assertRaises(preview.PreviewError):

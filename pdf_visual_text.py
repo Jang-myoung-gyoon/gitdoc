@@ -1,12 +1,20 @@
 """Exclude verified unchanged PDF text that moved with nearby content."""
 
+import json
+from collections import defaultdict
+from contextlib import closing
+from ctypes import c_void_p, cast
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
+from functools import lru_cache
+from itertools import groupby
 from math import ceil, floor
 
 from PIL import Image, ImageChops
-from pypdfium2 import PdfiumError
+from pypdfium2 import PdfDocument, PdfiumError, raw
 
 from page_text import bounds, embedded_text
+from preview import PDFIUM_LOCK
 
 # Work in the pixel coordinate system used by the comparison raster.
 JITTER = 2
@@ -146,3 +154,204 @@ def ignore_text_reflow(before, after, paths, pair):
             adjusted[0].paste(background, first, mask)
             adjusted[1].paste(background, second, mask)
     return adjusted if adjusted is not None else (before, after)
+
+
+@dataclass(frozen=True, slots=True)
+class TextLocation:
+    page: int
+    line: int
+    box: tuple[float, float, float, float]
+    start: int
+    end: int
+    line_utf16: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class Glyph:
+    char: str
+    style: tuple | None
+    location: TextLocation | None = None
+    boundary: tuple[TextLocation, bool] | None = None
+
+
+def subsequence_spans(shorter, longer):
+    """Find insertions in a large gap if every original character still occurs in order."""
+    result = []
+    start = match = at = 0
+    for index, char in enumerate(shorter):
+        while at < len(longer) and longer[at] != char:
+            at += 1
+        if at == len(longer):
+            return None
+        gap = match + index - start
+        if at != gap:
+            if start != index:
+                result.append(("equal", start, index, match, gap))
+            result.append(("insert", index, index, gap, at))
+            start, match = index, at
+        at += 1
+    if start < len(shorter):
+        result.append(("equal", start, len(shorter), match, at))
+    if at < len(longer):
+        result.append(("insert", len(shorter), len(shorter), at, len(longer)))
+    return result
+
+
+def text_change_spans(before, after):
+    """Yield paired ranges of changed glyphs in document order."""
+    end_before, end_after = len(before), len(after)
+    prefix = 0
+    while prefix < min(end_before, end_after) and before[prefix] == after[prefix]:
+        prefix += 1
+    while min(end_before, end_after) > prefix and before[end_before - 1] == after[end_after - 1]:
+        end_before -= 1
+        end_after -= 1
+    left = before[prefix:end_before]
+    right = after[prefix:end_after]
+    large = max(len(left), len(right)) > 4096
+    opcodes = SequenceMatcher(None, left, right, autojunk=large).get_opcodes()
+    # Common letters are too frequent to anchor the bounded matcher. Even in a long
+    # repeated body, verified insertion-only or deletion-only gaps need no replacement.
+    if large and len(left) < len(right):
+        opcodes = subsequence_spans(left, right) or opcodes
+    elif large and len(right) < len(left):
+        if inserted := subsequence_spans(right, left):
+            opcodes = [("delete" if tag == "insert" else tag, c, d, a, b)
+                       for tag, a, b, c, d in inserted]
+    if prefix:
+        yield "equal", 0, prefix, 0, prefix
+    for tag, a, b, c, d in opcodes:
+        yield tag, a + prefix, b + prefix, c + prefix, d + prefix
+    if end_before < len(before):
+        yield "equal", end_before, len(before), end_after, len(after)
+
+
+def changed_glyphs(before, after):
+    for tag, a, b, c, d in text_change_spans(
+            [glyph.char for glyph in before], [glyph.char for glyph in after]):
+        if tag != "equal":
+            yield before[a:b], after[c:d]
+            continue
+        start = None
+        for offset in range(b - a + 1):
+            changed = offset < b - a and before[a + offset].style != after[c + offset].style
+            if changed and start is None:
+                start = offset
+            elif not changed and start is not None:
+                yield before[a + start:a + offset], after[c + start:c + offset]
+                start = None
+
+
+def preview_glyphs(path):
+    with PDFIUM_LOCK, PdfDocument(path) as document:
+        count = len(document)
+        if document.get_formtype() != raw.FORMTYPE_NONE:
+            raise ValueError("Interactive forms require the full raster comparison.")
+    glyphs = []
+    visible_only = path.parent.name != "docx-rust"
+    for page in range(1, count + 1):
+        rows = embedded_text(path, page, styled=True, visibility=True)
+        for line, row in enumerate(rows, 1):
+            # A six-letter PDF subset prefix can change when a glyph is inserted.
+            # PDFium reports both subset and non-subset font names depending on the producer.
+            content = "".join(item[0] for item in row)
+            utf16 = content.encode("utf-16-le")
+            offset = 0
+            for char, box, (font, size, color), _, visible in row:
+                end = offset + (2 if ord(char) > 0xFFFF else 1)
+                if (visible or not visible_only) and not char.isspace():
+                    if len(font) > 7 and font[6] == "+" and font[:6].isascii() and font[:6].isupper():
+                        font = font[7:]
+                    glyphs.append(Glyph(char, (font, size, color), TextLocation(page, line, box, offset, end, utf16)))
+                offset = end
+    return glyphs
+
+
+def docx_glyphs(path, rendered):
+    """Attach the native reader's source tokens to their selectable glyphs."""
+    paragraphs = json.loads(path.with_suffix(".text.json").read_text(encoding="utf-8"))
+    source = []
+    for index, (paragraph, runs) in enumerate(paragraphs):
+        if index:
+            source.append(("\u2029", None))
+        for text, font, size, color, underline in runs:
+            style = (font, size, color, underline, paragraph)
+            source.extend((char, style) for char in text)
+    if [char for char, _ in source if not char.isspace()] != [glyph.char for glyph in rendered]:
+        raise ValueError("Cannot map the native Word body to preview text.")
+    at = 0
+    glyphs = []
+    for char, style in source:
+        if not char.isspace():
+            glyphs.append(replace(rendered[at], style=style))
+            at += 1
+        else:
+            boundary = (rendered[max(0, at - 1)].location, at > 0) if rendered else None
+            glyphs.append(Glyph(char, style, boundary=boundary))
+    return glyphs
+
+
+def line_marks(glyphs):
+    visible = [glyph for glyph in glyphs if glyph.location is not None]
+    if glyphs and not visible and glyphs[0].boundary:
+        anchor, after = glyphs[0].boundary
+        left, top, right, bottom = anchor.box
+        edge = right if after else left
+        yield anchor.page, {"box": [max(0, edge - .0015), top, min(1, edge + .0015), bottom]}
+    for (page, line), group in groupby(visible, key=lambda glyph: (glyph.location.page, glyph.location.line)):
+        row = list(group)
+        box = bounds([(glyph.char, glyph.location.box) for glyph in row])
+        start = row[0].location.start
+        end = row[-1].location.end
+        yield page, {"box": box, "line": line, "start": start, "end": end,
+                     "text": row[0].location.line_utf16[2 * start:2 * end].decode("utf-16-le")}
+
+
+@lru_cache(maxsize=8)
+def document_text_changes(paths):
+    try:
+        left, right = map(preview_glyphs, paths)
+        native = [path.parent.name == "docx-rust" for path in paths]
+        if all(native):
+            left, right = (docx_glyphs(path, rendered) for path, rendered in zip(paths, (left, right)))
+        elif any(native):
+            # Effective Word styles from the compositor and the converter's PDF fonts
+            # use different representations. Use the visual fallback for a mixed pair.
+            return None
+    except (PdfiumError, OSError, ValueError):
+        return None
+    if not left and not right:
+        return None
+    # Store only changed fragments once the two streams have been aligned.
+    # The keys let a page request look up its changes without scanning the document again.
+    result = defaultdict(list)
+    for index, change in enumerate(changed_glyphs(left, right)):
+        for side, glyphs in enumerate(change):
+            for page, mark in line_marks(glyphs):
+                result[side, page].append((index, mark))
+    return result
+
+
+def nontext_image(path, number):
+    """Render graphics and annotations with extractable text objects inactive."""
+    with PDFIUM_LOCK, PdfDocument(path) as document:
+        with closing(document[number - 1]) as page:
+            with closing(page.get_textpage()) as text:
+                objects = {}
+                unreadable = set()
+                for index in range(text.count_chars()):
+                    obj = raw.FPDFText_GetTextObject(text, index)
+                    if not obj:
+                        continue
+                    key = cast(obj, c_void_p).value
+                    code = raw.FPDFText_GetUnicode(text, index)
+                    if raw.FPDFText_HasUnicodeMapError(text, index) == 1 or code in (0, 0xFFFD):
+                        unreadable.add(key)
+                    elif code > 32 and not chr(code).isspace():
+                        objects[key] = obj
+                for key, obj in objects.items():
+                    if key not in unreadable and not raw.FPDFPageObj_SetIsActive(obj, False):
+                        raise PdfiumError("Could not isolate the preview text layer.")
+            with closing(page.render(scale=1650 / max(page.get_size()), rev_byteorder=True,
+                                     may_draw_forms=False, draw_annots=True)) as bitmap:
+                return bitmap.to_pil().convert("RGB")

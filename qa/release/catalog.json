@@ -731,18 +731,23 @@
       "steps": [
         "두 버전 열기",
         "비교 대상 교체",
-        "변경 위치 순회",
+        "변경 위치 순회 및 수정 위치 복사",
+        "문장·줄·문단 삽입, 반복 문구, 페이지 이동, 글자 서식 변경을 합성 문서로 확인",
         "단일 보기 복귀 및 지원되는 HWP·HWPX 웹 PNG·PDF, MCP 및 설치본 데스크톱 보기 대조",
         "데스크톱의 기존 경로·쪽 번호 래스터 호출로 공통 조판 PDF 읽기"
       ],
-      "expected_target": "페이지 정렬·빈 대응칸·하단 변화 분리와 변경 상자",
-      "expected_unchanged_neighbor": "일치 페이지와 기준 버전",
+      "expected_target": "페이지 정렬·빈 대응칸·하단 변화 분리와 실제 콘텐츠·서식 변경의 버전별 상자",
+      "expected_unchanged_neighbor": "줄바꿈·페이지 이동 후 같은 내용, 일치 페이지와 양쪽 원본",
       "evidence": [
         "조작 전후 로그 또는 화면",
-        "원본 및 인접 대조 결과"
+        "원본 및 인접 대조 결과",
+        "삽입·삭제·교체의 버전별 상자와 이동·줄바꿈된 텍스트의 제외 결과"
       ],
       "source_evidence": [
         "page_alignment.py",
+        "document_render.py#comparison_marks",
+        "pdf_visual_text.py#document_text_changes",
+        "tests/test_pdf_visual_changes.py",
         "preview.py",
         "apps/desktop/native/src/pages.rs",
         "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:pdf_changes",
@@ -782,6 +787,9 @@
       "regression_sources": [
         "tests/test_recorded_insertions.py",
         "tests/test_pdf_visual_changes.py",
+        "tests/test_docx_rust_layout.py",
+        "tests/test_browser_scroll.cjs",
+        "apps/desktop/native/src/screen.rs",
         "tests/test_layout_use_cases.py",
         "tests/test_layout_native_entrypoints.py"
       ],

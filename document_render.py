@@ -2,14 +2,15 @@
 
 from functools import lru_cache, partial
 from io import BytesIO
-from itertools import combinations
+from itertools import combinations, zip_longest
 
 from PIL import Image, ImageDraw
+from pypdfium2 import PdfiumError
 
 import gitdoc_src  # noqa: F401
 from gitdoc.domain.layout import LayoutFallback
 from page_alignment import comparison_pages, footer_regions
-from pdf_visual_text import color_delta, ignore_text_reflow
+from pdf_visual_text import color_delta, document_text_changes, ignore_text_reflow, nontext_image
 from preview import page_dimensions, pdfium_png, preview_png, requires_poppler
 
 
@@ -126,6 +127,49 @@ def visual_difference(paths, pair, footer, prefer_pdfium, *, pdf_text=False, nat
         return [(0, 0, 1, 1)], False
     images = page_images(paths, pair, prefer_pdfium, native_raster=native_raster)
     return compare_images(images, footer, (paths, pair) if pdf_text else None)
+
+
+@lru_cache(maxsize=128)
+def comparison_marks(paths, pair, footer=None):
+    """Return row-local marks with independent boxes in the two versions."""
+    if paths[0] == paths[1] and pair[0] == pair[1]:
+        return {"regions": [], "marks": [], "footer_only": False}
+    changes = document_text_changes(paths)
+    if changes is None:
+        return None
+    edits = {}
+    for side, page in enumerate(pair):
+        for edit, mark in changes.get((side, page), ()):
+            edits.setdefault(edit, [[], []])[side].append(mark)
+    marks = [entry for edit in sorted(edits) for entry in zip_longest(*edits[edit])]
+    if all(path.parent.name == "docx-rust" for path in paths):
+        # Eligible native Word previews contain only the painted text body.
+        images = [None, None]
+        rectangles = []
+    else:
+        try:
+            images = [nontext_image(path, page) if page else None for path, page in zip(paths, pair)]
+            rectangles = nontext_regions(images)
+        except (PdfiumError, OSError, ValueError, OverflowError, ZeroDivisionError):
+            return None
+    marks.extend(tuple({"box": box} if image is not None else None for image in images)
+                 for box in rectangles)
+    regions = [(right or left)["box"] for left, right in marks]
+    footer_only = bool(footer and regions and all(
+        left >= footer[0] and top >= footer[1] and right <= footer[2] and bottom <= footer[3]
+        for left, top, right, bottom in regions))
+    return {"regions": regions, "marks": marks, "footer_only": footer_only}
+
+
+def nontext_regions(images):
+    if None in images:
+        image = next(image for image in images if image is not None)
+        return changed_regions(image, Image.new("RGB", image.size, "white"))
+    left, right = images
+    # A change in page size alone does not create a mark on a text-only page.
+    if left.size != right.size and all(image.getextrema() == ((255, 255),) * 3 for image in images):
+        return []
+    return changed_regions(left, right)
 
 
 def compare_images(images, footer, text_context=None):

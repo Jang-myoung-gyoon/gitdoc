@@ -218,10 +218,17 @@ impl Form {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct PageMark {
+    #[serde(rename = "box")]
+    bounds: [f32; 4],
+}
+
 #[derive(Default)]
 struct PagePreview {
     textures: Vec<Option<TextureHandle>>,
     regions: Vec<[f32; 4]>,
+    marks: Option<Vec<[Option<PageMark>; 2]>>,
     notes: Vec<String>,
     footer_only: bool,
     text: Option<Vec<Lines>>,
@@ -507,7 +514,8 @@ impl GitDoc {
                 "footer":self.pane.data["footers"][page - 1], "reused": self.pane.data["reused"][page - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
                 "native_hangul":self.pane.data["native_hangul"],
-                "pdf_comparison":self.pane.data["pdf_comparison"],
+                "text_comparison":self.pane.data["text_comparison"],
+                "recorded":self.pane.data["sources"][page - 1] == "recorded",
                 "paths":self.pane.data["paths"],"pdfium_directory":self.pane.data["pdfium_directory"],
                 "pdf_notes":self.pane.data["pdf_notes"]}),
         ) {
@@ -1046,6 +1054,7 @@ impl GitDoc {
                         textures,
                         regions: serde_json::from_value(result["regions"].clone())
                             .unwrap_or_default(),
+                        marks: serde_json::from_value(result["marks"].clone()).unwrap_or(None),
                         notes: serde_json::from_value(result["notes"].clone()).unwrap_or_default(),
                         footer_only: result["footer_only"] == true,
                         text: None,
@@ -1845,11 +1854,14 @@ impl GitDoc {
             if let Some((_, change)) = region {
                 if let Some(preview) = self.pane.previews.get(&number).and_then(Option::as_ref) {
                     if let Some((region, height)) = preview.regions.get(change).zip(
-                        preview
-                            .textures
-                            .iter()
-                            .zip(row.heights)
-                            .find_map(|(texture, height)| texture.as_ref().and(height)),
+                        preview.marks.as_ref().and_then(|marks| {
+                            let [base, target] = marks.get(change)?;
+                            row.heights[usize::from(target.is_some())]
+                                .filter(|_| base.is_some() || target.is_some())
+                        }).or_else(|| {
+                            preview.textures.iter().zip(row.heights)
+                                .find_map(|(texture, height)| texture.as_ref().and(height))
+                        }),
                     ) {
                         offset += paper::HEADER + (region[1] + region[3]) * height / 2.0
                             - ui.available_height() / 2.0;
@@ -1942,7 +1954,9 @@ impl GitDoc {
         let pair = &self.pane.page_pairs[number - 1];
         let gap_label = self.page_gap(number);
         for side in 0..self.ids.len() {
-            let missing = pair[side].is_none() && gap_label.is_some();
+            let missing = pair[side].is_none()
+                && self.ids.len() == 2
+                && rows(&self.pane.data["counts"]).iter().all(|n| count(n) > 0);
             let start = origin + vec2(side as f32 * (width + gap), row.top);
             let header = Rect::from_min_size(start, vec2(width, paper::HEADER));
             ui.scope_builder(
@@ -1996,6 +2010,15 @@ impl GitDoc {
                     Color32::from_rgba_unmultiplied(30, 169, 112, 59)
                 };
                 for (index, region) in preview.regions.iter().enumerate() {
+                    let region = match &preview.marks {
+                        Some(marks) => {
+                            let Some(mark) = marks.get(index).and_then(|entry| entry[side].as_ref()) else {
+                                continue;
+                            };
+                            &mark.bounds
+                        }
+                        None => region,
+                    };
                     let bounds = Rect::from_min_max(
                         image.min + vec2(region[0] * image.width(), region[1] * image.height()),
                         image.min + vec2(region[2] * image.width(), region[3] * image.height()),
@@ -2063,8 +2086,12 @@ impl GitDoc {
         match (pair.as_slice(), source == "recorded") {
             ([None, Some(_)], true) => Some("삽입 · GitDoc 편집 기록"),
             ([Some(_), None], true) => Some("삭제 · GitDoc 편집 기록"),
-            ([None, Some(_)], false) => Some("삽입 · 자동 판정"),
-            ([Some(_), None], false) => Some("삭제 · 자동 판정"),
+            ([None, Some(_)], false) if self.pane.data["text_comparison"] != true => {
+                Some("삽입 · 자동 판정")
+            }
+            ([Some(_), None], false) if self.pane.data["text_comparison"] != true => {
+                Some("삭제 · 자동 판정")
+            }
             _ => None,
         }
     }
@@ -2106,7 +2133,8 @@ impl GitDoc {
             json!({"number":number, "pages":self.pane.page_pairs.get(number - 1), "paths":self.pane.data["paths"],
                 "footer":self.pane.data["footers"][number - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
-                "pdf_comparison":self.pane.data["pdf_comparison"],
+                "text_comparison":self.pane.data["text_comparison"],
+                "recorded":self.pane.data["sources"][number - 1] == "recorded",
                 "pdfium_directory":self.pane.data["pdfium_directory"]}),
         );
     }
@@ -3759,6 +3787,75 @@ mod tests {
             }), "Missing accessible format option {label}");
             click(&mut format, option);
             assert_eq!(format, expected);
+        }
+    }
+
+    #[test]
+    fn pager_uses_the_same_side_specific_marks_for_painting_and_navigation() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(std::path::Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "reflow fixture", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        app.ids = vec![81, 82];
+        app.pane.data = json!({"pages":2, "counts":[1,2], "text_comparison":true,
+                              "sources":[null,"inferred"], "versions":["v1.0.0","v1.1.0"]});
+        app.pane.page_pairs = vec![vec![Some(1), Some(1)], vec![None, Some(2)]];
+        app.pane.ratios = vec![vec![1.4], vec![1.4, 1.4]];
+        let scope = app.epoch;
+        let page_result = json!({
+            "regions": [[0.1,0.1,0.3,0.13], [0.1,0.2,0.3,0.23]],
+            "marks": [[null,{"box":[0.1,0.1,0.3,0.13]}], [null,{"box":[0.1,0.2,0.3,0.23]}]],
+        });
+        let image = || Some(std::sync::Arc::new(ColorImage::filled([40,56], Color32::WHITE)));
+        for (page, result, images) in [
+            (1, page_result, vec![image(), image()]),
+            (2, json!({"regions":[], "marks":[]}), vec![None, image()]),
+        ] {
+            app.receive(&ctx, None, Reply {
+                op: "changes", scope, result: Ok(json!({"count":rows(&result["regions"]).len()})),
+                images: vec![], page: Some(page), preview_font: None,
+            });
+            app.pane.previews.insert(page, None);
+            app.receive(&ctx, None, Reply {
+                op: "page", scope, result: Ok(result), images, page: Some(page), preview_font: None,
+            });
+        }
+        while requests.try_recv().is_ok() {}
+        app.go_to_page(1, None);
+        let render = |app: &mut GitDoc, events| ctx.run(RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(950.0, 780.0))),
+            events, ..Default::default()
+        }, |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.pager(ui));
+        });
+        let frame = render(&mut app, vec![]);
+        let count_shade = |shade| frame.shapes.iter().filter(
+            |entry| matches!(&entry.shape, Shape::Rect(rect) if rect.fill == shade)
+        ).count();
+        assert_eq!(count_shade(Color32::from_rgba_unmultiplied(207, 49, 65, 59)), 0);
+        assert_eq!(count_shade(Color32::from_rgba_unmultiplied(30, 169, 112, 59)), 2);
+        assert_eq!(app.pane.index, vec![(1, 0), (1, 1)]);
+        for (label, expected) in [("다음 변경", 0), ("다음 변경", 1), ("이전 변경", 0)] {
+            let pos = render(&mut app, vec![]).shapes.iter().find_map(|entry| {
+                match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                }
+            }).unwrap_or_else(|| panic!("Missing {label}"));
+            for pressed in [true, false] {
+                render(&mut app, vec![Event::PointerMoved(pos), Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                }]);
+            }
+            assert_eq!(app.pane.selected_region, Some((1, expected)));
         }
     }
 
