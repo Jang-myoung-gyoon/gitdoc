@@ -23,13 +23,27 @@ def job_path(job, path):
     return resolved
 
 
+def requested_cases(request):
+    entries = request.get("case_ids", request.get("cases"))
+    if entries is None:
+        return None
+    if not isinstance(entries, list):
+        raise ValueError("The QA request must list its case IDs")
+    ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry
+           for entry in entries]
+    if any(not isinstance(case, str) or not case for case in ids):
+        raise ValueError("Expected a case ID for each requested case")
+    return set(ids)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job_dir", type=Path)
     parser.add_argument("request", type=Path)
     args = parser.parse_args()
     job = args.job_dir.resolve(strict=True)
-    candidate = json.loads(args.request.read_text(encoding="utf-8"))["candidate"]
+    request = json.loads(args.request.read_text(encoding="utf-8"))
+    candidate = request.get("candidate") or request.get("candidate_sha")
     if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
         raise ValueError("Expected a full candidate SHA in the QA request")
 
@@ -48,14 +62,19 @@ def main():
     # The store reads DOCVERS_DB at import time.
     os.environ["DOCVERS_DB"] = str(db_path)
     sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+    import store
     from ppt_cases import prepare_ppt
 
-    prepare_ppt(job, cases)
+    if store.DATABASE != db_path:
+        raise ValueError("The product store must use the disposable QA job database")
+
+    launch_environment = prepare_ppt(job, cases, requested_cases(request))
     manifest.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=manifest.parent, delete=False) as output:
         temporary = Path(output.name)
         try:
-            json.dump(dict(receipt, cases=cases), output, ensure_ascii=False, indent=2)
+            json.dump(dict(receipt, launch_environment=launch_environment, cases=cases),
+                      output, ensure_ascii=False, indent=2)
             output.write("\n")
             output.close()
             temporary.replace(manifest)

@@ -20,7 +20,7 @@ import store
 
 
 HOOK = Path(__file__).with_name("prepare.py")
-CANDIDATE = "01a72c0d17e2f9869c840b5970138e5413281acc"
+CANDIDATE = "993d5df403cfc3ac1aaca40a52312dbcab63d991"
 
 
 class PrepareTests(unittest.TestCase):
@@ -39,11 +39,14 @@ class PrepareTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def run_hook(self, database):
+    def run_hook(self, database=None):
+        env = {**os.environ, "DOCVERS_SOFFICE": str(self.job / "missing-soffice")}
+        env.pop("DOCVERS_DB", None)
+        if database is not None:
+            env["DOCVERS_DB"] = str(database)
         return subprocess.run(
             [sys.executable, "-B", str(HOOK), str(self.job), str(self.request)],
-            env={**os.environ, "DOCVERS_DB": str(database), "DOCVERS_SOFFICE": str(self.job / "missing-soffice")},
-            check=False, capture_output=True, text=True,
+            env=env, check=False, capture_output=True, text=True,
         )
 
     def read_receipt(self):
@@ -73,6 +76,7 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(receipt["candidate"], CANDIDATE)
         self.assertEqual(receipt["status"], "prepared")
         self.assertEqual(receipt["database"], "artifacts/workspace.sqlite")
+        self.assertEqual(receipt["launch_environment"], {"DOCVERS_DB": str(self.database), legacy_ppt.ENV: "1"})
         cases = receipt["cases"]
         self.assertEqual(set(cases), {NATIVE, ROUNDTRIP, AMBIGUOUS})
         for case in (ROUNDTRIP, AMBIGUOUS):
@@ -101,8 +105,28 @@ class PrepareTests(unittest.TestCase):
                              native["expected_slides"])
             self.assertEqual(after[1:], before[1:])
             self.assertEqual(after[0]["text"], before[0]["text"].replace(BEFORE, "Body line Z"))
+            self.assertEqual(sha256(bridge.content(doc, saved["id"])).hexdigest(),
+                             native["expected_saved_sha256"])
         self.assert_original(source)
         self.assert_head(source, 2, saved["id"])
+
+    def test_requests_prepare_only_the_selected_ppt_cases_and_keep_previous_evidence(self):
+        self.request.write_text(json.dumps({"candidate_sha": CANDIDATE, "case_ids": [NATIVE]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        original_cases = self.read_receipt()["cases"]
+        self.assertEqual(set(original_cases), {NATIVE})
+        self.assertEqual({path.name for path in (self.job / "inputs").glob("*/*.ppt")},
+                         {"three-slides.ppt", "unsupported-vba.ppt"})
+        self.assertFalse((self.job / "inputs/fallback-roundtrip").exists())
+
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [{"case_id": AMBIGUOUS}]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cases = self.read_receipt()["cases"]
+        self.assertEqual(set(cases), {NATIVE, AMBIGUOUS})
+        self.assertEqual(cases[NATIVE], original_cases[NATIVE])
+        self.assertEqual(cases[AMBIGUOUS]["stage"], "find-soffice")
 
     def test_fallback_actions_use_native_ids_and_preserve_originals(self):
         unique_pptx, duplicate_pptx = fallback_seed(1), fallback_seed(2)
@@ -130,6 +154,7 @@ class PrepareTests(unittest.TestCase):
             evidence = cases[case]
             self.assertEqual(evidence["status"], "prepared")
             self.assertEqual(evidence["converted_target_count"], count)
+            self.assertEqual(evidence["expected_converter_calls"], 2 if count == 1 else 1)
             source, action = evidence["source"], evidence["action"]
             doc, base = source["document_id"], source["initial_version_id"]
             self.assertEqual(action["changes"][0]["text"], LONGER)
@@ -155,6 +180,24 @@ class PrepareTests(unittest.TestCase):
                     converter.assert_called_once()
                     self.assert_head(source, 1, base)
             self.assert_original(source)
+
+    def test_retry_reuses_binary_when_reverse_preflight_failed(self):
+        from gitdoc.adapters.documents.external_tools import PreviewError
+
+        authoring = fallback_seed(1)
+        binary = ppt_bytes([{"outline": [], "boxes": [(BEFORE, True)]}])
+        cases = {}
+        with patch("ppt_cases.executable", return_value="/usr/bin/true"):
+            with patch("ppt_cases.convert_format", side_effect=[binary, PreviewError("conversion failed")]):
+                prepare_ppt(self.job, cases, {ROUNDTRIP})
+            self.assertEqual(cases[ROUNDTRIP]["stage"], "ppt-to-pptx")
+            fixture = cases[ROUNDTRIP]["binary_fixture"]
+            self.assertEqual((self.job / fixture["path"]).read_bytes(), binary)
+            with patch("ppt_cases.convert_format", return_value=authoring) as converter:
+                prepare_ppt(self.job, cases, {ROUNDTRIP})
+                converter.assert_called_once_with("ppt", "pptx", binary)
+        self.assertEqual(cases[ROUNDTRIP]["status"], "prepared")
+        self.assert_original(cases[ROUNDTRIP]["source"])
 
     def test_hook_rejects_database_outside_job(self):
         result = self.run_hook(self.job.parent / "outside.sqlite")
