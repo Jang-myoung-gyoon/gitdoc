@@ -77,6 +77,7 @@ class Character:
     bold: bool = False
     italic: bool = False
     underline: bool = False
+    spacing: float = 0
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,7 @@ def character_format(node, base):
     if node is None:
         return base
     attributes(node)
-    props = children(node, "rFonts", "b", "i", "u", "sz", "szCs", "color", "lang")
+    props = children(node, "rFonts", "b", "i", "u", "sz", "szCs", "color", "lang", "spacing")
     changes = {}
     if "rFonts" in props:
         fonts = leaf(props["rFonts"], "ascii", "hAnsi", "eastAsia", "cs", "hint")
@@ -114,6 +115,11 @@ def character_format(node, base):
         changes["size"] = integer(leaf(props["sz"], "val").get("val"), 12, 240) / 2
     if "szCs" in props:
         integer(leaf(props["szCs"], "val").get("val"), 12, 240)
+    if "spacing" in props:
+        value = leaf(props["spacing"], "val").get("val", "")
+        require(re.fullmatch(r"\+?[0-9]{1,6}", value) is not None and int(value) <= 60,
+                "지원 범위 밖의 글자 간격")
+        changes["spacing"] = int(value) / 20
     if "color" in props:
         value = leaf(props["color"], "val").get("val")
         require(value == "auto" or value is not None and re.fullmatch("[0-9a-fA-F]{6}", value),
@@ -319,7 +325,8 @@ def run_content(paragraph, default, mark, register):
                 piece = "".join(letters)
                 family = style.korean if korean else style.latin
                 item = dict(text=piece, font=register(family, style.bold, style.italic),
-                            size=style.size, color=style.color, underline=style.underline)
+                            size=style.size, color=style.color, underline=style.underline,
+                            spacing=style.spacing)
                 # Word can split equivalent formatting into several XML runs.
                 # Shape the equivalent adjacent parts together.
                 if runs and all(runs[-1][key] == item[key] for key in item if key != "text") and previous_script == korean:
@@ -337,7 +344,8 @@ def run_content(paragraph, default, mark, register):
         style = character_format(mark, default)
         family = style.latin
         runs.append(dict(text="", font=register(family, style.bold, style.italic),
-                         size=style.size, color=style.color, underline=style.underline))
+                         size=style.size, color=style.color, underline=style.underline,
+                         spacing=style.spacing))
         spans.append([0, family, style.size, style.color])
         names.append([0, family])
     return runs, spans, names

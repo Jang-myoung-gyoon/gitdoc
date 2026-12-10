@@ -56,6 +56,42 @@ def fixture(*, table=False, short=False, extra=""):
     return pack(parts)
 
 
+TRACKING_TARGET = "MMMM AAAA 한글 한글 Wrap"
+
+
+def tracking_fixture(spacing, *, width=5300):
+    parts = members(fixture())
+    root = ET.fromstring(parts[WORD_PART])
+    body = root.find(W + "body")
+    target = body[1]
+    target.remove(target.findall(W + "r")[1])
+    run = target.find(W + "r")
+    run.find(W + "t").text = TRACKING_TARGET
+    props = run.find(W + "rPr")
+    for element in ("sz", "szCs"):
+        ET.SubElement(props, W + element, {W + "val": "22"})
+    ET.SubElement(props, W + "spacing", {W + "val": str(spacing)})
+    body.find(W + "sectPr").find(W + "pgSz").set(W + "w", str(width))
+    parts[WORD_PART] = ET.tostring(root, encoding="utf-8")
+    return fixed_package(parts)
+
+
+def fixed_package(parts):
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        for name, content in parts.items():
+            info = ZipInfo(name)
+            info.create_system = 3  # Make the same ZIP headers on macOS and Windows.
+            archive.writestr(info, content)
+    return output.getvalue()
+
+
+def canvas_lines(item):
+    text = item["text"]
+    starts = [row[0] for row in item["word_rows"]] + [len(text)]
+    return [text[first:last].rstrip() for first, last in zip(starts, starts[1:])]
+
+
 KEEP_TARGET = TARGET
 KEEP_CARET = 7
 KEEP_EDITED = KEEP_TARGET[:KEEP_CARET] + "\n" + KEEP_TARGET[KEEP_CARET:]
@@ -83,13 +119,7 @@ def keep_next_fixture():
     body += para(BELOW) + para("Tail one") + para("Tail two")
     page = PAGE.replace('w:h="15840"', 'w:h="3600"')
     parts[WORD_PART] = xml("document", f"<w:body>{body}<w:sectPr>{page}</w:sectPr></w:body>")
-    output = io.BytesIO()
-    with ZipFile(output, "w") as archive:
-        for name, content in parts.items():
-            info = ZipInfo(name)
-            info.create_system = 3  # Make the same ZIP headers on macOS and Windows.
-            archive.writestr(info, content)
-    return output.getvalue()
+    return fixed_package(parts)
 
 
 def canvas_item(frame, text):
@@ -121,6 +151,15 @@ class EligibilityTests(unittest.TestCase):
                      fixture(extra='<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>')):
             with self.subTest(data=len(data)), self.assertRaises(docx_layout.UnsupportedDocx):
                 docx_layout.model(data)
+
+    def test_character_spacing_accepts_small_expansion_and_rejects_unsupported_values(self):
+        for value, expected in (("+60", 3), (20, 1), (0, 0)):
+            with self.subTest(value=value):
+                model, _ = docx_layout.model(tracking_fixture(value))
+                self.assertTrue(all(run["spacing"] == expected for run in model["paragraphs"][1]["runs"]))
+        for value in ("", "1.5", "6pt", 61, -20):
+            with self.subTest(value=value), self.assertRaises(docx_layout.UnsupportedDocx):
+                docx_layout.model(tracking_fixture(value))
 
 
 @unittest.skipUnless(preview.docx_layout_worker(), "Build the Rust helper for DOCX rendering checks")
@@ -480,6 +519,69 @@ class RustRoundTripTests(unittest.TestCase):
         self.assertEqual(preview.conversion_log(), [])
         self.assertNotIn("soffice", self.calls)
         self.assertFalse(self.sentinel_log.exists())
+
+    def test_character_spacing_wraps_and_survives_edit_save_and_reopen(self):
+        executable = preview.executable
+
+        def without_soffice(name, *args):
+            self.assertNotEqual(name, "soffice", "Rust path tried to find LibreOffice")
+            return executable(name, *args)
+
+        self.enterContext(patch.object(preview, "executable", side_effect=without_soffice))
+        cases = (
+            (0, ["MMMM AAAA 한글 한글", "Wrap"]),
+            (20, ["MMMM AAAA 한글 한글", "Wrap"]),
+            (60, ["MMMM AAAA 한글", "한글 Wrap"]),
+        )
+        advance = {}
+        for spacing, expected in cases:
+            with self.subTest(spacing=spacing):
+                source = tracking_fixture(spacing)
+                doc, base = self.register(f"tracking-{spacing}.docx", source)
+                initial = self.frame(f"tracking-{spacing}", self.canvas.open, doc, "main", base, 1)
+                item = canvas_item(initial[0], TRACKING_TARGET)
+                self.assertEqual(canvas_lines(item), expected)
+                boundaries = item["word_rows"][0][2]
+                advance[spacing] = (boundaries[1] - boundaries[0]) * 265
+        self.assertAlmostEqual(advance[60] - advance[0], 3, places=3)
+        self.assertAlmostEqual(advance[20] - advance[0], 1, places=3)
+
+        target = {"id": item["id"]}
+        changed = TRACKING_TARGET.replace("Wrap", "Edit")
+        edited = self.frame("tracking-edited", self.canvas.page, number=1,
+                            text_edit={"target": target, "text": changed})
+        self.assertEqual(canvas_lines(canvas_item(edited[0], changed)), ["MMMM AAAA 한글", "한글 Edit"])
+        difference = self.assert_neighbors(initial, edited)
+        self.assertIsNotNone(difference.getbbox())
+        difference.save(self.root / "tracking-difference.png")
+        saved = self.canvas.save("Preserve tracking", 1)["id"]
+        saved_record = version(doc, saved)
+        self.assertEqual(saved_record["extension"], "docx")
+        self.assertEqual(version(doc, base)["content"], source)
+        before, after = independent_body(source), independent_body(saved_record["content"])
+        self.assertEqual([ET.tostring(after[i]) for i in (0, 2, 3)],
+                         [ET.tostring(before[i]) for i in (0, 2, 3)])
+        self.assertEqual([node.get(W + "val") for node in after[1].iter(W + "spacing")
+                          if W + "val" in node.attrib], ["60"])
+        self.canvas.close()
+        reopened = self.frame("tracking-reopened", self.canvas.open, doc, "main", saved, 1)
+        self.assertEqual(reopened[0]["objects"], edited[0]["objects"])
+        self.assertIsNone(ImageChops.difference(reopened[1], edited[1]).getbbox())
+        reader = bridge.view(doc, [saved])
+        self.assertEqual(reader["pages"], 1, reader["faults"])
+        self.assertEqual(preview.conversion_log(), [])
+        self.assertNotIn("soffice", self.calls)
+
+    def test_unsupported_character_spacing_keeps_fallback(self):
+        for spacing in (-20, 60):
+            with self.subTest(spacing=spacing):
+                source = tracking_fixture(spacing, width=5500)
+                doc, base = self.register(f"tracking-fallback-{spacing}.docx", source)
+                before = self.calls.count("soffice")
+                with self.assertRaises(preview.PreviewError):
+                    self.canvas.open(doc, "main", base, 1)
+                self.assertEqual(self.calls.count("soffice"), before + 1)
+                self.assertEqual(version(doc, base)["content"], source)
 
     def test_unsupported_table_uses_converter_and_sentinel_records_it(self):
         doc, base = self.register("table.docx", fixture(table=True))
