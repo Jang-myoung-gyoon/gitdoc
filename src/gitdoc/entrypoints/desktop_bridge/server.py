@@ -9,8 +9,12 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, wraps
 from pathlib import Path
 from time import perf_counter
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
+from zlib import error as ZlibError
 
 import pypdfium2_raw
+from defusedxml import DefusedXmlException
 from pypdf.errors import PyPdfError
 from pypdfium2 import PdfiumError
 
@@ -28,7 +32,7 @@ from editing import (
     docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, office_macro_status, open_package,
     paste_cells, read_pdf_notes, rust_sheet_scope,
 )
-from extract import UnsupportedOdp, comparison_text, odp_lines, odp_slides
+from extract import UnsupportedOdp, comparison_text, odf_lines, odp_lines, odp_slides
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
@@ -131,18 +135,36 @@ def deck_text(slides):
         line.strip() for line in odp_lines(slides) if line.strip())})
 
 
+def odt_body_view(data):
+    result = {"pages": 0, "body_format": "ODT", "doc_body": ""}
+    paragraphs = []
+    size = 0
+    try:
+        for paragraph in odf_lines(data, native_text=True):
+            size += len(paragraph) + bool(paragraphs)
+            if size > 500_000:
+                return dict(result, doc_body_note="ODT 본문이 텍스트 표시 한도를 초과했습니다.")
+            paragraphs.append(paragraph)
+    except (BadZipFile, DefusedXmlException, ParseError, OSError, LookupError, RuntimeError,
+            ValueError, ZlibError):
+        return dict(result, doc_body_note="이 ODT의 본문을 읽을 수 없습니다.")
+    return dict(result, doc_body="\n".join(paragraphs))
+
+
 def view(doc, ids, mode="auto", row_key=None):
     records = versions(doc, ids, text=True)
     before, selected = records[0], records[-1]
+    result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
+              "save_as": export_formats(selected["extension"]),
+              "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
+    if mode == "auto" and len(records) == 1 and selected["extension"] == "odt":
+        return result | odt_body_view(content(doc, selected["id"]))
     odp_decks = native_decks(doc, records) if mode == "auto" else None
     if odp_decks is not None:
         # The view and the comparison read the same stored slide order and hidden state.
         left, right = deck_text(odp_decks[0]), deck_text(odp_decks[-1])
     else:
         left, right = comparison_text(before), comparison_text(selected)
-    result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
-              "save_as": export_formats(selected["extension"]),
-              "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
     if mode == "auto" and selected["extension"] in DELIMITED_EXTENSIONS:
         try:
             tables = [table_rows(row["extension"], content(doc, row["id"])) for row in records]

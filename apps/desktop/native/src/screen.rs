@@ -1702,6 +1702,23 @@ impl GitDoc {
         ui.separator();
     }
     fn pager(&mut self, ui: &mut Ui) {
+        if let Some(body) = self.pane.data["doc_body"].as_str() {
+            let format = text(&self.pane.data["body_format"]);
+            let note = text(&self.pane.data["doc_body_note"]);
+            ui.weak(format!("{format} 본문 · 읽기 전용"));
+            ScrollArea::vertical()
+                .id_salt("body-reader")
+                .show(ui, |ui| {
+                    if !note.is_empty() {
+                        ui.label(note);
+                    } else if body.trim().is_empty() {
+                        ui.weak("표시할 본문 텍스트가 없습니다.");
+                    } else {
+                        ui.add(Label::new(body).selectable(true));
+                    }
+                });
+            return;
+        }
         let pages = count(&self.pane.data["pages"]);
         if pages == 0 {
             self.show_committed_canvas(ui);
@@ -2546,6 +2563,21 @@ impl GitDoc {
             }
             self.right_header(ui);
             ui.horizontal(|ui| {
+                if let [version] = self.ids.as_slice()
+                    && self.record(*version).is_some_and(|row| row["extension"] == "odt")
+                {
+                    let show_pages = !self.selection.pages;
+                    let label = if show_pages { "인쇄 레이아웃" } else { "본문 보기" };
+                    if ui.button(label).clicked() {
+                        self.open_view(
+                            self.ids.clone(),
+                            Destination {
+                                pages: show_pages,
+                                ..self.selection.clone()
+                            },
+                        );
+                    }
+                }
                 if self.pane.data["workbook"] == true {
                     let sheets = !self.selection.pages;
                     if ui
@@ -3291,6 +3323,58 @@ mod worksheet_roundtrip_qa;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the Python desktop engine and a new DOCVERS_DB"]
+    fn odt_body_reader_opens_and_reopens_in_the_app() {
+        let database = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
+        assert!(database.is_absolute() && !database.exists());
+        let fixture = database.with_extension("odt");
+        assert!(!fixture.exists());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
+        let shared = crate::shared_checkout(&root);
+        let python = crate::python(&root, shared.as_deref());
+        let created = std::process::Command::new(&python)
+            .current_dir(&root)
+            .args(["-B", "-c", concat!(
+                "import runpy, sys; from pathlib import Path; ",
+                "fixture = runpy.run_path('tests/test_odt_body_reader.py'); ",
+                "Path(sys.argv[1]).write_bytes(fixture['synthetic_odt']())",
+            )])
+            .arg(&fixture)
+            .status()
+            .unwrap();
+        assert!(created.success());
+        let original = std::fs::read(&fixture).unwrap();
+        let ctx = Context::default();
+        crate::configure(&ctx);
+        let bridge = Bridge::start(root.clone(), python.clone(), shared, ctx.clone());
+        let updates = Updates::new(&root, &python, &ctx);
+        let icon = ctx.load_texture("QA icon", ColorImage::filled([1, 1], Color32::WHITE),
+                                    TextureOptions::LINEAR);
+        let mut app = GitDoc::new(bridge, Ok(Destination::default()), updates, icon);
+        app.request("register", 0, json!({"file": fixture, "title": "Synthetic ODT"}));
+        for reopened in [false, true] {
+            if reopened {
+                app.open_doc(app.doc, Destination::default());
+            }
+            while app.busy > 0 {
+                let reply = app.bridge.read.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+                assert!(reply.result.is_ok(), "{}: {:?}", reply.op, reply.result);
+                app.receive(&ctx, None, reply);
+            }
+            let output = ctx.run(RawInput::default(), |ctx| app.central(ctx));
+            for expected in ["ODT 본문 · 읽기 전용", "첫 문단\n둘째  문단\n\n마지막 문단"] {
+                assert!(output.shapes.iter().any(|entry| {
+                    matches!(&entry.shape, Shape::Text(label) if label.galley.text() == expected)
+                }), "ODT reader did not show {expected:?} (reopened: {reopened})");
+            }
+            assert_eq!(std::fs::read(&fixture).unwrap(), original);
+        }
+        app.bridge.shutdown();
+        std::fs::remove_file(fixture).unwrap();
+    }
+
     #[test]
     #[ignore = "requires local document converters and a new DOCVERS_DB"]
     fn create_blank_in_the_app_then_click_type_save_and_reopen() {

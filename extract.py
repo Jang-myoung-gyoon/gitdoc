@@ -157,6 +157,11 @@ def odt_paragraph_text(paragraph):
 def odf_lines(data, *, native_text=False):
     with ZipFile(io.BytesIO(data)) as package:
         content = read_xml(package, "content.xml")
+        if native_text:
+            body = content.find(f"{ODF_OFFICE}body/{ODF_OFFICE}text")
+            if content.tag != ODF_OFFICE + "document-content" or body is None:
+                raise ValueError("ODT text body is missing")
+            content = body
         paragraphs = (ODF_TEXT + "p", ODF_TEXT + "h")
         for node in content.iter():
             if node.tag not in paragraphs:

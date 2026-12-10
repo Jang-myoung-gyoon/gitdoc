@@ -791,6 +791,33 @@
       }
     },
     {
+      "id": "reader.odt.native-body",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["odt"],
+      "entry_point": "문서함 → 문서 등록 → ODT 단일 버전 본문 보기",
+      "fixture": "제목과 빈 문단이 있는 합성 ODT, 바이너리 DOC, 일반 ZIP과 임의 바이트, 본문 XML이 손상된 ODT",
+      "steps": [
+        "합성 DOC와 ODT의 형식 판별과 등록 경로를 대조한다. DOC 본문 열기 변경과 통합한 뒤 각각 해당 형식 판독기로 전달되는지 다시 확인한다.",
+        "합성 ODT를 등록하고 다시 열어 본문 순서, 공백, 읽기 전용 표시를 확인한다.",
+        "외부 변환기 호출을 감시하고 디스크와 SQLite의 원본 바이트를 대조한다.",
+        "일반 ZIP과 임의 바이트는 등록 오류를, 손상된 ODT 본문은 읽기 오류 안내를 표시하는지 확인한다."
+      ],
+      "expected_target": "LibreOffice 없이 ODT 문단이 문서 순서대로 나타난다.",
+      "expected_unchanged_neighbor": "디스크 파일과 저장소의 원본 바이트가 재열기 뒤에도 같다.",
+      "evidence": ["판별 및 등록 결과", "읽기 전용 화면의 문단과 안내", "변환 호출 기록과 원본 바이트 대조"],
+      "source_evidence": ["extract.py#odf_lines", "src/gitdoc/entrypoints/desktop_bridge/server.py#view", "apps/desktop/native/src/screen.rs#pager"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_odt_body_reader.py", "apps/desktop/native/src/screen.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "macOS와 Windows 설치본에서 합성 ODT의 읽기 전용 화면, 재열기, 원본 보존을 확인한다."
+      }
+    },
+    {
       "id": "compare.odp-native",
       "surface": [
         "desktop"
