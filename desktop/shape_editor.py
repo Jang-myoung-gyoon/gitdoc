@@ -177,7 +177,8 @@ def inline_hangul_nodes(paragraph):
 
 
 def inline_hangul_shapes(paragraph):
-    if any(paragraph.get(flag, "0") != "0" for flag in ("pageBreak", "columnBreak", "merged")):
+    # Inline operations stay within the paragraph and preserve its page break.
+    if any(paragraph.get(flag, "0") != "0" for flag in ("columnBreak", "merged")):
         return
     if any(child.tag not in (HANGUL + "run", HANGUL + "linesegarray") for child in paragraph):
         return

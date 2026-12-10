@@ -53,11 +53,12 @@ class CIScopeTests(unittest.TestCase):
     def test_changed_areas_select_their_checks(self):
         for paths, checks in (
             ({"README.md", "docs/browser-viewport.md"}, set()),
-            ({"templates/viewer.html", "static/app.css"}, {"browser"}),
+            ({"src/gitdoc/entrypoints/web/templates/viewer.html", "src/gitdoc/entrypoints/web/static/app.css"}, {"browser"}),
             ({"app.py"}, {"browser"}),
             (set(scope.BROWSER_IMAGE_ONLY_FILES), {"browser"}),
-            ({"desktop/native/src/screen.rs"}, {"desktop"}),
-            ({"desktop/native/src/bin/gitdoc-pdf.rs"}, {"desktop", "native_pdf"}),
+            ({"apps/desktop/native/src/screen.rs"}, {"desktop"}),
+            ({"engines/pdf-tools/src/main.rs"}, {"native_pdf"}),
+            ({"apps/local-web/src/main.rs"}, {"browser"}),
             ({"desktop/bug_report.py"}, {"core"}),
             ({"desktop/hangul_cells.py"}, {"hangul"}),
             ({"tests/test_docx_tracked_changes.py"}, {"office"}),
@@ -67,14 +68,49 @@ class CIScopeTests(unittest.TestCase):
             ({"store.py"}, set(scope.CHECKS)),
             ({"mcp_server.py"}, set(scope.CHECKS)),
             ({"dev/langgraph/langgraph.json"}, {"graph"}),
-            ({"desktop/native/src/updates.rs", "desktop/update_windows.py", "tests/test_desktop_updates.py"}, set()),
+            ({"dev/langgraph/project.toml"}, {"graph"}),
+            ({"apps/desktop/native/src/updates.rs", "desktop/update_windows.py", "tests/test_desktop_updates.py"}, set()),
             ({".github/workflows/document-objects.yml"}, set(scope.CHECKS)),
-            ({"static/viewer.js", "desktop/native/src/screen.rs"}, {"browser", "desktop"}),
+            ({"src/gitdoc/entrypoints/web/static/viewer.js", "apps/desktop/native/src/screen.rs"}, {"browser", "desktop"}),
             ({"new-shared-tool.sh"}, set(scope.CHECKS)),
             (None, set(scope.CHECKS)),
         ):
             with self.subTest(paths=paths):
                 self.assertEqual({key for key, enabled in scope.select(paths).items() if enabled}, checks)
+
+    def test_graph_project_checks_follow_the_moved_layout(self):
+        import tomllib
+
+        root = Path(__file__).resolve().parents[1]
+        project = tomllib.loads((root / "dev/langgraph/project.toml").read_text())
+        checks = {entry["name"]: entry for entry in project["checks"]}
+        desktop = checks["Desktop Rust"]
+        manifest = desktop["command"][desktop["command"].index("--manifest-path") + 1]
+        self.assertEqual(manifest, "apps/desktop/native/Cargo.toml")
+        self.assertTrue((root / manifest).is_file())
+        self.assertIn("apps/desktop/native/*", desktop["paths"])
+        for entry in project["checks"]:
+            for pattern in entry["paths"]:
+                prefix = pattern.split("*", 1)[0].rstrip("/")
+                with self.subTest(check=entry["name"], pattern=pattern):
+                    self.assertTrue(not prefix or (root / prefix).exists() or any(root.glob(pattern)))
+
+    def test_release_version_and_package_cache_inputs_follow_the_moved_manifest(self):
+        # The former graph release inspector and package cache read the desktop version
+        # and Cargo.lock beside the moved manifest; the release workflow now owns that.
+        import tomllib
+
+        manifest = ROOT / "apps/desktop/native/Cargo.toml"
+        package = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(package["package"]["name"], "gitdoc-desktop")
+        self.assertRegex(package["package"]["version"], r"^\d+\.\d+\.\d+$")
+        self.assertTrue(manifest.with_name("Cargo.lock").is_file())
+        self.assertTrue((manifest.parent / "src/main.rs").is_file())
+        pdf = next(entry for entry in package["bin"] if entry["name"] == "gitdoc-pdf")
+        self.assertTrue((manifest.parent / pdf["path"]).resolve().is_file())
+        self.assertFalse((ROOT / "desktop/native/Cargo.toml").exists())
+        self.assertNotRegex(RELEASE_WORKFLOW, r"(?<!apps/)desktop/native/Cargo\.toml")
+        self.assertGreaterEqual(RELEASE_WORKFLOW.count("apps/desktop/native/Cargo.toml"), 4)
 
     def test_office_matrix_runs_each_selected_family_in_a_separate_job(self):
         self.assertEqual(scope.document_matrix(["core", "office"], ["word", "slides", "spreadsheet"]), {
@@ -312,7 +348,7 @@ class CIScopeTests(unittest.TestCase):
         for paths, expected in (
             ({"desktop/presentation.py"}, ("slides",)),
             ({"tests/test_docx_tracked_changes.py", "desktop/presentation.py", "README.md"}, ("word", "slides")),
-            ({"workbook.py", "static/viewer.js"}, ("spreadsheet", "shared")),
+            ({"workbook.py", "src/gitdoc/entrypoints/web/static/viewer.js"}, ("spreadsheet", "shared")),
             ({"tests/test_hangul_cells.py"}, ()),
             ({"pdf_text_edit.py"}, ()),
             ({"desktop/document_objects.py", "desktop/presentation.py"}, scope.OFFICE_GROUPS),

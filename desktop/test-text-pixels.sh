@@ -47,7 +47,7 @@ run() {
     cat "$qa/$label.log"
 }
 native() {
-    cargo test --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop "$@"
+    cargo test --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop "$@"
 }
 
 python_test() {
@@ -128,8 +128,8 @@ case "$suite" in
     docx-rust)
         # Keep helper discovery and cache data in this synthetic workspace.
         if [ -z "${DOCVERS_DOCX_LAYOUT:-}" ]; then
-            target="${CARGO_TARGET_DIR:-$PWD/desktop/native/target}"
-            run docx-rust-build cargo build --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-pdf
+            target="${CARGO_TARGET_DIR:-$PWD/apps/desktop/native/target}"
+            run docx-rust-build cargo build --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-pdf
             case "$(uname -s)" in
                 MINGW*|MSYS*|CYGWIN*) suffix=.exe ;;
                 *) suffix= ;;

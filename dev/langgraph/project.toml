@@ -21,10 +21,10 @@ command = ["python3", "-m", "unittest", "discover", "-s", "tests"]
 
 [[checks]]
 name = "Desktop Rust"
-paths = ["desktop/native/*"]
-command = ["cargo", "test", "--locked", "--manifest-path", "desktop/native/Cargo.toml"]
+paths = ["apps/desktop/native/*", "engines/pdf-tools/*"]
+command = ["cargo", "test", "--locked", "--manifest-path", "apps/desktop/native/Cargo.toml"]
 
 [[checks]]
 name = "Web viewer"
-paths = ["browser_viewer.py", "desktop/local_web/*", "assets/*", "tests/test_browser_scroll.cjs"]
+paths = ["browser_viewer.py", "src/gitdoc/entrypoints/web/*", "apps/local-web/*", "assets/*", "tests/test_browser_scroll.cjs"]
 command = ["node", "tests/test_browser_scroll.cjs"]

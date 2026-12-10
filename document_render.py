@@ -6,13 +6,15 @@ from itertools import combinations
 
 from PIL import Image, ImageDraw
 
+import gitdoc_src  # noqa: F401
+from gitdoc.domain.layout import LayoutFallback
 from page_alignment import comparison_pages, footer_regions
 from pdf_visual_text import color_delta, ignore_text_reflow
 from preview import page_dimensions, pdfium_png, preview_png, requires_poppler
 
 
 def preview_layout(document_id, ids):
-    from desktop.bridge import page_path, versions
+    from gitdoc.entrypoints.desktop_bridge.server import page_path, versions
 
     records = versions(document_id, ids)
     paths = tuple(page_path(record) for record in records)
@@ -141,12 +143,20 @@ def use_pdfium(paths):
 
 
 def render_page(document_id, ids, position, max_side, highlight=True, change=None):
-    records, paths, _, pairs, sources, footers = preview_layout(document_id, ids)
+    from gitdoc.bootstrap import comparison_layout, render_saved_hangul_page
+
+    records, paths, dimensions, pairs, sources, footers = preview_layout(document_id, ids)
     if not 1 <= position <= len(pairs):
         raise ValueError(f"페이지 위치는 1~{len(pairs)} 범위에서 선택하세요.")
     pair = tuple(pairs[position - 1])
     prefer_pdfium = use_pdfium(paths)
-    images = page_images(paths, pair, prefer_pdfium)
+    # A single saved Hangul page comes from the shared layout core when it matches the page list.
+    layout = (render_saved_hangul_page(records[0], pair[0], dimensions[0]) if len(records) == 1
+              else comparison_layout(records))
+    if layout is not None and layout.page is not None:
+        images = [Image.open(BytesIO(layout.page.png)).convert("RGB")]
+    else:
+        images = page_images(paths, pair, prefer_pdfium)
     text_context = (paths, pair) if all(record["extension"] == "pdf" for record in records) else None
     regions, footer_only = compare_images(images, footers[position - 1], text_context) if len(pair) == 2 else ([], False)
     if change is not None and (footer_only or not 1 <= change <= len(regions)):
@@ -187,4 +197,6 @@ def render_page(document_id, ids, position, max_side, highlight=True, change=Non
     image.save(png, format="PNG")
     info = describe_page(position, pair, sources[position - 1])
     info.update(version_ids=ids, regions=regions, footer_only=footer_only, image_size=image.size)
+    if layout is not None and layout.fallback is not LayoutFallback.NOT_HANGUL:
+        info["layout"] = layout.describe()
     return info, png.getvalue()

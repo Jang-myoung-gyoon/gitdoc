@@ -23,7 +23,7 @@ fi
 
 bundle="$stage/GitDoc.app"
 mkdir -p "$bundle/Contents/MacOS" "$stage/archives"
-cp desktop/Info.plist "$bundle/Contents/Info.plist"
+cp apps/desktop/macos/Info.plist "$bundle/Contents/Info.plist"
 # Real Mach-O lets Sparkle infer CPU compatibility in the fixture.
 cp /usr/bin/true "$bundle/Contents/MacOS/GitDoc"
 plist() { /usr/libexec/PlistBuddy -c "$1" "$bundle/Contents/Info.plist"; }

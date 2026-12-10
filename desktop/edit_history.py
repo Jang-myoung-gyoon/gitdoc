@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from editing import valid_text
+from desktop.hangul_native import ResidentRevision
 
 MAX_HISTORY = 128 * 1024 * 1024
 MAX_STATES = 24
@@ -64,7 +65,11 @@ def history_size(states):
     sources = {}
     text = 0
     for state in states:
-        if isinstance(state, TextCheckpoint):
+        if isinstance(state, ResidentRevision):
+            sources[id(state.source)] = len(state.source)
+            for edit in state.edits:
+                sources[id(edit)] = len(edit.text.encode("utf-8")) + len(str(edit.value).encode("utf-8"))
+        elif isinstance(state, TextCheckpoint):
             sources[id(state.source)] = len(state.source)
             text += len(state.value.encode("utf-8")) + len(state.sizes) * 24
         else:

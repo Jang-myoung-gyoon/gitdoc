@@ -77,6 +77,9 @@ class Body:
                         for element in run:
                             if element.tag in (tag + "t", tag + "rPr"):
                                 continue
+                            # rhwp omits empty HWPX control wrappers from layout indices.
+                            if self.hangul and element.tag == HANGUL + "ctrl" and not len(element):
+                                continue
                             shape = hangul_shape(child, element) if self.hangul else word_shape(child, element)
                             table = self.hangul and safe_hangul_table(element)
                             if shape is not None or table:
@@ -95,7 +98,10 @@ class Body:
         if block.kind == "barrier":
             return False
         node = block.node
-        if self.hangul and any(node.get(flag, "0") != "0" for flag in FLAGS):
+        # An inline object leaves its host paragraph and that paragraph's page break in place,
+        # so a page break only blocks whole-paragraph blocks.
+        flags = FLAGS[1:] if block.inline is not None else FLAGS
+        if self.hangul and any(node.get(flag, "0") != "0" for flag in flags):
             return False
         if not self.hangul:
             if (docm_has_edit_barrier(node) or any(p in self.protected for p in node.iter(WORD_TAG + "p"))
@@ -211,6 +217,10 @@ def text_nodes(paragraph, hangul, *, skip=None, section_start=False):
                     or section_start and not texts and (
                         node.tag == tag + "secPr" or node.tag == tag + "ctrl" and
                         [child.tag for child in node] == [tag + "colPr"])):
+                continue
+            # rhwp writes an empty HWPX control wrapper in page-break paragraphs. It has no
+            # content or layout index and stays in place when text around it is split.
+            if hangul and node.tag == tag + "ctrl" and not len(node):
                 continue
             if node.tag != tag + "t" or len(node):
                 return []
@@ -866,6 +876,9 @@ def relocate(archive, part, root, body, source, target, edge, offset):
             node = source.node.makeelement(source.node.tag, attrib=dict(source.node.attrib))
             if body.hangul:
                 node.set("id", str(max(int(p.get("id", "0")) for p in body.parent) + 1))
+                # The page break stays with the host paragraph and is not duplicated.
+                if node.get("pageBreak", "0") != "0":
+                    node.set("pageBreak", "0")
             else:
                 for key in list(node.attrib):
                     if key.endswith(("}paraId", "}textId")):
@@ -886,6 +899,9 @@ def relocate(archive, part, root, body, source, target, edge, offset):
         right = paragraph.makeelement(paragraph.tag, attrib=dict(paragraph.attrib))
         if body.hangul:
             right.set("id", str(max(int(p.get("id", "0")) for p in body.parent) + 1))
+            # Only the first half of a split paragraph starts the page.
+            if right.get("pageBreak", "0") != "0":
+                right.set("pageBreak", "0")
         if not body.hangul:
             for key in list(right.attrib):
                 if key.endswith(("}paraId", "}textId")):
@@ -1067,6 +1083,31 @@ def hwp_reorder(data, section, order, converted=None):
             content = zlib.compress(content, level=9, wbits=-15)
         elif len(content) < len(source):
             raise ValueError(UNVERIFIED)
+        write_hwp_section(file, key, source, content)
+    return stream.getvalue()
+
+
+def hwp_section_patch(data, converted, section, message=UNVERIFIED):
+    """Copy one converted body section into the original HWP and keep every other stream."""
+    key = ["BodyText", f"Section{section}"]
+    try:
+        with olefile.OleFileIO(io.BytesIO(converted)) as candidate:
+            packed = candidate.openstream(key).read()
+            flags = int.from_bytes(candidate.openstream("FileHeader").read()[36:40], "little")
+        content = zlib.decompress(packed, -15) if flags & 1 else packed
+    except (OSError, zlib.error) as error:
+        raise ValueError(message) from error
+    stream = io.BytesIO(data)
+    with olefile.OleFileIO(stream, write_mode=True) as file:
+        if not file.exists("/".join(key)):
+            raise ValueError(message)
+        compressed = int.from_bytes(file.openstream("FileHeader").read()[36:40], "little") & 1
+        source = file.openstream(key).read()
+        if compressed:
+            content = zlib.compress(content, level=9, wbits=-15)
+        elif len(content) < len(source):
+            # Uncompressed records cannot be padded without adding bytes to the section.
+            raise ValueError(message)
         write_hwp_section(file, key, source, content)
     return stream.getvalue()
 
