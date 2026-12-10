@@ -21,6 +21,7 @@ from editing import (
 from preview import BUNDLED_BIN, PreviewError, executable
 
 from qa.engine_contracts.document_repository import desktop_bridge_command
+from qa.engine_contracts.product_tests import GUARD_ENVIRONMENT_KEYS
 
 
 def fixture(*, protected=False):
@@ -311,7 +312,7 @@ class DocxCommandTests(unittest.TestCase):
 
             env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TMPDIR", "DOCVERS_SOFFICE",
                                                     "DOCVERS_FONT_DIRS", "SAL_USE_VCLPLUGIN", "SYSTEMROOT",
-                                                    "PYTHONPATH", "GITDOC_PRODUCT_ENGINE_AUDIT")
+                                                    *GUARD_ENVIRONMENT_KEYS)
                    if key in os.environ}
             env["HOME"] = str(folder)
             env["DOCVERS_DB"] = str(folder / "synthetic.sqlite3")

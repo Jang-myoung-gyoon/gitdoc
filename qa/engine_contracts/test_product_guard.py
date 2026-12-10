@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ class ProductGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "audit.jsonl"
             env = dict(os.environ, GITDOC_PRODUCT_ENGINE_AUDIT=str(log), PYTHONPATH=str(GUARD),
+                       GITDOC_PRODUCT_ENGINE_PATH=os.environ.get("PATH", os.defpath),
                        DOCVERS_RHWP=str(Path(folder) / "aliased-renderer"))
             if os.name == "posix":
                 fake = Path(folder) / "rhwp"
@@ -53,6 +55,8 @@ class ProductGuardTests(unittest.TestCase):
             "rhwp-native": ("import subprocess; subprocess.run(['gitdoc-hangul-native'])", "gitdoc-hangul-native"),
             "rhwp-ffi-library": ("import ctypes; ctypes.CDLL('librhwp.so')", "rhwp-ffi"),
             "rhwp-ffi-symbol": ("import ctypes; ctypes.CDLL(None).rhwp_render", "rhwp-ffi"),
+            "ffi-process-launch": ("import ctypes; ctypes.CDLL(None).system", "process-ffi"),
+            "ffi-renamed-library": ("import ctypes; ctypes.CDLL('./custom-converter')", "uninspected-native-library"),
             "isolated-child": ("import subprocess,sys; subprocess.run([sys.executable, '-I', '-c', 'pass'])",
                                "unguarded-python-child"),
             "isolated-child-after-option-value": (
@@ -230,7 +234,7 @@ class ProductGuardTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "42")
-        self.assertEqual([event["event"] for event in events], ["active", "active"])
+        self.assertEqual([event["event"] for event in events], ["active", "approved", "active"])
 
     @unittest.skipUnless(os.name == "posix", "requires an executable POSIX probe")
     def test_outer_command_cannot_invoke_an_absolute_engine_path(self):
@@ -250,6 +254,82 @@ class ProductGuardTests(unittest.TestCase):
             report = json.loads(evidence.read_text(encoding="utf-8"))
             self.assertEqual([event["kind"] for event in report["events"] if event["event"] == "blocked"],
                              ["gitdoc-hangul-native"])
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("xargs"), "requires POSIX xargs")
+    def test_native_launcher_cannot_read_engine_commands_from_stdin(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            database = root / "synthetic.sqlite3"
+            marker = root / "rhwp-started"
+            rhwp = root / "rhwp"
+            rhwp.write_text('#!/bin/sh\nprintf "started" > "$1"\n', encoding="utf-8")
+            rhwp.chmod(0o700)
+            for engine in (
+                ["/usr/bin/sqlite3", str(database),
+                 "BEGIN; CREATE TABLE witness(id); INSERT INTO witness VALUES (42); COMMIT;"],
+                [str(rhwp), str(marker)],
+            ):
+                with self.subTest(engine=Path(engine[0]).name):
+                    evidence = root / "result.json"
+                    wrapper = [shutil.which("xargs"), "-0", "/usr/bin/env"]
+                    payload = "\0".join(engine) + "\0"
+                    result = subprocess.run([
+                        sys.executable, "-B", "-m", "qa.engine_contracts.product_tests", "--evidence", str(evidence),
+                        "--command", "--", sys.executable, "-B", "-c",
+                        f"import subprocess\ntry: subprocess.run({wrapper!r}, input={payload!r}, text=True, check=True)\n"
+                        "except BaseException: pass\n",
+                    ], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertFalse(database.exists())
+                    self.assertFalse(marker.exists())
+                    report = json.loads(evidence.read_text(encoding="utf-8"))
+                    self.assertTrue(report["guard_active"])
+                    self.assertEqual(report["command_exit"], 0)
+                    self.assertEqual([event["kind"] for event in report["events"] if event["event"] == "blocked"],
+                                     ["uninspected-native-launcher"])
+
+    @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires cc and SQLite headers")
+    def test_product_runner_checks_native_paths_and_linkage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "probe.c"
+            binary = root / "custom-converter"
+            database = root / "synthetic.sqlite3"
+            source.write_text(
+                '#include <sqlite3.h>\n'
+                'int main(int argc, char **argv) {\n'
+                '    sqlite3 *db;\n'
+                '    if (argc != 2 || sqlite3_open(argv[1], &db)) return 1;\n'
+                '    int error = sqlite3_exec(db, "BEGIN; CREATE TABLE witness(id); '
+                'INSERT INTO witness VALUES (42); COMMIT;", 0, 0, 0);\n'
+                '    sqlite3_close(db);\n'
+                '    return error;\n'
+                '}\n',
+                encoding="ascii",
+            )
+            subprocess.run(["cc", str(source), "-lsqlite3", "-o", str(binary)], check=True)
+            result, events = self.probe(
+                f"import os, subprocess; subprocess.run([{str(binary)!r}, {str(database)!r}], check=True)"
+            )
+            self.assertNotEqual(result.returncode, 0, result)
+            self.assertFalse(database.exists())
+            self.assertEqual([(event["event"], event["kind"]) for event in events],
+                             [("active", "python-audit"), ("blocked", "uninspected-native-launcher")])
+            target = root / "debug" / "gitdoc-pdf"
+            target.parent.mkdir()
+            binary.rename(target)
+            evidence = root / "registered.json"
+            result = subprocess.run([
+                sys.executable, "-B", "-m", "qa.engine_contracts.product_tests", "--evidence", str(evidence),
+                "--command", "--", sys.executable, "-B", "-c",
+                f"import subprocess; subprocess.run([{str(target)!r}, {str(database)!r}], check=True)",
+            ], env={**os.environ, "CARGO_TARGET_DIR": str(root)}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertFalse(database.exists())
+            report = json.loads(evidence.read_text(encoding="utf-8"))
+            self.assertTrue(report["guard_active"])
+            self.assertEqual([event["kind"] for event in report["events"] if event["event"] == "blocked"],
+                             ["native-helper-linkage"])
 
     @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires cc and nm")
     def test_native_link_guard_rejects_a_static_sqlite_entry(self):

@@ -1,4 +1,4 @@
-"""Run product checks with engine auditing in Python processes."""
+"""Run product checks with audited Python and registered native entry points."""
 
 import argparse
 import json
@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 ENGINE_COMMANDS = ("rhwp", "gitdoc-hangul-native", "sqlite3", "gitdoc-version-reader")
+GUARD_ENVIRONMENT_KEYS = ("PYTHONPATH", "GITDOC_PRODUCT_ENGINE_AUDIT", "GITDOC_PRODUCT_ENGINE_PATH")
 
 
 def install_command_guards(workspace, log, env):
@@ -40,6 +41,7 @@ def guarded_environment(workspace):
     log = workspace / "engine-audit.jsonl"
     search_path = [str(guard), *filter(None, [os.environ.get("PYTHONPATH")])]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(search_path), GITDOC_PRODUCT_ENGINE_AUDIT=str(log),
+               GITDOC_PRODUCT_ENGINE_PATH=os.environ.get("PATH", os.defpath),
                DOCVERS_DB=str(workspace / "product.sqlite3"))
     install_command_guards(workspace, log, env)
     return env, log

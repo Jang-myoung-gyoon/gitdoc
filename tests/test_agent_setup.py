@@ -11,6 +11,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from desktop.agent_setup import AgentSetup, NAME, paths_for, skill_bytes, verify_server
+from qa.engine_contracts.product_tests import GUARD_ENVIRONMENT_KEYS
 from store import ROOT
 
 
@@ -26,8 +27,7 @@ class AgentSetupTests(unittest.IsolatedAsyncioTestCase):
             def guarded_stdio(options):
                 # Keep the installer command intact and let the audit hook load in this test child.
                 self.assertEqual(options.args[:2], ["-E", "-s"])
-                guard = {key: os.environ[key] for key in ("PYTHONPATH", "GITDOC_PRODUCT_ENGINE_AUDIT")
-                         if key in os.environ}
+                guard = {key: os.environ[key] for key in GUARD_ENVIRONMENT_KEYS if key in os.environ}
                 settings = StdioServerParameters(command=options.command, args=options.args[1:],
                                                  env={**options.env, **guard})
                 return stdio_client(settings)

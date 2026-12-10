@@ -242,7 +242,7 @@ def isolated_profile(home):
 def check_package(app, launcher, python, native, home, env, data):
     database = data / "documents.sqlite3"
     log = home / "engine-audit.jsonl"
-    env = dict(env, GITDOC_PRODUCT_ENGINE_AUDIT=str(log))
+    env = dict(env, GITDOC_PRODUCT_ENGINE_AUDIT=str(log), GITDOC_PRODUCT_ENGINE_PATH=env["PATH"])
     if native:
         output = subprocess.run([launcher, "--print-paths"], cwd=home, env=env,
                                 check=True, stdout=subprocess.PIPE, timeout=60).stdout
