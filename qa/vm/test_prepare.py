@@ -1,0 +1,163 @@
+"""Regression checks for the PPT VM job contract and its synthetic inputs."""
+
+import json
+import os
+from hashlib import sha256
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from ppt_cases import AMBIGUOUS, BEFORE, LONGER, NATIVE, ROUNDTRIP, fallback_seed, prepare_ppt
+from desktop import bridge
+from editing import editable_office_blocks
+from gitdoc.adapters.documents import legacy_ppt
+from test_legacy_ppt import ppt_bytes
+import preview
+import store
+
+
+HOOK = Path(__file__).with_name("prepare.py")
+CANDIDATE = "01a72c0d17e2f9869c840b5970138e5413281acc"
+
+
+class PrepareTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.job = Path(folder.name).resolve()
+        self.request = self.job / "product-qa-request.json"
+        self.request.write_text(json.dumps({"candidate": CANDIDATE}), encoding="utf-8")
+        self.database = self.job / "artifacts/workspace.sqlite"
+        for module, key, value in ((store, "DATABASE", self.database), (preview, "CACHE", self.job / "cache")):
+            patcher = patch.object(module, key, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = patch.dict(os.environ, {legacy_ppt.ENV: "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_hook(self, database):
+        return subprocess.run(
+            [sys.executable, "-B", str(HOOK), str(self.job), str(self.request)],
+            env={**os.environ, "DOCVERS_DB": str(database), "DOCVERS_SOFFICE": str(self.job / "missing-soffice")},
+            check=False, capture_output=True, text=True,
+        )
+
+    def read_receipt(self):
+        return json.loads((self.job / "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))
+
+    def assert_original(self, source):
+        doc, base = source["document_id"], source["initial_version_id"]
+        with store.database(readonly=True) as db:
+            original = store.find_version(db, doc, base, "content, sha256")
+            self.assertEqual(original["sha256"], source["sha256"])
+        data = (self.job / source["path"]).read_bytes()
+        self.assertEqual(original["content"], data)
+        self.assertEqual(source["sha256"], sha256(data).hexdigest())
+
+    def assert_head(self, source, version_count, head):
+        doc = source["document_id"]
+        with store.database(readonly=True) as db:
+            self.assertEqual(store.find_branch(db, doc, "main")["head_id"], head)
+            count = db.execute("SELECT COUNT(*) FROM versions WHERE document_id = ?", (doc,)).fetchone()[0]
+        self.assertEqual(count, version_count)
+
+    def test_guest_hook_prepares_native_and_reports_missing_converter(self):
+        for _ in range(2):
+            result = self.run_hook(self.database)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(receipt["candidate"], CANDIDATE)
+        self.assertEqual(receipt["status"], "prepared")
+        self.assertEqual(receipt["database"], "artifacts/workspace.sqlite")
+        cases = receipt["cases"]
+        self.assertEqual(set(cases), {NATIVE, ROUNDTRIP, AMBIGUOUS})
+        for case in (ROUNDTRIP, AMBIGUOUS):
+            with self.subTest(case=case):
+                self.assertEqual(cases[case]["status"], "blocked")
+                self.assertEqual(cases[case]["stage"], "find-soffice")
+                self.assertTrue((self.job / cases[case]["authoring_seed"]["path"]).is_file())
+
+        native = cases[NATIVE]
+        self.assertEqual(native["status"], "prepared")
+        with store.database(readonly=True) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 2)
+        for source in (native["source"], native["unsupported"]):
+            self.assert_original(source)
+            self.assert_head(source, 1, source["initial_version_id"])
+
+        source = native["source"]
+        doc, base = source["document_id"], source["initial_version_id"]
+        with patch("editing.convert_for_edit", side_effect=AssertionError("unexpected converter call")):
+            saved = bridge.edit(doc, source["branch"], base, native["action"], "QA same-length input")
+            self.assertFalse(preview.CACHE.exists())
+            comparison = bridge.view(doc, [base, saved["id"]])
+            self.assertEqual(comparison["faults"], [])
+            before, after = comparison["slides"]
+            self.assertEqual([dict(id=slide["id"], hidden=slide["hidden"]) for slide in before],
+                             native["expected_slides"])
+            self.assertEqual(after[1:], before[1:])
+            self.assertEqual(after[0]["text"], before[0]["text"].replace(BEFORE, "Body line Z"))
+        self.assert_original(source)
+        self.assert_head(source, 2, saved["id"])
+
+    def test_fallback_actions_use_native_ids_and_preserve_originals(self):
+        unique_pptx, duplicate_pptx = fallback_seed(1), fallback_seed(2)
+
+        def binary(count, text=BEFORE):
+            return ppt_bytes([{"outline": [], "boxes": [(text, True)] * count}])
+
+        unique_ppt, duplicate_ppt = binary(1), binary(2)
+        conversions = [
+            (("pptx", "ppt", unique_pptx), unique_ppt), (("ppt", "pptx", unique_ppt), unique_pptx),
+            (("pptx", "ppt", duplicate_pptx), duplicate_ppt), (("ppt", "pptx", duplicate_ppt), duplicate_pptx),
+        ]
+
+        def convert(extension, target, data):
+            expected, output = conversions.pop(0)
+            self.assertEqual((extension, target, data), expected)
+            return output
+
+        cases = {}
+        with (patch("ppt_cases.executable", return_value="/usr/bin/true"),
+              patch("ppt_cases.convert_format", side_effect=convert)):
+            prepare_ppt(self.job, cases)
+        self.assertEqual(conversions, [])
+        for case, converted, count in ((ROUNDTRIP, unique_pptx, 1), (AMBIGUOUS, duplicate_pptx, 2)):
+            evidence = cases[case]
+            self.assertEqual(evidence["status"], "prepared")
+            self.assertEqual(evidence["converted_target_count"], count)
+            source, action = evidence["source"], evidence["action"]
+            doc, base = source["document_id"], source["initial_version_id"]
+            self.assertEqual(action["changes"][0]["text"], LONGER)
+            self.assertGreater(action["changes"][0]["id"], legacy_ppt.BLOCK_BASE)
+
+            def edit_conversion(extension, target, data):
+                if target == "pptx":
+                    self.assertEqual(data, (self.job / source["path"]).read_bytes())
+                    return converted
+                self.assertEqual([block["text"] for block in editable_office_blocks("pptx", data)], [LONGER])
+                return binary(1, LONGER)
+
+            with patch("editing.convert_for_edit", side_effect=edit_conversion) as converter:
+                if count == 1:
+                    saved = bridge.edit(doc, "main", base, action, "QA length change")
+                    self.assertEqual([call.args[:2] for call in converter.call_args_list],
+                                     [("ppt", "pptx"), ("pptx", "ppt")])
+                    self.assert_head(source, 2, saved["id"])
+                    self.assertEqual([block["text"] for block in bridge.edit_contents(doc, saved["id"])], [LONGER])
+                else:
+                    with self.assertRaisesRegex(ValueError, "원본은 그대로"):
+                        bridge.edit(doc, "main", base, action, "QA ambiguous length change")
+                    converter.assert_called_once()
+                    self.assert_head(source, 1, base)
+            self.assert_original(source)
+
+    def test_hook_rejects_database_outside_job(self):
+        result = self.run_hook(self.job.parent / "outside.sqlite")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("inside the disposable QA job", result.stderr)
+        self.assertFalse((self.job / "evidence/prepared-fixtures.json").exists())
