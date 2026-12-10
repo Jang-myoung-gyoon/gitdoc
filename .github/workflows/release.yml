@@ -134,6 +134,10 @@ jobs:
           export DOCVERS_NATIVE_HANGUL_QA_OUTPUT="$evidence"
           "$python" -B -m unittest discover -s tests -p test_layout_native_entrypoints.py -v 2>&1 |
             tee "$evidence/verification.log"
+          export DOCVERS_REQUIRE_NATIVE_HANGUL=1
+          export DOCVERS_QA_ARTIFACTS="$evidence"
+          "$python" -B -m unittest discover -s tests -p test_hangul_text_edit_preservation.py -v 2>&1 |
+            tee "$evidence/character-preservation.log"
       - name: Upload native Hangul layout evidence
         if: always()
         uses: actions/upload-artifact@v4

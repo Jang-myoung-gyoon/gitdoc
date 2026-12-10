@@ -2509,14 +2509,16 @@
       "expected_unchanged_neighbor": "인접 범위와 원본. 적용 전후와 실행 취소·다시 실행·재열기에서 선택 범위의 크기 외 속성 보존. 앞선 보호 줄은 페이지 좌표·기준선과 RGB 픽셀 유지. 이동한 보호 줄은 줄 전체의 이동을 보정해 색, 효과, 글자 사이 상대 위치 비교",
       "evidence": [
         "조작 전후 로그 또는 화면",
-        "원본 및 인접 대조 결과"
+        "원본 및 인접 대조 결과",
+        "macOS 번들 워커의 보호 픽셀·글리프 좌표·기준선과 저장 패키지의 글자별 속성 대조 로그"
       ],
       "source_evidence": [
         "apps/desktop/native/src/presentation/hangul_ribbon.rs",
         "apps/desktop/native/src/presentation.rs",
         "desktop/paged_editor.py",
         "apps/desktop/native/src/presentation/workspace.rs",
-        "tests/test_hangul_text_edit_preservation.py"
+        "tests/test_hangul_text_edit_preservation.py",
+        ".github/workflows/release.yml"
       ],
       "automation": "manual",
       "current_execution": "unverified",
