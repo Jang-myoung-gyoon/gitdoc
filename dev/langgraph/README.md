@@ -15,11 +15,10 @@ a free loopback port.
   --config langgraph.json --host 127.0.0.1 --port 2024 --no-browser
 ```
 
-This configuration exercises implementation and local candidate verification.
-The current GitDoc production dashboard, background QA, delivery and
-release services continue on their existing runtime until their shared
-interfaces are available. Keep their checkpoint directories and current
-worker configuration for that transition.
+This configuration uses Graprogramer for local candidate verification.
+Existing GitDoc production workers use the GitDoc profile included in the
+same Graprogramer package. Preserve their checkpoint directories and worker
+configuration when updating the package.
 
 The hosted progress page can use the common graprogramer toolbar with
 `toolbar.toml`. The selectors identify the current heading, main
@@ -34,3 +33,7 @@ The report control opens one panel containing pending decisions and problem
 reports. Existing problem-report URLs and per-run links still select that
 panel or the relevant report. The local decision-report service retains its
 standalone URL and can render its content inside the panel.
+
+The development dashboard, graph, task cards, and run detail are rendered
+by Graprogramer. This checkout supplies the visible project title and
+product name in `dashboard.toml`.
