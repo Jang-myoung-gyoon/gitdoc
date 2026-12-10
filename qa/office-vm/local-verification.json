@@ -1,0 +1,393 @@
+{
+  "schema_version": 1,
+  "host": {
+    "macos": "27.2.1",
+    "architecture": "arm64"
+  },
+  "command_options": [
+    "--soffice <isolated-QA-LibreOffice>",
+    "--pdf-helper <candidate-gitdoc-pdf> for DOCX"
+  ],
+  "gui_vm": "not_run",
+  "synthetic_registration_count": 10,
+  "cards": {
+    "doc": {
+      "candidate": "f83499bdcd07a394e3ed35af649a50f6277abd89",
+      "case": "doc",
+      "database": "office-vm-qa.sqlite3",
+      "tools": {
+        "python": "3.12.14",
+        "olefile": "0.47",
+        "lxml": "6.1.3",
+        "office-oxide": "0.1.17",
+        "python-pptx": "1.0.2",
+        "gitdoc_pdf_sha256": null,
+        "soffice": "LibreOffice 26.8.3.1 861effc5289d539f15c4c18d1ba8579ffd78728b"
+      },
+      "blocked_inputs": {
+        "plain.doc": {
+          "error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "converter_exit": 71,
+          "stderr": "sandbox-exec: sandbox_apply: Operation not permitted\n"
+        },
+        "review.doc": {
+          "error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "converter_exit": 71,
+          "stderr": "sandbox-exec: sandbox_apply: Operation not permitted\n"
+        },
+        "form.doc": {
+          "error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "converter_exit": 71,
+          "stderr": "sandbox-exec: sandbox_apply: Operation not permitted\n"
+        },
+        "review_form.doc": {
+          "error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "converter_exit": 71,
+          "stderr": "sandbox-exec: sandbox_apply: Operation not permitted\n"
+        }
+      },
+      "inputs": {
+        "form-seed.docx": {
+          "sha256": "4d6e1d64e0b5278175ddc361caaa6f5c9c56b998d4ab8922310c7710f51ef10b",
+          "repeated_sha256": "4d6e1d64e0b5278175ddc361caaa6f5c9c56b998d4ab8922310c7710f51ef10b",
+          "bytes": 7486,
+          "format_evidence": {
+            "role": "Word 97 authoring seed"
+          }
+        },
+        "plain-seed.docx": {
+          "sha256": "60c3ebf0db7b7ab51ae8d0af853733be95eb97bacc403b5fb64cc43e0600687b",
+          "repeated_sha256": "60c3ebf0db7b7ab51ae8d0af853733be95eb97bacc403b5fb64cc43e0600687b",
+          "bytes": 6747,
+          "format_evidence": {
+            "role": "Word 97 authoring seed"
+          }
+        },
+        "review-seed.docx": {
+          "sha256": "86d3a1d1716884aeedac018c381241f109c187a643bda08490d3879a325ca002",
+          "repeated_sha256": "86d3a1d1716884aeedac018c381241f109c187a643bda08490d3879a325ca002",
+          "bytes": 6868,
+          "format_evidence": {
+            "role": "Word 97 authoring seed"
+          }
+        },
+        "review_form-seed.docx": {
+          "sha256": "580b077452bb999395dc2563bf78b14d8efbbee3aaa7f454cb1b28611b357dd0",
+          "repeated_sha256": "580b077452bb999395dc2563bf78b14d8efbbee3aaa7f454cb1b28611b357dd0",
+          "bytes": 7607,
+          "format_evidence": {
+            "role": "Word 97 authoring seed"
+          }
+        },
+        "single-utf16.doc": {
+          "sha256": "1eccb67a8e171ec6d53e374035d0fa56533fce0f467fc4ad19b7cf59b514ebf7",
+          "repeated_sha256": "1eccb67a8e171ec6d53e374035d0fa56533fce0f467fc4ad19b7cf59b514ebf7",
+          "bytes": 9728,
+          "format_evidence": {
+            "streams": [
+              "WordDocument",
+              "0Table"
+            ]
+          },
+          "document_id": 1,
+          "initial_version_id": 1,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "1eccb67a8e171ec6d53e374035d0fa56533fce0f467fc4ad19b7cf59b514ebf7",
+          "branch": "main",
+          "entry_point": "bridge.view"
+        }
+      },
+      "compatibility_smoke": {},
+      "prior_vm_evidence_id": "95f322b9bbdc4f0b818fe3b27d8b0866",
+      "registered_count": 1,
+      "verification": "Independent SQLite read-only history and SHA-256 of staged inputs and bridge re-exports"
+    },
+    "docx": {
+      "candidate": "7a5d8564518ea2e8e4fae7e99a188ca710ca996d",
+      "case": "docx",
+      "database": "office-vm-qa.sqlite3",
+      "tools": {
+        "python": "3.12.14",
+        "olefile": "0.47",
+        "lxml": "6.1.3",
+        "office-oxide": "0.1.17",
+        "python-pptx": "1.0.2",
+        "gitdoc_pdf_sha256": "54e14697220faf7e93696c5cd69374a64ae500c23ffc32c0dcb33d56d742846b",
+        "soffice": "LibreOffice 26.8.3.1 861effc5289d539f15c4c18d1ba8579ffd78728b"
+      },
+      "blocked_inputs": {},
+      "inputs": {
+        "hangul-boundary.docx": {
+          "sha256": "3c10f9a503eafcfbc5da4c8822fefb2d8ebec6419148047e7fd48f8cd9404ab0",
+          "repeated_sha256": "3c10f9a503eafcfbc5da4c8822fefb2d8ebec6419148047e7fd48f8cd9404ab0",
+          "bytes": 6826,
+          "format_evidence": {
+            "spacing_twip": 60,
+            "width_twip": 5500,
+            "text": "MMMM AAAA 한글 한글 Wrap"
+          },
+          "document_id": 1,
+          "initial_version_id": 1,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "3c10f9a503eafcfbc5da4c8822fefb2d8ebec6419148047e7fd48f8cd9404ab0",
+          "branch": "main"
+        },
+        "ligature.docx": {
+          "sha256": "61d562b944125eab845063edddeb39ca51b446c7a746ceac96b2d86383fb4348",
+          "repeated_sha256": "61d562b944125eab845063edddeb39ca51b446c7a746ceac96b2d86383fb4348",
+          "bytes": 6806,
+          "format_evidence": {
+            "spacing_twip": 20,
+            "width_twip": 5300,
+            "text": "office 한글"
+          },
+          "document_id": 2,
+          "initial_version_id": 2,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "61d562b944125eab845063edddeb39ca51b446c7a746ceac96b2d86383fb4348",
+          "branch": "main"
+        },
+        "negative.docx": {
+          "sha256": "60893361b68f2eff96b4f52ad8c239a766769eac63286635922bbb5ebd969c2f",
+          "repeated_sha256": "60893361b68f2eff96b4f52ad8c239a766769eac63286635922bbb5ebd969c2f",
+          "bytes": 6827,
+          "format_evidence": {
+            "spacing_twip": -20,
+            "width_twip": 5300,
+            "text": "MMMM AAAA 한글 한글 Wrap"
+          },
+          "document_id": 3,
+          "initial_version_id": 3,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "60893361b68f2eff96b4f52ad8c239a766769eac63286635922bbb5ebd969c2f",
+          "branch": "main"
+        },
+        "over-limit.docx": {
+          "sha256": "a5db5512b2317a8747f0c29cc539ee139c3332554a64c5ea543d1272ab28d49d",
+          "repeated_sha256": "a5db5512b2317a8747f0c29cc539ee139c3332554a64c5ea543d1272ab28d49d",
+          "bytes": 6826,
+          "format_evidence": {
+            "spacing_twip": 61,
+            "width_twip": 5300,
+            "text": "MMMM AAAA 한글 한글 Wrap"
+          },
+          "document_id": 4,
+          "initial_version_id": 4,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "a5db5512b2317a8747f0c29cc539ee139c3332554a64c5ea543d1272ab28d49d",
+          "branch": "main"
+        },
+        "spacing-0.docx": {
+          "sha256": "06670546e54ae217156e179af00f833192ddbcdedd7a5324589bd9416a21bb9d",
+          "repeated_sha256": "06670546e54ae217156e179af00f833192ddbcdedd7a5324589bd9416a21bb9d",
+          "bytes": 6825,
+          "format_evidence": {
+            "spacing_twip": 0,
+            "width_twip": 5300,
+            "text": "MMMM AAAA 한글 한글 Wrap"
+          },
+          "document_id": 5,
+          "initial_version_id": 5,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "06670546e54ae217156e179af00f833192ddbcdedd7a5324589bd9416a21bb9d",
+          "branch": "main",
+          "entry_point": "bridge.view + CanvasSession.open",
+          "edit_backend": "rust",
+          "target_lines": [
+            "MMMM AAAA 한글 한글",
+            "Wrap"
+          ]
+        },
+        "spacing-20.docx": {
+          "sha256": "04e4d47c5ece5b0cc1d7a24defb322a89ad3d2a31387de19ecaaa6ff03283730",
+          "repeated_sha256": "04e4d47c5ece5b0cc1d7a24defb322a89ad3d2a31387de19ecaaa6ff03283730",
+          "bytes": 6826,
+          "format_evidence": {
+            "spacing_twip": 20,
+            "width_twip": 5300,
+            "text": "MMMM AAAA 한글 한글 Wrap"
+          },
+          "document_id": 6,
+          "initial_version_id": 6,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "04e4d47c5ece5b0cc1d7a24defb322a89ad3d2a31387de19ecaaa6ff03283730",
+          "branch": "main",
+          "entry_point": "bridge.view + CanvasSession.open",
+          "edit_backend": "rust",
+          "target_lines": [
+            "MMMM AAAA 한글 한글",
+            "Wrap"
+          ]
+        },
+        "spacing-60.docx": {
+          "sha256": "df62a77ab88037c32fc32203803a796011be73f9f64f4ee7075cec9d093e6736",
+          "repeated_sha256": "df62a77ab88037c32fc32203803a796011be73f9f64f4ee7075cec9d093e6736",
+          "bytes": 6826,
+          "format_evidence": {
+            "spacing_twip": 60,
+            "width_twip": 5300,
+            "text": "MMMM AAAA 한글 한글 Wrap"
+          },
+          "document_id": 7,
+          "initial_version_id": 7,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "df62a77ab88037c32fc32203803a796011be73f9f64f4ee7075cec9d093e6736",
+          "branch": "main",
+          "entry_point": "bridge.view + CanvasSession.open",
+          "edit_backend": "rust",
+          "target_lines": [
+            "MMMM AAAA 한글",
+            "한글 Wrap"
+          ]
+        }
+      },
+      "compatibility_smoke": {
+        "hangul-boundary.docx": {
+          "view_faults": [
+            "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요."
+          ],
+          "editor_error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "status": "blocked"
+        },
+        "ligature.docx": {
+          "view_faults": [
+            ""
+          ],
+          "preview_pdf": "cache/docx-rust/61d562b944125eab845063edddeb39ca51b446c7a746ceac96b2d86383fb4348-c8e9015cd9dbb6c2298fb13bea3e0c49dd775f7cf9f958e50c70a76b951570b8.pdf",
+          "editor_backend": "rust",
+          "editor_error": "This font build did not trigger compatibility layout",
+          "status": "blocked"
+        },
+        "negative.docx": {
+          "view_faults": [
+            "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요."
+          ],
+          "editor_error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "status": "blocked"
+        },
+        "over-limit.docx": {
+          "view_faults": [
+            "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요."
+          ],
+          "editor_error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "status": "blocked"
+        }
+      },
+      "prior_vm_evidence_id": "2ca14db56a884b028bddab9e33298951",
+      "registered_count": 7,
+      "verification": "Independent SQLite read-only history and SHA-256 of staged inputs and bridge re-exports"
+    },
+    "ppt": {
+      "candidate": "01a72c0d17e2f9869c840b5970138e5413281acc",
+      "case": "ppt",
+      "database": "office-vm-qa.sqlite3",
+      "tools": {
+        "python": "3.12.14",
+        "olefile": "0.47",
+        "lxml": "6.1.3",
+        "office-oxide": "0.1.17",
+        "python-pptx": "1.0.2",
+        "gitdoc_pdf_sha256": null,
+        "soffice": "LibreOffice 26.8.3.1 861effc5289d539f15c4c18d1ba8579ffd78728b"
+      },
+      "blocked_inputs": {
+        "fallback-unique.ppt": {
+          "error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "converter_exit": 71,
+          "stderr": "sandbox-exec: sandbox_apply: Operation not permitted\n"
+        },
+        "fallback-duplicate.ppt": {
+          "error": "문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.",
+          "converter_exit": 71,
+          "stderr": "sandbox-exec: sandbox_apply: Operation not permitted\n"
+        }
+      },
+      "inputs": {
+        "fallback-duplicate-seed.pptx": {
+          "sha256": "89bb2e6ec22803a6fab40372dc6494d9b05e7453efc542728f17c0479b48b025",
+          "repeated_sha256": "89bb2e6ec22803a6fab40372dc6494d9b05e7453efc542728f17c0479b48b025",
+          "bytes": 100926,
+          "format_evidence": {
+            "slides": 1,
+            "target_count": 2
+          }
+        },
+        "fallback-unique-seed.pptx": {
+          "sha256": "86ec4f9d600f4e5649f4d6e943f46af2094abc22b8cc25164e82256216b1db59",
+          "repeated_sha256": "86ec4f9d600f4e5649f4d6e943f46af2094abc22b8cc25164e82256216b1db59",
+          "bytes": 100546,
+          "format_evidence": {
+            "slides": 1,
+            "target_count": 1
+          }
+        },
+        "three-slides.ppt": {
+          "sha256": "c3b3b2342678ee341586995026e73e368a2382823433f1097ecc4ad5f392fe35",
+          "repeated_sha256": "c3b3b2342678ee341586995026e73e368a2382823433f1097ecc4ad5f392fe35",
+          "bytes": 4096,
+          "format_evidence": {
+            "streams": [
+              "PowerPoint Document",
+              "Current User"
+            ],
+            "slides": [
+              {
+                "id": 256,
+                "hidden": false,
+                "lines": [
+                  "Synthetic Title One",
+                  "Body line A",
+                  "Body line B",
+                  "Footer box"
+                ]
+              },
+              {
+                "id": 257,
+                "hidden": true,
+                "lines": [
+                  "Hidden Slide Title",
+                  "Free text 둘"
+                ]
+              },
+              {
+                "id": 258,
+                "hidden": false,
+                "lines": [
+                  "Third ASCII"
+                ]
+              }
+            ]
+          },
+          "document_id": 1,
+          "initial_version_id": 1,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "c3b3b2342678ee341586995026e73e368a2382823433f1097ecc4ad5f392fe35",
+          "branch": "main",
+          "entry_point": "bridge.edit_contents",
+          "edit_block_id": 1099511727778
+        },
+        "unsupported-vba.ppt": {
+          "sha256": "6ba42c0a5a4da1cc8d92e4c1b94c6031c5b8dc5c63a03533f0ec433eface54f0",
+          "repeated_sha256": "6ba42c0a5a4da1cc8d92e4c1b94c6031c5b8dc5c63a03533f0ec433eface54f0",
+          "bytes": 3584,
+          "format_evidence": {
+            "streams": [
+              "PowerPoint Document",
+              "Current User"
+            ],
+            "control": "VBA record"
+          },
+          "document_id": 2,
+          "initial_version_id": 2,
+          "initial_version_label": "v1.0.0",
+          "initial_sha256": "6ba42c0a5a4da1cc8d92e4c1b94c6031c5b8dc5c63a03533f0ec433eface54f0",
+          "branch": "main"
+        }
+      },
+      "compatibility_smoke": {},
+      "prior_vm_evidence_id": "11c5cd7112484633bcd1fd47917a64c7",
+      "registered_count": 2,
+      "verification": "Independent SQLite read-only history and SHA-256 of staged inputs and bridge re-exports"
+    }
+  }
+}
