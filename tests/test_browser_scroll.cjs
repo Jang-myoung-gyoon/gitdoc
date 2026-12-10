@@ -1,7 +1,7 @@
 /* End-to-end scroll ownership checks using actual GitDoc PDF, XLSX and HWP routes. */
 const assert = require('node:assert/strict');
-const {spawn} = require('node:child_process');
-const {mkdtempSync, rmSync} = require('node:fs');
+const {spawn, execFileSync} = require('node:child_process');
+const {mkdtempSync, rmSync, writeFileSync, unlinkSync} = require('node:fs');
 const {tmpdir} = require('node:os');
 const {join} = require('node:path');
 const {createInterface} = require('node:readline');
@@ -12,6 +12,7 @@ const server = spawn(process.env.PYTHON || 'python3', ['tests/browser_scroll_fix
   stdio: ['ignore', 'pipe', 'inherit'],
   env: {...process.env, PYTHONPATH: process.cwd(), DOCVERS_DB: join(fixtures, 'documents.sqlite3')},
 });
+const stopped = new Promise(resolve => server.once('close', resolve));
 const ready = new Promise((resolve, reject) => {
   createInterface({input: server.stdout}).once('line', line => resolve(JSON.parse(line)));
   server.once('error', reject);
@@ -148,10 +149,146 @@ async function checkWheel(page, url, compare, width, height, hwp) {
   return before.ratio;
 }
 
+async function checkPrinting(context, config) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  await page.addInitScript(() => {
+    window.printCalls = 0;
+    window.print = () => { window.printCalls++; };
+  });
+  const print = page.getByRole('button', {name: '인쇄', exact: true});
+  const status = page.locator('[data-print-message]');
+  const printing = config.printing;
+
+  async function scrollToPageFour() {
+    await page.locator('[data-page]').fill('4');
+    await page.locator('[data-page]').press('Enter');
+    await page.locator('.paper-row[data-page-number="4"] img').waitFor();
+    await page.locator('[data-paper-scroll]').evaluate(node => { node.scrollTop += 100; });
+    assert.equal(await page.locator('.paper-row[data-page-number="8"] img').count(), 0);
+  }
+
+  async function capture(type, versionUrl, before, comparison, pages) {
+    await page.waitForFunction(() => window.printCalls === 1, null, {timeout: 90000});
+    const opened = new URL(versionUrl);
+    const preview = opened.pathname + '/versions/' + opened.searchParams.get('version') + '/preview';
+    const expected = await page.evaluate(async ({preview, type}) => {
+      const url = new URL(preview, location.href);
+      url.searchParams.set('print', '1');
+      const response = await fetch(url);
+      if (!response.ok) throw Error(await response.text());
+      const { dimensions, pdf } = await response.json();
+      const pages = Array.from(document.querySelectorAll('.print-document img'));
+      const references = await Promise.all(pages.map(async (image, index) => {
+        const source = new URL(url);
+        source.pathname += '/' + (index + 1) + '.png';
+        if (image.src !== source.href || !image.complete || !image.naturalWidth) {
+          throw Error('Print page is incomplete, out of order, or uses the wrong version: ' + image.src);
+        }
+        return Array.from(new Uint8Array(await (await fetch(source)).arrayBuffer()));
+      }));
+      const layout = type === 'xlsx' ? Array.from(new Uint8Array(await (await fetch(pdf)).arrayBuffer())) : null;
+      return {dimensions, references, layout};
+    }, {preview, type});
+    assert.equal(expected.dimensions.length, pages);
+    assert.equal(expected.references.length, pages);
+    writeFileSync(join(fixtures, 'expected.json'), JSON.stringify(expected.dimensions));
+    expected.references.forEach((image, i) => writeFileSync(join(fixtures, `expected-${i + 1}.png`), Buffer.from(image)));
+    if (expected.layout) writeFileSync(join(fixtures, 'sheet-layout.pdf'), Buffer.from(expected.layout));
+    try {
+      await page.pdf({path: join(fixtures, 'printed.pdf'), preferCSSPageSize: true});
+      execFileSync(process.env.PYTHON || 'python3', ['tests/browser_scroll_fixtures.py', fixtures, 'verify-print'], {
+        stdio: 'inherit', env: {...process.env, PYTHONPATH: process.cwd(), DOCVERS_DB: join(fixtures, 'documents.sqlite3')},
+      });
+    } finally {
+      if (expected.layout) unlinkSync(join(fixtures, 'sheet-layout.pdf'));
+    }
+    // Finish the intercepted dialog the same way the browser does on cancellation.
+    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+    assert.equal(await page.locator('.print-document').count(), 0);
+    assert.equal(await page.evaluate(() => window.printCalls), 1);
+    const after = await readPosition(page, comparison);
+    stable(before, after);
+    assert.deepEqual(after.owner, before.owner);
+  }
+
+  try {
+    for (const [type, width, height] of [['pdf', 1280, 720], ['hwp', 375, 844], ['xlsx', 1280, 720]]) {
+      await page.setViewportSize({width, height});
+      await page.goto(config.origin + printing[type][0]);
+      await readyPage(page);
+      assert.equal(await page.evaluate(() => window.printCalls), 0);
+      const versionUrl = config.origin + printing[type][2];
+      await page.goto(versionUrl);
+      await readyPage(page);
+      assert.equal(await page.evaluate(() => window.printCalls), 0);
+      if (type !== 'xlsx') await scrollToPageFour();
+      const before = await readPosition(page, false);
+      assert.ok(before.ratio >= .9);
+      assert.equal(before.scrollers.length, 1);
+      if (width < 570) {
+        const more = page.locator('.reader-more > summary[aria-label="더보기"]');
+        await more.focus();
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Tab');
+        assert.equal(await print.evaluate(button => button === document.activeElement), true);
+        await page.keyboard.press('Enter');
+      } else {
+        await print.click();
+      }
+      await capture(type, versionUrl, before, false, type === 'xlsx' ? 2 : 8);
+      console.log(`${type.toUpperCase()} print checked at ${width}×${height}`);
+    }
+
+    await page.setViewportSize({width: 1280, height: 720});
+    for (const index of [0, 1]) {
+      await page.goto(config.origin + printing.pdf[1]);
+      await readyPage(page);
+      const before = await readPosition(page, true);
+      const versions = page.locator('[data-version-label]');
+      await print.click();
+      const dialog = page.getByRole('dialog', {name: '인쇄할 버전 선택'});
+      for (const [side, role] of ['기준본', '수정본'].entries()) {
+        const label = await versions.nth(side).getAttribute('data-version-label');
+        assert.ok(await dialog.getByRole('button', {name: new RegExp(role + '.*' + label)}).isVisible());
+      }
+      assert.equal(await page.evaluate(() => window.printCalls), 0);
+      await dialog.locator('[data-print-preview]').nth(index).click();
+      await capture('pdf', config.origin + printing.pdf[index === 0 ? 0 : 2], before, true, 8);
+    }
+
+    await page.goto(config.origin + printing.unsupported);
+    await print.click();
+    await status.getByText(/지원하지 않습니다/).waitFor();
+    assert.equal(await page.evaluate(() => window.printCalls), 0);
+    assert.equal(await print.isEnabled(), true);
+
+    const failsOnPageSix = url => url.pathname.endsWith('/preview/6.png') && url.searchParams.get('print') === '1';
+    await page.route(failsOnPageSix, route => route.fulfill({status: 422}));
+    await page.goto(config.origin + printing.pdf[2]);
+    await readyPage(page);
+    await scrollToPageFour();
+    const beforeFailure = await readPosition(page, false);
+    await print.click();
+    await status.getByText(/6쪽을 렌더링할 수 없습니다/).waitFor();
+    assert.equal(await page.evaluate(() => window.printCalls), 0);
+    assert.equal(await page.locator('.print-document').count(), 0);
+    assert.equal(await print.isEnabled(), true);
+    assert.deepEqual((await readPosition(page, false)).owner, beforeFailure.owner);
+    await page.unroute(failsOnPageSix);
+    await print.click();
+    await capture('pdf', config.origin + printing.pdf[2], beforeFailure, false, 8);
+    console.log('Print pagination, version selection, mobile keyboard, browser PDF output, and recovery passed.');
+  } finally {
+    await page.close();
+  }
+}
+
 async function run(config) {
   const browser = await chromium.launch();
   try {
     const ctx = await browser.newContext({permissions: ['clipboard-read', 'clipboard-write']});
+    await checkPrinting(ctx, config);
     const page = await ctx.newPage();
     page.setDefaultTimeout(6500);
     for (const [width, height] of sizes) {
@@ -318,7 +455,8 @@ async function run(config) {
   }
 }
 
-ready.then(run).catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
-  server.once('exit', () => rmSync(fixtures, {recursive:true, force:true}));
-  server.kill('SIGTERM');
+ready.then(run).catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+  if (server.exitCode === null && server.signalCode === null) server.kill('SIGTERM');
+  await stopped;
+  rmSync(fixtures, {recursive:true, force:true});
 });

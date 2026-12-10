@@ -1866,6 +1866,32 @@
       }
     },
     {
+      "id": "web.viewer.print",
+      "surface": ["web"],
+      "platforms": ["macos", "windows", "linux"],
+      "formats": ["pdf", "hwp", "xlsx"],
+      "entry_point": "로컬 웹 뷰어 → 인쇄 / 더보기 → 인쇄",
+      "fixture": "두 버전의 8쪽 PDF·HWP와 인쇄 영역 및 페이지 설정이 있는 XLSX",
+      "steps": [
+        "넓은 화면의 도구 모음과 좁은 화면의 더보기에서 인쇄를 실행",
+        "비교에서 각 버전을 선택해 인쇄",
+        "브라우저 PDF 출력의 페이지 수·순서·용지 크기·본문과 여백을 대조",
+        "인쇄 취소 후 읽기 위치를 확인하고, 미지원 형식과 6쪽 렌더 실패를 재현"
+      ],
+      "expected_target": "선택 버전의 모든 페이지와 시트의 저장된 인쇄 설정을 적용하며 UI는 출력에서 제외",
+      "expected_unchanged_neighbor": "취소와 실패 후 선택 버전, 읽기 위치 및 단일 문서 스크롤",
+      "evidence": ["브라우저 출력 PDF", "브라우저 프로필 실행 로그"],
+      "source_evidence": [
+        "src/gitdoc/entrypoints/web/static/viewer_print.js",
+        "tests/test_browser_scroll.cjs"
+      ],
+      "automation": "release_required",
+      "current_execution": "unverified",
+      "required_targets": ["macos", "windows"],
+      "coverage": {},
+      "pass_evidence_suffixes": [[".pdf"], [".log", ".txt", ".json"]]
+    },
+    {
       "id": "export.print",
       "surface": [
         "desktop",

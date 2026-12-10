@@ -16,10 +16,10 @@ from delimited import aligned_rows, key_columns, lines as table_lines, sheet as 
 from document_render import use_pdfium, visual_difference
 from editing import read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import DELIMITED_EXTENSIONS, FORMAT_FAMILY, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions
 from page_text import page_text
-from preview import PreviewError, page_dimensions, preview_png, requires_poppler
+from preview import PreviewError, page_dimensions, preview_png, requires_poppler, workbook_print_path
 from workbook import read_workbook
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled,
@@ -343,19 +343,23 @@ def workbook(document_id, version_id):
     return jsonify(sheets=sheets)
 
 
-def document_preview(document_id, version_id, *, with_layout=False):
+def document_preview(document_id, version_id, *, with_layout=False, print_pages=False):
     with database(readonly=True) as db:
         item = version(db, document_id, version_id, "filename, extension, sha256")
+    if item["extension"] not in FORMAT_FAMILY:
+        raise PreviewError("이 파일 형식은 페이지 렌더링을 지원하지 않습니다.")
 
     def original_content():
         with database(readonly=True) as db:
             return version(db, document_id, version_id, "content")["content"]
 
-    if with_layout and uses_hangul_layout(item["extension"]):
+    if print_pages and item["extension"] in WORKBOOK_EXTENSIONS and item["extension"] not in DELIMITED_EXTENSIONS:
+        path, layout = workbook_print_path(item["extension"], item["sha256"], original_content), None
+    elif with_layout and uses_hangul_layout(item["extension"]):
         path, layout = preview_version_with_layout(item["extension"], item["sha256"], original_content)
-        return item, path, layout
-    path = preview_version(item["extension"], item["sha256"], original_content)
-    return (item, path, None) if with_layout else (item, path)
+    else:
+        path, layout = preview_version(item["extension"], item["sha256"], original_content), None
+    return (item, path, layout) if with_layout else (item, path)
 
 
 @app.get("/documents/<int:document_id>/page-alignment")
@@ -394,8 +398,9 @@ def pdf_page_changes(document_id):
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>.png", endpoint="preview_page")
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf", endpoint="preview_pdf", defaults={"export_pdf": True})
 def visual_preview(document_id, version_id, page=None, export_pdf=False):
+    print_pages = request.args.get("print") == "1"
     try:
-        item, path, pdf_layout = document_preview(document_id, version_id, with_layout=True)
+        item, path, pdf_layout = document_preview(document_id, version_id, with_layout=True, print_pages=print_pages)
         dimensions = page_dimensions(path)
         count = len(dimensions)
         if export_pdf:
@@ -431,7 +436,7 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
         dimensions=dimensions,
         requires_poppler=requires_poppler(path),
         sheet_widths=[width for width, _ in dimensions] if item["extension"] in WORKBOOK_EXTENSIONS else [],
-        pdf=url_for("preview_pdf", document_id=document_id, version_id=version_id),
+        pdf=url_for("preview_pdf", document_id=document_id, version_id=version_id, print="1" if print_pages else None),
         **extra,
     )
 
