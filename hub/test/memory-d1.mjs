@@ -8,6 +8,11 @@ const columns = {
   comments: 'id ticket body actor created',
   activity: 'id repo actor event detail created',
 };
+const checkedValues = {
+  members: ['role', ['owner', 'write', 'read']],
+  invites: ['role', ['write', 'read']],
+  tickets: ['kind', ['issue', 'proposal']],
+};
 
 const document = (repo, branch, path, state) => ({repo, branch, path, state, rev: 0, head: null, head_rev: null});
 const key = (...parts) => JSON.stringify(parts);
@@ -38,6 +43,13 @@ function update(row, fields) {
   Object.assign(row, fields);
   return 1;
 }
+function checkValue(table, row) {
+  const constraint = checkedValues[table];
+  if (!constraint) return;
+  const [field, values] = constraint;
+  if (row[field] === null) throw new Error(`NOT NULL constraint failed: ${table}.${field}`);
+  if (!values.includes(row[field])) throw new Error(`CHECK constraint failed: ${table}.${field}`);
+}
 for (const [table, names] of Object.entries(columns)) {
   const fields = names.split(' ');
   const values = fields.map(field => table === 'invites' && field === 'accepted' ? 'NULL' : '?');
@@ -45,6 +57,7 @@ for (const [table, names] of Object.entries(columns)) {
     const row = Object.fromEntries(fields.map((field, i) => [field, args[i] ?? null]));
     const id = table === 'members' ? key(row.repo, row.uid) :
       table === 'branches' ? key(row.repo, row.name) : row.id;
+    checkValue(table, row);
     return insert(state[table], id, row);
   });
 }
@@ -88,8 +101,12 @@ write("DELETE FROM members WHERE repo=? AND email=? AND role!='owner'", (s, repo
   rows.forEach(({uid}) => s.members.delete(key(repo, uid)));
   return rows.length;
 });
-write("UPDATE members SET role=? WHERE repo=? AND email=? AND role!='owner'", (s, role, repo, email) =>
-  matching(s.members, {repo, email}).filter(row => row.role !== 'owner').reduce((n, row) => n + update(row, {role}), 0));
+write("UPDATE members SET role=? WHERE repo=? AND email=? AND role!='owner'", (s, role, repo, email) => {
+  const rows = matching(s.members, {repo, email}).filter(row => row.role !== 'owner');
+  if (rows.length) checkValue('members', {role});
+  rows.forEach(row => update(row, {role}));
+  return rows.length;
+});
 
 query('SELECT * FROM documents WHERE repo=? AND branch=? AND path=?', (s, ...scope) => s.documents.get(key(...scope)));
 query('SELECT path FROM documents WHERE repo=? AND branch=? LIMIT 100', (s, repo, branch) =>

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -159,30 +160,77 @@ class ProductGuardTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, result)
                     self.assertEqual([event["kind"] for event in events if event["event"] == "blocked"], [engine])
 
-    def test_shim_detects_engine_invoked_by_a_grandchild(self):
+    def test_path_shim_records_calls_from_native_launchers(self):
+        from qa.engine_contracts.product_tests import guarded_environment
+
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
+            env, log = guarded_environment(scratch)
             if os.name == "nt":
-                wrapper = scratch / "wrapper.cmd"
-                wrapper.write_text("@echo off\ncall sqlite3 :memory:\n", encoding="ascii")
-                command = [os.environ["COMSPEC"], "/d", "/c", str(wrapper)]
+                command = [os.environ["COMSPEC"], "/d", "/c", "sqlite3.cmd", ":memory:"]
             else:
-                wrapper = scratch / "wrapper"
-                wrapper.write_text("#!/bin/sh\nexec sqlite3 :memory:\n", encoding="utf-8")
-                wrapper.chmod(0o700)
-                command = [str(wrapper)]
+                command = ["/bin/sh", "-c", "sqlite3 :memory:"]
+            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 125, result.stderr)
+            events = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual([(event["event"], event["kind"]) for event in events],
+                             [("blocked", "path-sqlite3")])
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX launchers")
+    def test_wrapper_cannot_start_an_unguarded_python_grandchild(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
             evidence = scratch / "result.json"
-            result = subprocess.run([
-                sys.executable, "-B", "-m", "qa.engine_contracts.product_tests", "--evidence", str(evidence),
-                "--command", "--", sys.executable, "-B", "-c",
-                "import subprocess,sys; assert subprocess.run(sys.argv[1:]).returncode == 125", *command,
-            ], capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 1, result.stderr)
-            report = json.loads(evidence.read_text(encoding="utf-8"))
-            self.assertEqual(report["command_exit"], 0)
-            self.assertTrue(report["guard_active"])
-            self.assertEqual([event["kind"] for event in report["events"] if event["event"] == "blocked"],
-                             ["path-sqlite3"])
+            database = scratch / "synthetic.sqlite3"
+            child = [sys.executable, "-c",
+                     "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); "
+                     "db.execute('CREATE TABLE witness(id)'); db.execute('INSERT INTO witness VALUES(1)'); "
+                     "db.commit(); assert db.execute('SELECT id FROM witness').fetchone() == (1,)", str(database)]
+            wrapper = scratch / "wrapper"
+            wrapper.write_text(f"#!/bin/sh\nexec /usr/bin/env -u PYTHONPATH {shlex.join(child)}\n",
+                               encoding="utf-8")
+            wrapper.chmod(0o700)
+            disguised = scratch / "python3"
+            disguised.write_bytes(wrapper.read_bytes())
+            disguised.chmod(0o700)
+            (scratch / "sitecustomize.py").write_text("# intentionally omits the guard\n", encoding="utf-8")
+            launchers = [
+                (["/usr/bin/env", "-u", "PYTHONPATH", *child], "unguarded-python-child"),
+                (["/usr/bin/env", child[0], "-I", *child[1:]], "unguarded-python-child"),
+                (["/usr/bin/env", f"PYTHONPATH={scratch}{os.pathsep}{GUARD}", *child], "unguarded-python-child"),
+                ([str(wrapper)], "uninspected-script-wrapper"),
+                ([str(disguised)], "uninspected-script-wrapper"),
+                (["/bin/sh", str(wrapper)], "uninspected-script-wrapper"),
+            ]
+            if sys.platform == "darwin":
+                launchers.append((["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default)",
+                                   child[0], "-I", *child[1:]], "unguarded-python-child"))
+            for command, kind in launchers:
+                with self.subTest(launcher=command[0], kind=kind):
+                    result = subprocess.run([
+                        sys.executable, "-B", "-m", "qa.engine_contracts.product_tests", "--evidence", str(evidence),
+                        "--command", "--", sys.executable, "-B", "-c",
+                        "import subprocess,sys\ntry: subprocess.run(sys.argv[1:], check=True)\n"
+                        "except BaseException: pass", *command,
+                    ], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertFalse(database.exists())
+                    report = json.loads(evidence.read_text(encoding="utf-8"))
+                    self.assertTrue(report["guard_active"])
+                    self.assertEqual(report["command_exit"], 0)
+                    self.assertEqual([event["kind"] for event in report["events"] if event["event"] == "blocked"],
+                                     [kind])
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX env")
+    def test_environment_wrapper_preserves_the_guard(self):
+        result, events = self.probe(
+            "import subprocess,sys; "
+            "subprocess.run(['/usr/bin/env', 'GITDOC_TEST_VALUE=42', sys.executable, '-c', "
+            "'import os; print(os.environ[\"GITDOC_TEST_VALUE\"])'], check=True)"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "42")
+        self.assertEqual([event["event"] for event in events], ["active", "active"])
 
     @unittest.skipUnless(os.name == "posix", "requires an executable POSIX probe")
     def test_outer_command_cannot_invoke_an_absolute_engine_path(self):

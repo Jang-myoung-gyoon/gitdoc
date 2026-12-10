@@ -13,8 +13,20 @@ BOOTSTRAP = Path(__file__).resolve().parent
 TOOLS = {"rhwp", "gitdoc-hangul-native", "sqlite3", "gitdoc-version-reader"}
 OVERRIDES = ("DOCVERS_RHWP", "DOCVERS_NATIVE_HANGUL_WORKER", "GITDOC_VERSION_READER_BIN",
              "DOCVERS_NATIVE_HANGUL_QA_CONVERTER")
-PYTHON = re.compile(r"^python(?:\d+(?:\.\d+)?)?$")
+PYTHON = re.compile(r"^(?:python(?:\d+(?:\.\d+)?)?w?|pyw?)$")
 FFI_ENGINE = re.compile(r"(?i)(?:sqlite3?|rhwp)")
+SHELLS = {"sh", "bash", "dash", "ksh", "zsh", "cmd", "powershell", "pwsh"}
+ROOT = BOOTSTRAP.parents[2]
+LIBREOFFICE_LAUNCHER = re.compile(r"/(?:usr/lib/libreoffice|opt/libreoffice[\d.]*)/program/soffice")
+BUNDLED_CONVERTERS = (
+    Path.home().resolve() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override"
+)
+KNOWN_SCRIPTS = {
+    ROOT / ".github" / "ci" / "run_office_tests.sh",
+    ROOT / "qa" / "release" / "install-libreoffice-macos.sh",
+    BUNDLED_CONVERTERS / "soffice",
+    BUNDLED_CONVERTERS / "pdftoppm",
+}
 
 
 class EngineAttempt(BaseException):
@@ -111,6 +123,67 @@ def process_arguments(argv):
         free(arguments)
 
 
+def is_python(word, resolved):
+    return any(PYTHON.fullmatch(basename(path)) for path in (word, resolved))
+
+
+def script_path(path):
+    path = Path(path)
+    if path.suffix.lower() in {".sh", ".bat", ".cmd", ".ps1"}:
+        return True
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as stream:
+            return stream.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def check_script(path):
+    # These existing launchers are exercised by the workflow and Office tests.
+    if Path(path) not in KNOWN_SCRIPTS and not LIBREOFFICE_LAUNCHER.fullmatch(path):
+        reject("uninspected-script-wrapper")
+
+
+def audit_env_wrapper(arguments, env, cwd):
+    # Audit the effective environment, including a new PATH and removed guard variables.
+    child = dict(env)
+    arguments = iter(os.fsdecode(arg) for arg in arguments)
+    for word in arguments:
+        if word in {"-i", "-", "--ignore-environment"}:
+            child.clear()
+        elif word in {"-u", "--unset"}:
+            child.pop(next(arguments, ""), None)
+        elif word.startswith("--unset="):
+            child.pop(word.partition("=")[2], None)
+        elif word == "--":
+            break
+        elif word.startswith("-"):
+            reject("uninspected-env-wrapper")
+        else:
+            arguments = iter((word, *arguments))
+            break
+    for word in arguments:
+        key, equals, value = word.partition("=")
+        if not equals:
+            audit_process(word, (word, *arguments), child, cwd)
+            return
+        child[key] = value
+
+
+def audit_sandbox_wrapper(arguments, env, cwd):
+    arguments = iter(os.fsdecode(arg) for arg in arguments)
+    for word in arguments:
+        if word in {"-D", "-f", "-n", "-p"}:
+            next(arguments, None)
+        elif word.startswith("-"):
+            reject("uninspected-sandbox-wrapper")
+        else:
+            audit_process(word, (word, *arguments), env, cwd)
+            return
+
+
 def audit_process(executable, argv, env, cwd):
     env = os.environ if env is None else env
     cwd = cwd or os.getcwd()
@@ -122,13 +195,30 @@ def audit_process(executable, argv, env, cwd):
         target = resolved if word == os.fsdecode(executable) else executable_path(word, env, cwd)
         if name := engine_name(word, target, overrides):
             reject(name)
-    if any(PYTHON.fullmatch(basename(path)) for path in (executable, resolved)):
-        if (ignores_python_environment(args[1:]) or str(BOOTSTRAP) not in env.get("PYTHONPATH", "").split(os.pathsep)
+    if script_path(resolved):
+        check_script(resolved)
+        return
+    if is_python(executable, resolved):
+        first_path = env.get("PYTHONPATH", "").partition(os.pathsep)[0]
+        if (ignores_python_environment(args[1:]) or first_path != str(BOOTSTRAP)
                 or env.get("GITDOC_PRODUCT_ENGINE_AUDIT") != str(LOG)):
             reject("unguarded-python-child")
-    if basename(executable) in {"sh", "bash", "zsh", "cmd", "powershell", "pwsh"}:
+        return
+    launcher = basename(resolved)
+    if launcher == "env":
+        audit_env_wrapper(args[1:], env, cwd)
+    elif launcher == "sandbox-exec":
+        audit_sandbox_wrapper(args[1:], env, cwd)
+    elif launcher in SHELLS or basename(executable) in SHELLS:
+        if len(args) < 2:
+            reject("uninspected-shell-input")
         for arg in args[1:]:
             audit_shell(arg, env, cwd)
+    elif resolved != "/usr/bin/file":
+        # platform.architecture() passes Python as data to the system file inspector.
+        for arg in args[1:]:
+            if is_python(arg, executable_path(arg, env, cwd)):
+                reject("uninspected-python-wrapper")
 
 
 def hook(event, args):
@@ -160,8 +250,10 @@ def audit_shell(command, env, cwd):
         resolved = executable_path(word, env, cwd)
         if name := engine_name(word, resolved, overrides):
             reject(name)
-        if any(PYTHON.fullmatch(basename(path)) for path in (word, resolved)):
+        if is_python(word, resolved):
             reject("shell-python-child")
+        if script_path(resolved):
+            check_script(resolved)
 
 
 sys.addaudithook(hook)
