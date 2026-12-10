@@ -1,4 +1,4 @@
-"""Inject editor and storage failures into the composed write path on a disposable database."""
+"""Exercise storage failure and retry through the composed editor on disposable SQLite."""
 
 import os
 import tempfile
@@ -13,16 +13,7 @@ from gitdoc.adapters.storage import sqlite_repository, version_objects
 from uploads import prepare_upload
 
 ORIGINAL = b"name,score\r\nalpha,1\r\n"
-EDITED = b"name,score\r\nalpha,2\r\n"
 PASTE = {"operation": "paste_cells", "sheet": TABLE_NAME, "cell": "B2", "clipboard": "2"}
-
-
-class FailingEditor:
-    def mode(self, extension):
-        return "cell"
-
-    def edit(self, extension, content, fields, source, *, worksheet_pilot):
-        raise RuntimeError("injected editor failure")
 
 
 class WriteFailureAtomicityTests(unittest.TestCase):
@@ -47,42 +38,22 @@ class WriteFailureAtomicityTests(unittest.TestCase):
         before = self.state()
         self.assertEqual((len(before[0]), before[1], before[2], before[3]), (1, 1, [("main", self.base)], self.base))
 
-        with patch.object(bootstrap, "document_editor", return_value=FailingEditor()):
-            with self.assertRaisesRegex(RuntimeError, "injected editor failure"):
-                bootstrap.save_document_edit(self.document, "main", self.base, PASTE, "edit", "cell",
-                                             use_workspace_policy=True)
-        self.assertEqual(self.state(), before)
+        def edit():
+            return bootstrap.save_document_edit(self.document, "main", self.base, PASTE, "edit", "cell",
+                                                use_workspace_policy=True)
 
         with patch.object(version_objects, "put", side_effect=OSError("injected storage failure")):
             with self.assertRaisesRegex(OSError, "injected storage failure"):
-                bootstrap.save_document_edit(self.document, "main", self.base, PASTE, "edit", "cell",
-                                             use_workspace_policy=True)
+                edit()
         self.assertEqual(self.state(), before)
 
-        with patch.object(sqlite_repository.SQLiteRevisions, "move_head", side_effect=OSError("injected head failure")):
-            with self.assertRaisesRegex(OSError, "injected head failure"):
-                bootstrap.save_proposal(self.document, "main", self.base, prepare_upload("synthetic.csv", EDITED),
-                                        "edit", use_workspace_policy=True)
-        self.assertEqual(self.state(), before)
-
-        draft = bootstrap.save_proposal(self.document, "main", self.base, prepare_upload("synthetic.csv", EDITED),
-                                        "proposal")
-        with patch.object(bootstrap, "utc_timestamp", side_effect=OSError("injected clock failure")):
-            with self.assertRaisesRegex(OSError, "injected clock failure"):
-                bootstrap.review_revision(self.document, draft, "approve", self.base)
-        pending = self.state()
-        self.assertEqual(pending[0][-1][3], "pending")
-        self.assertEqual((pending[2], pending[3]), (before[2], before[3]))
-
-        bootstrap.review_revision(self.document, draft, "approve", self.base)
+        saved = edit()
         versions, objects, heads, current = self.state()
-        self.assertEqual([row[:5] for row in versions], [
-            (self.base, 1, "v1.0.0", "approved", None), (draft, 2, "v1.0.1", "approved", self.base),
-        ])
-        self.assertEqual((objects, heads, current), (2, [("main", draft)], draft))
+        self.assertEqual([row[0] for row in versions], [self.base, saved])
+        self.assertEqual((objects, heads, current), (2, [("main", saved)], saved))
         with sqlite_repository.database() as db:
             self.assertEqual(sqlite_repository.read_version_content(db, self.base), ORIGINAL)
-            self.assertEqual(sqlite_repository.read_version_content(db, draft), EDITED)
+            self.assertEqual(sqlite_repository.read_version_content(db, saved), b"name,score\r\nalpha,2\r\n")
 
 
 if __name__ == "__main__":

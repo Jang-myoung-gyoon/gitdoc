@@ -178,7 +178,7 @@ class DesktopParagraphBreakTests(unittest.TestCase):
 
                 def current(stage):
                     path = folder / f"{stage}.{extension}"
-                    path.write_bytes(canvas.working.data)
+                    path.write_bytes(canvas.working.final_data())
                     return structure(path)
 
                 doc = register(str(source), f"Synthetic paragraph break {extension}")
@@ -226,11 +226,15 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                 canvas.page(number=1, operation="undo")
                 undone = canvas.page(number=1, operation="undo")
                 self.assertEqual(current("undo")[:3], (["보호 R78", body, "후속 S90"], 3, 0))
-                self.assertEqual(undone["selected"], {"id": hwp_id(0, 1)})
-                self.assertEqual(undone["hangul_selection"], [caret, caret])
+                with self.subTest(stage="undo caret"):
+                    self.assertEqual(
+                        (undone.get("selected"), undone.get("hangul_selection")),
+                        ({"id": hwp_id(0, 1)}, [caret, caret]),
+                    )
                 redone = canvas.page(number=1, operation="redo")
                 self.assertEqual(current("redo")[:3], (expected, 4, 0))
-                self.assertEqual(redone["hangul_selection"], [0, 0])
+                with self.subTest(stage="redo caret"):
+                    self.assertEqual(redone.get("hangul_selection"), [0, 0])
                 canvas.page(number=1, operation="redo")
 
                 # Enter at a paragraph end leaves the caret in an empty paragraph.
