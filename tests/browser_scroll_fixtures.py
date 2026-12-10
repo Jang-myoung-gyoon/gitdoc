@@ -18,6 +18,7 @@ from mcp_server import register_document
 from uploads import load_local_file
 from workflow import save_proposal
 from browser_viewer import WORKSPACE_PREFIX
+from test_pdf_visual_changes import make_pdf as make_reflow_pdf
 
 
 def make_pdf(path, changed):
@@ -97,6 +98,15 @@ def main():
                 raise RuntimeError("The HWP revision must retain the fixture's page count")
             hwp = {"pages": pages, "title": title.strip(), "filenames": [original.name, modified.name]}
 
+    before, after = (folder / f"reflow-{side}.pdf" for side in ("before", "after"))
+    black = "0 0 0"
+    make_reflow_pdf(before, [("HEAD", 710, black), ("KEEP", 640, black), ("TAIL", 60, black)])
+    make_reflow_pdf(after, [("HEAD", 710, black), ("ADD1", 675, black), ("KEEP", 640, black),
+                            ("ADD2", 60, black)], following_pages=[[("TAIL", 710, black)]])
+    base = register_document(str(before), "Text reflow comparison")["version"]
+    doc = base["document_id"]
+    target = save_proposal(doc, "main", base["id"], load_local_file(str(after)), "Inserted text")
+    routes["reflow"] = f"{WORKSPACE_PREFIX}/documents/{doc}/compare?base={base['id']}&target={target}"
     with make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietRequests) as server:
         print(json.dumps({"origin": f"http://127.0.0.1:{server.server_port}", "routes": routes, "hwp": hwp}), flush=True)
         server.serve_forever()
