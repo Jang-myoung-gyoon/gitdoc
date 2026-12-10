@@ -74,9 +74,13 @@ def matches_format(extension, data):
     return extension == "xls" and data[:2] in (b"\x09\x00", b"\x09\x02", b"\x09\x04", b"\x09\x08")
 
 
+class XmlSizeLimit(ValueError):
+    """A package XML part is too large to parse."""
+
+
 def read_xml(package, name):
     if package.getinfo(name).file_size > 16 * 1024 * 1024:
-        raise ValueError("XML size limit")
+        raise XmlSizeLimit("XML size limit")
     return xml.fromstring(package.read(name))
 
 
@@ -134,7 +138,14 @@ def office_lines(extension, data):
                         yield f"{sheet}!{cell.get('r')}  {value!r}"
 
 
+ODF_OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
 ODF_TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+ODF_DRAW = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
+VERSION_LINE_LIMIT = 10000
+
+
+class VersionTextLimit(ValueError):
+    """Extraction exceeded a version text limit."""
 
 
 def odt_paragraph_text(paragraph):
@@ -142,8 +153,14 @@ def odt_paragraph_text(paragraph):
         yield paragraph.text
     for child in paragraph:
         if child.tag == ODF_TEXT + "s":
-            count = child.get(ODF_TEXT + "c", "1")
-            yield " " * min(int(count), 20000) if re.fullmatch(r"[0-9]{1,5}", count) else " "
+            count = child.get(ODF_TEXT + "c", "1").strip()
+            if not re.fullmatch(r"\+?[0-9]+", count):
+                yield " "
+            else:
+                count = count.removeprefix("+").lstrip("0") or "0"
+                # Bound allocation while keeping oversized runs above the comparison limit.
+                spaces = min(int(count), 20000) if len(count) <= 5 else 20000
+                yield " " * spaces
         elif child.tag == ODF_TEXT + "tab":
             yield "\t"
         elif child.tag == ODF_TEXT + "line-break":
@@ -154,11 +171,48 @@ def odt_paragraph_text(paragraph):
             yield child.tail
 
 
-def odf_lines(data, *, native_text=False):
+def odt_body_nodes(body, *, body_only):
+    # Stored deletions belong to the revision history.
+    excluded = {ODF_TEXT + "tracked-changes"}
+    if body_only:
+        # Annotations and notes have independent paragraphs anchored to the body.
+        excluded.update((ODF_OFFICE + "annotation", ODF_TEXT + "note"))
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if node.tag in excluded or (body_only and node.tag.startswith(ODF_DRAW)):
+            continue
+        yield node
+        pending.extend(reversed(node))
+
+
+def odf_lines(data, *, native_text=False, body_only=False):
     with ZipFile(io.BytesIO(data)) as package:
-        content = read_xml(package, "content.xml")
+        if body_only and package.namelist().count("content.xml") > 1:
+            raise ValueError("Duplicate ODT content.xml")
+        try:
+            content = read_xml(package, "content.xml")
+        except XmlSizeLimit as error:
+            if body_only:
+                raise VersionTextLimit from error
+            raise
+        if native_text:
+            text_tag = ODF_OFFICE + "text"
+            if body_only:
+                if content.tag != ODF_OFFICE + "document-content":
+                    raise ValueError("Invalid ODT content root")
+                bodies = content.findall(ODF_OFFICE + "body")
+                if len(bodies) != 1 or len(bodies[0]) != 1 or bodies[0][0].tag != text_tag:
+                    raise ValueError("ODT requires a single text body")
+                content = bodies[0][0]
+            else:
+                content = content.find(f"{ODF_OFFICE}body/{text_tag}")
+                if content is None:
+                    raise ValueError("ODT text body is missing")
         paragraphs = (ODF_TEXT + "p", ODF_TEXT + "h")
-        for node in content.iter():
+        paragraph_limit = VERSION_LINE_LIMIT if body_only else 200000
+        nodes = odt_body_nodes(content, body_only=body_only) if native_text else content.iter()
+        for node in nodes:
             if node.tag not in paragraphs:
                 continue
             if not native_text:
@@ -168,7 +222,9 @@ def odf_lines(data, *, native_text=False):
             size = 0
             for value in odt_paragraph_text(node):
                 size += len(value)
-                if size > 200000:
+                if size > paragraph_limit:
+                    if body_only:
+                        raise VersionTextLimit
                     raise ValueError("ODT paragraph exceeds extraction limit")
                 pieces.append(value)
             yield "".join(pieces)
@@ -355,21 +411,39 @@ def extract(extension, data):
                 yield from office_lines(target, (folder / f"document.{target}").read_bytes())
 
 
-def extract_for_version(extension, data):
+def bounded_version_lines(paragraphs, *, preserve_spacing=False, keep_empty_paragraphs=False):
     lines = []
     total_size = 0
+    has_content = False
     try:
-        for line in extract(extension, data):
-            line = line.strip()
-            if not line:
+        for line in paragraphs:
+            trimmed = line.strip()
+            # Spaces and tabs count as paragraph content in the ODT comparison.
+            has_content |= bool(line if keep_empty_paragraphs else trimmed)
+            if not trimmed and not keep_empty_paragraphs:
                 continue
+            # ODT can explicitly encode whitespace at the edges of a paragraph.
+            if not preserve_spacing:
+                line = trimmed
             total_size += len(line)
-            if len(lines) >= 2500 or len(line) > 10000 or total_size > 500000:
-                return "", "텍스트 비교 한도를 초과했습니다. 원본을 확인하세요."
+            if len(lines) >= 2500 or len(line) > VERSION_LINE_LIMIT or total_size > 500000:
+                raise VersionTextLimit
             lines.append(line)
+    except VersionTextLimit:
+        return [], "텍스트 비교 한도를 초과했습니다. 원본을 확인하세요."
     except Exception:
         # The original remains available when a parser cannot read the document.
-        return "", "텍스트를 추출할 수 없습니다. 원본을 확인하세요."
-    if not lines:
-        return "", "비교할 텍스트가 없습니다. 스캔본이나 이미지가 포함된 원본을 확인하세요."
-    return "\n".join(lines), ""
+        return [], "텍스트를 추출할 수 없습니다. 원본을 확인하세요."
+    if not has_content:
+        return [], "비교할 텍스트가 없습니다. 스캔본이나 이미지가 포함된 원본을 확인하세요."
+    return lines, ""
+
+
+def extract_odt_comparison(data):
+    return bounded_version_lines(odf_lines(data, native_text=True, body_only=True),
+                                 preserve_spacing=True, keep_empty_paragraphs=True)
+
+
+def extract_for_version(extension, data):
+    lines, note = bounded_version_lines(extract(extension, data), preserve_spacing=extension == "odt")
+    return "\n".join(lines), note

@@ -2545,12 +2545,16 @@ impl GitDoc {
                 }
             }
             self.right_header(ui);
+            let text_only = self.pane.data["text_only"] == true;
+            let odt_comparison = self.pane.data["odt_comparison"] == true;
             ui.horizontal(|ui| {
-                if self.pane.data["workbook"] == true {
-                    let sheets = !self.selection.pages;
+                if self.pane.data["workbook"] == true || odt_comparison {
+                    let pages = !self.selection.pages;
                     if ui
-                        .button(if sheets {
+                        .button(if pages {
                             "인쇄 레이아웃"
+                        } else if odt_comparison {
+                            "추출 텍스트 차이"
                         } else {
                             "시트 보기"
                         })
@@ -2559,29 +2563,37 @@ impl GitDoc {
                         self.open_view(
                             self.ids.clone(),
                             Destination {
-                                pages: sheets,
+                                pages,
                                 row_key: self.selection.row_key.clone(),
                                 ..Default::default()
                             },
                         );
                     }
                 }
-                if self.ids.len() == 2 {
+                if self.ids.len() == 2 && !odt_comparison {
                     ui.checkbox(&mut self.show_diff, "추출 텍스트 차이");
                 }
             });
-            if self.ids.len() == 2 && self.show_diff {
+            if self.ids.len() == 2 && (text_only || (!odt_comparison && self.show_diff)) {
                 let report = text(&self.pane.data["diff"]);
+                let faults = rows(&self.pane.data["diff_faults"]);
                 ScrollArea::vertical()
                     .id_salt("diff")
-                    .max_height(160.0)
+                    .max_height(if text_only { ui.available_height() } else { 160.0 })
                     .show(ui, |ui| {
-                        if report.is_empty() {
+                        if !faults.is_empty() {
+                            for fault in faults {
+                                ui.label(text(fault));
+                            }
+                        } else if report.is_empty() {
                             ui.weak("추출 텍스트 차이가 없습니다.");
                         } else {
                             ui.monospace(report);
                         }
                     });
+            }
+            if text_only {
+                return;
             }
             if self.pane.data["books"].is_array() {
                 self.sheets(ui);
@@ -3291,6 +3303,52 @@ mod worksheet_roundtrip_qa;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odt_comparison_shows_text_or_version_failure_in_the_reader() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        app.detail = json!({"title":"Synthetic ODT","branch":{"head_id":82},"versions":[
+            {"id":81,"extension":"odt"}, {"id":82,"base_id":81,"extension":"odt"}
+        ]});
+        app.display(82, Some(81));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "view");
+        assert_eq!(request.params["ids"], json!([81, 82]));
+        assert_eq!(request.params["mode"], "auto");
+
+        let diff = " First\n-Before\n+After\n Last";
+        let failure = "v1.0.1 · 본문 비교 불가";
+        for (report, faults, expected) in [(diff, json!([]), diff), ("", json!([failure]), failure)] {
+            app.receive(&ctx, None, Reply {
+                op: "view",
+                scope: request.scope,
+                result: Ok(json!({"odt_comparison":true,"text_only":true,"pages":0,
+                    "diff":report,"diff_faults":faults})),
+                images: vec![],
+                page: None,
+                preview_font: None,
+            });
+            let output = ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                ..Default::default()
+            }, |ctx| app.central(ctx));
+            assert!(output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == expected)
+            }), "missing {expected:?}");
+        }
+    }
+
     #[test]
     #[ignore = "requires local document converters and a new DOCVERS_DB"]
     fn create_blank_in_the_app_then_click_type_save_and_reopen() {

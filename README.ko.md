@@ -145,7 +145,8 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 | PDF | 원본 페이지를 렌더링해 나란히 표시 |
 | HWP, HWPX | rhwp에서 PDF로 변환 |
 | DOCX | 지원 범위의 데스크톱 본문은 Rust 조판으로 미리 보기. 나머지 DOCX 미리보기는 LibreOffice 사용 |
-| DOC, DOCM, ODT, PPT, PPTX, PPTM, ODP | LibreOffice에서 PDF로 변환 |
+| ODT | 빈 문단, 명시적으로 넣은 공백, 문단 안 줄바꿈을 포함해 데스크톱 앱에서 현재 본문을 직접 비교. 본문에 명시적 공백만 있어도 비교 가능. 변경된 문단 앞뒤에 그대로 남은 반복 문단은 정렬을 유지. 메모, 각주·미주, 도형 안의 텍스트, 변경 추적 기록에 저장된 삭제 본문은 비교에서 제외. `content.xml` 또는 본문 요소가 중복되거나 본문 형식이 섞인 패키지처럼 본문을 추출할 수 없는 경우 해당 버전을 표시. 명시적 공백의 반복이나 `content.xml` 크기 등으로 비교 한도를 넘을 때도 해당 버전을 표시. 인쇄 레이아웃을 선택하면 LibreOffice로 페이지 표시 |
+| DOC, DOCM, PPT, PPTX, PPTM, ODP | LibreOffice에서 PDF로 변환 |
 | PPT(암호화하지 않은 PowerPoint 97–2003) | 데스크톱 앱에서 LibreOffice 없이 슬라이드 텍스트·표시 순서·숨김 상태를 직접 읽습니다. 비교는 슬라이드 ID로 맞추므로 이동하거나 숨긴 슬라이드도 같은 슬라이드끼리 대조합니다. 그 밖의 PPT는 위 LibreOffice 경로를 사용합니다. |
 | 텍스트 슬라이드로 된 ODP | 데스크톱 앱에서 LibreOffice 없이 슬라이드 텍스트, 저장된 순서, 숨김 상태를 직접 읽습니다. 비교 화면에서 숨긴 슬라이드를 표시합니다. 표·포함 개체·매크로·서명이 있으면 LibreOffice로 변환합니다. |
 | XLS, XLSX, XLSM, ODS | 시트 이름과 셀 주소로 값·병합·일부 서식 대조. PDF 페이지 보기 제공 |
