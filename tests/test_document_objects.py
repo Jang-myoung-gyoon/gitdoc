@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import olefile
 from lxml import etree
 from PIL import Image, ImageChops
 from pypdfium2 import PdfDocument, raw
@@ -993,3 +994,32 @@ class HangulDocumentObjectTests(DocumentObjectChecks, unittest.TestCase):
                 self.assertIn(3, [offset for offset, _ in item["glyph_boxes"]])
                 _, preview = render_document_page(doc, result["id"])
                 self.assertTrue(preview.data.startswith(b"\x89PNG"))
+
+    def test_resize_of_a_natively_inserted_hwp_shape_patches_only_its_section(self):
+        # rhwp writes the inserted shape directly. The HWPX converter serializes the other
+        # streams differently, so a resize must keep them from the current HWP bytes.
+        text = "앞문장한ABC 뒷문장"
+        rhwp(["edit", "insert-text", "blank.hwp", "--text", text, "-o", "native-inline.hwp"], self.folder)
+        editor = PagedEditor("hwp", (self.folder / "native-inline.hwp").read_bytes())
+        self.addCleanup(editor.close)
+        page = editor.page(1)
+        target = next({"id": obj["id"]} for obj in page["objects"] if obj["text"] == text)
+        inserted = editor.page(1, operation="shape", value="rectangle", target=target, selection=[3, 3])
+        before = editor.data
+        shape = next(shape for shape in inserted["shapes"] if len(shape["address"]) == 3)
+        resized = editor.page(1, operation="shape_size", value={
+            "address": shape["address"], "digest": inserted["edit_digest"], "size": [22, 10]})
+        self.assertEqual(next(item for item in resized["shapes"]
+                              if item["address"] == shape["address"])["size"], [22, 10])
+        section = ["BodyText", f"Section{shape['address'][0]}"]
+        with olefile.OleFileIO(io.BytesIO(before)) as old, olefile.OleFileIO(io.BytesIO(editor.data)) as new:
+            self.assertEqual(old.listdir(streams=True, storages=True), new.listdir(streams=True, storages=True))
+            for path in old.listdir():
+                if path != section:
+                    self.assertEqual(old.openstream(path).read(), new.openstream(path).read(), path)
+        text_before, _ = inline_state(before, "hwp")
+        text_after, geometry_after = inline_state(editor.data, "hwp")
+        self.assertEqual(text_after, text_before)
+        self.assertEqual(len(geometry_after), 1)
+        editor.page(1, operation="undo")
+        self.assertEqual(editor.data, before)

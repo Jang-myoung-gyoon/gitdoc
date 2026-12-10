@@ -3313,9 +3313,13 @@ class PagedEditor:
             if self.extension == "hwp":
                 converted = convert_format("hwpx", "hwp", changed)
                 if inline:
+                    # rhwp-native insertions leave DocInfo/preview streams that the HWPX converter
+                    # re-serializes differently. Patch only the edited body section into the original.
                     message = "HWP 변환 중 다른 문서 데이터가 달라져 도형 편집을 적용하지 않았습니다."
-                    verify_hwp_streams(source, io.BytesIO(converted), address[0], message)
-                    verify_inline_hwp(changed, convert_format("hwp", "hwpx", converted), address[0])
+                    patched = object_move.hwp_section_patch(source, converted, address[0], message)
+                    verify_hwp_streams(source, io.BytesIO(patched), address[0], message)
+                    verify_inline_hwp(changed, convert_format("hwp", "hwpx", patched), address[0])
+                    return patched
                 return converted
             return prepare_legacy_shapes(changed) if self.extension == "doc" else changed
         if (operation in ("edit_table_cell", "edit_table_grid", "edit_table_span", "edit_table_layout",

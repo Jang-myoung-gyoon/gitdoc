@@ -885,7 +885,8 @@ impl Editor {
     }
 
     pub fn keeps_committed_preview(&self) -> bool {
-        matches!(self.extension.as_str(), "DOCX" | "HWPX")
+        // The worker commits a resident Hangul frame under the saved digest for both HWP and HWPX.
+        matches!(self.extension.as_str(), "DOCX" | "HWP" | "HWPX")
     }
 
     pub fn release_fonts(&mut self, ctx: &Context) {

@@ -588,6 +588,30 @@ impl Editor {
             return None;
         }
         let point = canvas.lerp_inside(vec2(click.point[0], click.point[1]));
+        if self.pending_insertion.is_none()
+            && !click.extend
+            && !self.text.as_ref().is_some_and(|edit| edit.changed() || edit.history.composing())
+        {
+            // A click on a shape or table border of another page selects that object
+            // once the page is active, as the same click would on the active canvas.
+            let objects = &self.objects;
+            let text_at = |point| objects.iter().any(|item| {
+                item.text.is_some() && item.ink.is_some_and(|ink| super::project(canvas, ink).contains(point))
+            });
+            if let Some((kind, address)) = self.page_moves.select_at(canvas, point, text_at) {
+                if kind == "shape"
+                    && let Some(index) = self.page_shapes.iter().position(|shape| shape.address == address)
+                {
+                    self.selected_shape = Some(index);
+                    self.shape_size = self.page_shapes[index].size;
+                    self.doc_picture_xy = self.page_shapes[index].xy;
+                    self.doc_picture_crop = self.page_shapes[index].crop;
+                }
+                self.hangul_queued_input.clear();
+                ui.ctx().request_repaint();
+                return None;
+            }
+        }
         let caret = self.rendered_cursor_at(canvas, point).or_else(|| {
             self.hit(canvas, point)
                 .filter(|target| {

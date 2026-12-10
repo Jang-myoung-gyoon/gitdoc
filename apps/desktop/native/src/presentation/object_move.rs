@@ -115,6 +115,29 @@ impl PageMoves {
         self.selected = None;
     }
 
+    /// Select the page object under a click that was made before its page became active.
+    /// Uses the same hit rules as a press on the active canvas and returns the object address.
+    pub(super) fn select_at(
+        &mut self,
+        canvas: Rect,
+        point: Pos2,
+        text_at: impl Fn(Pos2) -> bool,
+    ) -> Option<(String, Vec<u32>)> {
+        if self.layout.is_none() || self.drag.is_some() {
+            return None;
+        }
+        let index = self.hit(canvas, point).ok().flatten()?;
+        let object = &self.objects[index];
+        let inline_handle = object.kind == "shape"
+            && object.address.len() == 3
+            && inline_shape_handle(project(canvas, object.bounds)).contains(point);
+        if object.reason.is_some() || (!inline_handle && text_at(point)) {
+            return None;
+        }
+        self.selected = Some(index);
+        Some((object.kind.clone(), object.address.clone()))
+    }
+
     pub(super) fn notify(&mut self, message: impl Into<String>) {
         self.status = Some(message.into());
     }
@@ -511,6 +534,40 @@ mod tests {
                 PageMoves::destination(object, canvas, project_point(canvas, 0.5, 0.28)).unwrap();
             assert_eq!((paragraph.edge, paragraph.offset), ("after", None));
         }
+    }
+
+    #[test]
+    fn click_from_another_page_selects_the_inline_shape_under_it() {
+        let canvas = Rect::from_min_size(pos2(16.0, 60.0), vec2(800.0, 1000.0));
+        let layout = json!({
+            "move_layout": "page-2",
+            "object_moves": [
+                {"kind": "shape", "address": [0, 7, 0], "box": [0.3, 0.4, 0.5, 0.46], "targets": [],
+                 "resize": true},
+                {"kind": "shape", "address": [0, 9, 0], "box": [0.3, 0.6, 0.5, 0.66], "targets": [],
+                 "reason": "unsafe"}
+            ]
+        });
+        let mut moves = PageMoves::read(&layout);
+        let body = project_point(canvas, 0.4, 0.43);
+        let handle = project(canvas, [0.3, 0.4, 0.5, 0.46]).center_top() - vec2(0.0, 7.0);
+        // Text under the body click keeps the caret, the handle still selects the shape.
+        assert!(moves.select_at(canvas, body, |_| true).is_none());
+        assert_eq!(
+            moves.select_at(canvas, handle, |_| true),
+            Some(("shape".to_owned(), vec![0, 7, 0]))
+        );
+        moves.clear_selection();
+        assert_eq!(
+            moves.select_at(canvas, body, |_| false),
+            Some(("shape".to_owned(), vec![0, 7, 0]))
+        );
+        assert_eq!(moves.selected, Some(0));
+        // Objects the engine cannot move or empty space never take the click.
+        assert!(moves.select_at(canvas, project_point(canvas, 0.4, 0.63), |_| false).is_none());
+        assert!(moves.select_at(canvas, project_point(canvas, 0.9, 0.9), |_| false).is_none());
+        let mut stale = PageMoves::read(&json!({"object_moves": layout["object_moves"]}));
+        assert!(stale.select_at(canvas, body, |_| false).is_none());
     }
 
     #[test]

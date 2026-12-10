@@ -2822,6 +2822,16 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn hwp_and_hwpx_saves_request_the_committed_frame() {
+        let ctx = Context::default();
+        let mut editor = fixture(Format::Hangul, &ctx);
+        for (extension, keeps) in [("HWP", true), ("HWPX", true), ("DOCX", true), ("PPTX", false), ("DOC", false)] {
+            editor.extension = extension.into();
+            assert_eq!(editor.keeps_committed_preview(), keeps, "{extension}");
+        }
+    }
+
+    #[test]
     fn page_object_move_commits_only_on_release_and_uses_the_rendered_address() {
         for kind in ["shape", "table"] {
             let ctx = Context::default();
