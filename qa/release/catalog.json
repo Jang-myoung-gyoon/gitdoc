@@ -746,6 +746,7 @@
       "source_evidence": [
         "page_alignment.py",
         "document_render.py#comparison_marks",
+        "document_render.py#position_changes",
         "pdf_visual_text.py#document_text_changes",
         "tests/test_pdf_visual_changes.py",
         "preview.py",

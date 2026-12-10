@@ -225,6 +225,25 @@ class PagedTextChangesTests(unittest.TestCase):
                     self.assertEqual(response.json["regions"], native["regions"])
                     selected.extend(mark[1]["text"] for mark in response.json["marks"])
                 self.assertEqual(selected, ["ADD1", "ADD2"])
+            # The MCP comparison tools report and draw the same document marks.
+            from mcp_server import list_visual_changes
+            from document_render import render_page
+
+            expected = []
+            for position, pair in enumerate(view["pairs"], 1):
+                native = desktop.pdf_changes(view["paths"], pair)
+                if native["regions"]:
+                    expected.append((position, [list(box) for box in native["regions"]],
+                                     [[side and list(side["box"]) for side in mark] for mark in native["marks"]]))
+                info, _ = render_page(doc, [base, target], position, 600)
+                self.assertEqual([list(box) for box in info["regions"]],
+                                 [list(box) for box in native["regions"]])
+            listed = list_visual_changes(doc, base, target)
+            self.assertEqual(listed["failures"], [])
+            self.assertEqual([(change["position"], [list(region["box"]) for region in change["regions"]],
+                               [[side and list(side) for side in region["version_boxes"]]
+                                for region in change["regions"]]) for change in listed["changes"]], expected)
+            self.assertEqual([position for position, *_ in expected], [1])
             self.assertEqual(read_original(doc, base), base_bytes)
             self.assertEqual(read_original(doc, target), target_bytes)
         self.assertEqual(tuple(path.read_bytes() for path in self.paths), (base_bytes, target_bytes))
