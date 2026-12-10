@@ -30,7 +30,33 @@ struct Drag {
     index: usize,
     press: Pos2,
     canvas: Rect,
-    resize: bool,
+    /// Axes a resize drag changes: `[width, height]`. `None` for a move.
+    resize: Option<[bool; 2]>,
+}
+
+/// Width of the grab band on each side of a resizable edge, in screen points.
+const EDGE_GRAB: f32 = 5.0;
+
+/// Which size axes a press at `point` grabs on `bounds`: the bottom-right corner
+/// (including the drawn handle), the right edge or the bottom edge.
+fn resize_axes(bounds: Rect, point: Pos2) -> Option<[bool; 2]> {
+    let corner = Rect::from_min_max(bounds.max - vec2(6.0, 6.0), bounds.max + vec2(12.0, 12.0));
+    if corner.contains(point) || resize_handle(bounds).contains(point) {
+        return Some([true, true]);
+    }
+    let right = (point.x - bounds.right()).abs() <= EDGE_GRAB
+        && (bounds.top()..=bounds.bottom()).contains(&point.y);
+    let bottom = (point.y - bounds.bottom()).abs() <= EDGE_GRAB
+        && (bounds.left()..=bounds.right()).contains(&point.x);
+    (right || bottom).then_some([right, bottom])
+}
+
+fn resize_cursor(axes: [bool; 2]) -> CursorIcon {
+    match axes {
+        [true, false] => CursorIcon::ResizeHorizontal,
+        [false, true] => CursorIcon::ResizeVertical,
+        _ => CursorIcon::ResizeNwSe,
+    }
 }
 
 #[derive(Default)]
@@ -177,15 +203,31 @@ impl PageMoves {
         }
     }
 
-    fn resize_at(&self, canvas: Rect, point: Pos2) -> Option<usize> {
-        self.selected.filter(|&index| {
+    /// The resizable object whose right edge, bottom edge or bottom-right corner is
+    /// under `point`, with the axes it grabs. The selected object wins; an unselected
+    /// shape can be grabbed directly, while a table must be selected first because
+    /// its border band selects it. Ambiguous or overlapped points never resize.
+    fn resize_at(&self, canvas: Rect, point: Pos2) -> Option<(usize, [bool; 2])> {
+        let eligible = |index: usize| {
             let object = &self.objects[index];
-            object.resize
-                && resize_handle(project(canvas, object.bounds)).contains(point)
-                && !self.objects.iter().enumerate().any(|(other, object)| {
-                    other != index && project(canvas, object.bounds).contains(point)
-                })
-        })
+            if !object.resize
+                || object.reason.is_some()
+                || (object.kind == "table" && self.selected != Some(index))
+            {
+                return None;
+            }
+            let axes = resize_axes(project(canvas, object.bounds), point)?;
+            let covered = self.objects.iter().enumerate().any(|(other, object)| {
+                other != index && project(canvas, object.bounds).contains(point)
+            });
+            (!covered).then_some((index, axes))
+        };
+        if let Some(found) = self.selected.and_then(&eligible) {
+            return Some(found);
+        }
+        let mut found = (0..self.objects.len()).filter_map(&eligible);
+        let first = found.next();
+        if found.next().is_some() { None } else { first }
     }
 
     fn destination<'a>(
@@ -315,8 +357,8 @@ impl PageMoves {
                 ui.ctx().request_repaint();
             }
             let resize = self.resize_at(canvas, point);
-            let hit = if resize.is_some() {
-                Ok(resize)
+            let hit = if let Some((index, _)) = resize {
+                Ok(Some(index))
             } else {
                 self.hit(canvas, point)
             };
@@ -351,7 +393,7 @@ impl PageMoves {
                         index,
                         press: point,
                         canvas,
-                        resize: resize.is_some(),
+                        resize: resize.map(|(_, axes)| axes),
                     });
                 }
                 Ok(None) => self.selected = None,
@@ -398,11 +440,19 @@ impl PageMoves {
             let object = &self.objects[drag.index];
             let translated_press = drag.press + (canvas.min - drag.canvas.min);
             let delta = point - translated_press;
+            // An edge drag changes only its own axis.
+            let delta = match drag.resize {
+                Some([width, height]) => vec2(
+                    if width { delta.x } else { 0.0 },
+                    if height { delta.y } else { 0.0 },
+                ),
+                None => delta,
+            };
             let moving = delta.length_sq() >= 16.0;
             let inside_table = self.objects.iter().any(|other| {
                 other.kind == "table" && project(canvas, other.bounds).contains(point)
             });
-            let destination = if moving && !drag.resize && !inside_table {
+            let destination = if moving && drag.resize.is_none() && !inside_table {
                 Self::destination(object, canvas, point)
             } else {
                 None
@@ -412,12 +462,12 @@ impl PageMoves {
             let valid_size =
                 resized.width() >= 3.0 && resized.height() >= 3.0 && canvas.contains_rect(resized);
             if moving {
-                let color = if destination.is_some() || drag.resize && valid_size {
+                let color = if destination.is_some() || drag.resize.is_some() && valid_size {
                     blue
                 } else {
                     Color32::from_rgb(188, 58, 54)
                 };
-                let preview = if drag.resize {
+                let preview = if drag.resize.is_some() {
                     resized
                 } else {
                     bounds.translate(delta)
@@ -429,7 +479,7 @@ impl PageMoves {
                     Stroke::new(1.5_f32, color),
                     StrokeKind::Inside,
                 );
-                if !drag.resize {
+                if drag.resize.is_none() {
                     for target in &object.targets {
                         if let Some(line) = target.line {
                             painter.line_segment(
@@ -443,13 +493,9 @@ impl PageMoves {
                     painter.line_segment(target.line, Stroke::new(3.0_f32, blue));
                 }
             }
-            ui.ctx().set_cursor_icon(if drag.resize {
-                CursorIcon::ResizeNwSe
-            } else {
-                CursorIcon::Grabbing
-            });
+            ui.ctx().set_cursor_icon(drag.resize.map_or(CursorIcon::Grabbing, resize_cursor));
             if released {
-                let request = if drag.resize {
+                let request = if drag.resize.is_some() {
                     (moving && valid_size).then(|| {
                         json!({
                             "kind": object.kind, "address": object.address,
@@ -464,7 +510,7 @@ impl PageMoves {
                         "digest": digest, "layout": self.layout,
                     }))
                 };
-                let resize = drag.resize;
+                let resize = drag.resize.is_some();
                 self.drag = None;
                 if moving && request.is_none() {
                     self.status = Some(if resize {
@@ -487,8 +533,8 @@ impl PageMoves {
             && response.contains_pointer()
             && let Some(point) = point
         {
-            if self.resize_at(canvas, point).is_some() {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
+            if let Some((_, axes)) = self.resize_at(canvas, point) {
+                ui.ctx().set_cursor_icon(resize_cursor(axes));
             } else if matches!(self.hit(canvas, point), Ok(Some(_))) && !text_at(point) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
@@ -603,6 +649,78 @@ mod tests {
                 PageMoves::destination(object, canvas, project_point(canvas, 0.5, 0.6)).unwrap();
             assert_eq!((plain.address, plain.edge), (&[0, 3][..], "after"));
         }
+    }
+
+    /// Runs `moves.draw` over a synthetic page for each pointer step and returns
+    /// the canvas and the request emitted by the last step.
+    fn drive(moves: &mut PageMoves, ctx: &Context, events: Vec<Event>) -> (Rect, Option<Value>) {
+        let mut canvas = Rect::NOTHING;
+        let mut command = None;
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let (bounds, response) =
+                        ui.allocate_exact_size(vec2(760.0, 640.0), Sense::click_and_drag());
+                    canvas = bounds;
+                    // Body text everywhere: a resize grab must still win over the caret.
+                    (_, command) = moves.draw(ui, canvas, &response, true, true, |_| true, "d");
+                });
+            },
+        );
+        (canvas, command)
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE }
+    }
+
+    #[test]
+    fn hangul_shape_resizes_from_right_edge_and_exact_corner_without_prior_selection() {
+        let shape = [0.3, 0.5, 0.42, 0.53];
+        let layout = json!({
+            "move_layout": "page-2",
+            "object_moves": [{
+                "kind": "shape", "address": [0, 7, 0], "box": shape, "resize": true,
+                "targets": [{ "address": [0, 2], "edge": "after", "line": [0.1, 0.7, 0.8] }]
+            }]
+        });
+        let cases: [(fn(Rect) -> Pos2, [f32; 2]); 3] = [
+            (|bounds: Rect| bounds.right_center(), [61.0, 0.0]),
+            // The exact corner grabs both axes.
+            (|bounds: Rect| bounds.right_bottom(), [61.0, 20.0]),
+            (|bounds: Rect| bounds.center_bottom(), [0.0, 20.0]),
+        ];
+        for (grab, [dx, dy]) in cases {
+            let ctx = Context::default();
+            let mut moves = PageMoves::read(&layout);
+            let (canvas, _) = drive(&mut moves, &ctx, Vec::new());
+            let start = grab(project(canvas, shape));
+            // Drag diagonally: an edge drag keeps the other axis unchanged.
+            let end = start + vec2(61.0, 20.0);
+            let (_, request) = drive(&mut moves, &ctx, vec![Event::PointerMoved(start), press(start, true)]);
+            assert!(request.is_none());
+            assert!(drive(&mut moves, &ctx, vec![Event::PointerMoved(end)]).1.is_none());
+            let (_, request) = drive(&mut moves, &ctx, vec![press(end, false)]);
+            let request = request.expect("resize request on release");
+            assert_eq!(request["kind"], "shape");
+            assert_eq!(request["address"], json!([0, 7, 0]));
+            assert!(request.get("destination").is_none());
+            let size = |axis: usize| request["size_delta"][axis].as_f64().unwrap();
+            assert!((size(0) - f64::from(dx / canvas.width())).abs() < 1e-6, "{request}");
+            assert!((size(1) - f64::from(dy / canvas.height())).abs() < 1e-6, "{request}");
+        }
+        // An unresizable shape's edge still moves rather than resizes.
+        let ctx = Context::default();
+        let mut fixed = layout.clone();
+        fixed["object_moves"][0]["resize"] = json!(false);
+        let mut moves = PageMoves::read(&fixed);
+        let (canvas, _) = drive(&mut moves, &ctx, Vec::new());
+        assert!(moves.resize_at(canvas, project(canvas, shape).right_center()).is_none());
     }
 
     #[test]
