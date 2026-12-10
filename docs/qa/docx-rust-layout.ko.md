@@ -46,4 +46,14 @@ macOS arm64에서 동일한 문서 SHA-256 `168487bd6c5834cba8d072c4cc02adc58b3a
 
 macOS CGL 오프스크린 프로필에서 일반 본문과 문단 쌍의 네이티브 편집을 확인했습니다. 문단 쌍은 실제 캔버스의 클릭·Shift+Enter·Command+Z·Command+Shift+Z를 거쳐 저장한 뒤 같은 쪽과 글자 좌표로 재열렸습니다. 브리지 합성 검사 11개, 데스크톱 네이티브 회귀 검사 126개, QA 카탈로그 검사 3개가 통과했습니다. 확대 Python 회귀 검사에서는 LibreOffice가 필요한 변경 추적 캔버스 1건이 기준과 후보에서 같은 샌드박스 오류를 냈습니다. CGL 추적과 화면은 테스트 프로필이 출력한 증거 디렉터리에 저장했고 테스트 앱과 브리지 종료를 확인했습니다.
 
-후속 후보는 표·개체의 배치와 원본 보존, 인쇄·내보내기 조판 순서로 검토합니다. 표·개체와 인쇄·내보내기는 각 경로의 보존 검증이 선행돼야 합니다. 나머지 오피스 형식은 별도 작업의 범위를 따릅니다. [LibreOffice 대체 검증](../libreoffice-replacement-acceptance.ko.md)
+## 본문 자간 확장
+
+지원하는 DOCX 본문에서 문자 서식의 `w:spacing` 0–60twip을 글리프 배치, 줄바꿈, 캐럿, 데스크톱 읽기 미리보기에 함께 적용합니다. 글자별 배치를 확정할 수 있는 경우 최대 3pt까지 지원합니다. 음의 자간, 3pt를 넘는 값, 여러 글자가 하나의 글리프 묶음으로 조판되는 경우, 자간 때문에 한글 단어 내부에서 끊기는 여백 경계는 LibreOffice를 사용합니다. 음의 자간 −20twip의 한글·영문 혼합 대조군은 전환 지점에서 기준기와 최대 2.03pt 차이가 있었습니다. [OOXML 문자 간격](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.spacing?view=openxml-3.0.1) · [LibreOffice Writer DOCX 가져오기 소스](https://raw.githubusercontent.com/LibreOffice/core/master/sw/source/writerfilter/dmapper/DomainMapper.cxx)
+
+macOS 27.2.1 arm64의 LibreOfficeDev 26.8.0.0.alpha0 빌드 `2c87e51eeaa2b413ff4ae097b2705eea1995d8e5`에서 `tracking_fixture()`로 만든 세 합성 DOCX를 비교했습니다. 기준기는 파일별 격리 프로필과 저장소의 NanumMyeongjo 글꼴만 지정한 Fontconfig로 실행했습니다. 각 헤드리스 변환 프로세스는 정상 종료했습니다. REA의 기존 Writer 설치본 관찰 자료를 대조했습니다. 이번 빌드에서 시도한 REA의 plist 분석은 macOS 프로세스 헬퍼의 Swift 모듈 캐시 쓰기가 거절돼 산출물을 얻지 못했습니다. [기존 Writer 관찰](../libreoffice-writer-rea.ko.md)
+
+0·1·3pt 모두 기준기와 읽기 미리보기에서 1쪽으로 나왔습니다. 대상 글자 순서와 줄 경계가 일치했고, 가로 글자 원점의 최대 오차는 0.10pt였습니다. 두 줄의 간격은 26pt였습니다. 비교 허용치는 쪽 크기 0.03pt, 가로 원점 0.45pt, 줄 간격 0.10pt였습니다. 두 엔진의 PDF 페인트 차이는 동일한 2배 래스터화의 비교 이미지에 남겼습니다. 보호 문단의 좌표와 픽셀은 Rust 편집 전후에 정확히 일치했습니다. 재열기한 버전의 글자 간격 속성과 캔버스가 저장 전과 일치했고 지원 케이스에서 LibreOffice 탐색과 실행 시도는 0회였습니다. 미지원 대조군은 각각 폴백을 시도했고 원본 바이트를 보존했습니다.
+
+세 파일의 PDF 생성 시간 중앙값은 LibreOffice에서 새 프로필 2,029ms, 같은 프로필로 새 프로세스를 실행했을 때 1,603ms였습니다. Rust 읽기 미리보기는 캐시 미적중 137ms, 적중 2.2ms였습니다. macOS의 기존 CGL 오프스크린 편집·저장·재열기 회귀도 통과했습니다. 자간이 있는 파일의 Windows·배포본 실행과 화면 표시 시간은 미측정입니다. `.build/docx-tracking/`에 합성 입력, 글꼴과 입력 해시, 비교 이미지, 추출 좌표와 실행 로그를 보존했습니다. 로컬 테스트는 `sh desktop/test-text-pixels.sh docx-rust`로 재현합니다.
+
+표·개체의 배치와 원본 보존, 인쇄·내보내기 및 기타 포맷은 [LibreOffice 대체 수용 목록](../libreoffice-replacement-acceptance.ko.md)에서 추적합니다.

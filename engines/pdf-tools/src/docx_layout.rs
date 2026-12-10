@@ -78,6 +78,8 @@ struct RunStyle {
     size: f32,
     color: [u8; 3],
     underline: bool,
+    #[serde(default)]
+    spacing: f32,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -93,17 +95,25 @@ struct Shaped {
     edges: Vec<f32>,
 }
 
-fn shape(face: &Face<'_>, text: &str, size: f32) -> Result<Shaped> {
+fn shape(face: &Face<'_>, text: &str, style: RunStyle) -> Result<Shaped> {
+    if !(0.0..=3.0).contains(&style.spacing) {
+        return Err(UNSUPPORTED.into());
+    }
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
     buffer.set_direction(rustybuzz::Direction::LeftToRight);
     buffer.guess_segment_properties();
     let output = rustybuzz::shape(face, &[], buffer);
-    let scale = size / face.units_per_em() as f32;
+    let scale = style.size / face.units_per_em() as f32;
     let mut clusters = HashMap::new();
     let mut glyphs = Vec::new();
     let mut pen = 0.0;
-    for (info, pos) in output.glyph_infos().iter().zip(output.glyph_positions()) {
+    let mut positions = output
+        .glyph_infos()
+        .iter()
+        .zip(output.glyph_positions())
+        .peekable();
+    while let Some((info, pos)) = positions.next() {
         let id = GlyphId(info.glyph_id as u16);
         let at = info.cluster as usize;
         let whitespace = text[at..].starts_with(char::is_whitespace);
@@ -116,8 +126,22 @@ fn shape(face: &Face<'_>, text: &str, size: f32) -> Result<Shaped> {
             x: pen + pos.x_offset as f32 * scale,
             y: pos.y_offset as f32 * scale,
         });
-        *clusters.entry(at).or_insert(0.0) += advance;
+        let width = clusters.entry(at).or_insert(0.0);
+        *width += advance;
         pen += advance;
+        if style.spacing != 0.0 {
+            let end = positions
+                .peek()
+                .map_or(text.len(), |(next, _)| next.cluster as usize);
+            if end != at {
+                // Tracked ligatures need a different layout.
+                if text[at..end].chars().count() != 1 {
+                    return Err(UNSUPPORTED.into());
+                }
+                *width += style.spacing;
+                pen += style.spacing;
+            }
+        }
     }
     let mut edges = vec![0.0];
     // Ligature clusters have one total advance. Divide it among their source
@@ -182,6 +206,7 @@ fn paragraph_lines<'a>(
         })
         .collect();
     let mut lines = Vec::new();
+    let tracked = paragraph.runs.iter().any(|run| run.style.spacing != 0.0);
     let mut first = 0;
     let mut start = 0;
     for hard_line in text.split('\n') {
@@ -190,7 +215,7 @@ fn paragraph_lines<'a>(
         for segment in overlapping(&segments, first, end) {
             let run = segment.run;
             let piece = &text[first.max(segment.first)..end.min(segment.end)];
-            let shaped = shape(&faces[run.style.font], piece, run.style.size)?;
+            let shaped = shape(&faces[run.style.font], piece, run.style)?;
             advances.extend(shaped.edges.windows(2).map(|pair| pair[1] - pair[0]));
         }
         let mut allowed = linebreaks(hard_line).map(|(at, _)| at).peekable();
@@ -215,6 +240,12 @@ fn paragraph_lines<'a>(
             }
             if to < advances.len() {
                 to = last_break.unwrap_or(to);
+                // Writer can keep a Hangul word together near a margin even
+                // when a syllable or trailing space does not fit. Use the
+                // compatibility renderer for tracked lines at those boundaries.
+                if tracked && !hard_line[..offsets[to]].ends_with(' ') {
+                    return Err(UNSUPPORTED.into());
+                }
             }
             if from == to {
                 return Err(UNSUPPORTED.into());
@@ -295,7 +326,7 @@ fn make_line<'a>(
             let shaped = shape(
                 &faces[run.style.font],
                 &text[first.max(segment.first)..end.min(segment.end)],
-                run.style.size,
+                run.style,
             )?;
             line.width += shaped.edges.last().unwrap();
             line.parts.push((run, shaped));
