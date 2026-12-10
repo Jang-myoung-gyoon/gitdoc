@@ -1,0 +1,174 @@
+name: Isolated external engine contracts
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/engine-contracts.yml'
+      - '.github/workflows/document-objects.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/macos-hangul-worker-cache.yml'
+      - '.github/actions/macos-hangul-worker/**'
+      - 'qa/engine_contracts/**'
+      - 'requirements*.txt'
+      - 'src/gitdoc/**'
+      - 'engines/**'
+      - 'hub/**'
+      - 'qa/release/web/**'
+      - 'desktop/**'
+      - 'apps/desktop/**'
+      - 'apps/local-web/**'
+      - 'packaging/**'
+      - 'tests/**'
+      - '*.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/engine-contracts.yml'
+      - '.github/workflows/document-objects.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/macos-hangul-worker-cache.yml'
+      - '.github/actions/macos-hangul-worker/**'
+      - 'qa/engine_contracts/**'
+      - 'requirements*.txt'
+      - 'src/gitdoc/**'
+      - 'engines/**'
+      - 'hub/**'
+      - 'qa/release/web/**'
+      - 'desktop/**'
+      - 'apps/desktop/**'
+      - 'apps/local-web/**'
+      - 'packaging/**'
+      - 'tests/**'
+      - '*.py'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-guard:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -B -m unittest qa.engine_contracts.test_product_guard -v
+
+  sqlite:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.11"
+      - name: Prepare pinned Python and synthetic repository checks
+        run: |
+          uv python install 3.12.14
+          uv venv --python 3.12.14 .contract-env
+          uv pip install --python .contract-env/bin/python -r requirements.txt -r requirements-mcp.txt
+      - name: Run the SQLite reference, mutation and guard probes
+        run: |
+          set -o pipefail
+          .contract-env/bin/python -B -m unittest qa.engine_contracts.test_sqlite \
+            qa.engine_contracts.test_product_guard -v 2>&1 | tee "$RUNNER_TEMP/sqlite-contract.log"
+      - name: Verify Python and Rust compatibility with synthetic repositories
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path engines/version-reader/Cargo.toml
+          cargo build --locked --manifest-path engines/version-reader/Cargo.toml
+          export GITDOC_VERSION_READER_BIN="$PWD/engines/version-reader/target/debug/gitdoc-version-reader"
+          export PYTHONPATH="$PWD/tests"
+          shasum -a 256 "$GITDOC_VERSION_READER_BIN"
+          .contract-env/bin/python -B -m unittest discover -s qa/engine_contracts/compatibility \
+            -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/sqlite-compatibility.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sqlite-engine-contract
+          path: |
+            ${{ runner.temp }}/sqlite-contract.log
+            ${{ runner.temp }}/sqlite-compatibility.log
+
+  rhwp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare the pinned rhwp and Python dependencies
+        run: |
+          archive="$RUNNER_TEMP/rhwp-v0.9.0-linux-x86_64.tar.gz"
+          curl --fail --location --retry 3 -o "$archive" "https://github.com/edwardkim/rhwp/releases/download/v0.9.0/rhwp-v0.9.0-linux-x86_64.tar.gz"
+          echo "837910d858162537f3f04b35ae8f5ad65fb42cc8e3582b1e174ce605b6ac7952  $archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/rhwp"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/rhwp"
+          rhwp="$(find "$RUNNER_TEMP/rhwp" -type f -name rhwp -print -quit)"
+          test -x "$rhwp"
+          echo "GITDOC_RHWP_CONTRACT_ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "DOCVERS_RHWP=$rhwp" >> "$GITHUB_ENV"
+          python -m pip install -r requirements.txt -r requirements-mcp.txt
+          .github/scripts/install_converter_packages.sh update office
+          .github/scripts/install_converter_packages.sh install office
+      - name: Run the pinned rhwp contract
+        run: |
+          set -o pipefail
+          python -B -m unittest qa.engine_contracts.test_rhwp -v 2>&1 | tee "$RUNNER_TEMP/rhwp-contract.log"
+      - name: Check physical HWP/HWPX editing and reopen
+        run: |
+          set -o pipefail
+          export DOCVERS_DB="$RUNNER_TEMP/rhwp-regressions.sqlite3"
+          export PYTHONPATH="$PWD/tests"
+          export DOCVERS_QA_ARTIFACTS="$RUNNER_TEMP/rhwp-evidence"
+          mkdir -p "$DOCVERS_QA_ARTIFACTS"
+          python -B -m unittest discover -s qa/engine_contracts/hangul_regressions -p 'test_*.py' -v \
+            2>&1 | tee "$RUNNER_TEMP/rhwp-regressions.log"
+      - name: Replay physical format conversions on synthetic files
+        run: |
+          set -o pipefail
+          export DOCVERS_DB="$RUNNER_TEMP/format-regression.sqlite3"
+          python -B -m unittest qa.engine_contracts.format_regressions.test_format_replay -v \
+            2>&1 | tee "$RUNNER_TEMP/format-regression.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rhwp-engine-contract
+          path: |
+            ${{ runner.temp }}/rhwp-contract.log
+            ${{ runner.temp }}/rhwp-regressions.log
+            ${{ runner.temp }}/format-regression.log
+            ${{ runner.temp }}/rhwp-evidence
+
+  hub-sqlite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - run: npm ci
+      - run: npm run build
+      - name: Run Hub contracts against a synthetic file database
+        run: |
+          set -o pipefail
+          npm run test:sqlite-contract 2>&1 | tee "$RUNNER_TEMP/hub-sqlite-contract.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hub-sqlite-contract
+          path: ${{ runner.temp }}/hub-sqlite-contract.log

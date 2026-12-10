@@ -24,6 +24,7 @@ from editing import WORD, office_blocks, open_package, parse_part, rewrite_packa
 from page_text import embedded_text
 from preview import preview_path
 import store
+from qa.engine_contracts.document_repository import document_repository
 from text_pixel_checkpoint import centered_line_offset, pixel_checkpoint
 
 
@@ -224,8 +225,7 @@ class WordRangePreservationTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas:
-            store.initialize()
+        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas, document_repository():
             store.set_desktop_review(False)
             path = Path(directory) / "line-end.docx"
             path.write_bytes(initial)
@@ -412,8 +412,7 @@ class WordRangePreservationTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas:
-            store.initialize()
+        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas, document_repository():
             store.set_desktop_review(False)
             path = Path(directory) / "mixed-runs.docx"
             path.write_bytes(original)
@@ -458,8 +457,8 @@ class SlideRangePreservationTests(unittest.TestCase):
             patch.object(Deck, "render", autospec=True, side_effect=capture),
             preview_cache,
             closing(CanvasSession()) as canvas,
+            document_repository(),
         ):
-            store.initialize()
             store.set_desktop_review(False)
             path = Path(directory) / "mixed-runs.pptx"
             path.write_bytes(original)
@@ -591,8 +590,7 @@ class SlideRangePreservationTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), closing(CanvasSession()) as canvas:
-            store.initialize()
+        ), closing(CanvasSession()) as canvas, document_repository():
             store.set_desktop_review(False)
             path = Path(directory) / "centered.pptx"
             path.write_bytes(initial)

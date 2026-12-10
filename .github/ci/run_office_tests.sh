@@ -14,39 +14,39 @@ esac
 
 case "$suite" in
   word-objects-tables-shapes)
-    PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python -m unittest -v \
+    PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python -B -m qa.engine_contracts.product_tests -- -v \
       test_document_objects.WordDocumentObjectTests.test_adjacent_tables_stay_distinct_in_saved_doc \
       test_document_objects.WordDocumentObjectTests.test_docx_table_width_options_round_trip_as_native_properties \
       test_document_objects.WordDocumentObjectTests.test_existing_adjacent_shapes_are_edited_by_source_address \
       test_document_objects.WordDocumentObjectTests.test_native_objects_save_reopen_and_render
     ;;
   word-objects-bridge)
-    PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python -m unittest -v \
+    PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python -B -m qa.engine_contracts.product_tests -- -v \
       test_document_objects.WordDocumentObjectTests.test_delete_selected_existing_table \
       test_document_objects.WordDocumentObjectTests.test_move_existing_objects_to_text_and_resize_through_the_bridge \
       test_document_objects.WordDocumentObjectTests.test_move_existing_page_objects_through_the_bridge \
       test_document_objects.WordDocumentObjectTests.test_paged_canvas_find_and_replace_keep_pending_text_and_undo
     ;;
   word-docx)
-    python -m unittest discover -s tests -p 'test_docx_*.py' -v
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p 'test_docx_*.py' -v
     ;;
   word-formats)
-    python -m unittest discover -s tests -p 'test_office_*.py' -v
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p 'test_office_*.py' -v
     ;;
   word-pixels)
     export DOCVERS_QA_RENDER_WORD=1 DOCVERS_QA_RENDER_PPTX=1
     failed=0
-    python -m unittest discover -s tests -p test_office_text_edit_style_ranges.py \
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_office_text_edit_style_ranges.py \
       -k '*WordRangePreservationTests.*rendered_and_reopened' -v || failed=1
-    python -m unittest discover -s tests -p test_docx_editor_selection.py \
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_docx_editor_selection.py \
       -k test_multiblock_font_and_size_save_and_render_reopened_docx -v || failed=1
     exit "$failed"
     ;;
-  slides) python -m unittest discover -s tests -p test_presentation_edit.py -v ;;
-  spreadsheet) python -m unittest discover -s tests -p test_additional_formats.py -k workbook -v ;;
+  slides) python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_presentation_edit.py -v ;;
+  spreadsheet) python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_additional_formats.py -k workbook -v ;;
   shared)
-    python -m unittest discover -s tests -p test_blank_documents.py -v
-    python -m unittest discover -s tests -p test_additional_formats.py -v
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_blank_documents.py -v
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_additional_formats.py -v
     ;;
   *) printf 'Unknown Office regression suite %s\n' "$suite" >&2; exit 2 ;;
 esac

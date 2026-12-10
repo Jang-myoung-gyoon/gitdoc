@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "engine_version": [
+    0,
+    9,
+    0
+  ],
+  "archives": {
+    "rhwp-v0.9.0-linux-x86_64.tar.gz": "837910d858162537f3f04b35ae8f5ad65fb42cc8e3582b1e174ce605b6ac7952",
+    "rhwp-v0.9.0-macos-aarch64.tar.gz": "5993462a26878b1e8c39cd93c2515d9c373d10e617d9e3ff7e8b9336efb11974"
+  },
+  "scaffold": "{\"version\":\"1\",\"blocks\":[]}",
+  "scaffold_sha256": "37ec8f4a641ceea6409dcd89e066b65d2f09c2ff29784d0b899323b178e670ae",
+  "original": "한글 저장 확인",
+  "updated": "한글 편집 확인",
+  "cases": {
+    "hwp_reopen": {
+      "extension": "hwp",
+      "expected": {
+        "format": "hwp5",
+        "pages": 1,
+        "text": [
+          "한글 편집 확인"
+        ],
+        "section": 0,
+        "has_columns": true
+      },
+      "input_sha256": "3c18c78fdd1e85df7098b86882e6154b750bf1773d37f4bff88fa1aeb56b7d0c",
+      "commands": [
+        "scaffold",
+        "convert",
+        "edit insert-text",
+        "edit replace-text --dry-run",
+        "edit replace-text",
+        "info",
+        "export-text",
+        "dump-pages"
+      ]
+    },
+    "hwpx_reopen": {
+      "extension": "hwpx",
+      "expected": {
+        "format": "hwpx",
+        "pages": 1,
+        "text": [
+          "한글 편집 확인"
+        ],
+        "section": 0,
+        "has_columns": true
+      },
+      "input_sha256": "7fa8ce0faacc360474a3ba09647614864a6f3501419fd2571270b39c0ac14064",
+      "commands": [
+        "scaffold",
+        "edit insert-text",
+        "edit replace-text --dry-run",
+        "edit replace-text",
+        "info",
+        "export-text",
+        "dump-pages"
+      ]
+    },
+    "no_match": {
+      "extension": "hwpx",
+      "find": "문서에 없는 문자열",
+      "expected": {
+        "error": "no_match"
+      },
+      "input_sha256": "7fa8ce0faacc360474a3ba09647614864a6f3501419fd2571270b39c0ac14064",
+      "commands": [
+        "scaffold",
+        "edit insert-text",
+        "edit replace-text --dry-run"
+      ]
+    },
+    "corrupt": {
+      "extension": "hwp",
+      "input": "not-an-ole-container",
+      "expected": {
+        "error": "document_edit_failed",
+        "cause": "nonzero_exit",
+        "exit_code": 1
+      },
+      "input_sha256": "f73b1663bbced2095de1f95708f57c32edfac9e3b0f72c3a62298343c6c56995",
+      "commands": [
+        "edit replace-text --dry-run"
+      ]
+    },
+    "unsupported": {
+      "extension": "txt",
+      "input": "plain-text",
+      "expected": {
+        "error": "document_edit_failed",
+        "cause": "nonzero_exit",
+        "exit_code": 1
+      },
+      "input_sha256": "2fee8e92250845894bd3dc8d0c0a1ed8a25416b9d43718089d6b402f67b3609d",
+      "commands": [
+        "edit replace-text --dry-run"
+      ]
+    },
+    "timeout": {
+      "extension": "hwpx",
+      "expected": {
+        "error": "document_edit_failed",
+        "cause": "timeout"
+      },
+      "equivalence": "injected process-boundary failure only",
+      "input_sha256": "7fa8ce0faacc360474a3ba09647614864a6f3501419fd2571270b39c0ac14064",
+      "commands": [
+        "scaffold",
+        "edit insert-text",
+        "edit replace-text --dry-run"
+      ]
+    }
+  },
+  "engine_commit": "c9095c5f67632e6721e800ccc7fb43ea49d26682"
+}

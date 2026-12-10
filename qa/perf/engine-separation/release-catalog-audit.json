@@ -1,0 +1,107 @@
+{
+  "unittest_exit": 0,
+  "guard_active": true,
+  "blocked_attempts": 0,
+  "events": [
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48303
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48390
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48413
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48426
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48431
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48436
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48438
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48443
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48446
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48451
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48453
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48455
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48460
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48462
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48465
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48467
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48471
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48476
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48480
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48485
+    }
+  ]
+}

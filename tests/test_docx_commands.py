@@ -20,6 +20,9 @@ from editing import (
 )
 from preview import BUNDLED_BIN, PreviewError, executable
 
+from qa.engine_contracts.document_repository import desktop_bridge_command
+from qa.engine_contracts.product_tests import GUARD_ENVIRONMENT_KEYS
+
 
 def fixture(*, protected=False):
     document = f"""
@@ -297,14 +300,7 @@ class DocxCommandTests(unittest.TestCase):
                                      "/usr/bin/true"], capture_output=True, timeout=10)
             if result.returncode:
                 self.skipTest("macOS disallows the converter's nested sandbox")
-        command = [sys.executable, "-m", "desktop.bridge"]
-        if direct:
-            command = [sys.executable, "-c", """
-import preview
-preview.converter_args = lambda args, macos_socket=None: args
-from desktop.bridge import main
-main()
-"""]
+        command = desktop_bridge_command(direct_render=direct)
         with tempfile.TemporaryDirectory(prefix="gitdoc-docx-qa-") as directory:
             folder = Path(directory)
             original = fixture()
@@ -315,7 +311,8 @@ main()
             Image.new("RGB", (60, 30), "#165ca4").save(image)
 
             env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TMPDIR", "DOCVERS_SOFFICE",
-                                                    "DOCVERS_FONT_DIRS", "SAL_USE_VCLPLUGIN", "SYSTEMROOT")
+                                                    "DOCVERS_FONT_DIRS", "SAL_USE_VCLPLUGIN", "SYSTEMROOT",
+                                                    *GUARD_ENVIRONMENT_KEYS)
                    if key in os.environ}
             env["HOME"] = str(folder)
             env["DOCVERS_DB"] = str(folder / "synthetic.sqlite3")

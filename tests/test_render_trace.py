@@ -19,6 +19,7 @@ from desktop.paged_editor import PagedEditor, docx_navigation_blocks
 import preview
 import render_trace
 import store
+from qa.engine_contracts.document_repository import document_repository
 
 ROOT = Path(__file__).resolve().parents[1]
 PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"
@@ -118,7 +119,7 @@ class RenderTraceTest(unittest.TestCase):
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
         ), patch.object(PagedEditor, "render", source_page), closing(CanvasSession()) as canvas:
             folder = Path(directory)
-            store.initialize()
+            self.enterContext(document_repository())
             store.set_desktop_review(False)
             source = folder / "trace.docx"
             source.write_bytes(harness().fixture(1))

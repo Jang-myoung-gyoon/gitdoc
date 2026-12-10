@@ -4,7 +4,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +14,7 @@ from lxml import etree
 from PIL import Image
 
 import store
+from qa.engine_contracts.document_repository import desktop_bridge_command, document_repository
 from blank_documents import blank_bytes, create_blank
 from desktop.bridge import edit
 from editing import modify_document, odt_edit_targets, open_package, parse_part, rewrite_package
@@ -54,7 +54,7 @@ class NativeODTTests(unittest.TestCase):
             original = folder / "synthetic.odt"
             original.write_bytes(source)
             database = folder / "odt.sqlite3"
-            with subprocess.Popen([sys.executable, "-B", "-m", "desktop.bridge"],
+            with subprocess.Popen(desktop_bridge_command(),
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                   env={**os.environ, "DOCVERS_DB": str(database)}) as bridge:
                 self.check_desktop_round_trip(bridge, original, checksum)
@@ -211,12 +211,11 @@ class NativeODTTests(unittest.TestCase):
         for data in (tracked_file, signed_file):
             with self.assertRaises(ValueError):
                 odt(data, changes=[{"id": 1, "text": "Refused"}])
-        with tempfile.TemporaryDirectory() as tmp, patch.object(store, "DATABASE", Path(tmp) / "odt.sqlite3"):
-            store.initialize()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(store, "DATABASE", Path(tmp) / "odt.sqlite3"), document_repository():
             fresh = create_blank("Atomic", "odt")
             doc, head = fresh["document_id"], fresh["version_id"]
             with self.assertRaises(ValueError):
                 edit(doc, "main", head, {"operation": "edit_odt", "changes": [{"id": 1, "text": "No save"}],
                      "commands": [command("edit_drawing", object=42, action="delete")]}, "Invalid target")
             with store.database(readonly=True) as db:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 1)
+                self.assertEqual(len(db.versions), 1)

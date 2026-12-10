@@ -10,7 +10,8 @@ const {chromium} = require('playwright');
 const fixtures = mkdtempSync(join(tmpdir(), 'gitdoc-browser-scroll-'));
 const server = spawn(process.env.PYTHON || 'python3', ['tests/browser_scroll_fixtures.py', fixtures], {
   stdio: ['ignore', 'pipe', 'inherit'],
-  env: {...process.env, PYTHONPATH: process.cwd(), DOCVERS_DB: join(fixtures, 'documents.sqlite3')},
+  env: {...process.env, PYTHONPATH: [process.env.PYTHONPATH, process.cwd()].filter(Boolean).join(require('node:path').delimiter),
+    DOCVERS_DB: join(fixtures, 'documents.sqlite3') },
 });
 const ready = new Promise((resolve, reject) => {
   createInterface({input: server.stdout}).once('line', line => resolve(JSON.parse(line)));

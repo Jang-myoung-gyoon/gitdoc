@@ -1,0 +1,118 @@
+"""Measure the historical and guarded Python suites on the same machine."""
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BASELINE = "58b6a0387059214d3bd2e0ad3d741fa3d36f2706"
+SUMMARY = re.compile(r"^Ran (\d+) tests? in .*|^OK(?: \(.*\))?$|^FAILED \(.*\)$", re.MULTILINE)
+CUSTOM_FIXTURES = (
+    "DOCVERS_NATIVE_HANGUL_QA_APP", "DOCVERS_NATIVE_HANGUL_QA_FIXTURES", "DOCVERS_NATIVE_HANGUL_QA_RANGE_FIXTURES",
+    "DOCVERS_NATIVE_HANGUL_QA_OUTPUT", "GITDOC_DOCX_RUST_EVIDENCE", "GITDOC_WORD_QA_ARTIFACTS",
+    "GITDOC_CONTRACT_ENGINE", "GITDOC_CONTRACT_PYTHON", "GITDOC_CONTRACT_RECORD",
+    "GITDOC_FORMAT_BASELINE", "GITDOC_REVISION_BASELINE",
+)
+
+
+def trial(profile, source, workspace, selection):
+    home = workspace / "home"
+    home.mkdir(parents=True)
+    data = workspace / "data"
+    data.mkdir()
+    temp = workspace / "tmp"
+    temp.mkdir()
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "AppData"),
+               LOCALAPPDATA=str(home / "AppData"), XDG_DATA_HOME=str(data), XDG_CACHE_HOME=str(workspace / "cache"),
+               XDG_CONFIG_HOME=str(workspace / "config"), XDG_STATE_HOME=str(workspace / "state"),
+               TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp),
+               PYTHONPYCACHEPREFIX=str(workspace / "bytecode"), PYTHONPATH="",
+               DOCVERS_DB=str(data / "synthetic.sqlite3"), DOCVERS_QA_ARTIFACTS=str(workspace / "artifacts"))
+    for variable in CUSTOM_FIXTURES:
+        env.pop(variable, None)
+    (workspace / "artifacts").mkdir()
+    evidence = workspace / "audit.json"
+    command = [sys.executable, "-B"]
+    if profile == "before":
+        command += ["-m", "unittest"]
+    else:
+        command += ["-m", "qa.engine_contracts.product_tests", "--evidence", str(evidence), "--"]
+    command += ["discover", "-s", "tests", *selection]
+    log = workspace / "test.log"
+    started = time.perf_counter()
+    with log.open("w", encoding="utf-8") as stream:
+        status = subprocess.run(command, cwd=source, env=env, stdout=stream,
+                                stderr=subprocess.STDOUT, check=False).returncode
+    elapsed = time.perf_counter() - started
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    audit = json.loads(evidence.read_text(encoding="utf-8")) if evidence.exists() else None
+    summary = [line for line in lines if SUMMARY.fullmatch(line)]
+    tests_ran = any(line.startswith("Ran ") and not line.startswith("Ran 0 ") for line in summary)
+    guard_passed = bool(audit and audit["guard_active"] and audit["blocked_attempts"] == 0)
+    passed = status == 0 and tests_ran and (profile == "before" or guard_passed)
+    return {"seconds": elapsed, "exit": status, "passed": bool(passed), "audit": audit,
+            "summary": summary, "failures": [line for line in lines if line.startswith(("ERROR:", "FAIL:"))]}
+
+
+def aggregate(samples):
+    if not all(sample["passed"] for sample in samples):
+        return {"p50": None, "p95": None}
+    values = sorted(sample["seconds"] for sample in samples)
+    return {f"p{percentile}": values[math.ceil(len(values) * percentile / 100) - 1]
+            for percentile in (50, 95)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repeats", type=int, default=9)
+    parser.add_argument("selection", nargs=argparse.REMAINDER, help="optional unittest discovery filters after --")
+    args = parser.parse_args()
+    if args.repeats < 1:
+        parser.error("repeats must be positive")
+    selection = args.selection[1:] if args.selection[:1] == ["--"] else args.selection
+    profiles = {"before": [], "after": []}
+    report = {
+        "baseline": BASELINE,
+        "candidate_base": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "selection": ["discover", "-s", "tests", *selection],
+        "repeats": args.repeats,
+        "cache": "Fresh Python bytecode, home, application cache and synthetic DB paths per trial. OS file cache retained.",
+        "measurement": "Sequential alternating trial order. Process start through exit. Nearest-rank percentiles in seconds.",
+        "profiles": profiles,
+    }
+    with tempfile.TemporaryDirectory(prefix="gitdoc-perf-") as directory:
+        root = Path(directory).resolve()
+        baseline = root / "baseline"
+        baseline.mkdir()
+        archive = root / "baseline.tar"
+        subprocess.run(["git", "archive", "--output", str(archive), BASELINE], cwd=ROOT, check=True)
+        with tarfile.open(archive) as packed:
+            packed.extractall(baseline, filter="data")
+        for index in range(args.repeats):
+            order = ("before", "after") if index % 2 == 0 else ("after", "before")
+            for profile in order:
+                source = baseline if profile == "before" else ROOT
+                sample = trial(profile, source, root / f"{profile}-{index + 1}", selection)
+                profiles[profile].append({"trial": index + 1, **sample})
+                print(f"{profile} trial {index + 1}: {sample['seconds']:.3f}s, exit {sample['exit']}", flush=True)
+                report["percentiles"] = {name: aggregate(samples) for name, samples in profiles.items()
+                                         if len(samples) == args.repeats}
+                args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return int(not all(sample["passed"] for samples in profiles.values() for sample in samples))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

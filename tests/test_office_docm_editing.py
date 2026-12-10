@@ -10,6 +10,7 @@ from zipfile import ZipFile
 from lxml import etree
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge
 from desktop.document_objects import word_tables
@@ -102,7 +103,7 @@ class DocmEditingTests(unittest.TestCase):
         database = patch.object(store, "DATABASE", self.folder / "docm.sqlite3")
         database.start()
         self.addCleanup(database.stop)
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(True)
 
     def register(self, data):

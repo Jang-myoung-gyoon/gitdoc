@@ -1,9 +1,4 @@
-"""Saved Hangul layout: cache identity, memory sessions, fallback reasons and engine contracts.
-
-Unit cases inject an in-process engine double; they must not reach SQLite, processes or the network.
-The contract case runs the same checks against the native worker when a built worker and the
-synthetic fixtures are configured (DOCVERS_NATIVE_HANGUL_WORKER, DOCVERS_NATIVE_HANGUL_QA_FIXTURES).
-"""
+"""Saved Hangul layout business rules and adapter protocol with synthetic doubles."""
 
 import hashlib
 import os
@@ -18,6 +13,7 @@ from PIL import Image
 import gitdoc_src  # noqa: F401
 from gitdoc.application.ports.layout import LayoutEngineError
 from gitdoc.application.use_cases.layout import SavedPageLayouts
+from qa.engine_contracts.layout_cases import check_engine
 from gitdoc.domain.layout import (
     CONVERTER_ENGINE, NATIVE_ENGINE, LayoutFallback, RenderedPage, geometry_matches,
 )
@@ -204,26 +200,8 @@ class SavedLayoutUnitTests(unittest.TestCase):
 class LayoutEngineContractTests(unittest.TestCase):
     """The double and the native worker answer open/render the same way."""
 
-    def check_engine(self, engine, extension, data):
-        self.assertIsInstance(engine.policy(), str)
-        self.assertTrue(engine.accepts(extension, data))
-        session = engine.open(extension, data, sha(data))
-        try:
-            first = session.render(1)
-            self.assertEqual(first.number, 1)
-            self.assertGreaterEqual(first.page_count, 1)
-            self.assertTrue(first.png.startswith(b"\x89PNG\r\n\x1a\n"))
-            with Image.open(BytesIO(first.png)) as image:
-                self.assertEqual(image.size, (first.width_px, first.height_px))
-            self.assertGreater(first.width_pt, 0)
-            self.assertGreater(first.height_pt, 0)
-            last = session.render(first.page_count + 1)
-            self.assertEqual(last.number, first.page_count)
-        finally:
-            session.close()
-
     def test_double_contract(self):
-        self.check_engine(FakeEngine(pages=(A4, A4)), "hwpx", b"synthetic")
+        check_engine(self, FakeEngine(pages=(A4, A4)), "hwpx", b"synthetic")
 
     def test_installed_worker_discovery_honors_an_explicit_override(self):
         from gitdoc.adapters.documents import hangul_worker
@@ -251,22 +229,6 @@ class LayoutEngineContractTests(unittest.TestCase):
         self.assertEqual(result.fallback, LayoutFallback.OUTSIDE_LIMITS)
         self.assertEqual(buffer.getvalue(), data)
         open_.assert_not_called()
-
-    def test_native_worker_contract(self):
-        from gitdoc.adapters.documents.hangul_layout import native_layout_engine
-
-        fixtures = os.environ.get("DOCVERS_NATIVE_HANGUL_QA_FIXTURES")
-        engine = native_layout_engine()
-        if engine is None or not fixtures:
-            self.skipTest("set DOCVERS_NATIVE_HANGUL_WORKER and DOCVERS_NATIVE_HANGUL_QA_FIXTURES on macOS")
-        for extension in ("hwp", "hwpx"):
-            single = Path(fixtures) / f"single.{extension}"
-            multi = Path(fixtures) / f"multi.{extension}"
-            if not multi.is_file():
-                multi = Path(fixtures) / f"table-shape.{extension}"
-            for path in (single, multi):
-                with self.subTest(fixture=path.name):
-                    self.check_engine(engine, extension, path.read_bytes())
 
 
 class LayoutEntrypointTests(unittest.TestCase):

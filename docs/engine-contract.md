@@ -3,20 +3,20 @@
 현재 Python 엔진(`mcp_server.py`, `docvers.py`, `store.py`의 sqlite3)이 외부에 보이는 동작을 기록한다. 이후 공식 `modelcontextprotocol/rust-sdk`의 rmcp 어댑터나 rusqlite 후보는 같은 계약 테스트를 그대로 통과해야 한다.
 
 - 등록 기준 공식 `origin/main`: `1e81bf3490ac1aebaf54530191e25a896808bb94` (작업 데이터 `main_sha`: `aa62bb63ead95070152c7dd6da65b693f8604c4d`)
-- 테스트: [`tests/test_engine_contract.py`](../tests/test_engine_contract.py)
+- 테스트: [`qa/engine_contracts/compatibility/test_engine_contract.py`](../qa/engine_contracts/compatibility/test_engine_contract.py)
 - 엔진: Python sqlite3. Rust·rusqlite 빌드 없이 실행된다.
 
 ## 실행
 
 ```sh
 # 현재 작업 트리
-python -m unittest discover -s tests -p test_engine_contract.py -v
+python -m unittest discover -s qa/engine_contracts/compatibility -p test_engine_contract.py -v
 
 # 설치본의 엔진 폴더와 번들 Python
 GITDOC_CONTRACT_ENGINE="<PACKAGED 표시가 있는 엔진 폴더>" \
 GITDOC_CONTRACT_PYTHON="<번들 python>" \
 GITDOC_CONTRACT_RECORD="$TMPDIR/gitdoc-contract.json" \
-python -m unittest discover -s tests -p test_engine_contract.py -v
+python -m unittest discover -s qa/engine_contracts/compatibility -p test_engine_contract.py -v
 ```
 
 테스트 실행 파일은 `mcp` 클라이언트 패키지(`requirements-mcp.txt`)가 있는 Python이어야 한다. 서버와 CLI는 `GITDOC_CONTRACT_PYTHON`으로 `-E -s -B` 격리 실행한다. `GITDOC_CONTRACT_RECORD`를 지정하면 엔진 경로, 패키지 여부, 원본 SHA, 플랫폼, 협상된 프로토콜 버전과 실행한 확인 목록을 JSON으로 남긴다.
@@ -68,7 +68,7 @@ python -m unittest discover -s tests -p test_engine_contract.py -v
 
 | 범위 | 상태 |
 | --- | --- |
-| 개발 체크아웃, macOS, 헤드리스 stdio·CLI | 이 테스트가 대상으로 함. 실행 결과는 그래프 검증 단계와 `core` CI 결과로 확인 |
+| 개발 체크아웃, macOS, 헤드리스 stdio·CLI | 이 테스트가 대상으로 함. 실행 결과는 격리 엔진 계약 CI 결과로 확인 |
 | 설치본(macOS `.app`, Windows) | `GITDOC_CONTRACT_ENGINE`/`GITDOC_CONTRACT_PYTHON`으로 실행할 수 있으나 이 변경에서는 실행하지 않음 |
 | Windows CLI 출력 | UTF-8 출력을 위해 테스트가 `-X utf8`을 추가함. 기본 콘솔 코드 페이지에서의 출력은 미검증 |
 | rmcp 어댑터, rusqlite 엔진 | 아직 없음. 후속 슬라이스에서 같은 테스트로 검증 |

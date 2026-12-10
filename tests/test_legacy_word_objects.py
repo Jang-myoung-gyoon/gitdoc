@@ -13,6 +13,7 @@ from editing import editable_office_blocks
 from extract import matches_format
 from test_legacy_word_tables import binary_fixture, sample
 import store
+from qa.engine_contracts.document_repository import document_repository
 
 
 class LegacyObjectModelTests(unittest.TestCase):
@@ -73,8 +74,7 @@ class LegacyObjectBridgeTests(unittest.TestCase):
             original.write_bytes(initial)
             session = CanvasSession()
             self.addCleanup(session.close)
-            with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"), document_repository():
                 doc = register(str(original), "Synthetic DOC pictures and shapes")
                 with store.database(readonly=True) as db:
                     base = store.find_document(db, doc)["current_id"]

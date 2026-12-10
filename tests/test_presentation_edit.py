@@ -15,6 +15,7 @@ from pptx.util import Inches
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from desktop.bridge import OPERATIONS
 from desktop.presentation import Deck, save
 
@@ -250,7 +251,7 @@ class SlideLifecycleTests(unittest.TestCase):
         data = save(original)
         input_path = folder / "source.pptx"
         input_path.write_bytes(data)
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(False)
         doc = OPERATIONS["register"](file=str(input_path), title="Synthetic slides")
         base = OPERATIONS["detail"](doc=doc)["branch"]["head_id"]

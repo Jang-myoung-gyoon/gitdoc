@@ -3,6 +3,7 @@ import base64
 import io
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,8 +12,39 @@ from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
 import preview
-import store
+import mcp_server as mcp
+import page_alignment
+from desktop import bridge
+from gitdoc import bootstrap
 from mcp_server import export_document, get_preview_info, list_visual_changes, register_document, server
+from qa.engine_contracts.memory_revisions import MemoryRevisions
+
+
+@contextmanager
+def mcp_document_repository():
+    repo = MemoryRevisions()
+
+    def read_database(**options):
+        return repo.transaction()
+
+    def read_version(db, document, version, fields):
+        return db.version(document, version, content="content" in fields)
+
+    with (
+        patch.object(bootstrap, "revision_transaction", repo.transaction),
+        patch.multiple(mcp,
+                       database=read_database,
+                       find_branch=lambda db, document, name: db.branch(document, name),
+                       read_history_page=lambda db, branch, limit, offset: db.history(branch, limit, offset),
+                       load_version=lambda db, document, version: db.version(document, version)),
+        patch.multiple(bridge,
+                       database=read_database,
+                       find_version=read_version,
+                       read_original=repo.content),
+        patch.multiple(page_alignment, database=read_database, find_version=read_version),
+        patch.object(mcp, "save_document_edit", wraps=mcp.save_document_edit) as save,
+    ):
+        yield save
 
 
 class DocumentToolTests(unittest.TestCase):
@@ -29,8 +61,7 @@ class DocumentToolTests(unittest.TestCase):
             def call(name, **arguments):
                 return asyncio.run(server.call_tool(name, arguments))[1]
 
-            with patch.object(store, "DATABASE", folder / "documents.sqlite3"):
-                store.initialize()
+            with mcp_document_repository() as save:
                 base = call("register_document", file_path=str(source), title="Move PDF fixture")["version"]
                 document_id, version_id = base["document_id"], base["id"]
 
@@ -54,8 +85,14 @@ class DocumentToolTests(unittest.TestCase):
                     ):
                         submit(edit)
                 self.assertEqual(call("list_versions", document_id=document_id), history)
+                self.assertEqual(save.call_count, 2)
+                save.reset_mock()
 
                 draft = submit({"operation": "move", "page": 1, "destination": 3})
+                save.assert_called_once()
+                self.assertEqual(save.call_args.args[:5],
+                                 (document_id, "main", version_id, {"operation": "move", "page": 1, "destination": 3},
+                                  "Move PDF page"))
                 self.assertEqual(draft["status"], "pending")
                 self.assertEqual(draft["base_id"], version_id)
                 self.assertEqual((draft["page_base_count"], draft["page_insert_before"],
@@ -77,9 +114,7 @@ class DocumentToolTests(unittest.TestCase):
             with PdfWriter() as writer:
                 writer.add_blank_page(width=60, height=80)
                 writer.write(source)
-            with patch.object(store, "DATABASE", folder / "documents.sqlite3"), \
-                    patch.object(preview, "CACHE", folder / "previews"):
-                store.initialize()
+            with mcp_document_repository(), patch.object(preview, "CACHE", folder / "previews"):
                 base = register_document(str(source), "PDF fixture")["version"]
                 doc, before = base["document_id"], base["id"]
                 edited = asyncio.run(server.call_tool("edit_revision", {

@@ -13,6 +13,7 @@ from desktop.bridge import CanvasSession, detail, register, save_file
 from desktop.paged_editor import PagedEditor, color_docx_span, docx_navigation_blocks
 from editing import WORD, XML_SPACE, open_package, parse_part, rewrite_package
 import store
+from qa.engine_contracts.document_repository import document_repository
 
 
 W = f"{{{WORD}}}"
@@ -231,7 +232,7 @@ class DocxEditorSelectionTests(unittest.TestCase):
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
         ), closing(CanvasSession()) as canvas:
             folder = Path(directory)
-            store.initialize()
+            self.enterContext(document_repository())
             store.set_desktop_review(False)
             source = folder / "font-selection.docx"
             source.write_bytes(original)
@@ -265,7 +266,7 @@ class DocxEditorSelectionTests(unittest.TestCase):
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
         ), closing(CanvasSession()) as canvas:
             folder = Path(directory)
-            store.initialize()
+            self.enterContext(document_repository())
             store.set_desktop_review(False)
             source = folder / "selection.docx"
             source.write_bytes(original)

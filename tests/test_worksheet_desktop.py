@@ -12,6 +12,7 @@ from lxml import etree
 from office_oxide import XlsxWriter
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from app import app
 from blank_documents import blank_bytes
 from delimited import TABLE_NAME
@@ -256,7 +257,7 @@ class WorksheetDesktopTests(unittest.TestCase):
         database = patch.object(store, "DATABASE", self.folder / "gitdoc-ui-qa.sqlite3")
         database.start()
         self.addCleanup(database.stop)
-        store.initialize()
+        self.enterContext(document_repository())
 
     def register(self, extension, source):
         path = self.folder / f"source.{extension}"
