@@ -2051,13 +2051,22 @@ class PagedEditor:
                     if (right * width * 96 / 72 > area["x"] + area["width"] + 1
                             or bottom * height * 96 / 72 > area["y"] + area["height"] + 1):
                         raise ValueError(object_move.SIZE)
-                before = preview_path(extension, self.current_key, lambda: self.data,
-                                      **({"hangul_editor": direct_hangul_layout}
-                                         if extension in HANGUL_EXTENSIONS else {}))
-                def page_text(path):
-                    return normalized("".join(value for line in embedded_text(path, number) for value, _ in line))
-                if page_text(before) != page_text(pdf):
-                    raise ValueError(object_move.SIZE)
+                if native_frame:
+                    # The native frame has no PDF. Compare the page text in the
+                    # shared layout result with the committed page instead.
+                    def object_text(items):
+                        return normalized("".join(item["text"] for item in items))
+                    if object_text(self.page_objects) != object_text(objects):
+                        raise ValueError(object_move.SIZE)
+                else:
+                    before = preview_path(extension, self.current_key, lambda: self.data,
+                                          **({"hangul_editor": direct_hangul_layout}
+                                             if extension in HANGUL_EXTENSIONS else {}))
+                    def page_text(path):
+                        return normalized("".join(value for line in embedded_text(path, number)
+                                                  for value, _ in line))
+                    if page_text(before) != page_text(pdf):
+                        raise ValueError(object_move.SIZE)
             elif ("paragraph", destination) not in movement_boxes:
                 raise ValueError(object_move.BOUNDARY)
         page_shapes = [

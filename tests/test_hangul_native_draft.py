@@ -93,6 +93,22 @@ class NativeDraftFrames(unittest.TestCase):
                     self.assertTrue(handles[0]["resize"])
                     left, top, right, bottom = handles[0]["box"]
                     self.assertTrue(0 < left < right < 1 and 0 < top < bottom < 1)
+                    # Committing a canvas resize drag uses the native frame,
+                    # which has no PDF preview to compare the page text with.
+                    original = editor.data
+                    texts = [item["text"] for item in second["objects"]]
+                    resized = editor.page(2, operation="move_page_object", value={
+                        "digest": second["edit_digest"], "layout": second["move_layout"],
+                        "kind": "shape", "address": [0, 1, 0], "size_delta": [.05, 0]})
+                    self.assertIn("native_frame", resized)
+                    self.assertEqual(resized["page"], 2)
+                    self.assertEqual([item["text"] for item in resized["objects"]], texts)
+                    old_width = second["shapes"][0]["size"][0]
+                    new_width = resized["shapes"][0]["size"][0]
+                    self.assertGreater(new_width, old_width)
+                    self.assertNotEqual(editor.data, original)
+                    with closing(paged_editor.PagedEditor(path.suffix[1:], editor.data)) as reopened:
+                        self.assertEqual(reopened.page(2)["shapes"][0]["size"][0], new_width)
 
     def test_reflow_with_inline_table_host_uses_resident_fragments(self):
         with TemporaryDirectory() as directory:
