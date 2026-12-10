@@ -88,7 +88,8 @@ class HangulContinuousPagesTests(unittest.TestCase):
                     "target": {"id": body["id"]}, "text": "새본문 2 가나다",
                 })
                 self.assertEqual(edited["text_backend"], "native-rhwp")
-                checkpoint = canvas.working.data
+                checkpoint = canvas.working.final_data()
+                history = (canvas.working.position, len(canvas.working.states))
                 with olefile.OleFileIO(io.BytesIO(checkpoint)) as source:
                     self.assertEqual(source.openstream("PrvText").read().decode("utf-16le"), "\r\n")
                 edit = {"address": edited["tables"][0]["address"], "coordinate": [0, 0],
@@ -96,12 +97,16 @@ class HangulContinuousPagesTests(unittest.TestCase):
                 with patch.object(paged_editor, "rhwp", corrupt_preview):
                     with self.assertRaisesRegex(ValueError, paged_editor.UNSAFE_CELL):
                         canvas.page(number=2, operation="edit_inline_cell", value=edit)
-                self.assertEqual(canvas.working.data, checkpoint)
+                self.assertEqual((canvas.working.position, len(canvas.working.states)), history)
+                self.assertEqual(canvas.working.final_data(), checkpoint)
 
                 def cells(page):
                     return [cell["inline"]["text"] for cell in page["tables"][0]["cells"]]
 
                 expected = ["Q셀20", "셀21", "셀22", "셀23"]
+                refreshed = canvas.page(number=2)
+                self.assertEqual(cells(refreshed), ["셀20", *expected[1:]])
+                edit.update(digest=refreshed["edit_digest"], address=refreshed["tables"][0]["address"])
                 self.assertEqual(cells(canvas.page(number=2, operation="edit_inline_cell", value=edit)), expected)
                 self.assertEqual(cells(canvas.page(number=2, operation="undo")), ["셀20", *expected[1:]])
                 self.assertEqual(cells(canvas.page(number=2, operation="redo")), expected)
