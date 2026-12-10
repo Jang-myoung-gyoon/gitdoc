@@ -128,6 +128,26 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(cases[NATIVE], original_cases[NATIVE])
         self.assertEqual(cases[AMBIGUOUS]["stage"], "find-soffice")
 
+    def test_guest_hook_restores_missing_native_inputs_from_seeded_versions(self):
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "case_ids": [NATIVE]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        original = self.read_receipt()
+        native = original["cases"][NATIVE]
+        supported = native["source"]
+        saved = bridge.edit(supported["document_id"], supported["branch"], supported["initial_version_id"],
+                            native["action"], "QA same-length input")
+        for source in (native["source"], native["unsupported"]):
+            (self.job / source["path"]).unlink()
+
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_receipt(), original)
+        for source in (native["source"], native["unsupported"]):
+            self.assert_original(source)
+        self.assert_head(supported, 2, saved["id"])
+        self.assert_head(native["unsupported"], 1, native["unsupported"]["initial_version_id"])
+
     def test_fallback_actions_use_native_ids_and_preserve_originals(self):
         unique_pptx, duplicate_pptx = fallback_seed(1), fallback_seed(2)
 
@@ -143,12 +163,14 @@ class PrepareTests(unittest.TestCase):
         def convert(extension, target, data):
             expected, output = conversions.pop(0)
             self.assertEqual((extension, target, data), expected)
+            self.assertEqual(os.environ["DOCVERS_SOFFICE"], "/usr/bin/true")
             return output
 
         cases = {}
-        with (patch("ppt_cases.executable", return_value="/usr/bin/true"),
+        with (patch("ppt_cases.executable", return_value=os.path.relpath("/usr/bin/true")),
               patch("ppt_cases.convert_format", side_effect=convert)):
-            prepare_ppt(self.job, cases)
+            launch = prepare_ppt(self.job, cases)
+        self.assertEqual(launch["DOCVERS_SOFFICE"], "/usr/bin/true")
         self.assertEqual(conversions, [])
         for case, converted, count in ((ROUNDTRIP, unique_pptx, 1), (AMBIGUOUS, duplicate_pptx, 2)):
             evidence = cases[case]
@@ -191,13 +213,25 @@ class PrepareTests(unittest.TestCase):
             with patch("ppt_cases.convert_format", side_effect=[binary, PreviewError("conversion failed")]):
                 prepare_ppt(self.job, cases, {ROUNDTRIP})
             self.assertEqual(cases[ROUNDTRIP]["stage"], "ppt-to-pptx")
+            source = cases[ROUNDTRIP]["source"]
+            self.assert_original(source)
+            self.assertEqual(cases[ROUNDTRIP]["action"]["changes"][0]["text"], LONGER)
             fixture = cases[ROUNDTRIP]["binary_fixture"]
-            self.assertEqual((self.job / fixture["path"]).read_bytes(), binary)
+            (self.job / fixture["path"]).unlink()
             with patch("ppt_cases.convert_format", return_value=authoring) as converter:
                 prepare_ppt(self.job, cases, {ROUNDTRIP})
                 converter.assert_called_once_with("ppt", "pptx", binary)
         self.assertEqual(cases[ROUNDTRIP]["status"], "prepared")
+        self.assertEqual(cases[ROUNDTRIP]["source"], source)
         self.assert_original(cases[ROUNDTRIP]["source"])
+
+        (self.job / source["path"]).unlink()
+        seed_path = self.job / cases[ROUNDTRIP]["authoring_seed"]["path"]
+        seed_path.unlink()
+        with patch("ppt_cases.convert_format", side_effect=AssertionError("unexpected reconversion")):
+            prepare_ppt(self.job, cases, {ROUNDTRIP})
+        self.assert_original(source)
+        self.assertEqual(seed_path.read_bytes(), authoring)
 
     def test_hook_rejects_database_outside_job(self):
         result = self.run_hook(self.job.parent / "outside.sqlite")
