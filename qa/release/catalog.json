@@ -3238,6 +3238,41 @@
       }
     },
     {
+      "id": "editor.odt.native-text-save",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["odt"],
+      "entry_point": "본문 편집 → 수정안 저장 → 버전 목록에서 재열기",
+      "fixture": "제목·문자 스타일·내부 책갈피 링크·PNG가 있는 합성 styled-linked-image.odt",
+      "steps": [
+        "설치본에서 시작 버전을 열고 제목·끝 문단 화면, 스타일, 그림, 링크 대상과 원본 해시를 기록",
+        "수량 12개의 12를 18로 바꾸고 ODT 새 버전을 저장한 뒤 닫았다가 버전 목록에서 재열기",
+        "원본 버전 재열기 및 두 버전의 ODT 패키지 대조",
+        "문단 또는 서식 경계를 넘는 치환과 검증 기록이 없는 조합을 저장하고 차단을 확인"
+      ],
+      "expected_target": "새 ODT 버전에서 18에 원래 문자 스타일이 적용되고 외부 변환 호출이 없음",
+      "expected_unchanged_neighbor": "제목과 끝 문단 화면·스타일, 그림·책갈피·패키지 참조, 대상 밖 XML과 패키지 항목, 이전 버전 원본",
+      "evidence": [
+        "설치본 식별자, 기준 SHA, 픽스처 해시, 화면 비교",
+        "패키지 대조, 버전 ID, 원본 해시, 저장 차단 결과",
+        "외부 변환기 진입점, 자식 프로세스 및 변환 서비스 호출 기록"
+      ],
+      "source_evidence": [
+        "src/gitdoc/adapters/documents/odt.py#edit_odt",
+        "apps/desktop/native/src/office_editor.rs",
+        "apps/desktop/native/src/screen.rs"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_odt_native_text.py"],
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "ODT 내장 읽기 경로에서 macOS와 Windows 설치본별로 화면·패키지·원본 보존, 저장 차단 및 변환 미호출 증거를 수집한다."
+      }
+    },
+    {
       "id": "editor.word.track-create",
       "surface": [
         "desktop"

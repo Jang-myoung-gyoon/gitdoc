@@ -2955,7 +2955,7 @@ impl GitDoc {
                         || (!form.selected_pdf_pages.is_empty() && page_count > 0))
                     && (form.action != Action::SplitBranch || form.confirmed)
                     && (form.mode != "blocks" || if form.find_mode {
-                        !form.find.is_empty() && form.find != form.replacement
+                        form.office.is_some() && !form.find.is_empty() && form.find != form.replacement
                     } else { form.office.as_ref().is_some_and(Editor::has_changes) });
                 ui.horizontal(|ui| {
                     save = ui.add_enabled(valid, Button::new(match form.action {
@@ -3049,9 +3049,9 @@ impl GitDoc {
                 Action::Edit => {
                     args["fields"] = match form.mode.as_str() {
                         "blocks" if !form.find_mode => form.office.as_ref().map(Editor::fields).unwrap_or_default(),
-                        "blocks" => {
-                            json!({"find":form.find,"replacement":form.replacement})
-                        }
+                        "blocks" => form.office.as_ref()
+                            .map(|editor| editor.replacement_fields(&form.find, &form.replacement))
+                            .unwrap_or_default(),
                         "pdf_text" => form
                             .pdf_text
                             .as_ref()

@@ -53,6 +53,18 @@ impl Editor {
         !self.changes.is_empty() || !self.formatting.is_empty() || !self.commands.is_empty()
     }
 
+    fn is_odt(&self) -> bool {
+        self.blocks.first().is_some_and(|block| block.odt)
+    }
+
+    pub fn replacement_fields(&self, find: &str, replacement: &str) -> Value {
+        if self.is_odt() {
+            json!({"operation": "edit_odt_native_text", "find": find, "replacement": replacement})
+        } else {
+            json!({"find": find, "replacement": replacement})
+        }
+    }
+
     pub fn fields(&self) -> Value {
         let changes: Vec<_> = self
             .blocks
@@ -74,7 +86,9 @@ impl Editor {
                 Some(change)
             })
             .collect();
-        if self.commands.is_empty() {
+        if self.is_odt() && self.commands.is_empty() && self.formatting.is_empty() {
+            json!({"operation": "edit_odt_native_text", "changes": changes})
+        } else if self.commands.is_empty() {
             json!({"operation": "edit_blocks", "changes": changes})
         } else if changes.is_empty() {
             json!({"operation": "edit_odt", "commands": self.commands})
@@ -335,6 +349,22 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odt_body_text_uses_the_preservation_gate() {
+        let mut editor = Editor::new(&json!([{
+            "id": 2, "section": "본문", "text": "수량 12개", "format": "odt", "top_level": true
+        }]));
+        editor.changes.insert(2, "수량 18개".into());
+        assert_eq!(
+            editor.fields(),
+            json!({"operation": "edit_odt_native_text", "changes": [{"id": 2, "text": "수량 18개"}]})
+        );
+        assert_eq!(
+            editor.replacement_fields("12", "18"),
+            json!({"operation": "edit_odt_native_text", "find": "12", "replacement": "18"})
+        );
+    }
 
     #[test]
     fn odt_editor_controls_submit_native_formatting_and_objects() {
