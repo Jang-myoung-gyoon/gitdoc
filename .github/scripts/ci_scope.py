@@ -29,24 +29,23 @@ BROWSER_IMAGE_FILES = (
 SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_ONLY = (
     ".github/workflows/desktop-updates.yml",
-    "desktop/native/src/updates.rs", "desktop/update_windows.py", "desktop/windows-update.ps1",
+    "apps/desktop/native/src/updates.rs", "desktop/update_windows.py", "desktop/windows-update.ps1",
     "packaging/check-windows-update.ps1", "packaging/test-windows-update.ps1",
     "packaging/test-sparkle.sh", "tests/test_desktop_updates.py",
 )
 AREA_PATHS = {
     "graph": ("dev/langgraph/*",),
-    "browser": ("app.py", "browser_viewer.py", "static/*", "templates/*",
+    "browser": ("app.py", "browser_viewer.py", "src/gitdoc/entrypoints/web/*", "apps/local-web/*",
                 "tests/test_browser_*", "tests/browser_scroll_fixtures.py", "delimited.py", "workbook.py",
                 *BROWSER_IMAGE_ONLY_FILES),
-    "desktop": ("desktop/native/*", "desktop/GitDoc.swift", "desktop/OCR.swift",
-                "desktop/Info.plist", "desktop/icons/*"),
-    "native_pdf": ("desktop/native/Cargo.*", "desktop/native/build.rs",
-                   "desktop/native/src/bin/gitdoc-pdf.rs", "desktop/native/src/pdf*.rs",
-                   "desktop/native/src/docx_layout.rs", "desktop/docx_layout.py",
+    "desktop": ("apps/desktop/*",),
+    "native_pdf": ("apps/desktop/native/Cargo.*", "apps/desktop/native/build.rs",
+                   "engines/pdf-tools/*", "apps/desktop/native/src/pdf*.rs", "desktop/docx_layout.py",
                    "pdf_*.py", "tests/test_mcp_document_tools.py", "tests/test_docx_rust_layout.py"),
     "pdf": ("pdf_*.py", "tests/test_pdf_*.py", "tests/test_page_*.py",
             "tests/test_recorded_insertions.py", "tests/test_mcp_document_tools.py"),
     "hangul": ("desktop/document_objects.py", "desktop/exporting.py", "desktop/hangul_*.py",
+               "engines/hangul-native/*",
                "tests/test_document_objects.py", "tests/test_hangul_*.py", "tests/test_blank_documents.py"),
     "office": ("desktop/document_objects.py", "desktop/exporting.py",
                "desktop/presentation.py", "delimited.py", "workbook.py",
@@ -55,7 +54,9 @@ AREA_PATHS = {
                "tests/test_presentation_edit.py"),
     "core": ("desktop/agent_setup.py", "desktop/bug_report.py", "tests/test_branch_*.py",
              "tests/test_agent_setup.py", "tests/test_bug_report.py", "tests/test_desktop_review.py",
-             "tests/test_font_policy.py", "tests/test_engine_contract.py", ".agents/skills/*"),
+             "tests/test_font_policy.py", "tests/test_engine_contract.py", ".agents/skills/*",
+             "tests/test_entrypoint_integration.py", "tests/test_layout_*.py",
+             "engines/version-reader/*"),
 }
 
 

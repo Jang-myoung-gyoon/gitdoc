@@ -23,6 +23,91 @@
 
 각 후속 단계는 새로 갱신한 공식 main의 별도 작업 트리에서 시작한다. 2049 또는 2050이 착지하면 후보 diff를 다시 비교하고 테스트와 측정 근거를 이어받는다. 첫 단계의 어댑터에는 기존 DB 초기화, 버전 객체, 저장 트랜잭션에 결합된 조회 SQL이 포함된다. 조회·브랜치 호출자를 사용하는 포트의 전환 시점은 2단계다. `docvers.py`는 그래프가 찾는 기존 실행 파일이며 현재 등록과 커밋 핸들러에서 조립 코드로 위임한다. CLI 파서, 옵션, 파일 추적·출력과 남은 명령은 같은 실행 경로에 있다.
 
+## 4단계 진입점과 패키지 검증
+
+| 경로 | 소유권과 실행 경로 |
+| --- | --- |
+| `src/gitdoc/entrypoints/desktop_bridge/` | `desktop/bridge.py`가 위임하는 Python 데스크톱 JSONL 루프와 작업 핸들러 |
+| `src/gitdoc/entrypoints/web/` | `app.py`가 위임하는 Flask 라우트와 템플릿·정적 자산. `apps/local-web/`의 Axum 런타임은 같은 Flask 앱을 로컬 백엔드로 사용한다. |
+| `src/gitdoc/entrypoints/cli/`, `src/gitdoc/entrypoints/mcp/` | CLI 파서와 명령, MCP 도구 스키마와 표준 입출력. 기존 `docvers.py`와 `mcp_server.py`가 각각 위임한다. |
+| `apps/desktop/macos/`, `apps/desktop/native/` | macOS Swift 시작·업데이트·OCR, Rust 데스크톱 화면·입력·앱 조립 |
+| `engines/` | Hangul JSONL 워커, PDF 편집·DOCX 레이아웃 도구, SQLite 버전 도구. PDF/DOCX 도구와 데스크톱 빌드는 같은 Cargo 잠금 파일을 사용한다. |
+
+기준 `c048458b3c13f4083c3dfade98193c08dd93ba2e`와 후보에 합성 CSV 두 개정이 든 같은 SQLite 스냅샷을 사용했다. CLI 6개 호출의 종료값과 출력, 데스크톱 JSONL의 응답과 문서 diff, Flask 8개 URL의 상태와 본문, MCP 초기화·도구 스키마·비교 결과, 실행 후 SQLite 덤프가 일치했다. Flask HTML에서 세션별 검토·붙여넣기 토큰을 정규화했고, 표준 Flask 회귀 재생도 기준과 후보에서 각각 통과했다. Python 진입점 QA와 계층 의존성 검사, 데스크톱 Rust 테스트 129개, SQLite 버전 도구의 Rust 테스트 3개 및 Python 대조 8개, PDF 14개와 DOCX 11개가 통과했다.
+
+배포 그래프 테스트에서는 패키지 캐시·릴리스 검사 등 22개가 통과했다. 원격 `origin/main` 갱신이 필요한 그래프 시나리오 2개는 샌드박스에서 실행이 중단됐다.
+
+| 환경 | 확인 결과 |
+| --- | --- |
+| macOS arm64 | Swift 개발·Sparkle 런처와 OCR, Rust 데스크톱·PDF 워커를 빌드했다. 개발 번들의 코드 서명과 엔진 경로 확인이 통과했다. 별도로 조립한 설치 경로에서 Python 모듈 95개, 정적 자산, JSONL 등록·렌더링, CLI 재조회, MCP 표준 입출력, PDF 워커 호출이 통과했다. 공식 DMG 조립은 Sparkle 캐시로 재시도한 뒤 고정 rhwp 소스 다운로드의 DNS 단계에서 중단돼 설치·업데이트 검증이 남았다. |
+| Windows x64 | 설치 및 업그레이드 CI에 새 경로를 연결했다. 로컬 macOS 작업 트리에서 Windows 설치·업데이트는 미실행이다. |
+| Axum | CI에서 같은 합성 DB로 Flask/Axum HTTP 계약을 재생한다. 로컬에서는 Cargo의 crates.io DNS 조회와 루프백 바인딩이 제한돼 Axum 실행이 남았다. |
+
+## 5~7단계 공통 조판·Rust 의존 경계·종합 검사
+
+이번 그래프 로직 작업의 기준은 `cb4f2264e75a62a1ec6a453ec9d952dde8dd81cc`이다. 선행 통합 후보 `9db837e2bf891d77a3b62b91499185556117f094`와 `ed1795803f2616c36275a54915be6d57e485af61`가 포함됐으며, 로컬 `origin/main` `4590885c07986fc3ad46ffa26ee42e36169151ba`가 기준의 조상임을 확인했다.
+
+### 5단계 공통 조판
+
+저장본은 콘텐츠 SHA-256, 형식, 워커 바이너리와 글꼴 정책을 키로 삼는다. `SavedPageLayouts`는 버전별 워커를 최대 두 개 유지하고 쪽 결과를 재사용한다. 원본 SHA를 확인하고 워커를 연다. `savedPdf`는 PNG와 같은 rhwp 화면 조판 트리를 Skia PDF로 기록해 검색 가능한 글자와 쪽 크기를 보존한다. PDF는 같은 키로 원자적으로 발행한다. 웹 PNG·PDF의 `X-GitDoc-Layout`, 웹·MCP의 미리보기 메타데이터, 데스크톱 저장본 응답의 `layouts`에 백엔드나 폴백 사유가 담긴다. 두 버전 정렬 비교는 PDF의 쪽 쌍을 사용한다. 지원되지 않는 파일은 원본을 유지하며 변환기 경로로 넘어간다.
+
+단일 데스크톱 저장본은 워커 PNG를 읽고, 편집 캔버스는 같은 조판 결과에서 글리프, 커서, 표와 도형 좌표를 받는다. 편집 리비전, 선택 영역과 IME 조합은 별도 워커 세션에 유지된다. HWP에서 본문을 바꾸지 않은 글자 크기 범위는 워커에서 적용한 뒤 `DocInfo`와 대상 섹션만 교체한다. 교체 전후 HWP 스트림을 확인하고 다음 프레임은 메모리에 있는 확정 리비전에서 만든다.
+
+### 6단계 Rust 의존 방향
+
+| 크레이트 | 배정 |
+| --- | --- |
+| `engines/version-reader` | 버전 무결성과 델타는 도메인, 저장소 계약은 포트, 버전 조회는 유스케이스, SQLite와 CLI는 바깥 계층 |
+| `engines/hangul-native` | 본문 범위 검증은 도메인, 글자 크기 적용은 포트와 유스케이스, rhwp·Skia·초안 메모리 세션은 어댑터, stdio는 진입점 |
+| `engines/pdf-tools` | PDF 작업과 DOCX 레이아웃은 어댑터, 바이너리 시작은 진입점 |
+| `apps/desktop/native` | 쪽 배치와 프레임 리비전·입력 세대 판정은 도메인, 브리지·래스터·글꼴·인쇄는 어댑터, eframe 화면은 진입점 |
+| `apps/local-web` | 읽기 경로 판정은 도메인, Axum과 로컬 프록시는 진입점 |
+
+구조 검사는 모든 Rust 소스의 계층 배정을 요구한다. 합성 위반으로 안쪽 계층의 SQLite, rhwp 등 외부 크레이트 및 OS 입출력 접근, 어댑터의 진입점 접근, 미등록 파일을 검출한다. 범위 유스케이스는 메모리 대역으로 전체 입력 검증이 적용보다 앞서는지 검사한다. 버전 도구의 메모리 대역과 인메모리 SQLite는 같은 조회 계약을 실행한다.
+
+### 7단계 검사 연결과 결과
+
+CI의 출시 카탈로그 작업에 Python·Rust 의존 검사, core 묶음에 미리보기와 실제 진입점 회귀를 연결했다. 선행 진입점 검사의 MCP 호출 이름 충돌과 CLI 체크아웃 파일 선택을 수정해 웹·데스크톱·CLI·MCP에서 저장, 초안 승인, 비교와 내보내기까지 재생했다.
+
+#### 연속 작업 통합 재검증
+
+이번 로직 작업 트리의 앵커 `af7fd9a11ae4f4be38d9e9a41824f674eb660839`에는 선행 통합 후보 `9db837e2bf891d77a3b62b91499185556117f094`와 비교 기준 `bcf60b5cfa74b981c3884b9d3068a41d3cedf8e9`가 포함된다. 그래프가 `fd33462a508eb244d55d275c83a8457893a04817`에서 빌드한 macOS arm64 워커와 데스크톱은 앵커의 소스와 일치한다.
+
+글자 보존 검사는 확정 리비전의 저장 바이트를 `final_data()`에서 읽는다. macOS 네이티브 경로에서는 캔버스의 RGBA 프레임·글리프·기준선·서식을 같은 응답에서 읽고, 호환 경로에서는 PNG와 PDF 텍스트를 대조한다. HWPX의 인접한 독립 효과 요소 순서가 달라도 글자별 속성값과 이동한 줄의 렌더링 효과를 검증한다. macOS 출시 작업에서 조판 동등성과 글자 보존을 모두 실행한다.
+
+macOS arm64의 합성 문서에서 글자 보존 7개와 조판·캐시·계약 15개가 통과했다. 임시 앱 번들에서도 Rust 데스크톱 JSONL과 웹 WSGI·MCP stdio 조판 및 범위 편집 검사 2개가 통과했다. 7·30pt 편집의 8개 조합에서 앞쪽 보호 픽셀 변화는 0이었다. HWP 2→3쪽 재배치, 글자별 속성, Undo/Redo와 새 버전 재열기를 확인했다. 동일한 구조·레이아웃·진입점·리비전 테스트 모듈을 기준과 후보에서 실행했을 때 기준 47개를 5.055초에 실행해 45개가 통과했고, 후보 48개는 5.333초에 모두 통과했다. 기준의 Rust 의존 검사 두 건은 rhwp에 포함되는 `editor-geometry.rs`의 외부 모듈을 진입점으로 판정해 실패했다.
+
+| JSONL 브리지가 사용하는 편집 세션 | 첫 입력 (ms) | p50 / p95 / 최대 (ms) | 변환기 호출 |
+| --- | ---: | ---: | ---: |
+| 기준 HWP | 19.73 | 20.75 / 24.94 / 25.38 | 0 |
+| 후보 HWP | 19.63 | 17.43 / 21.63 / 23.50 | 0 |
+| 기준 HWPX | 19.42 | 17.96 / 30.05 / 43.70 | 0 |
+| 후보 HWPX | 20.98 | 20.10 / 34.64 / 44.53 | 0 |
+
+각 형식에서 IME 초안 요청 30회의 시작부터 RGBA 읽기 완료까지 측정했다. 실제 창 조작과 GPU 표시 시간, 가속 500ms 기준, Windows 설치본은 미확인이다. 실제 Flask·Axum HTTP는 루프백 바인딩이, HWP 도형 크기 변경의 호환 변환은 중첩 샌드박스 초기화가 거부됐다. 로그, 좌표, PNG·PDF 대조와 시간 원시값은 `/private/tmp/gitdoc-5to7.P7UNws`에 보관했다.
+
+macOS 출시 QA는 설치본의 rhwp로 합성 자료를 만든 뒤 같은 설치본의 네이티브 워커로 `tests/test_layout_native_entrypoints.py`를 실행한다. 한 쪽·여러 쪽 HWP/HWPX의 웹 PNG, MCP stdio, 데스크톱 저장본과 편집 프레임을 비교하고 PDF 추출 텍스트, 규격과 래스터 차이를 기록한다. 범위 편집은 기존 줄바꿈과 자동 줄바꿈에서 7pt·30pt를 적용한 8건과 HWP의 2→3쪽 재배치를 검사한다. 이전 줄 픽셀과 좌표, Undo/Redo, 같은 확장자 저장·재열기·재편집을 대조한다. 합성 자료를 새로 만들려면 `DOCVERS_NATIVE_HANGUL_QA_CONVERTER`와 `DOCVERS_NATIVE_HANGUL_WORKER`에 각 실행 파일의 절대 경로를 지정한 뒤 `python -B -m unittest discover -s tests -p test_layout_native_entrypoints.py -v`를 실행한다. 테스트 환경에 미리 만든 합성 자료가 있으면 각각 `DOCVERS_NATIVE_HANGUL_QA_FIXTURES`와 `DOCVERS_NATIVE_HANGUL_QA_RANGE_FIXTURES`로 지정할 수 있다. 워커 캐시는 이동한 어댑터를 포함해 엔진 소스 트리의 모든 Rust 파일을 입력으로 계산한다.
+
+- macOS arm64 합성 HWP·HWPX 네 문서의 여섯 쪽에서 웹 WSGI PNG, MCP stdio PNG, Rust 데스크톱 저장본과 편집 프레임의 RGB가 일치했다. MCP의 최대 변 길이에서 생기는 축소는 같은 조건으로 대조했다. PDF의 쪽 수와 규격, 추출 텍스트를 확인했다. PDFium 래스터의 차이 영역과 원본 워커 픽셀, 편집 좌표를 기록했다.
+- HWP·HWPX에서 기존 줄바꿈과 자동 줄바꿈에 7pt·30pt를 적용한 8건에서 위쪽 줄의 좌표, Undo/Redo, 동일 확장자 저장 및 재열기 프레임, 원본 해시를 확인했다. HWP 30pt 재배치에서 쪽 수가 2에서 3으로 바뀌고 후속 문단이 세 번째 쪽으로 이동했다.
+- 네 쪽 문서의 오프스크린 CGL 편집에서 드래그, 방향키, 한글 IME와 저장 후 재열기를 두 형식에서 확인했다. 아래 보호 영역의 RGB 차이와 변환기 호출은 0이었다. 소프트웨어 렌더러를 사용했으며, 가속 요청은 CGL 오류 10002와 포맷 0개를 반환했다.
+- 임시 macOS 앱 번들에서 데스크톱 JSONL, 독립 MCP stdio, 웹 WSGI PDF와 CLI 목록을 확인했다. 설치 경로에서 실행 파일을 자동으로 찾았으며 테스트 프로세스가 정상 종료했다. 실제 Flask·Axum HTTP는 루프백 바인딩이 거부됐다. Windows 설치본, 서명된 DMG 및 가속 환경의 500ms 기준은 미검증이다.
+
+| Apple Software Renderer | 첫 입력→다음 프레임 (ms) | 요청→다음 프레임 p50/p95/최대 (ms) | 변환기 호출 |
+| --- | ---: | ---: | ---: |
+| 기준 HWP | 871.65 | 231.62 / 554.06 / 554.06 | 0 |
+| 후보 HWP | 924.40 | 246.89 / 595.31 / 595.31 | 0 |
+| 기준 HWPX | 868.23 | 232.07 / 553.24 / 553.24 | 0 |
+| 후보 HWPX | 879.04 | 240.26 / 558.32 / 558.32 | 0 |
+
+각 행은 같은 입력 시험에서 측정한 6회 프레임이다. 첫 입력 시간은 최초 입력 이벤트부터, p50·p95·최대는 큐에 추가된 워커 요청부터 측정했다. 합성 DB의 리비전 회귀 21개는 기준 30.857초와 후보 27.695초에 각각 20개 통과, 1개 건너뜀으로 끝났다. 단일 실행 시간은 성능 차이를 판정할 표본으로 사용하지 않았다. 원시 JSONL과 PNG, PDF, 빌드 및 테스트 기록은 `/private/tmp/gitdoc-layout-integration.gMNoeA`에 있다.
+
+재검증은 패키징 방식으로 빌드한 macOS arm64 워커와 새 합성 DB를 사용했다. 재검증 로그, RGB·PDF 비교 결과, 범위 편집 증거와 워크트리 파일 해시는 `/private/tmp/gitdoc-integrated-recheck.5il70T`에 있다. 실제 로컬 HTTP 리스너는 루프백 바인딩에서 권한 오류 1을 반환했다. Flask WSGI 경로와 Axum 라우팅 단위 검사를 확인했다.
+
+독립 검증 후보 `a2acae801fa5fa2ff0dade918bb3fdd45c6b9b66`와 그래프 로직 HEAD `cb40a6905b13af4960ca082014b7971b7bc7f529`의 파일 내용이 같았다. 해당 바이너리와 수정된 브리지를 임시 앱 번들에서 재검증했다. 기존 경로·쪽 번호 호출도 공통 조판 PDF에서 PNG를 읽는다. 출시 QA에 `DOCVERS_NATIVE_HANGUL_QA_APP`을 지정하면 데스크톱은 설치된 `gitdoc-desktop --headless-bridge`로, 웹과 MCP는 같은 번들의 리소스에서 실행한다. 이번 재검증 결과는 `/private/tmp/gitdoc-integration-recheck.466i3m`에 있다. 실제 HTTP와 macOS 가속 성능, 서명된 macOS 및 Windows 설치본은 이 환경에서 확인하지 못했다.
+
+임시 번들의 조판·계약 검사 15개, Rust 의존 검사 6개, 버전 도구 단위·SQLite 계약 검사 10개, 출시 QA 검사 21개가 통과했다. rhwp 없이 컴파일한 순수 범위 편집 검사 2개와 Axum 라우팅 검사도 통과했다. Rust 데스크톱에서 저장본과 편집 픽셀이 일치했고, 오프스크린 IME·범위 서식·Undo/Redo·재열기를 두 형식에서 변환기 호출 0회로 확인했다. 합성 DB의 리비전 회귀는 26.120초에 20개 통과와 읽기 바이너리 관련 1개 건너뜀으로 끝났다. 같은 바이너리를 명시해 다시 실행한 트랜잭션 검사 8개에서 양쪽 리더로 스냅샷 재열기도 통과했다.
+
 ## 네이티브, 외부 도구 및 배포 기준선
 
 | 기준 경로 | 현재 의존 방향 | 이관 |
@@ -32,7 +117,7 @@
 | `desktop/hangul-native/src/*.rs`, `editor-geometry.rs`, `build.sh` | Python `desktop/hangul_native.py` → JSONL 워커 → rhwp의 문서 구조, 레이아웃 및 편집 엔진. 워커에는 `body_insert`, `draft`, `font_catalog`가 있고 빌드가 고정 rhwp 소스에 워커와 geometry를 구성한다. | 3 |
 | `desktop/version_reader/src/main.rs`, `Cargo.toml`, `Cargo.lock` | `version_reader.py`의 읽기 선택기와 SQLite 어댑터의 압축 선택기 → 서브프로세스. Rust CLI가 rusqlite, flate2, sha2, serde_json을 사용하며 Python과 동일한 저장 표현을 읽는다. | 1 쓰기 호출 보존, 2 읽기 포트, 5 2049 정책 통합 |
 | `desktop/local_web/src/{main,routing}.rs`, `local_web.py`, `app.py`, `browser_viewer.py` | 선택적 Axum/Hyper/Tokio 프런트 → Flask WSGI. 상세·비교·미리보기·다운로드 및 검토·붙여넣기 HTTP 계약은 Flask 라우트가 소유한다. | 2 조회, 3 렌더링, 4 서버 조립 |
-| `desktop/GitDoc.swift`, `OCR.swift`, `native/src/{agent_setup,bridge,bug_report,printing,updates}.rs`, `native/build.rs` | macOS 시작과 앱 업데이트, Vision OCR, 운영체제 통합, CLI/MCP 등록과 프로세스 연결. Swift, Python, Cargo 빌드를 출시 스크립트에서 연결한다. | 3 OCR, 4 시작·서비스·패키징 |
+| `desktop/GitDoc.swift`, `OCR.swift`, `native/src/{agent_setup,bridge,bug_report,ime_reset,printing,updates}.rs`, `native/build.rs` | macOS 시작과 앱 업데이트, Vision OCR, 운영체제 통합, CLI/MCP 등록과 프로세스 연결. Swift, Python, Cargo 빌드를 출시 스크립트에서 연결한다. | 3 OCR, 4 시작·서비스·패키징 |
 | `preview.py`, `extract.py`, `editing.py`, `desktop/exporting.py`, `pdf_edit.py`, `pdf_ocr.py`, `docvers.py` | 미리보기 및 추출 → LibreOffice, rhwp, Poppler 등. PDF 편집 → 네이티브 도구, OCR → 로컬 도구, CLI 인쇄 → `lp`. 프로세스 시작은 브라우저 런처, Axum, 네이티브 앱/브리지에도 있다. | 3 도구 포트, 4 시작과 설치 경로 |
 | `packaging/{macos.sh,windows.ps1,gitdoc.iss,smoke.py,smoke-hangul.py,desktop-migration.py}`, `desktop/build.sh` | macOS Resources/Windows app에 엔진 소스와 리소스를 복사하고 번들 Python과 네이티브 바이너리를 사용한다. 추적된 빌드 경로에는 PyInstaller 설정이 없다. 1에서 두 패키징 스크립트가 `src/`를 엔진 폴더의 같은 상대 경로로 복사하고, `smoke.py`가 설치본의 `gitdoc.*` 모듈도 엔진 폴더 안에서 import되는지 확인한다. | 1 패키지 포함, 4 설치 검증 |
 | `.github/workflows/{document-objects,release,desktop-updates,macos-hangul-worker-cache}.yml`, `.github/scripts/ci_scope.py`, `qa/release/` | 기능별 회귀와 필수 게이트, macOS·Windows 설치 및 업그레이드 QA. `qa/release/catalog.json`이 실제 CLI, MCP, 브리지와 HTTP 라우트를 대조한다. | 1 저장 회귀 포함, 4 패키징, 5 최종 수집 및 의존성 검사 |

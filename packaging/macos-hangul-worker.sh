@@ -13,8 +13,10 @@ cleanup() {
 trap cleanup EXIT
 
 {
-    shasum -a 256 packaging/macos-hangul-worker.sh desktop/hangul-native/build.sh \
-        desktop/hangul-native/editor-geometry.rs desktop/hangul-native/src/*.rs
+    shasum -a 256 packaging/macos-hangul-worker.sh engines/hangul-native/build.sh \
+        engines/hangul-native/editor-geometry.rs
+    find engines/hangul-native/src -type f -name '*.rs' -print | LC_ALL=C sort |
+        while IFS= read -r source; do shasum -a 256 "$source" || exit 1; done
     "${RUSTC:-rustc}" -vV
     "$cargo_bin" -V
     xcrun --sdk macosx clang --version
@@ -66,7 +68,7 @@ build_worker() (
     unset DOCS_RS FORCE_SKIA_BINARIES_DOWNLOAD FORCE_SKIA_BUILD SKIA_SOURCE_DIR SKIA_LIBRARY_SEARCH_PATH
     CARGO="$cargo_bin" GITDOC_HANGUL_TARGET_DIR="$PWD/dist/cache/hangul-target" \
         SKIA_DEBUG=0 MACOSX_DEPLOYMENT_TARGET=13.0 \
-        sh desktop/hangul-native/build.sh "$source_stage/rhwp-source" \
+        sh engines/hangul-native/build.sh "$source_stage/rhwp-source" \
         "$destination/gitdoc-hangul-native" "$skia_archive"
 )
 

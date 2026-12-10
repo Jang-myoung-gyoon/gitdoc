@@ -5,12 +5,92 @@ The CLI (docvers.py), local web (app.py), MCP server (mcp_server.py), desktop br
 constructing adapters themselves.
 """
 
+import atexit
+import threading
 from datetime import datetime, timezone
 
 from gitdoc.adapters.storage.sqlite_repository import SQLiteRevisions, revision_transaction
 from gitdoc.adapters.storage.version_reader import PreferredVersionReader
 from gitdoc.application.use_cases import branches, history, revisions
 from gitdoc.application.use_cases.history import compare_text
+from gitdoc.application.use_cases.layout import SavedPageLayouts
+from gitdoc.domain.layout import LayoutFallback, fallback, uses_hangul_layout
+
+_LAYOUT_LOCK = threading.Lock()
+_SAVED_LAYOUTS = {}
+
+
+@atexit.register
+def close_saved_hangul_layouts():
+    if (layouts := _SAVED_LAYOUTS.get("layouts")) is not None:
+        layouts.close()
+
+
+def saved_hangul_layouts():
+    """The process-wide saved-version layout cache bound to the current native worker, if any."""
+    from gitdoc.adapters.documents.hangul_layout import content_sha256, native_layout_engine
+
+    engine = native_layout_engine()
+    worker = None if engine is None else str(engine.worker)
+    current = _SAVED_LAYOUTS.get("layouts")
+    if current is None or _SAVED_LAYOUTS.get("worker") != worker:
+        if current is not None:
+            current.close()
+        current = SavedPageLayouts(engine, content_sha256)
+        _SAVED_LAYOUTS.update(layouts=current, worker=worker)
+    return current
+
+
+def render_saved_hangul_page(record, number, dimensions=None):
+    """Lay out one page of a saved HWP/HWPX version through the shared engine.
+
+    With `dimensions`, the page is used only if it matches the already published page list.
+    """
+    if not uses_hangul_layout(record["extension"]):
+        return fallback(LayoutFallback.NOT_HANGUL)
+
+    def load():
+        data = read_original(record["document_id"], record["id"])
+        if data is None:
+            raise ValueError("버전을 찾을 수 없습니다.")
+        return data
+
+    with _LAYOUT_LOCK:
+        layouts = saved_hangul_layouts()
+        if dimensions is None:
+            return layouts.render_page(record["extension"], record["sha256"], load, number)
+        return layouts.render_matching_page(record["extension"], record["sha256"], load, number, dimensions)
+
+
+def saved_hangul_preview_pdf(extension, digest, load_content):
+    from gitdoc.adapters.documents.preview import (
+        PreviewError, native_hangul_pdf_path, publish_native_hangul_pdf,
+    )
+    from gitdoc.domain.layout import NATIVE_ENGINE, LayoutOutcome
+
+    with _LAYOUT_LOCK:
+        layouts = saved_hangul_layouts()
+        if layouts.engine is None:
+            return None, fallback(LayoutFallback.ENGINE_UNAVAILABLE)
+        policy = layouts.engine.policy()
+        path = native_hangul_pdf_path(extension, digest, policy)
+        if path.is_file():
+            return path, LayoutOutcome(NATIVE_ENGINE)
+        layout = layouts.export_pdf(extension, digest, load_content, policy=policy)
+        if layout.pdf is None:
+            return None, layout
+        try:
+            publish_native_hangul_pdf(path, layout.pdf)
+        except (OSError, PreviewError) as error:
+            return None, fallback(LayoutFallback.ENGINE_FAILED, str(error))
+        return path, LayoutOutcome(NATIVE_ENGINE)
+
+
+def comparison_layout(records):
+    """Aligned comparisons keep the exported page pairs; report that choice for Hangul versions."""
+    if any(uses_hangul_layout(record["extension"]) for record in records):
+        return fallback(LayoutFallback.COMPARISON)
+    return None
 
 
 def read_original(document_id, version_id):

@@ -28,7 +28,7 @@ GitDoc 기준 `8a0f395145fe9b3fef2562d6cae93067bec43ccf`. 작업 2의 후보 `36
 ```sh
 python -m unittest discover -s tests -p test_worksheet_desktop.py -k ooxml
 python -m unittest discover -s tests -p test_worksheet_desktop.py -k xlsm
-cargo test --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop worksheet::tests
+cargo test --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop worksheet::tests
 qa_dir=$(mktemp -d)
 PYTHONPATH=tests python - "$qa_dir" <<'PY'
 from pathlib import Path
@@ -40,7 +40,7 @@ for extension in ("xlsx", "xlsm"):
     (folder / f"source.{extension}").write_bytes(preservation_fixture(extension))
 PY
 DOCVERS_DB="$qa_dir/synthetic.sqlite3" DOCVERS_PYTHON="$(command -v python)" \
-  cargo test --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop \
+  cargo test --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop \
   worksheet_preservation_edit_history_save_and_reopen -- --ignored --nocapture
 ```
 
@@ -65,7 +65,7 @@ macOS 27.2.1 ARM64, Apple Software Renderer, 1280×860의 기존 경로에서 �
 python -B -m unittest discover -v -s tests -p test_worksheet_desktop.py \
   -k ooxml -k xlsm -k pilot -k plain_sheet -k native_batch -k csv_and_tsv
 python -B -m unittest discover -s qa/release -p test_catalog.py
-cargo test --offline --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop worksheet::tests
+cargo test --offline --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop worksheet::tests
 ```
 
 macOS Apple Software Renderer의 오프스크린 검사에서 XLSX와 XLSM을 각 6회 렌더링하고, 편집·실행 취소·다시 실행·저장·재열기를 확인했다. 재열기 화면에는 `Inputs`와 `Protected` 탭만 표시됐다. 두 형식 모두 원본과 내보낸 ZIP의 CRC, 파트 목록 및 시트별 숨김 상태를 대조했다. `Inputs!A1`만 `3`에서 `7`로 바뀌었고 다른 파트는 바이트 단위로 일치했다. XLSM의 `xl/vbaProject.bin` SHA-256은 저장 전후 모두 `1837797a088eb62f156d31fbde5be84a7409e6060fcfb43c449312460f515963`이었다.
@@ -75,13 +75,13 @@ macOS Apple Software Renderer의 오프스크린 검사에서 XLSX와 XLSM을 �
 ```sh
 export DOCVERS_PYTHON="$(command -v python)"
 DOCVERS_DB="$preservation_dir/synthetic.sqlite3" DOCVERS_XLSX_RUST_CELLS=1 \
-  cargo test --offline --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop \
+  cargo test --offline --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop \
   worksheet_preservation_edit_history_save_and_reopen -- --ignored --nocapture
 DOCVERS_DB="$pilot_dir/synthetic.sqlite3" DOCVERS_XLSX_RUST_CELLS=1 GITDOC_QA_XLSX_BACKEND=office_oxide \
-  cargo test --offline --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop \
+  cargo test --offline --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop \
   worksheet_pilot_edit_history_save_and_reopen -- --ignored --nocapture
 DOCVERS_DB="$fallback_dir/synthetic.sqlite3" DOCVERS_XLSX_RUST_CELLS=0 GITDOC_QA_XLSX_BACKEND=fallback \
-  cargo test --offline --locked --manifest-path desktop/native/Cargo.toml --bin gitdoc-desktop \
+  cargo test --offline --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-desktop \
   worksheet_pilot_edit_history_save_and_reopen -- --ignored --nocapture
 ```
 

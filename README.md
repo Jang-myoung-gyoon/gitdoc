@@ -56,7 +56,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe docvers.py open
 ```
 
-`docvers.py open` builds the executable with Cargo on first launch. After updating the source, rebuild with `cargo build --locked --manifest-path desktop/native/Cargo.toml`. On macOS, run `./desktop/build.sh` to build `.build/GitDoc.app` for Finder.
+`docvers.py open` builds the executable with Cargo on first launch. After updating the source, rebuild with `cargo build --locked --manifest-path apps/desktop/native/Cargo.toml`. On macOS, run `./apps/desktop/macos/build.sh` to build `.build/GitDoc.app` for Finder.
 
 When a development app runs from a linked Git worktree, it can reuse the main checkout's `.venv` and `data/tools/rhwp/rhwp` (`rhwp.exe` on Windows). Install these tools once in the main checkout, or set `DOCVERS_PYTHON` and `DOCVERS_RHWP` to select them explicitly.
 
@@ -82,7 +82,7 @@ The bottom-right status bar shows the running app version. **Settings → Check 
 
 The [release workflow](.github/workflows/release.yml) builds both packages with `packaging/macos.sh` and `packaging/windows.ps1`, installs each one on a clean runner, and checks it with `packaging/smoke.py` and `packaging/smoke-hangul.py`. Pushes of `v*` tags run packaging, installed QA and desktop updater regression. Pull requests and pushes to main check packaging script syntax and release contracts, and select regression jobs by changed files.
 
-1. Set the new `version` in `desktop/native/Cargo.toml`, refresh `Cargo.lock` with `cargo update --manifest-path desktop/native/Cargo.toml --package gitdoc-desktop`, and merge the change. The packages take their version from this file.
+1. Set the new `version` in `apps/desktop/native/Cargo.toml`, refresh `Cargo.lock` with `cargo update --manifest-path apps/desktop/native/Cargo.toml --package gitdoc-desktop`, and merge the change. The packages take their version from this file.
 2. Tag that commit `vX.Y.Z` and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The workflow checks that the tag matches the version. After the installation tests, macOS Developer ID signing, notarization, stapling, and Gatekeeper assessment succeed, publish the Mac DMG, its signed appcast, and the verified Authenticode-signed Windows installer together using the repository owner account.
 
@@ -90,7 +90,7 @@ The macOS signing and notarization steps run on version-tag pushes in the upstre
 
 To build locally, run `sh packaging/macos.sh` on an Apple Silicon Mac or `./packaging/windows.ps1` in PowerShell 7 with Inno Setup 6 and the licensed Visual Studio C++ build tools and x64 redistributable component installed. Output goes to `dist/`. The local macOS bundle uses ad-hoc signing. Packaging verifies the SHA-256 of the official rhwp CLI archive. For a build using a local copy, set `GITDOC_RHWP_ARCHIVE`. The installed license and third-party notices are under `Contents/Resources/licenses/rhwp` on macOS and `app/licenses/rhwp` on Windows. [rhwp v0.9.0 assets](https://github.com/edwardkim/rhwp/releases/expanded_assets/v0.9.0)
 
-Apple Silicon packages build and sign the [native Hangul canvas worker](desktop/hangul-native/README.md) from the pinned rhwp release source and Skia libraries. GitDoc discovers it in the app bundle and uses it for supported HWP and HWPX input, character size changes, and selection color changes. In supported body paragraphs, ordinary typing and Hangul IME composition use the same native renderer and caret geometry as confirmed text. Opening a supported HWP or HWPX file for editing requires the native renderer in the macOS app. Windows and document structures outside the worker's supported range use the existing rhwp editing path. The macOS package check runs the bundled desktop executable without opening a window and checks draft frames and multi-page table cell edits with synthetic files.
+Apple Silicon packages build and sign the [native Hangul canvas worker](engines/hangul-native/README.md) from the pinned rhwp release source and Skia libraries. GitDoc discovers it in the app bundle and uses it for supported HWP and HWPX input, character size changes, and selection color changes. In supported body paragraphs, ordinary typing and Hangul IME composition use the same native renderer and caret geometry as confirmed text. Opening a supported HWP or HWPX file for editing requires the native renderer in the macOS app. Windows and document structures outside the worker's supported range use the existing rhwp editing path. The macOS package check runs the bundled desktop executable without opening a window and checks draft frames and multi-page table cell edits with synthetic files.
 
 For supported multi-page edits, the worker also supplies the visible paragraph ranges, caret page, and page count from the layout used for the pixels. This includes verifiable text fragments in inline-table host paragraphs that use compatibility caret handling.
 
@@ -123,7 +123,7 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 
 The viewer listens on loopback, normally `127.0.0.1:8796`. Open its URL in a browser on the same computer. If the default port serves another workspace, GitDoc finds a separate port. Set `DOCVERS_PORT` to use a fixed port, or run `python app.py` in the foreground. A workspace link verifies the store before resolving the document ID.
 
-To try the axum listener from source, build it with `cargo build --release --manifest-path desktop/local_web/Cargo.toml` and set `DOCVERS_AXUM_BIN` to the absolute path of `desktop/local_web/target/release/gitdoc-local-web` (add `.exe` on Windows). Run `python app.py` to start it with the existing SQLite engine. Browser links reuse an already running viewer for the workspace.
+To try the axum listener from source, build it with `cargo build --release --manifest-path apps/local-web/Cargo.toml` and set `DOCVERS_AXUM_BIN` to the absolute path of `apps/local-web/target/release/gitdoc-local-web` (add `.exe` on Windows). Run `python app.py` to start it with the existing SQLite engine. Browser links reuse an already running viewer for the workspace.
 
 ## Version history and comparison
 
@@ -166,6 +166,8 @@ Use **＋ 새 문서** in **문서함** to create a blank DOCX, PPTX, XLSX, PDF,
 To start from a Word template, choose **＋ 새 문서 → Word 서식 선택…**, select a `.dotx` file and enter the new document title. GitDoc opens an independent DOCX at `main` / `v1.0.0` with the template’s text and formatting and leaves the template file intact. Macro-enabled and signed templates are unsupported.
 
 ## Fonts in document previews
+
+On macOS arm64, supported HWP and HWPX versions use the bundled Hangul engine for web PNG and PDF previews, MCP previews, and the desktop canvas. Saved previews use the version digest and font policy. The editor keeps in-progress input and selections in a separate session. GitDoc reports when a preview uses the converter and preserves the original version.
 
 GitDoc scans system and user font folders. Office previews use installed or embedded fonts when available and substitute missing families with installed alternatives. Hangul previews use system fonts and choose Korean fallbacks for missing serif and sans-serif families. Browser and desktop previews use Poppler for PDFs with unembedded fonts when it is available. The native PDFium renderer can also use system font folders. The stored file remains intact.
 

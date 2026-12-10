@@ -27,7 +27,7 @@ The development graph's separate `browser` profile runs `tests/test_browser_scro
 
 ## Source local listener contract
 
-With the [local web contract replay](check_local_contract.py) present, build `desktop/local_web/Cargo.toml` and pass the resulting `gitdoc-local-web` binary to `python -B qa/release/web/check_axum_contract.py PATH_TO_BINARY`. Use a host that can bind loopback and add `--port` if the default test port `48796` is occupied. The runner restores the same synthetic database before starting the second listener, compares both against the contract, and checks the Rust dispatch trace for representative reads and legacy paths.
+With the [local web contract replay](check_local_contract.py) present, build `apps/local-web/Cargo.toml` and pass the resulting `gitdoc-local-web` binary to `python -B qa/release/web/check_axum_contract.py PATH_TO_BINARY`. Use a host that can bind loopback and add `--port` if the default test port `48796` is occupied. The runner restores the same synthetic database before starting the second listener, compares both against the contract, and checks the Rust dispatch trace for representative reads and legacy paths.
 
 ## Standalone desktop handoff
 
