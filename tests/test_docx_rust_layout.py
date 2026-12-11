@@ -325,6 +325,74 @@ class RustRoundTripTests(unittest.TestCase):
         self.assertEqual(body.findall(".//" + W + "br"), [])
         self.assertEqual(preview.conversion_log(), [])
 
+    def test_comparison_marks_only_inserted_paragraph_after_save_and_reopen(self):
+        from gitdoc.entrypoints.web.app import app
+
+        def paragraph(text):
+            return f"<w:p>{PARAGRAPH}<w:r><w:rPr>{FONT}</w:rPr><w:t>{text}</w:t></w:r></w:p>"
+
+        parts = members(blank_bytes("docx"))
+        heading = "Target 123"
+        protected = "Protected below"
+        tail = "Protected tail"
+        body = "".join(map(paragraph, (heading, protected, tail)))
+        page = PAGE.replace('w:h="15840"', 'w:h="3150"')
+        parts[WORD_PART] = xml("document", f"<w:body>{body}<w:sectPr>{page}</w:sectPr></w:body>")
+        data = pack(parts)
+        doc, base = self.register("paragraph-insertion.docx", data)
+        initial, _ = self.frame("paragraph-base", self.canvas.open, doc, "main", base, 1)
+        canvas_item(initial, protected)
+        target = {"id": canvas_item(initial, heading)["id"]}
+        broken = self.canvas.page(number=1, operation="docx_text_break", target=target,
+                                  selection=[len(heading)] * 2,
+                                  value={"digest": initial["edit_digest"], "soft": False})
+        new_paragraph = {"id": canvas_item(broken, "")["id"]}
+        edited, _ = self.frame("paragraph-inserted", self.canvas.page, number=1,
+                               text_edit={"target": new_paragraph, "text": "PARAADD"})
+        canvas_item(edited, "PARAADD")
+        saved = self.canvas.save("Synthetic paragraph insertion", 1)["id"]
+        self.canvas.close()
+
+        result = version(doc, saved)
+        self.assertEqual((result["filename"], result["extension"]), ("paragraph-insertion.docx", "docx"))
+        exported = self.root / "paragraph-reopened.docx"
+        bridge.save_file(doc, saved, exported, "docx", overwrite=False)
+        self.assertEqual(exported.read_bytes(), result["content"])
+        reopened_doc = bridge.register(exported, "Synthetic paragraph reopened")
+        reopened_head = bridge.detail(reopened_doc, "main")["branch"]["head_id"]
+        reopened, _ = self.frame("paragraph-reopened", self.canvas.open, reopened_doc, "main", reopened_head, 1)
+        self.assertEqual(reopened["objects"], edited["objects"])
+        moved, _ = self.frame("paragraph-moved", self.canvas.page, number=2)
+        canvas_item(moved, protected)
+        canvas_item(moved, tail)
+        self.assertEqual(version(doc, base)["content"], data)
+        before, after = independent_body(data), independent_body(result["content"])
+        for a, b in ((0, 0), (1, 2), (2, 3), (3, 4)):
+            self.assertEqual(ET.tostring(before[a]), ET.tostring(after[b]))
+
+        view = bridge.view(doc, [base, saved])
+        self.assertTrue(all(Path(path).parent == self.cache / "docx-rust" for path in view["paths"]), view["faults"])
+        query = f"base={base}&target={saved}"
+        with app.test_client() as client:
+            viewer = client.get(f"/documents/{doc}/compare?{query}")
+            self.assertEqual(viewer.status_code, 200)
+            self.assertIn(b"data-pdf-changes", viewer.data)
+            alignment = client.get(f"/documents/{doc}/page-alignment?{query}")
+            self.assertEqual(alignment.json["pairs"], view["pairs"])
+            marks = []
+            for pair in view["pairs"]:
+                native = bridge.pdf_changes(view["paths"], pair)
+                left, right = pair
+                response = client.get(f"/documents/{doc}/pdf-page-changes?{query}"
+                                      f"&left={left or 0}&right={right or 0}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json["marks"], [list(mark) for mark in native["marks"]])
+                self.assertEqual(response.json["regions"], native["regions"])
+                marks.extend((right, first, second) for first, second in native["marks"])
+        self.assertEqual([(page, left, right and right.get("text")) for page, left, right in marks],
+                         [(1, None, "PARAADD")])
+        self.assertEqual((marks[0][2]["start"], marks[0][2]["end"]), (0, 7))
+
     def test_kept_pair_reflows_downstream_and_reuses_saved_frame(self):
         data = keep_next_fixture()
         doc, base = self.register("kept.docx", data)
@@ -493,6 +561,8 @@ class RustRoundTripTests(unittest.TestCase):
             ("paragraph", f"<w:t>Target 123</w:t></w:r></w:p><w:p>{PARAGRAPH}"
                           f"<w:r><w:rPr>{FONT}</w:rPr><w:t>삽입</w:t>", [(None, "삽입")]),
             ("line", "<w:t>삽입</w:t><w:br/><w:t>Target 123</w:t>", [(None, "삽입")]),
+            ("delete", "<w:t>Target 13</w:t>", [("2", None)]),
+            ("replace", "<w:t>Target 1X3</w:t>", [("2", "X")]),
             ("underline", f"<w:t>T</w:t></w:r><w:r><w:rPr>{FONT}<w:sz w:val='24'/>"
                           f"<w:u w:val='single'/></w:rPr><w:t>a</w:t></w:r><w:r>"
                           f"<w:rPr>{FONT}<w:sz w:val='24'/></w:rPr><w:t>rget 123</w:t>", [("a", "a")]),

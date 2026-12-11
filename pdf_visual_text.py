@@ -7,7 +7,7 @@ from ctypes import c_void_p, cast
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
-from itertools import groupby
+from itertools import chain, groupby
 from math import ceil, floor
 
 from PIL import Image, ImageChops
@@ -267,28 +267,45 @@ def preview_glyphs(path):
     return glyphs
 
 
-def docx_glyphs(path, rendered):
-    """Attach the native reader's source tokens to their selectable glyphs."""
+def docx_paragraph_glyphs(path, rendered):
+    """Attach each native Word paragraph to its selectable glyphs."""
     paragraphs = json.loads(path.with_suffix(".text.json").read_text(encoding="utf-8"))
     source = []
-    for index, (paragraph, runs) in enumerate(paragraphs):
-        if index:
-            source.append(("\u2029", None))
+    for paragraph, runs in paragraphs:
+        tokens = []
         for text, font, size, color, underline in runs:
             style = (font, size, color, underline, paragraph)
-            source.extend((char, style) for char in text)
-    if [char for char, _ in source if not char.isspace()] != [glyph.char for glyph in rendered]:
+            tokens.extend((char, style) for char in text)
+        # A terminator on every paragraph keeps an inserted or deleted paragraph
+        # self-contained, including at either end of the document.
+        tokens.append(("\u2029", None))
+        source.append(tokens)
+    if [char for char, _ in chain.from_iterable(source) if not char.isspace()] != [
+            glyph.char for glyph in rendered]:
         raise ValueError("Cannot map the native Word body to preview text.")
     at = 0
-    glyphs = []
-    for char, style in source:
-        if not char.isspace():
-            glyphs.append(replace(rendered[at], style=style))
-            at += 1
-        else:
-            boundary = (rendered[max(0, at - 1)].location, at > 0) if rendered else None
-            glyphs.append(Glyph(char, style, boundary=boundary))
-    return glyphs
+    result = []
+    for tokens in source:
+        glyphs = []
+        for char, style in tokens:
+            if not char.isspace():
+                glyphs.append(replace(rendered[at], style=style))
+                at += 1
+            else:
+                boundary = (rendered[max(0, at - 1)].location, at > 0) if rendered else None
+                glyphs.append(Glyph(char, style, boundary=boundary))
+        result.append(glyphs)
+    return result
+
+
+def changed_docx_glyphs(before, after):
+    # Anchor whole paragraphs by text before matching characters. A shared initial
+    # letter in an insertion must not consume the start of the next paragraph.
+    left = ["".join(glyph.char for glyph in paragraph) for paragraph in before]
+    right = ["".join(glyph.char for glyph in paragraph) for paragraph in after]
+    for _, a, b, c, d in text_change_spans(left, right):
+        yield from changed_glyphs(list(chain.from_iterable(before[a:b])),
+                                  list(chain.from_iterable(after[c:d])))
 
 
 def line_marks(glyphs):
@@ -313,7 +330,8 @@ def document_text_changes(paths):
         left, right = map(preview_glyphs, paths)
         native = [path.parent.name == "docx-rust" for path in paths]
         if all(native):
-            left, right = (docx_glyphs(path, rendered) for path, rendered in zip(paths, (left, right)))
+            left, right = (docx_paragraph_glyphs(path, rendered)
+                           for path, rendered in zip(paths, (left, right)))
         elif any(native):
             # Effective Word styles from the compositor and the converter's PDF fonts
             # use different representations. Use the visual fallback for a mixed pair.
@@ -325,7 +343,8 @@ def document_text_changes(paths):
     # Store only changed fragments once the two streams have been aligned.
     # The keys let a page request look up its changes without scanning the document again.
     result = defaultdict(list)
-    for index, change in enumerate(changed_glyphs(left, right)):
+    compare = changed_docx_glyphs if all(native) else changed_glyphs
+    for index, change in enumerate(compare(left, right)):
         for side, glyphs in enumerate(change):
             for page, mark in line_marks(glyphs):
                 result[side, page].append((index, mark))
