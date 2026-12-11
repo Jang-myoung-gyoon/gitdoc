@@ -1,11 +1,10 @@
-"""Prepare synthetic DOCX comparison inputs in a disposable product QA job."""
+"""Prepare synthetic DOCX inputs after candidate installation and before workspace launch."""
 
 import argparse
 import json
 import os
 from pathlib import Path
 import re
-from shutil import which
 import sys
 from tempfile import NamedTemporaryFile
 
@@ -44,6 +43,20 @@ def write_receipt(path, receipt):
         temporary.unlink(missing_ok=True)
 
 
+def guest_executable(job, name, *overrides):
+    for key in overrides:
+        if configured := os.environ.get(key):
+            path = Path(configured).resolve(strict=True)
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError(f"{key} must name an executable candidate helper")
+            return str(path)
+    for directory in ("GitDoc VM QA.app/Contents/MacOS", "artifacts"):
+        path = job_path(job, Path(directory) / name)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
 def prepare(job, request):
     candidate = request.get("candidate") or request.get("candidate_sha")
     if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
@@ -57,16 +70,20 @@ def prepare(job, request):
     if any(path.exists() for path in [manifest, database, *sidecars, fixtures, trace]):
         raise ValueError("DOCX preparation requires a fresh scratch database and fixture paths")
 
+    launch_environment = {"DOCVERS_DB": str(database)}
+    helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
+    if helper:
+        launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
+    if BROWSER in selected:
+        if not helper:
+            raise ValueError("The DOCX browser fixture requires the staged candidate gitdoc-pdf helper")
+        web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
+        if web:
+            launch_environment["DOCVERS_AXUM_BIN"] = web
+
     manifest.parent.mkdir(parents=True, exist_ok=True)
     database.parent.mkdir(parents=True, exist_ok=True)
     fixtures.mkdir(parents=True)
-    launch_environment = {"DOCVERS_DB": str(database)}
-    staged_helper = job_path(job, "artifacts/gitdoc-pdf")
-    helper = os.environ.get("DOCVERS_DOCX_LAYOUT")
-    if not helper:
-        helper = staged_helper if os.access(staged_helper, os.X_OK) and staged_helper.is_file() else which("gitdoc-pdf")
-    if helper:
-        launch_environment["DOCVERS_DOCX_LAYOUT"] = str(Path(helper).resolve(strict=True))
 
     # The store and render trace read their configuration at import time.
     os.environ.update(launch_environment, GITDOC_RENDER_TRACE=str(trace))
@@ -95,7 +112,8 @@ def main():
     parser.add_argument("job_dir", type=Path)
     parser.add_argument("request", type=Path)
     args = parser.parse_args()
-    prepare(args.job_dir.resolve(strict=True), json.loads(args.request.read_text(encoding="utf-8")))
+    job = args.job_dir.resolve(strict=True)
+    prepare(job, json.loads(args.request.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

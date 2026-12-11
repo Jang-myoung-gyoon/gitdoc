@@ -2,6 +2,8 @@
 
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
+import sys
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZipInfo
@@ -61,7 +63,7 @@ def fixture_record(job, path):
     return {"path": path.relative_to(job).as_posix(), "sha256": sha256(data).hexdigest(), "size": len(data)}
 
 
-def insert_and_export(source, target):
+def insert_and_export(source, target, *, same_page=False):
     from desktop import bridge
     from desktop.paged_editor import PagedEditor
 
@@ -94,7 +96,6 @@ def insert_and_export(source, target):
     require(target_body[:1] + target_body[2:] == original_body and ADDITION.encode() in target_body[1],
             "The saved DOCX changed content outside the inserted paragraph")
 
-    same_page = source.name == LINE_FILE
     editor = PagedEditor("docx", target_data)
     try:
         reopened = editor.page(1)
@@ -108,7 +109,8 @@ def insert_and_export(source, target):
             for key in (protected, TAIL):
                 old = [row[1] for row in before_objects[key]["word_rows"]]
                 new = [row[1] for row in after_objects[key]["word_rows"]]
-                require(len(old) == len(new) > 0 and all(after > prior for prior, after in zip(old, new)),
+                require(len(old) == len(new) >= (2 if key == protected else 1)
+                        and all(after > prior for prior, after in zip(old, new)),
                         f"Expected every row of {key} to move down")
         else:
             page_two = {item["text"] for item in editor.page(2)["objects"]}
@@ -120,8 +122,10 @@ def insert_and_export(source, target):
     view = bridge.view(doc, [base, revised])
     pairs = [[1, 1]] if same_page else [[1, 1], [2, 2]]
     require(not any(view["faults"]) and view["pairs"] == pairs, "Unexpected DOCX comparison pages")
+    page_changes = []
     for left, right in pairs:
         changes = bridge.pdf_changes(view["paths"], [left, right])
+        page_changes.append(changes)
         if right == 1:
             marks = changes["marks"]
             require(len(marks) == len(changes["regions"]) == 1 and marks[0][0] is None,
@@ -131,8 +135,37 @@ def insert_and_export(source, target):
                     "The DOCX highlight must cover only PARAADD")
         else:
             require(changes["marks"] == changes["regions"] == [], "Unexpected changes on DOCX page 2")
-    return {"document_id": doc, "title": title, "branch": "main",
-            "base_version_id": base, "target_version_id": revised}
+    revision = {"document_id": doc, "title": title, "branch": "main",
+                "base_version_id": base, "target_version_id": revised}
+    return revision, page_changes
+
+
+def browser_fixture(job, base, base_record):
+    from browser_viewer import WORKSPACE_PREFIX
+    from desktop_link import document_path
+    from gitdoc.entrypoints.web.app import app
+
+    target = base.with_name(TARGET_FILE)
+    revision, changes = insert_and_export(base, target)
+    doc = revision["document_id"]
+    versions = {"base": revision["base_version_id"], "target": revision["target_version_id"]}
+    route = WORKSPACE_PREFIX + document_path(doc, **versions)
+    api = f"{WORKSPACE_PREFIX}/documents/{doc}"
+    with app.test_client() as client:
+        viewer = client.get(route)
+        require(viewer.status_code == 200 and b"data-pdf-changes=" in viewer.data,
+                "The seeded DOCX comparison must open in the local web page viewer")
+        alignment = client.get(f"{api}/page-alignment", query_string=versions)
+        require(alignment.status_code == 200 and alignment.json["pairs"] == [[1, 1], [2, 2]],
+                "The local web viewer must align the two pages of the seeded DOCX comparison")
+        for page, desktop in enumerate(changes, 1):
+            response = client.get(f"{api}/pdf-page-changes",
+                                  query_string=dict(versions, left=page, right=page))
+            expected = app.json.loads(app.json.dumps(desktop))
+            require(response.status_code == 200
+                    and all(response.json[key] == expected[key] for key in ("marks", "regions")),
+                    f"Local web DOCX changes on page {page} must match the desktop bridge")
+    return [base_record, fixture_record(job, target)], revision, route
 
 
 def prepare_cases(job, fixtures, selected):
@@ -155,34 +188,29 @@ def prepare_cases(job, fixtures, selected):
                 "Use the candidate desktop with the receipt's launch_environment. Register each base DOCX with the native file picker.",
                 "Open the original with 본문 편집. Place the caret after Target 123, press Return, and type PARAADD.",
                 "Save the DOCX revision, close it, and reopen the saved revision. Export it as DOCX and reopen the exported file in the scratch workspace.",
-                "Compare the original and saved revision from version history. On the short fixture go to page 2 and use 이전 변경 to return to PARAADD. Check that there is only one stop.",
+                "Compare the original and saved revision from version history. On the short fixture verify page 2 has Protected below and Protected tail with no marks. Use 이전 변경 to focus PARAADD on page 1, then verify 다음 변경 finds no further stop.",
                 "Use 웹 링크 복사 while the change is focused. Record the copied URL and its query as JSON. Check page and change plus the selected original and saved version IDs.",
-                "On the narrow fixture compare on page 1. Verify the wrapped protected rows and tail moved down and remain unmarked.",
+                "On the narrow fixture compare on page 1. Verify PARAADD is the only highlight and the wrapped protected rows and tail moved down and remain unmarked.",
                 "Capture before, reopened and comparison screenshots, copied location, version IDs and original and exported DOCX hashes.",
             ],
         }
     if BROWSER in selected:
-        from browser_viewer import WORKSPACE_PREFIX
-        from desktop_link import document_path
-
-        target = fixtures / TARGET_FILE
-        revision = insert_and_export(base, target)
-        route = document_path(revision["document_id"], base=revision["base_version_id"],
-                              target=revision["target_version_id"])
+        inputs, revision, route = browser_fixture(job, base, base_record)
         cases[BROWSER] = {
-            "fixtures": [base_record, fixture_record(job, target)],
+            "fixtures": inputs,
             **revision,
-            "compare_path": WORKSPACE_PREFIX + route,
+            "compare_path": route,
+            "web_argv": [sys.executable, "-B", str(Path(__file__).resolve().parents[2] / "app.py")],
             "expected": dict(expected, change_list_row_count=1, clipboard={
                 "kind": "page_text", "comparison_side": "target", "page": 1, "comparison_position": 1,
                 "selected_text": ADDITION, "version_id": revision["target_version_id"],
                 "start": {"offset_utf16": 0}, "end": {"offset_utf16": len(ADDITION)},
             }),
             "actions": [
-                "Start the candidate local web service with the receipt's launch_environment and open compare_path in the registered sandbox-enabled browser recipe.",
+                "Launch web_argv with launch_environment and the recipe's isolated loopback port. Wait for /healthz to report the receipt's workspace_id, then open compare_path in the registered sandbox-enabled browser recipe.",
                 "Wait for the change scan and open the change list. Verify one row and one target-side highlight on page 1.",
                 "Use Next Page to go to page 2 and verify no highlight. Use Previous Change to return to the only location and verify Next Change has no further stop.",
-                "Copy the edit location and read the isolated browser clipboard. Check target_version_id and the expected clipboard fields.",
+                "With PARAADD still focused, open 더보기 and click 수정 위치 복사. Wait for 위치 복사됨, then read the isolated clipboard and check the expected JSON fields.",
                 "Capture both comparison pages, the change list, clipboard JSON, browser version and shutdown evidence.",
             ],
         }
