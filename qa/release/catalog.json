@@ -936,6 +936,50 @@
       }
     },
     {
+      "id": "compare.doc-body",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "doc"
+      ],
+      "entry_point": "두 버전 비교 → 본문 비교",
+      "fixture": "한글 문단 하나만 수정한 합성 Word 97 DOC 두 버전, 같은 문단이 201개 반복되는 대조본, 빈 본문 및 손상된 piece table 대조본",
+      "steps": [
+        "저장 버전 두 개를 선택하여 본문 비교",
+        "반복 문단 중 하나만 바꾼 버전을 비교하여 해당 위치에만 삭제·추가 표시 확인",
+        "기준본, 비교본, 양쪽 본문 추출 실패를 각각 비교",
+        "각 비교 후 저장 원본을 다시 읽고 외부 변환기 호출 기록 확인"
+      ],
+      "expected_target": "수정 문단만 삭제·추가로 표시. 추출 실패 시 실패한 버전 라벨을 표시하고 차이 계산 중단",
+      "expected_unchanged_neighbor": "변경하지 않은 앞뒤 문단과 양쪽 저장 원본 바이트",
+      "evidence": [
+        "데스크톱 JSON-lines 비교 응답 및 외부 변환기 호출 0건",
+        "비교 전후 원본 바이트 대조"
+      ],
+      "source_evidence": [
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#view",
+        "src/gitdoc/adapters/documents/oxide.py#doc_body_lines",
+        "apps/desktop/native/src/screen.rs"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_revision_doc_body_comparison.py",
+        "apps/desktop/native/src/screen.rs"
+      ],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "설치본에서 합성 DOC의 문단 차이와 읽을 수 없는 버전 라벨의 화면 표시를 대조한다."
+      }
+    },
+    {
       "id": "compare.legacy-slides",
       "surface": [
         "desktop"

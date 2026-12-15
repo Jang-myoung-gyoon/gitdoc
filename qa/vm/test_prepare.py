@@ -1,4 +1,4 @@
-"""Tests for the DOCX product QA hook and its job-local handoff."""
+"""Tests for the product QA hook and its job-local handoff."""
 
 from hashlib import sha256
 import json
@@ -28,6 +28,16 @@ class DocxPreparationTest(unittest.TestCase):
             f"{BROWSER}: Verify the browser comparison.",
             f"other-case: See also {NATIVE}.",
         ]}), {NATIVE: NATIVE, BROWSER: BROWSER})
+
+    def test_mixed_request_expands_doc_group_alongside_docx_alias(self):
+        repeated = "compare.doc-body.native.repeated-paragraph"
+        damaged = "compare.doc-body.native.damaged-target"
+        alias = "docx.compare.insert-reflow.browser-gui"
+        group_request = "compare.doc-body.macos.native-display — Show the binary DOC comparison."
+        self.assertEqual(requested_cases({"cases": [alias, group_request]}),
+                         {alias: BROWSER, repeated: repeated, damaged: damaged})
+        self.assertEqual(requested_cases({"cases": [alias, group_request, {"id": damaged}]}),
+                         {alias: BROWSER, damaged: damaged})
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):

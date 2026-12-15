@@ -2575,12 +2575,17 @@ impl GitDoc {
             self.right_header(ui);
             let text_only = self.pane.data["text_only"] == true;
             let odt_comparison = self.pane.data["odt_comparison"] == true;
+            let doc_comparison = self.pane.data["doc_comparison"] == true;
+            // ODT and binary DOC pairs open as a body comparison with a print-layout toggle.
+            let body_comparison = odt_comparison || doc_comparison;
             ui.horizontal(|ui| {
-                if self.pane.data["workbook"] == true || odt_comparison {
+                if self.pane.data["workbook"] == true || body_comparison {
                     let pages = !self.selection.pages;
                     if ui
                         .button(if pages {
                             "인쇄 레이아웃"
+                        } else if doc_comparison {
+                            "본문 비교"
                         } else if odt_comparison {
                             "추출 텍스트 차이"
                         } else {
@@ -2598,11 +2603,11 @@ impl GitDoc {
                         );
                     }
                 }
-                if self.ids.len() == 2 && !odt_comparison {
+                if self.ids.len() == 2 && !body_comparison {
                     ui.checkbox(&mut self.show_diff, "추출 텍스트 차이");
                 }
             });
-            if self.ids.len() == 2 && (text_only || (!odt_comparison && self.show_diff)) {
+            if self.ids.len() == 2 && (text_only || (!body_comparison && self.show_diff)) {
                 let report = text(&self.pane.data["diff"]);
                 let faults = rows(&self.pane.data["diff_faults"]);
                 ScrollArea::vertical()
@@ -3374,6 +3379,54 @@ mod tests {
             assert!(output.shapes.iter().any(|entry| {
                 matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == expected)
             }), "missing {expected:?}");
+        }
+    }
+
+    #[test]
+    fn doc_comparison_shows_body_diff_or_failed_version_with_print_layout_toggle() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 6;
+        app.detail = json!({"title":"Synthetic DOC","branch":{"head_id":92},"versions":[
+            {"id":91,"extension":"doc"}, {"id":92,"base_id":91,"extension":"doc"}
+        ]});
+        app.display(92, Some(91));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "view");
+        assert_eq!(request.params["ids"], json!([91, 92]));
+        assert_eq!(request.params["mode"], "auto");
+
+        let diff = "@@ -1,3 +1,3 @@\n 시작\n-검토 중\n+검토 완료\n 끝";
+        let failure = "비교본 · v1.0.1 · 이 바이너리 DOC의 본문을 읽을 수 없습니다.";
+        for (report, faults, expected) in [(diff, json!([]), diff), ("", json!([failure]), failure)] {
+            app.receive(&ctx, None, Reply {
+                op: "view",
+                scope: request.scope,
+                result: Ok(json!({"doc_comparison":true,"text_only":true,"pages":0,
+                    "diff":report,"diff_faults":faults})),
+                images: vec![],
+                page: None,
+                preview_font: None,
+            });
+            let output = ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                ..Default::default()
+            }, |ctx| app.central(ctx));
+            let shown = |wanted: &str| output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == wanted)
+            });
+            assert!(shown(expected), "missing {expected:?}");
+            assert!(shown("인쇄 레이아웃"), "missing print layout toggle");
+            assert!(!shown("추출 텍스트 차이"), "DOC body comparison has no converter text checkbox");
         }
     }
 
