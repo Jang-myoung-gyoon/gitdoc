@@ -1,6 +1,7 @@
 """Enter splits Hangul body paragraphs in the source format; Shift+Enter keeps a line break."""
 
 from contextlib import closing
+import hashlib
 import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -126,6 +127,99 @@ class SplitStructureTests(unittest.TestCase):
 
 
 class DesktopParagraphBreakTests(unittest.TestCase):
+    def test_native_split_reuses_cached_prefix_and_matches_reference(self):
+        from blank_documents import blank_hangul
+        from desktop.exporting import convert_format
+        from desktop.hangul_native import NativeHangul, hwp_id, native_worker
+        from editing import open_package, parse_part, rewrite_package
+        from preview import PreviewError, rhwp_command
+
+        executable = native_worker()
+        if not executable:
+            self.skipTest("requires the native Hangul worker")
+        try:
+            rhwp_command(require_current=True)
+        except PreviewError as error:
+            self.skipTest(str(error))
+        body = "가A12 앞 문단 굵은 글 뒤 Z89"
+        template = blank_hangul("hwpx")
+
+        def fixture(extension, padding=0, *, short=False):
+            with open_package(template) as archive:
+                root = parse_part(archive, SECTION)
+                first = root.find(HANGUL + "p")
+                for segments in first.findall(HANGUL + "linesegarray"):
+                    first.remove(segments)
+                if short:
+                    page = first.find(f".//{HANGUL}pagePr")
+                    margin = page.find(HANGUL + "margin")
+                    margins = sum(int(margin.get(key, "0")) for key in ("top", "bottom", "header", "footer"))
+                    page.set("height", str(margins + 5_000))
+                paragraphs = [
+                    ("첫 페이지", False), ("둘째 페이지", True), ("셋째 페이지", True),
+                    ("넷째 페이지", True), *[("채움", False)] * padding,
+                    (body, False), ("다섯째 페이지", True), ("여섯째 페이지", True),
+                ]
+                for index, (value, page_break) in enumerate(paragraphs):
+                    item = first if not index else etree.SubElement(root, HANGUL + "p", **dict(first.attrib))
+                    item.set("id", str(index))
+                    item.set("pageBreak", "1" if page_break else "0")
+                    item.set("columnBreak", "0")
+                    run = etree.SubElement(item, HANGUL + "run", charPrIDRef="0")
+                    etree.SubElement(run, HANGUL + "t").text = value
+                hwpx = rewrite_package(archive, {SECTION: root})
+            return hwpx if extension == "hwpx" else convert_format("hwpx", "hwp", hwpx)
+
+        def load(worker, extension, source):
+            worker.load(extension, source, hashlib.sha256(source).hexdigest())
+            opened, _, _ = worker.render(4, True)
+            return opened["geometry"]["pageCount"]
+
+        def frame_payload(frame):
+            meta, _, pixels = frame
+            return meta["geometry"], meta["glyphs"], meta["caret"], pixels
+
+        for extension in ("hwp", "hwpx"):
+            for offset, overflow in ((body.index("뒤"), False), (len(body), False), (body.index("뒤"), True)):
+                with self.subTest(format=extension, offset=offset, overflow=overflow), closing(
+                        NativeHangul(executable)) as worker:
+                    source = fixture(extension, short=overflow)
+                    padding = 0
+                    if overflow:
+                        for next_padding in range(1, 9):
+                            candidate = fixture(extension, next_padding, short=True)
+                            if load(worker, extension, candidate) > 6:
+                                break
+                            source, padding = candidate, next_padding
+                        else:
+                            self.fail("short page did not overflow")
+                    self.assertEqual(load(worker, extension, source), 6)
+                    protected = [worker.render(page, False, passive=True) for page in (1, 2, 3)]
+                    worker.edit("paragraphBreak", hwp_id(0, 4 + padding), body, offset, offset, insert="")
+                    self.assertEqual(worker.last_edit["reusedPrefixPages"], 3)
+                    self.assertEqual(worker.last_edit["typesetPages"], 2 if overflow else 1)
+                    caret = dict(section=0, paragraph=5 + padding, first=0, last=0)
+                    selected = worker.render(4, False, caret, follow_caret=True)
+                    destination = 5 if overflow else 4
+                    count = 7 if overflow else 6
+                    self.assertEqual(selected[0]["caretPage"], destination - 1)
+                    self.assertEqual(selected[0]["geometry"]["pageCount"], count)
+                    self.assertTrue(selected[0]["caret"]["rects"])
+                    pages = [worker.render(page, False, passive=True) for page in (1, 2, 3)]
+                    for before, after in zip(protected, pages):
+                        before[0]["geometry"]["pageCount"] = count
+                        self.assertEqual(frame_payload(after), frame_payload(before))
+                        self.assertEqual(after[0]["treeBuilds"], 0)
+                        self.assertEqual(after[0]["timings"]["rasterPixels"], 0)
+                    pages.extend(selected if page == destination else worker.render(page, False)
+                                 for page in range(4, count + 1))
+
+                    reference = [worker.render(1, False, reference_layout=True)]
+                    reference.extend(worker.render(page, False, caret if page == destination else None)
+                                     for page in range(2, count + 1))
+                    for incremental, fresh in zip(pages, reference):
+                        self.assertEqual(frame_payload(incremental), frame_payload(fresh))
+
     def test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx(self):
         from blank_documents import blank_hangul
         from desktop.bridge import CanvasSession, detail, register, save_file

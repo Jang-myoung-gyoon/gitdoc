@@ -18,7 +18,7 @@ rm "$stage/source.tar"
 cp "$here/src/main.rs" "$stage/source/src/bin/gitdoc-hangul-native.rs"
 cp -R "$here/src/adapters" "$stage/source/src/bin/adapters"
 cp "$here/src/application.rs" "$here/src/ports.rs" "$here/src/size_ranges.rs" "$stage/source/src/bin/"
-python3 - "$stage/source" "$here/editor-geometry.rs" <<'PY'
+python3 - "$stage/source" "$here/editor-geometry.rs" "$here/editor-paragraph-break.rs" <<'PY'
 from pathlib import Path
 import sys
 
@@ -81,9 +81,8 @@ old = """        if !para_modified {
 assert local.count(old) == 1, "rhwp vpos carry differs from v0.9.0"
 local = local.replace(old, """        if !para_modified {
             in_start_run = false;
-            // With no further modified range, the zero carry at this boundary
-            // cannot move later stored rows, even across a reset or empty row.
-            if ignore_reset_range.is_none() && delta == 0 {
+            // After the modified range, zero carry cannot move later stored rows.
+            if delta == 0 && ignore_reset_range.as_ref().is_none_or(|range| pi >= range.end) {
                 break;
             }
         }
@@ -167,8 +166,99 @@ path = workspace / "src/document_core/queries/rendering.rs"
 source = path.read_text()
 marker = "            if let Some(started) = issue2424_typeset_started {"
 assert source.count(marker) == 1, "rhwp typeset timing boundary differs from v0.9.0"
-source = source.replace(marker, """            crate::diagnostics::perf_counters::record_editor_typeset_pages(result.pages.len());
+old = """        self.invalidate_page_tree_cache();
+        let issue2424_invalidate_elapsed"""
+assert source.count(old) == 1
+source = source.replace(old, """        let editor_break = self.editor_break_window.take();
+        if editor_break.is_none() {
+            self.invalidate_page_tree_cache();
+        }
+        let issue2424_invalidate_elapsed""")
+old = "        self.invalidate_page_tree_cache();\n        let _tabs = self.styles.section_tab_scope("
+assert source.count(old) == 2
+source = source.replace(old, """        if self.editor_break_window.is_none() {
+            self.invalidate_page_tree_cache();
+        }
+        let _tabs = self.styles.section_tab_scope(""")
+start = source.index("                typesetter.typeset_section_with_variant_with_storage(", source.index("let mut result = if use_paginator"))
+end = source.index("            };\n" + marker, start)
+call = source[start:end].rstrip()
+assert call.endswith(")?")
+call = call[:-1]
+source = source[:start] + """                let run = |range| {
+                    typesetter.editor_paragraph_range.set(range);
+""" + "\n".join("    " + line for line in call.splitlines()) + """
+                };
+                let window = editor_break.as_ref().filter(|_| {
+                    norm.is_none() && !hwp3_origin_page_tolerance
+                        && force_breaks.iter().all(|breaks| breaks.is_empty())
+                        && Self::editor_break_profile_is_local(para_src, &self.styles, self.dpi)
+                });
+                if let Some(window) = window {
+                    let reuse_following = window.following_is_stable(para_src);
+                    let end = if reuse_following { window.next_paragraph } else { para_src.len() };
+                    let mut changed = run(Some((window.first_paragraph, end)))?;
+                    crate::diagnostics::perf_counters::record_editor_typeset_pages(changed.pages.len());
+                    let converged = reuse_following && changed.pages.last().is_some_and(|page| {
+                        page.column_contents.iter().any(|column| !column.items.is_empty())
+                    });
+                    if reuse_following && !converged {
+                        // An empty final page might be shared with the next hard break.
+                        // Let the ordinary solver resolve that boundary.
+                        changed = run(Some((window.first_paragraph, para_src.len())))?;
+                        crate::diagnostics::perf_counters::record_editor_typeset_pages(changed.pages.len());
+                    }
+                    self.editor_break_prefix = window.first_page as u32;
+                    window.join(&self.pagination[idx], changed, converged)
+                } else {
+                    let result = run(None)?;
+                    crate::diagnostics::perf_counters::record_editor_typeset_pages(result.pages.len());
+                    result
+                }
+""" + source[end:]
+source = source.replace(marker, """            if use_paginator {
+                crate::diagnostics::perf_counters::record_editor_typeset_pages(result.pages.len());
+            }
+            if editor_break.is_some() {
+                self.invalidate_page_tree_cache_from(self.editor_break_prefix);
+            }
 """ + marker)
+old = "            if offset != 0 {\n                let old_result = &self.pagination[idx];"
+assert source.count(old) == 1
+source = source.replace(old, old.replace("offset != 0", "offset != 0 && editor_break.is_none()"))
+source += "\n" + Path(sys.argv[3]).read_text() + "\n"
+path.write_text(source)
+path = workspace / "src/document_core/mod.rs"
+source = path.read_text()
+marker = "    pub(crate) para_offset: Vec<i32>,\n"
+assert source.count(marker) == 1
+source = source.replace(marker, marker + """    editor_break_window: Option<queries::rendering::EditorBreakWindow>,
+    editor_break_prefix: u32,
+""", 1)
+marker = "            para_offset: Vec::new(),\n"
+assert source.count(marker) == 1
+source = source.replace(marker, marker + """            editor_break_window: None,
+            editor_break_prefix: 0,
+""", 1)
+path.write_text(source)
+path = workspace / "src/renderer/typeset.rs"
+source = path.read_text()
+marker = "    section_column_spacing_hu: std::cell::Cell<Option<i32>>,\n"
+assert source.count(marker) == 1
+source = source.replace(marker, marker + """    pub(crate) editor_paragraph_range: std::cell::Cell<Option<(usize, usize)>>,
+""")
+marker = "            section_column_spacing_hu: std::cell::Cell::new(None),\n"
+assert source.count(marker) == 1
+source = source.replace(marker, marker + "            editor_paragraph_range: std::cell::Cell::new(None),\n")
+marker = "fn ladder_spacing_omitted_signature("
+assert source.count(marker) == 1
+path.write_text(source.replace(marker, "pub(crate) " + marker))
+path = workspace / "src/renderer/typeset/section.rs"
+source = path.read_text()
+marker = "        for (para_idx, para) in paragraphs.iter().enumerate() {"
+assert source.count(marker) == 1
+source = source.replace(marker, """        let (start, end) = self.editor_paragraph_range.get().unwrap_or((0, paragraphs.len()));
+        for (para_idx, para) in paragraphs.iter().enumerate().take(end).skip(start) {""")
 path.write_text(source)
 path = workspace / "src/renderer/skia/renderer.rs"
 source = path.read_text()
