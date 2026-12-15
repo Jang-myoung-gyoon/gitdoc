@@ -14,6 +14,7 @@ BREAK_UNSUPPORTED = "이 한글 문단은 Enter로 나눌 수 없습니다. Shif
 BREAK_MISMATCH = "문단 나누기 결과에서 본문과 서식을 확인할 수 없어 변경을 적용하지 않았습니다."
 SOFT_BREAK_MISMATCH = "한글 문단의 기존 줄바꿈과 글자 서식을 확인할 수 없습니다."
 SECTION = re.compile(r"Contents/section(\d+)\.xml")
+CHARACTER_EFFECTS = {HH + name for name in ("bold", "italic", "underline")}
 
 
 def style_signature(node):
@@ -21,7 +22,13 @@ def style_signature(node):
     if node is None:
         return None
     attributes = tuple(sorted((key, value) for key, value in node.attrib.items() if key != "id"))
-    return node.tag, attributes, (node.text or "").strip(), tuple(style_signature(child) for child in node)
+    children = [style_signature(child) for child in node]
+    if node.tag == HH + "charPr":
+        effects = [index for index, child in enumerate(node) if child.tag in CHARACTER_EFFECTS]
+        if (effects and effects[-1] - effects[0] + 1 == len(effects)
+                and len({node[index].tag for index in effects}) == len(effects)):
+            children[effects[0]:effects[-1] + 1] = sorted(children[index] for index in effects)
+    return node.tag, attributes, (node.text or "").strip(), tuple(children)
 
 
 def node_text(node):
@@ -169,7 +176,7 @@ def plain_hwpx_runs(target):
         yield child
 
 
-def split_hwpx(data, section, paragraph, start, end):
+def split_hwpx(data, section, paragraph, start, end, *, laid_out=None):
     """Split the source XML without round-tripping the HWPX package through rhwp."""
     part = f"Contents/section{section}.xml"
     with open_package(data) as archive:
@@ -192,7 +199,9 @@ def split_hwpx(data, section, paragraph, start, end):
                 following.set(flag, "0")
         following.tail = target.tail
         target.addnext(following)
-        for layout in target.findall(HANGUL + "linesegarray"):
+        layout_tag = HANGUL + "linesegarray"
+        original_rows = target.findall(layout_tag)
+        for layout in original_rows:
             target.remove(layout)
 
         offset = 0
@@ -226,6 +235,35 @@ def split_hwpx(data, section, paragraph, start, end):
             if empty and not item.findall(f"{HANGUL}run/{HANGUL}t"):
                 run = etree.SubElement(item, HANGUL + "run", charPrIDRef=current_style)
                 etree.SubElement(run, HANGUL + "t")
+        if laid_out is not None:
+            laid_out = verify_split(data, laid_out, section, paragraph, start, end=end)
+            edited = root.findall(HANGUL + "p")
+            reference = laid_out.findall(HANGUL + "p")
+            for item, native in zip(edited[paragraph:paragraph + 2], reference[paragraph:paragraph + 2]):
+                layout = native.find(layout_tag)
+                if layout is not None:
+                    item.append(deepcopy(layout))
+            for item, native in zip(edited[paragraph + 2:], reference[paragraph + 2:]):
+                old_rows = item.findall(f"{layout_tag}/{HANGUL}lineseg")
+                new_rows = native.findall(f"{layout_tag}/{HANGUL}lineseg")
+                # Only carry the new vertical positions of matching stored rows.
+                if len(old_rows) == len(new_rows) and all(
+                        {k: v for k, v in old.attrib.items() if k != "vertpos"}
+                        == {k: v for k, v in new.attrib.items() if k != "vertpos"}
+                        and new.get("vertpos") is not None for old, new in zip(old_rows, new_rows)):
+                    for old, new in zip(old_rows, new_rows):
+                        old.set("vertpos", new.get("vertpos"))
+        elif start and len(original_rows) == 1:
+            layout = original_rows[0]
+            if start == end == len(text):
+                target.append(layout)
+            elif all(node.tag == HANGUL + "t" for run in runs for node in run):
+                # For a plain paragraph the lineseg positions use the same UTF-16 axis.
+                offsets = [row.get("textpos", "") for row in layout]
+                if offsets and offsets[0] == "0" and all(value.isascii() and value.isdecimal() for value in offsets):
+                    cut = len(text[:start].encode("utf-16-le")) // 2
+                    layout[:] = [row for row, offset in zip(layout, offsets) if int(offset) < cut]
+                    target.append(layout)
         result = rewrite_package(archive, {part: root})
     verify_split(data, result, section, paragraph, start, end=end)
     return result
@@ -259,3 +297,4 @@ def verify_split(before, after, section, paragraph, caret, *, end=None):
                         for position, kind in controls]
         if new != (chars, controls, expected):
             raise ValueError(BREAK_MISMATCH)
+    return new_roots[section]

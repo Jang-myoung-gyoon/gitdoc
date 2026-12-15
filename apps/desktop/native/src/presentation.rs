@@ -277,6 +277,25 @@ struct HangulDraftLayout {
     rows: Vec<docx_selection::Row>,
 }
 
+struct HangulEnterFrame {
+    started: std::time::Instant,
+    target: Target,
+    frame: Value,
+    painted: Option<u64>,
+}
+
+impl HangulEnterFrame {
+    fn mark_painted(&mut self, ui: &Ui, canvas: Rect, caret: Option<Rect>) {
+        let stroke = ui.visuals().text_cursor.stroke;
+        if stroke.width > 0.0 && stroke.color != Color32::TRANSPARENT
+            && caret.is_some_and(|caret| canvas.intersect(ui.clip_rect()).contains_rect(caret))
+        {
+            self.painted = Some(ui.ctx().cumulative_frame_nr());
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 pub struct Editor {
     pub page: usize,
     format: Format,
@@ -372,6 +391,8 @@ pub struct Editor {
     closing: bool,
     /// Trace event to write when the next frame starts, after the traced frame was painted.
     frame_trace: Option<(u64, Value)>,
+    hangul_enter_started: Option<std::time::Instant>,
+    hangul_enter_frame: Option<HangulEnterFrame>,
     draft_trace: Option<(u64, Value)>,
     native_draft_trace: Option<(u64, Value)>,
     preview_enabled: bool,
@@ -480,6 +501,8 @@ impl Editor {
             focus_reason: false,
             closing: false,
             frame_trace: None,
+            hangul_enter_started: None,
+            hangul_enter_frame: None,
             draft_trace: None,
             native_draft_trace: None,
             rust_docx: false,
@@ -631,7 +654,12 @@ impl Editor {
         self.typefaces.update(ctx, &result["fonts"], result["native_frame"].is_object());
         if self.format == Format::Hangul {
             let same_revision = result["edit_digest"].as_str() == Some(self.edit_digest.as_str());
-            if same_revision && self.page != page
+            let reusable = &result["hangul_reuse_prefix"];
+            let retained_prefix = reusable["pages"].as_u64()
+                .filter(|&limit| limit < count as u64)
+                .filter(|_| reusable["base"].as_str() == Some(self.edit_digest.as_str()))
+                .unwrap_or(0) as usize;
+            if (same_revision || self.page <= retained_prefix) && self.page != page
                 && let (Some(texture), Some(image)) = (&self.image, &self.pixels)
             {
                 self.hangul_pages.retain_active(self.page, texture, image);
@@ -639,7 +667,7 @@ impl Editor {
             self.hangul_pages.update(page, count, !same_revision, [
                 result["width"].as_f64().unwrap_or(720.0) as f32,
                 result["height"].as_f64().unwrap_or(405.0) as f32,
-            ], result);
+            ], result, retained_prefix);
         }
         if let (true, Some(texture), Some(previous)) = (
             self.page == page && (self.format == Format::Hangul || result["immutable_image"] == true),
@@ -663,8 +691,21 @@ impl Editor {
         if let Some(current) = trace_frame {
             // egui uploads the queued texture while painting this frame; the next
             // frame start is the first observable point after it reached the screen.
-            let frame = json!({"edit_digest": result["edit_digest"], "page": result["page"], "trace": result["trace"]});
+            let frame = json!({"edit_digest": result["edit_digest"], "page": result["page"],
+                               "trace": result["trace"], "break_backend": result["break_backend"],
+                               "break_render_backend": result["break_render_backend"],
+                               "request_sequence": result["request_sequence"]});
             crate::bridge::trace_frame("shell_texture_queued", &frame, 0.0);
+            self.hangul_enter_frame = None;
+            if result["break_backend"].is_string()
+                && let Some(started) = self.hangul_enter_started.take()
+                && result["hangul_selection"] == json!([0, 0])
+                && let Some(target) = Target::read(&result["selected"])
+            {
+                self.hangul_enter_frame = Some(HangulEnterFrame {
+                    started, target, frame: frame.clone(), painted: None,
+                });
+            }
             self.frame_trace = Some((current, frame));
             ctx.request_repaint();
         }
@@ -902,6 +943,7 @@ impl Editor {
             self.hangul_queued_input.clear();
         }
         self.docx_selection.break_pending = false;
+        self.hangul_enter_started = None;
         self.next_cell = None;
         if let Some(cell) = &mut self.inline_cell {
             self.saving = false;
@@ -1802,6 +1844,13 @@ impl Editor {
     }
 
     fn trace_drawn_frames(&mut self, current: u64) {
+        if self.hangul_enter_frame.as_ref().and_then(|frame| frame.painted)
+            .is_some_and(|painted| painted != current)
+            && let Some(frame) = self.hangul_enter_frame.take()
+        {
+            crate::bridge::trace_frame("hangul_enter_next_frame", &frame.frame,
+                                      frame.started.elapsed().as_secs_f64() * 1000.0);
+        }
         for (name, pending) in [
             ("shell_next_frame", &mut self.frame_trace),
             ("draft_next_frame", &mut self.draft_trace),
@@ -2713,6 +2762,8 @@ impl Editor {
         self.hangul_draft_layout = None;
         let can_type = self.can_type();
         let hangul = self.format == Format::Hangul;
+        let hold_hangul_raster = hangul
+            && (self.docx_selection.hangul_break || self.docx_selection.break_pending);
         if hangul && mapped_pointer && self.text.is_some() {
             // A mapped pointer owns the cursor this frame. Give the resulting
             // editor any accompanying keyboard input on the next frame.
@@ -2888,7 +2939,7 @@ impl Editor {
             let mut layout = |ui: &Ui, input: &dyn TextBuffer, wrap: f32| {
                 layout_width.set(wrap);
                 let value = input.as_str();
-                if native_input || rust_docx {
+                if native_input || hold_hangul_raster || rust_docx {
                     return ui.painter().layout(value.to_owned(), FontId::proportional(font_size),
                         Color32::TRANSPARENT, f32::INFINITY);
                 }
@@ -2964,7 +3015,7 @@ impl Editor {
                     .layout(Layout::top_down(Align::Min)),
             );
             child.set_clip_rect(editor_visible.intersect(ui.clip_rect()));
-            if native_input || rust_docx {
+            if native_input || hold_hangul_raster || rust_docx {
                 child.set_opacity(0.0);
             }
             let raster_text_visible = !localized && preview.is_none() && !sized_draft && edit.value == edit.original;
@@ -3040,7 +3091,8 @@ impl Editor {
                     ui.scroll_to_rect(caret, Some(Align::Center));
                 }
             }
-            if !native_input && hangul && rendered.cursor_range.is_some_and(|range| !range.is_empty())
+            if !native_input && !hold_hangul_raster && hangul
+                && rendered.cursor_range.is_some_and(|range| !range.is_empty())
                 && let Some(first_shape) = first_shape
             {
                 let clean = layout(&child, &edit.value, layout_width.get());
@@ -3101,13 +3153,22 @@ impl Editor {
                 }
                 edit.rendered_range = Some(range);
             }
+            let enter_frame = self.hangul_enter_frame.as_mut().filter(|frame| {
+                frame.painted.is_none() && frame.target == edit.target && !edit.changed()
+                    && self.image.as_ref().is_some_and(|image| image.id() == texture)
+                    && edit.rendered_range.is_some_and(|range| range.is_empty() && range.primary.index == 0)
+            });
+            let enter_caret = enter_frame.is_some() && focused;
             if native_input {
-                let elapsed = focused.then_some(now - edit.caret_since);
+                let elapsed = focused.then_some(if enter_caret { 0.0 } else { now - edit.caret_since });
                 let reveal = std::mem::take(&mut self.hangul_reveal_caret)
                     && !ctx.input(|input| input.raw_scroll_delta.y != 0.0);
                 if self.pending_paragraph.is_none() {
-                    self.native_input_frame.paint(ui, canvas, texture, self.page, &self.edit_digest,
+                    let caret = self.native_input_frame.paint(ui, canvas, texture, self.page, &self.edit_digest,
                         edit, object, elapsed, reveal, self.show_paragraph_marks);
+                    if let Some(frame) = enter_frame {
+                        frame.mark_painted(ui, canvas, caret);
+                    }
                 }
                 if !self.waiting && !self.saving && !self.closing && !edit.history.composing()
                     && edit.changed()
@@ -3125,6 +3186,9 @@ impl Editor {
                     self.waiting = true;
                     return Some(Command::Page(json!({"number": self.page, "text_edit": request})));
                 }
+            } else if hold_hangul_raster {
+                // The widget can commit IME input in this frame. Keep the page raster
+                // intact while the split request prepares the next layout.
             } else if rust_docx {
                 if let Some(range) = edit.rendered_range {
                     let visible = if edit.changed() {
@@ -3329,8 +3393,13 @@ impl Editor {
                         }).rows[..]
                     };
                     if let Some(range) = edit.rendered_range.or(rendered.cursor_range) {
+                        let elapsed = if enter_caret { Some(0.0) } else { caret_elapsed };
                         docx_selection::Row::paint(rows, ui, &ui.painter().with_clip_rect(editor_visible),
-                                                  canvas, range, caret_elapsed, raster.then_some(texture));
+                                                  canvas, range, elapsed, raster.then_some(texture));
+                        if let Some(frame) = enter_frame.filter(|_| elapsed.is_some() && raster) {
+                            let caret = docx_selection::Row::cursor_rect(rows, canvas, range.primary);
+                            frame.mark_painted(ui, editor_visible, caret);
+                        }
                     }
                 } else if exact_geometry && !edit.changed() {
                     if let Some(range) = edit.rendered_range {

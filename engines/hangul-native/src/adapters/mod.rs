@@ -186,7 +186,9 @@ struct Session {
     edited_doc_info: bool,
     active_page: u32,
     recent_pages: VecDeque<u32>,
+    page_frames: VecDeque<(u32, Value, Vec<u8>)>,
     layout_update: &'static str,
+    break_prefix_pages: u32,
     rendered: Option<RenderedPage>,
     body_damage: Option<(usize, usize)>,
     draft: Option<Draft>,
@@ -225,7 +227,9 @@ impl Session {
             edited_doc_info: false,
             active_page: 0,
             recent_pages: VecDeque::new(),
+            page_frames: VecDeque::new(),
             layout_update: "open",
+            break_prefix_pages: 0,
             rendered: None,
             body_damage: None,
             draft: None,
@@ -275,6 +279,8 @@ impl Session {
         self.edits += 1;
         self.revision = next;
         self.body_damage = None;
+        self.break_prefix_pages = 0;
+        self.page_frames.clear();
     }
 
     /// Materialize the current committed revision without changing it or its recovery base.
@@ -403,6 +409,47 @@ impl Session {
         Ok(())
     }
 
+    fn paragraph_break(&mut self, request: &Value) -> Outcome<()> {
+        self.discard_draft()?;
+        let next = integer(request, "next")?;
+        if self.edits >= MAX_EDITS || self.revision.checked_add(1) != Some(next) {
+            return Err("revision or edit limit".into());
+        }
+        let edit = TextEdit::parse(request)?;
+        if !edit.inserted.is_empty() || edit.original.contains('\n') {
+            return Err("unsupported paragraph break".into());
+        }
+        edit.validate_base(&self.doc)?;
+        let body = &self.doc.document().sections[edit.section].paragraphs[edit.paragraph];
+        if !body_insert::has_scalar_addresses(body) {
+            return Err("unsupported paragraph break address".into());
+        }
+        let styles: Vec<_> = body_insert::character_styles(body).collect();
+        let (section, paragraph) = (edit.section, edit.paragraph);
+        if edit.first < edit.last {
+            edit.apply(&mut self.doc)?;
+        }
+        let prefix = self.doc.editor_split_body_paragraph(
+            section, paragraph, edit.first, edit.first == edit.last,
+        )?;
+        let paragraphs = &self.doc.document().sections[section].paragraphs;
+        let left = &paragraphs[paragraph];
+        let right = &paragraphs[paragraph + 1];
+        if !left.text.chars().eq(edit.original.chars().take(edit.first))
+            || !right.text.chars().eq(edit.original.chars().skip(edit.last))
+            || !body_insert::character_styles(left).eq(styles[..edit.first].iter().copied())
+            || !body_insert::character_styles(right).eq(styles[edit.last..].iter().copied())
+        {
+            return Err("paragraph break changed text or character styles".into());
+        }
+        self.layout_update = if prefix == 0 { "section-paragraph-break" } else { "page-paragraph-break" };
+        let old_frames = std::mem::take(&mut self.page_frames);
+        self.commit(next, section, false);
+        self.break_prefix_pages = prefix;
+        self.page_frames.extend(old_frames.into_iter().filter(|(page, _, _)| *page < prefix));
+        Ok(())
+    }
+
     fn sizes(&mut self, request: &Value) -> Outcome<()> {
         self.discard_draft()?;
         let (next, section, paragraph, _, _) = self.target(request)?;
@@ -522,6 +569,25 @@ impl Session {
         }
         self.recent_pages.truncate(4);
         self.doc.editor_retain_pages(self.recent_pages.make_contiguous());
+        if let Some(index) = self.page_frames.iter().position(|(cached, _, _)| *cached == page)
+            .filter(|_| !catalog && caret.is_null())
+        {
+            let cached = self.page_frames.remove(index).expect("cached page index");
+            let (_, mut reply, pixels) = cached.clone();
+            self.page_frames.push_front(cached);
+            reply["revision"] = json!(self.revision);
+            reply["geometry"]["pageCount"] = json!(self.doc.page_count());
+            reply["page_sizes"] = json!([]);
+            reply["treeBuilds"] = json!(0);
+            reply["timings"] = json!({
+                "layoutMs": 0.0, "glyphMs": 0.0, "rasterMs": 0.0, "catalogMs": 0.0,
+                "catalogExports": 0, "rasterPixels": 0, "reusedRaster": true,
+            });
+            if !passive {
+                self.rendered = None;
+            }
+            return Ok((reply, vec![], pixels));
+        }
         let before = rhwp::diagnostics::perf_counters::thread_page_tree_builds();
         let started = Instant::now();
         let tree = self
@@ -615,6 +681,10 @@ impl Session {
                 "rasterPixels": i64::from(raster.width) * i64::from(raster.height),
             },
         });
+        if !catalog && caret.is_null() && reply["patch"].is_null() {
+            self.page_frames.push_front((page, reply.clone(), raster.bytes.clone()));
+            self.page_frames.truncate(4);
+        }
         if !passive {
             self.rendered = Some(RenderedPage { revision: self.revision, number: page, tree });
         }
@@ -990,7 +1060,7 @@ impl Worker {
                 &self.paths,
                 &mut self.fonts,
             )?);
-            return Ok((json!({"revision":revision, "residentProtocol":1}), vec![], vec![]));
+            return Ok((json!({"revision":revision, "residentProtocol":1, "paragraphBreak":true}), vec![], vec![]));
         }
         let current = self.session.as_mut().ok_or("no session")?;
         if current.revision != revision {
@@ -1002,6 +1072,7 @@ impl Worker {
             Some("font" | "format") => current.format(request, &mut self.fonts)?,
             Some("sizes") => current.sizes(request)?,
             Some("text") => current.text(request)?,
+            Some("paragraphBreak") => current.paragraph_break(request)?,
             Some("savedPdf") => {
                 return Ok((
                     json!({"revision": revision}),
@@ -1028,6 +1099,7 @@ impl Worker {
                 if request["referenceLayout"] == true {
                     current.doc.editor_rebuild_reference_layout();
                     current.rendered = None;
+                    current.page_frames.clear();
                 }
                 let destination = if request["followCaret"] == true {
                     (|| -> Outcome<u32> {
@@ -1056,6 +1128,7 @@ impl Worker {
         let deferred = request["deferExport"] == true;
         let typeset_pages =
             rhwp::diagnostics::perf_counters::thread_editor_typeset_pages() - typeset_before;
+        let mutation_time = started.elapsed();
         let edited = if deferred {
             vec![]
         } else {
@@ -1067,11 +1140,15 @@ impl Worker {
             current.edited_doc_info = false;
             bytes
         };
-        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let elapsed = started.elapsed();
         Ok((
             json!({
                 "revision": current.revision, "pageCount": current.doc.page_count(),
-                "timings": {"editMs": elapsed, "exports": u32::from(!deferred), "typesetPages": typeset_pages,
+                "timings": {"editMs": elapsed.as_secs_f64() * 1000.0,
+                            "mutationMs": mutation_time.as_secs_f64() * 1000.0,
+                            "checkpointMs": if deferred { 0.0 } else { (elapsed - mutation_time).as_secs_f64() * 1000.0 },
+                            "exports": u32::from(!deferred), "typesetPages": typeset_pages,
+                            "reusedPrefixPages": current.break_prefix_pages,
                             "layoutUpdate": current.layout_update},
             }),
             edited,

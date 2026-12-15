@@ -433,6 +433,9 @@ impl Editor {
             return None;
         }
         self.docx_selection.break_pending = true;
+        if crate::bridge::tracing() && self.hangul_enter_started.is_none() {
+            self.hangul_enter_started = Some(std::time::Instant::now());
+        }
         Some(self.request(ctx, "hangul_text_break", json!({"digest": self.edit_digest})))
     }
 
@@ -529,6 +532,9 @@ impl Editor {
                     !taken
                 });
                 self.docx_selection.hangul_break = taken;
+                if taken && crate::bridge::tracing() && self.hangul_enter_started.is_none() {
+                    self.hangul_enter_started = Some(std::time::Instant::now());
+                }
             });
         }
     }
