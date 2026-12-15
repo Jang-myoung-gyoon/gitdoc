@@ -1,5 +1,16 @@
 """File and cell operations at the office_oxide Rust binding boundary."""
 
+from office_oxide import Document, OfficeOxideError, ParseOptions
+
+
+def doc_body_lines(data):
+    """Read the Word 97–2003 main text in source order."""
+    with Document.from_bytes(data, "doc", options=ParseOptions(strict=True)) as document:
+        if document.format != "doc":
+            raise OfficeOxideError("Expected a binary DOC document")
+        text = document.plain_text()
+    return [] if text == "\n" else text.splitlines()
+
 
 def replace_package(data, extension, find, replacement, count, *, opener):
     document = opener(data, extension)

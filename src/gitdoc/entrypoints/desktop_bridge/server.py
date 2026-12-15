@@ -10,6 +10,7 @@ from functools import lru_cache, wraps
 from pathlib import Path
 from time import perf_counter
 
+from office_oxide import OfficeOxideError
 import pypdfium2_raw
 from pypdf.errors import PyPdfError
 from pypdfium2 import PdfiumError
@@ -30,6 +31,7 @@ from editing import (
 )
 from extract import UnsupportedOdp, comparison_text, extract_odt_comparison, odp_lines, odp_slides
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
+from gitdoc.adapters.documents.oxide import doc_body_lines
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
     read_comparison_version, read_first_parents, read_full_history, read_original, register_document,
@@ -39,7 +41,7 @@ from gitdoc.bootstrap import (
 from gitdoc.adapters.storage.version_objects import CorruptVersion
 from gitdoc.domain.comparison import paragraph_diff
 from gitdoc.domain.layout import NATIVE_ENGINE, uses_hangul_layout
-from gitdoc.domain.revisions import require
+from gitdoc.domain.revisions import MissingEntity, require
 from gitdoc.entrypoints.formats import export_version, preview_version, preview_version_with_layout
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
@@ -134,6 +136,24 @@ def deck_text(slides):
         line.strip() for line in odp_lines(slides) if line.strip())})
 
 
+def compare_doc_bodies(doc, records):
+    """Compare Word 97–2003 main text read from both stored originals, without a converter."""
+    bodies, faults = [], []
+    for side, record in zip(("기준본", "비교본"), records):
+        try:
+            body = doc_body_lines(content(doc, record["id"]))
+        except (CorruptVersion, MissingEntity, OfficeOxideError):
+            message = "이 바이너리 DOC의 본문을 읽을 수 없습니다."
+        else:
+            if len(body) <= 2500 and sum(map(len, body)) + len(body) <= 500000:
+                bodies.append(body)
+                continue
+            message = "DOC 본문이 텍스트 비교 한도를 초과했습니다."
+        faults.append(f"{side} · {record['version_label']} · {message}")
+    return dict(text_only=True, pages=0, diff_faults=faults,
+                diff="" if faults else format_paragraph_diff(*paragraph_diff(*bodies, limit=450)))
+
+
 def odt_comparison(doc, records):
     paragraphs, faults = [], []
     for record in records:
@@ -149,10 +169,10 @@ def odt_comparison(doc, records):
         if note:
             faults.append(f"{record['version_label']} · 본문 비교 불가: {note}")
     return dict(text_only=True, pages=0, diff_faults=faults,
-                diff="" if faults else format_odt_diff(*paragraph_diff(*paragraphs, limit=450)))
+                diff="" if faults else format_paragraph_diff(*paragraph_diff(*paragraphs, limit=450)))
 
 
-def format_odt_diff(diff, truncated):
+def format_paragraph_diff(diff, truncated):
     if truncated:
         diff.append("… 일부 변경만 표시합니다.")
     # Indent line breaks inside a paragraph so diff markers only label whole paragraphs.
@@ -160,12 +180,23 @@ def format_odt_diff(diff, truncated):
 
 
 def view(doc, ids, mode="auto", row_key=None):
-    records = versions(doc, ids, text=True)
-    before, selected = records[0], records[-1]
+    with database(readonly=True) as db:
+        records = [dict(item(db, doc, value)) for value in ids]
+        before, selected = records[0], records[-1]
+        pair = {row["extension"] for row in records} if len(records) == 2 else set()
+        doc_comparison = pair == {"doc"}
+        odt_pair = pair == {"odt"}
+        if not doc_comparison and not (odt_pair and mode == "auto"):
+            left, right = (comparison_text(require(read_comparison_version(db, doc, row["id"]), "버전"))
+                           for row in (before, selected))
     result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
               "save_as": export_formats(selected["extension"]),
               "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
-    if len(records) == 2 and all(row["extension"] == "odt" for row in records):
+    if doc_comparison:
+        result.update(doc_comparison=True, diff="")
+        if mode == "auto":
+            return dict(result, **compare_doc_bodies(doc, records))
+    if odt_pair:
         result["odt_comparison"] = True
         if mode == "auto":
             return dict(result, **odt_comparison(doc, records))
@@ -173,8 +204,6 @@ def view(doc, ids, mode="auto", row_key=None):
     if odp_decks is not None:
         # The view and the comparison read the same stored slide order and hidden state.
         left, right = deck_text(odp_decks[0]), deck_text(odp_decks[-1])
-    else:
-        left, right = comparison_text(before), comparison_text(selected)
     if mode == "auto" and selected["extension"] in DELIMITED_EXTENSIONS:
         try:
             tables = [table_rows(row["extension"], content(doc, row["id"])) for row in records]
@@ -186,10 +215,11 @@ def view(doc, ids, mode="auto", row_key=None):
             left, right = ("\n".join(table_lines(table)) for table in tables)
         result.update(books=[[table_sheet(table)] for table in tables], pages=0, delimited=True,
                       row_keys=list(columns), row_key=row_key if row_key in columns else None)
-    diff, truncated = compare_text(left, right, limit=450)
-    if truncated:
-        diff.append("… 일부 변경만 표시합니다.")
-    result["diff"] = "\n".join(diff)
+    if not doc_comparison:
+        diff, truncated = compare_text(left, right, limit=450)
+        if truncated:
+            diff.append("… 일부 변경만 표시합니다.")
+        result["diff"] = "\n".join(diff)
     if result.get("delimited"):
         return result
     if odp_decks is not None:

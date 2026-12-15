@@ -2632,12 +2632,17 @@ impl GitDoc {
             self.right_header(ui);
             let text_only = self.pane.data["text_only"] == true;
             let odt_comparison = self.pane.data["odt_comparison"] == true;
+            let doc_comparison = self.pane.data["doc_comparison"] == true;
+            // ODT and binary DOC pairs open as a body comparison with a print-layout toggle.
+            let body_comparison = odt_comparison || doc_comparison;
             ui.horizontal(|ui| {
-                if self.pane.data["workbook"] == true || odt_comparison {
+                if self.pane.data["workbook"] == true || body_comparison {
                     let pages = !self.selection.pages;
                     if ui
                         .button(if pages {
                             "인쇄 레이아웃"
+                        } else if doc_comparison {
+                            "본문 비교"
                         } else if odt_comparison {
                             "추출 텍스트 차이"
                         } else {
@@ -2655,11 +2660,11 @@ impl GitDoc {
                         );
                     }
                 }
-                if self.ids.len() == 2 && !odt_comparison {
+                if self.ids.len() == 2 && !body_comparison {
                     ui.checkbox(&mut self.show_diff, "추출 텍스트 차이");
                 }
             });
-            if self.ids.len() == 2 && (text_only || (!odt_comparison && self.show_diff)) {
+            if self.ids.len() == 2 && (text_only || (!body_comparison && self.show_diff)) {
                 let report = text(&self.pane.data["diff"]);
                 let faults = rows(&self.pane.data["diff_faults"]);
                 ScrollArea::vertical()
@@ -3450,9 +3455,6 @@ mod tests {
         );
         while requests.try_recv().is_ok() {}
         app.doc = 5;
-        app.detail = json!({"title":"Synthetic PPT","branch":{"head_id":82},"versions":[
-            {"id":81,"extension":"ppt"}, {"id":82,"base_id":81,"extension":"ppt"}
-        ]});
         let before = json!([{"number":1,"id":256,"hidden":false,"text":"Body line A"},
                             {"number":2,"id":257,"hidden":true,"text":"Notes"}]);
         let after = json!([{"number":1,"id":257,"hidden":true,"text":"Notes"},
@@ -3460,25 +3462,30 @@ mod tests {
                            {"number":3,"id":258,"hidden":false,"text":""}]);
         let odp = |body: &str| json!([{"number":1,"name":"page1","hidden":false,"text":body}]);
         let cases = [
-            (None, json!({"versions":["v1.0.1"],"pages":0,"faults":[],"slides":[after],"slide_pairs":[
+            ("ppt", None, json!({"versions":["v1.0.1"],"pages":0,"faults":[],"slides":[after],"slide_pairs":[
                 {"left":null,"right":1,"changed":false}, {"left":null,"right":2,"changed":false},
                 {"left":null,"right":3,"changed":false}]}),
              vec!["v1.0.1 · 슬라이드 1 · 숨김", "Notes", "v1.0.1 · 슬라이드 2", "Body line A, longer",
                   "v1.0.1 · 슬라이드 3", "텍스트가 없습니다."]),
-            (Some(81), json!({"versions":["v1.0.0","v1.0.1"],"pages":0,"faults":[],"slides":[before,after],
+            ("ppt", Some(81), json!({"versions":["v1.0.0","v1.0.1"],"pages":0,"faults":[],"slides":[before,after],
                 "slide_pairs":[{"left":2,"right":1,"changed":true}, {"left":1,"right":2,"changed":true},
                                {"left":null,"right":3,"changed":true}]}),
              vec!["v1.0.0 · 슬라이드 2 · 숨김 · 변경", "v1.0.1 · 슬라이드 1 · 숨김 · 변경",
                   "Body line A", "Body line A, longer", "이 버전에 대응하는 슬라이드가 없습니다."]),
-            (None, json!({"versions":["v1.0.1"],"pages":0,"slides":[odp("ODP body")]}),
+            ("odp", None, json!({"versions":["v1.0.1"],"pages":0,"slides":[odp("ODP body")]}),
              vec!["v1.0.1 · 슬라이드 1", "ODP body"]),
-            (Some(81), json!({"versions":["v1.0.0","v1.0.1"],"pages":0,"slides":[odp("Old"),odp("New")]}),
+            ("odp", Some(81), json!({"versions":["v1.0.0","v1.0.1"],"pages":0,"slides":[odp("Old"),odp("New")]}),
              vec!["v1.0.0 · 슬라이드 1 · 변경", "Old", "v1.0.1 · 슬라이드 1 · 변경", "New"]),
         ];
-        for (base, result, expected) in cases {
+        for (extension, base, result, expected) in cases {
+            app.detail = json!({"title":"Synthetic slides","branch":{"head_id":82},"versions":[
+                {"id":81,"extension":extension}, {"id":82,"base_id":81,"extension":extension}
+            ]});
             app.display(82, base);
             let request = std::iter::from_fn(|| requests.try_recv().ok())
                 .find(|request| request.op == "view").unwrap();
+            assert_eq!(request.params["ids"], json!(base.into_iter().chain([82]).collect::<Vec<_>>()));
+            assert_eq!(request.params["mode"], "auto");
             app.receive(&ctx, None, Reply {
                 op: "view", scope: request.scope, result: Ok(result), images: vec![],
                 page: None, preview_font: None,
@@ -3492,6 +3499,54 @@ mod tests {
                     matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == label)
                 }), "missing {label:?}");
             }
+        }
+    }
+
+    #[test]
+    fn doc_comparison_shows_body_diff_or_failed_version_with_print_layout_toggle() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 6;
+        app.detail = json!({"title":"Synthetic DOC","branch":{"head_id":92},"versions":[
+            {"id":91,"extension":"doc"}, {"id":92,"base_id":91,"extension":"doc"}
+        ]});
+        app.display(92, Some(91));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "view");
+        assert_eq!(request.params["ids"], json!([91, 92]));
+        assert_eq!(request.params["mode"], "auto");
+
+        let diff = "@@ -1,3 +1,3 @@\n 시작\n-검토 중\n+검토 완료\n 끝";
+        let failure = "비교본 · v1.0.1 · 이 바이너리 DOC의 본문을 읽을 수 없습니다.";
+        for (report, faults, expected) in [(diff, json!([]), diff), ("", json!([failure]), failure)] {
+            app.receive(&ctx, None, Reply {
+                op: "view",
+                scope: request.scope,
+                result: Ok(json!({"doc_comparison":true,"text_only":true,"pages":0,
+                    "diff":report,"diff_faults":faults})),
+                images: vec![],
+                page: None,
+                preview_font: None,
+            });
+            let output = ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                ..Default::default()
+            }, |ctx| app.central(ctx));
+            let shown = |wanted: &str| output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == wanted)
+            });
+            assert!(shown(expected), "missing {expected:?}");
+            assert!(shown("인쇄 레이아웃"), "missing print layout toggle");
+            assert!(!shown("추출 텍스트 차이"), "DOC body comparison has no converter text checkbox");
         }
     }
 

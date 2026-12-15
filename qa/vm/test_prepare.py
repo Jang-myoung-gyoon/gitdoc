@@ -1,4 +1,4 @@
-"""Regression checks for the PPT and DOCX VM job contract and its synthetic inputs."""
+"""Regression checks for the PPT, DOCX and DOC VM inputs and job-local handoff."""
 
 from hashlib import sha256
 import json
@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from doc_compare_cases import CASES as DOC_CASES
 from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
 from prepare import PPT_CASES, ROOT, requested_cases, select_cases
 
@@ -303,11 +304,43 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(set(receipt["cases"]), set(PPT_CASES))
         self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
 
+    def test_mixed_job_prepares_and_reuses_ppt_and_doc_inputs(self):
+        doc_group = "compare.doc-body.macos.native-display — Show the binary DOC comparison."
+        selected = [NATIVE, doc_group]
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [*selected, DOCX_NATIVE]}))
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gitdoc-pdf helper", result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(set(receipt["cases"]), {NATIVE, *DOC_CASES})
+        self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
+        self.assertEqual(receipt["launch_environment"], {"DOCVERS_DB": str(self.database)})
+        self.assertEqual(receipt["workspace"]["workspace_name"], self.database.stem)
+        self.assert_original(receipt["cases"][NATIVE]["source"])
+
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": selected}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_receipt(), receipt)
+        with patch("desktop.bridge.inspect_preview", side_effect=AssertionError("unexpected preview conversion")):
+            for case_id in DOC_CASES:
+                with self.subTest(case=case_id):
+                    evidence = receipt["cases"][case_id]
+                    actual = bridge.view(**evidence["comparison_request"]["params"])
+                    self.assertTrue(actual["doc_comparison"])
+                    self.assertTrue(actual["text_only"])
+                    self.assertEqual(actual["diff"].splitlines(), evidence["expected_diff_lines"])
+                    self.assertEqual(actual["diff_faults"], evidence["expected_faults"])
+                    for version in evidence["versions"]:
+                        data = bridge.content(evidence["document_id"], version["version_id"])
+                        self.assertEqual(data, (self.job / version["path"]).read_bytes())
+                        self.assertEqual(sha256(data).hexdigest(), version["sha256"])
+
     def test_hook_rejects_a_request_without_supported_cases(self):
         self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": ["other-case"]}), encoding="utf-8")
         result = self.run_hook()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no supported PPT or DOCX VM cases", result.stderr)
+        self.assertIn("no supported PPT, DOCX or DOC VM cases", result.stderr)
         self.assertFalse((self.job / "evidence/prepared-fixtures.json").exists())
 
 
@@ -317,11 +350,11 @@ class DocxPreparationTest(unittest.TestCase):
 
     def test_case_ids_and_recipe_aliases(self):
         both = {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}
-        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both))
-        self.assertEqual(self.selected(), (set(PPT_CASES), both))
+        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, []))
+        self.assertEqual(self.selected(), (set(PPT_CASES), both, []))
         alias = "docx.compare.insert-reflow.browser-gui"
         self.assertEqual(self.selected(cases=[{"case_id": alias}, {"id": "other-case"}]),
-                         (set(), {alias: DOCX_BROWSER}))
+                         (set(), {alias: DOCX_BROWSER}, []))
 
     def test_described_cases_use_case_ids(self):
         self.assertEqual(self.selected(required=True, cases=[
@@ -329,7 +362,17 @@ class DocxPreparationTest(unittest.TestCase):
             f"{DOCX_BROWSER}: Verify the browser comparison.",
             f"{NATIVE}: Seed the PPT deck.",
             f"other-case: See also {ROUNDTRIP}.",
-        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}))
+        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, []))
+
+    def test_mixed_request_expands_doc_group_alongside_docx_alias(self):
+        repeated = "compare.doc-body.native.repeated-paragraph"
+        damaged = "compare.doc-body.native.damaged-target"
+        alias = "docx.compare.insert-reflow.browser-gui"
+        group_request = "compare.doc-body.macos.native-display — Show the binary DOC comparison."
+        self.assertEqual(self.selected(cases=[alias, group_request]),
+                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged]))
+        self.assertEqual(self.selected(cases=[alias, group_request, {"id": damaged}]),
+                         (set(), {alias: DOCX_BROWSER}, [damaged]))
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):

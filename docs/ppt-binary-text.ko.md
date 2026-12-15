@@ -40,23 +40,34 @@
 
 ## 회귀 검사 재개
 
-현재 카드의 배정된 `origin/main`은 `8998179eebe4675bc79f4dcb56bb919c99cd32e0`이다. 이 커밋에는 리팩터링 후 기준 `58b6a038`, PR #167의 병합 커밋 `fcdd8b9`, XLSM 픽스처 수정 PR #180의 병합 커밋 `7f7df77`이 포함된다. 작업 환경에서 GitHub DNS 조회가 실패해 배정된 참조에서 이력을 확인했다. 데스크톱 브리지의 `edit_contents`, `edit`, `save_file`, `register`, `view`가 편집, 버전 저장, 빈 캐시 재열기 검사의 진입점이다.
+이번 통합의 배정 기준은 `origin/main`의 `d56583014bf646d5184daa500c0bb0c6c1493818`이다. 로컬 이력에서 리팩터링 기준 `58b6a038`, PPT 읽기·비교의 `fcdd8b9`와 XLSM 픽스처 수정 `7f7df77`이 모두 포함된 것을 확인했다. 데스크톱 브리지의 `edit_contents`, `edit`, `save_file`, `register`, `view`가 편집, 버전 저장, 빈 캐시 재열기 검사의 진입점이다.
+
+데스크톱 `view` 응답의 `slides`와 `slide_pairs`는 PPT의 슬라이드 ID별 텍스트·순서·숨김 상태를 표시한다. ODP는 같은 화면에서 슬라이드 위치로 대응한다. 기준 브랜치의 바이너리 DOC 비교는 `doc_comparison`과 `text_only`로 본문 차이 또는 실패한 버전 라벨을 표시하고 인쇄 레이아웃 전환을 제공한다. 두 화면 경로는 각각 `converter_free_slides_show_text_in_single_and_comparison_views`와 `doc_comparison_shows_body_diff_or_failed_version_with_print_layout_toggle`로 검증한다.
+
+VM 준비 훅은 한 요청에서 PPT, DOCX, DOC 케이스를 같은 격리 데이터베이스에 준비한다. 케이스 목록을 생략하면 PPT와 DOCX를 준비한다. DOC는 개별 ID 또는 그룹으로 선택하며 그룹과 개별 ID가 함께 있으면 지정된 DOC 케이스만 준비한다. 준비 영수증에 PPT의 `launch_env`, DOC와 DOCX의 `launch_environment` 및 워크스페이스 정보, 기존 케이스를 보존한다. DOCX 도구가 없어도 먼저 준비된 PPT·DOC의 영수증으로 재개할 수 있다.
+
+`python: full 2/4`의 Word 서식 검사에서 편집 캔버스가 Rust 조판을 사용할 수 있었지만 기준 래스터는 LibreOffice PDF에서 만들었다. `tests/test_paged_editor_rendering.py`에서 각 렌더러를 명시하고 같은 렌더러의 독립 출력과 비교하도록 바꿨다. 두 케이스는 대상 쪽의 변경, 다른 쪽의 픽셀·객체 보존, 실행 취소·다시 실행, 저장 뒤 새로 연 쪽의 픽셀을 확인한다.
 
 `tests/test_legacy_ppt.py`의 `ppt_bytes`와 `deck`은 숨김 슬라이드, 서식 레코드와 비대상 OLE 스트림을 갖는 합성 파일을 만든다. XLSM은 `tests/test_worksheet_desktop.py`의 `preservation_fixture`, `active_fixture` 및 빈 XLSM에 VBA 스트림을 추가한 픽스처를 사용한다. 설치본 카탈로그 케이스 ID는 `editor.slides.binary-ppt-text`다. 통합 후보의 그래프 검증에서는 아래 검사를 우선 실행한다.
 
 ```sh
 qa_dir=$(mktemp -d)
-DOCVERS_DB="$qa_dir/synthetic.sqlite3" PYTHONPATH=.:tests:qa/release python -m unittest -v \
+DOCVERS_DB="$qa_dir/synthetic.sqlite3" PYTHONPATH=.:tests:qa/release:qa/vm python -m unittest -v \
   test_legacy_ppt test_legacy_slides \
   test_office_text_edit_style_ranges.SlideRangePreservationTests test_presentation_edit \
   test_office_text_edit_data_preservation.BlockFormTextPreservationTests \
   test_odp_native_edit test_revision_transactions test_revision_write_failures \
+  test_revision_doc_body_comparison test_prepare \
+  test_paged_editor_rendering.PageRasterTests.test_word_format_preserves_other_page_and_persists \
+  test_paged_editor_rendering.PageRasterTests.test_rust_word_format_preserves_other_page_and_persists \
   test_worksheet_desktop.WorksheetDesktopTests.test_xlsm_save_copies_vba_and_preserves_adjacent_formula \
   test_worksheet_desktop.WorksheetDesktopTests.test_xlsm_roundtrip_preserves_vba_bytes_relationship_and_content_types \
   test_worksheet_desktop.WorksheetDesktopTests.test_xlsm_with_broken_vba_relationship_is_not_saved \
   test_catalog
 ```
 
-이전 `58b6a038` 기준 기록은 66건 중 62건 통과, 4건 건너뜀이다. 이번 후보의 회귀 검사, 필수 CI 및 macOS·Windows 설치본 검증은 그래프에서 실행한다. 이전 후보의 통과 결과는 재사용하지 않으며 설치본 증거가 기록되기 전까지 기본 비활성 상태를 적용한다.
+이전 `58b6a038` 기준 기록은 66건 중 62건 통과, 4건 건너뜀이다. 이번 통합의 Python·Rust 회귀 검사, 필수 CI 및 macOS·Windows 설치본 검증은 그래프에서 실행한다. 이번 판정은 통합 후보의 실행 결과를 사용하며 설치본 증거가 기록되기 전까지 기본 비활성 상태를 적용한다.
 
-직전 그래프의 `python: full 3/4`에서는 `test_hangul_text_edit_preservation.HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property`의 HWP·HWPX `wrapped suffix`가 RGB 오차 `0.5972`로 한도 `0.2`를 넘었다. 배정된 `origin/main`과 카드의 한글 엔진 및 해당 테스트 소스가 같은 것을 확인했다. 최신 기준에서의 실행 결과는 아직 없다.
+구현 워크트리에서 변경한 Python 파일의 구문, 카탈로그 ID 중복 여부, 혼합 VM 케이스 선택, 준비 CLI의 작업 폴더 밖 데이터베이스 경로 거부를 확인했다. 합성 문서의 실제 저장·재열기, Rust 화면 검사와 두 운영체제의 설치본 결과는 이번 통합의 그래프 검증에서 확인한다.
+
+이전 그래프의 `python: full 3/4`에서는 `test_hangul_text_edit_preservation.HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property`의 HWP·HWPX `wrapped suffix`가 RGB 오차 `0.5972`로 한도 `0.2`를 넘었다. 해당 실행 당시 배정된 `origin/main`과 카드의 한글 엔진 및 해당 테스트 소스가 같은 것을 확인했다. 최신 기준에서의 실행 결과는 아직 없다.
