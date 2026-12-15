@@ -34,6 +34,7 @@ The worker keeps one document in memory per session. Each edit advances the revi
 | `font` / `format` (`font`, `size` 7–72 pt, `color` `RRGGBB`) | Scalar range in one body paragraph | HWP `DocInfo` and the target `BodyText/Section{n}`; HWPX `header.xml` and the target section |
 | `sizes` | Ordered, disjoint size ranges in one unchanged HWP body paragraph | `DocInfo` and the target `BodyText/Section{n}` |
 | `text` | Replace `[first, last)` of one body paragraph with single-line text (insert, delete, selection replacement) | HWP target `BodyText/Section{n}` only; HWPX target section only |
+| `paragraphBreak` | Split an ordinary body paragraph at a scalar boundary and remove the selected scalars | HWP target `BodyText/Section{n}`; HWPX target section |
 | `render` | One committed page or a revision-bound raster patch, with an optional `caret` range | None |
 | `renderDraft` | One page with an in-memory body text replacement and selection/composition geometry | None |
 | `savedPdf` | Searchable PDF from the saved version's screen trees | None |
@@ -49,7 +50,9 @@ The worker reuses placements for eligible short body replacements, color changes
 
 The frame also carries the page count, requested caret destination, and candidate source ranges for partial body paragraphs. The bridge checks ranges without glyph rows against the source and the frame's visible body runs. For example, a verified text fragment in a table host can appear on the page while the host still uses its existing editing path. An unresolved caret or fragment uses the existing compatibility path. `native_frame.geometry_fallback` records the cause, and `GITDOC_RENDER_TRACE` records each `hangul_cli` invocation and its elapsed time.
 
-Use `RHWP_2424_PROFILE=1` to collect the engine's pagination passes, dirty section count, and resulting page count on stderr. In a one-section document, a pass that typesets the dirty section covers the whole document even if the session already has measurements. `treeBuilds` measures render tree builds. The body text APIs paginate at section scope, and the deferred pagination API requires a supported cell-flow edit. Page-level reuse needs an engine contract that resumes a body section from a proven page-start state and reports invalidation through flow convergence, including page count fields and table, column, and note continuations. Verify any future reuse against full layout for both a late-page edit with an unchanged prefix and an edit that pushes lines and table content onto subsequent pages.
+Enter can split a supported body paragraph in the loaded worker. GitDoc checks the surviving text and character styles, preserves unrelated package parts, and renders the new paragraph with its caret. In a plain one-column section, an explicit page break can bound the reflow. Earlier cached layout and pixels survive, and a later explicit break can resume the saved layout when the following source rows are stable. Sections with tables, notes, or other cross-page dependencies use full section layout.
+
+Use `GITDOC_RENDER_TRACE` to correlate `hangul_native_break`, `hangul_break_render`, `shell_decode`, and `hangul_enter_next_frame` by request and revision. The last event measures from accepted editor input to the next egui frame after the split frame was queued with the new caret. Use a VM framebuffer capture to confirm visible presentation. The edit response records `typesetPages` and `reusedPrefixPages`. A cached raster reports zero `rasterPixels`; `treeBuilds` counts render tree builds. Use `RHWP_2424_PROFILE=1` for the engine's pagination and dirty-section timings on stderr.
 
 ## Draft frame contract
 

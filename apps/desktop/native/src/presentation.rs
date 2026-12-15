@@ -372,6 +372,8 @@ pub struct Editor {
     closing: bool,
     /// Trace event to write when the next frame starts, after the traced frame was painted.
     frame_trace: Option<(u64, Value)>,
+    hangul_enter_started: Option<std::time::Instant>,
+    hangul_enter_frame: Option<(u64, std::time::Instant, Value)>,
     draft_trace: Option<(u64, Value)>,
     native_draft_trace: Option<(u64, Value)>,
     preview_enabled: bool,
@@ -480,6 +482,8 @@ impl Editor {
             focus_reason: false,
             closing: false,
             frame_trace: None,
+            hangul_enter_started: None,
+            hangul_enter_frame: None,
             draft_trace: None,
             native_draft_trace: None,
             rust_docx: false,
@@ -631,7 +635,12 @@ impl Editor {
         self.typefaces.update(ctx, &result["fonts"], result["native_frame"].is_object());
         if self.format == Format::Hangul {
             let same_revision = result["edit_digest"].as_str() == Some(self.edit_digest.as_str());
-            if same_revision && self.page != page
+            let reusable = &result["hangul_reuse_prefix"];
+            let retained_prefix = reusable["pages"].as_u64()
+                .filter(|&limit| limit < count as u64)
+                .filter(|_| reusable["base"].as_str() == Some(self.edit_digest.as_str()))
+                .unwrap_or(0) as usize;
+            if (same_revision || self.page <= retained_prefix) && self.page != page
                 && let (Some(texture), Some(image)) = (&self.image, &self.pixels)
             {
                 self.hangul_pages.retain_active(self.page, texture, image);
@@ -639,7 +648,7 @@ impl Editor {
             self.hangul_pages.update(page, count, !same_revision, [
                 result["width"].as_f64().unwrap_or(720.0) as f32,
                 result["height"].as_f64().unwrap_or(405.0) as f32,
-            ], result);
+            ], result, retained_prefix);
         }
         if let (true, Some(texture), Some(previous)) = (
             self.page == page && (self.format == Format::Hangul || result["immutable_image"] == true),
@@ -663,8 +672,17 @@ impl Editor {
         if let Some(current) = trace_frame {
             // egui uploads the queued texture while painting this frame; the next
             // frame start is the first observable point after it reached the screen.
-            let frame = json!({"edit_digest": result["edit_digest"], "page": result["page"], "trace": result["trace"]});
+            let frame = json!({"edit_digest": result["edit_digest"], "page": result["page"],
+                               "trace": result["trace"], "break_backend": result["break_backend"],
+                               "request_sequence": result["request_sequence"]});
             crate::bridge::trace_frame("shell_texture_queued", &frame, 0.0);
+            if result["break_backend"].is_string()
+                && let Some(started) = self.hangul_enter_started.take()
+                && result["hangul_selection"] == json!([0, 0])
+                && result["selected"].is_object()
+            {
+                self.hangul_enter_frame = Some((current, started, frame.clone()));
+            }
             self.frame_trace = Some((current, frame));
             ctx.request_repaint();
         }
@@ -902,6 +920,7 @@ impl Editor {
             self.hangul_queued_input.clear();
         }
         self.docx_selection.break_pending = false;
+        self.hangul_enter_started = None;
         self.next_cell = None;
         if let Some(cell) = &mut self.inline_cell {
             self.saving = false;
@@ -1802,6 +1821,12 @@ impl Editor {
     }
 
     fn trace_drawn_frames(&mut self, current: u64) {
+        if self.hangul_enter_frame.as_ref().is_some_and(|(queued, _, _)| *queued != current)
+            && let Some((_, started, frame)) = self.hangul_enter_frame.take()
+        {
+            crate::bridge::trace_frame("hangul_enter_next_frame", &frame,
+                                      started.elapsed().as_secs_f64() * 1000.0);
+        }
         for (name, pending) in [
             ("shell_next_frame", &mut self.frame_trace),
             ("draft_next_frame", &mut self.draft_trace),
