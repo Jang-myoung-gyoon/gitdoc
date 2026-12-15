@@ -12,6 +12,53 @@ def text_diff(original, updated, limit=600, max_chars=120000):
     rows = difflib.unified_diff(original.splitlines(), updated.splitlines(), n=2, lineterm="")
     next(rows, None)
     next(rows, None)
+    return _bounded_rows(rows, limit, max_chars)
+
+
+def _anchored_diff_rows(left, right):
+    # Pin matching edges so repeated body paragraphs cannot shift across an edit.
+    left_keys, right_keys = list(left), list(right)
+    prefix = 0
+    for index, (before, after) in enumerate(zip(left, right)):
+        if before != after:
+            break
+        left_keys[index] = right_keys[index] = (index,)
+        prefix += 1
+    for offset in range(1, min(len(left), len(right)) - prefix + 1):
+        if left[-offset] != right[-offset]:
+            break
+        left_keys[-offset] = right_keys[-offset] = (-offset,)
+
+    def span(start, end):
+        count = end - start
+        if count == 0:
+            return f"{start},0"
+        if count == 1:
+            return str(start + 1)
+        return f"{start + 1},{count}"
+
+    matcher = difflib.SequenceMatcher(None, left_keys, right_keys, autojunk=False)
+    for group in matcher.get_grouped_opcodes(n=2):
+        _, left_start, _, right_start, _ = group[0]
+        _, _, left_end, _, right_end = group[-1]
+        yield f"@@ -{span(left_start, left_end)} +{span(right_start, right_end)} @@"
+        for tag, first, last, begin, end in group:
+            if tag == "equal":
+                yield from (" " + line for line in left[first:last])
+                continue
+            if tag in ("delete", "replace"):
+                yield from ("-" + line for line in left[first:last])
+            if tag in ("insert", "replace"):
+                yield from ("+" + line for line in right[begin:end])
+
+
+def paragraph_diff(left, right, limit=600, max_chars=120000):
+    if not left or not right:
+        return [], False
+    return _bounded_rows(_anchored_diff_rows(left, right), limit, max_chars)
+
+
+def _bounded_rows(rows, limit, max_chars):
     lines = []
     remaining = max_chars
     for line in rows:

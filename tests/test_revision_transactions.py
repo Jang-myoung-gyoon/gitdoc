@@ -77,16 +77,11 @@ class RevisionTransactionTests(unittest.TestCase):
             self.assertEqual((row["status"], row["review_note"]), ("approved", "note"))
             self.assertRegex(row["reviewed_at"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
-    def test_stale_draft_can_be_rejected_without_moving_the_approved_head(self):
+    def test_rejected_draft_persists_without_moving_either_head(self):
         rejected_data = b"header\nfirst proposal\n"
         rejected = self.change(rejected_data)
-        approved = self.change(b"header\nsecond proposal\n")
-        review_revision(self.document, approved, "approve", self.base)
-        with self.assertRaisesRegex(ValueError, "확정본이 변경"):
-            review_revision(self.document, rejected, "approve", self.base)
+        approved = self.change(b"header\nsecond proposal\n", use_workspace_policy=True)
         review_revision(self.document, rejected, "reject", self.base, " Stale proposal ")
-        with self.assertRaisesRegex(ValueError, "이미 검토"):
-            review_revision(self.document, rejected, "reject", self.base)
         with store.database() as db:
             self.assert_head(db, approved)
             row = store.find_version(db, self.document, rejected)

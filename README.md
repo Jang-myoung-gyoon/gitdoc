@@ -141,7 +141,8 @@ In the browser, select text on a rendered page or click a spreadsheet cell, then
 | PDF | Render and compare pages side by side |
 | HWP, HWPX | Convert to PDF with rhwp |
 | DOCX | Rust layout for supported desktop body previews. LibreOffice for other DOCX previews |
-| DOC, DOCM, ODT, PPT, PPTX, PPTM, ODP | Convert to PDF with LibreOffice |
+| ODT | Compare current body paragraphs directly in the desktop app, including empty paragraphs, explicit spaces, and line breaks within paragraphs. Explicit spaces can be compared when they are the only body content. Unchanged repeated paragraphs around an edit stay aligned. The comparison skips comments, footnotes, endnotes, text in drawing objects, and deleted text stored in change tracking. The app identifies versions whose body text cannot be extracted, including packages with duplicate `content.xml` entries or multiple body elements or body types. It also identifies versions that exceed the comparison limits, for example through a long run of explicit spaces or an oversized `content.xml`. Select print layout to render pages with LibreOffice. |
+| DOC, DOCM, PPT, PPTX, PPTM, ODP | Convert to PDF with LibreOffice |
 | PPT (unencrypted PowerPoint 97–2003) | In the desktop app, read slide text, display order, and hidden state directly without LibreOffice. Comparisons match slides by slide ID, so a moved or hidden slide still lines up with itself. Other PPT files use the LibreOffice path above. |
 | ODP with text-only slides | In the desktop app, read slide text, stored order, and hidden state directly without LibreOffice. Hidden slides are marked in the comparison. Slides with tables, embedded objects, macros, or signatures use LibreOffice conversion. |
 | XLS, XLSX, XLSM, ODS | Compare cell values, merges, and some formatting by sheet and address. Print-layout preview is also available. |
