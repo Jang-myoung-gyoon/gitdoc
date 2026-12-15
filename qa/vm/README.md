@@ -1,4 +1,4 @@
-# DOCX VM inputs
+# GitDoc VM inputs
 
 Run `python3 qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON` with the candidate's Python dependencies in the disposable guest. Run GitDoc with the receipt's `database` path as `DOCVERS_DB`, which defaults to `JOB_DIR/artifacts/workspace.sqlite`. `JOB_DIR/evidence/prepared-fixtures.json` records the candidate, case actions, document and version IDs, input hashes, and expected values. Paths in the receipt are relative to the job directory, except for `browser_path` and `desktop_url`, which are application routes. The guest uses the candidate's `gitdoc-pdf` helper and normal converter configuration.
 
@@ -25,6 +25,28 @@ Open the receipt's `desktop_url` in the running QA app. In Version View, advance
 ## Writer table export
 
 Run the receipt's `qa/vm/check_docx_table.py` action in the guest. It uses desktop bridge `save` for the PDF and original and records the PDF, text, converter trace, and original SHA-256. Open the PDF with PDFium and a second renderer such as Preview or Poppler, and confirm that all four cell labels appear in the expected grid between the two surrounding paragraphs.
+
+For `mcp.docm.table-writer-fallback`, use the arguments in that case's `action`. The same script calls the local MCP `export_document` tool for PDF and DOCM, with a private preview cache to force a Writer attempt. The DOCM contains labeled cells and inert VBA parts. Compare the PDF grid in both renderers and confirm one successful Writer call. If Writer refuses the file or cannot start, retain its error, converter trace, and the matching original hash. The case remains incomplete until the Writer grid has been observed.
+
+## DOCM native save and print
+
+Open `desktop_url` in the running guest QA app. Use the [native PDF and print preview steps](#native-pdf-and-print-preview) on `macro.docm` v1.0.0. Capture `2 / 3` and `작업 Target 123`, save `native.pdf`, and compare its SHA-256 with the MCP reference as in [Browser PDF download](#browser-pdf-download). In PDFium and Preview or Poppler, check all three pages, their order, the mixed Korean and Latin text, the colored run, text extraction, and the bookmark count. Capture the three-page macOS print dialog and cancel it. The `target` deep link opens the separately approved `qa-target` revision, with `작업 Edited 123` on page two.
+
+## DOCM browser preview and download
+
+Open `browser_path` through the registered browser QA path on the job's loopback viewer. Advance once and capture `2 / 3`, the receipt's ordered lines, and the colored `Target 123` run. Use the viewer's PDF action to open the PDF at `pdf_path`, download it to `downloaded_pdf`, and apply the [Browser PDF download checks](#browser-pdf-download). Check the ordered pages, Korean text extraction, colored run, and bookmark count with PDFium and Preview or Poppler. If comparison is assigned, use `target.comparison_path` and observe `작업 Edited 123` on the target side at page two.
+
+## DOCM pinned Writer baseline
+
+Use the exact `file` and `sha256` for both the candidate's MCP `export_document` and the receipt's pinned Writer build. Use a fresh product preview cache for each MCP sample. With the graph-provided Writer and pinned fonts, use `office_profile` and `run_office_converter` from `gitdoc.adapters.documents.external_tools` for each independent headless `--convert-to pdf:writer_pdf_Export` sample. The product profile turns off macros, links and active content. Record Writer build and binary hash, Hangul and Latin font hashes, input hash, duration, exit or load error, and output for each sample. Record a median only when all requested samples for that input complete. Compare all three pages in PDFium and Preview or Poppler for dimensions, order, text extraction, positions, styles, glyphs and bookmarks. Write the observations to the case's `evidence` path.
+
+On a Writer load failure, use `docx_control` to check the pinned Writer setup and `docm_opc_control` to check the same DOCM body and opaque VBA parts with default namespaces in the OPC manifests. Record both controls by their own hashes. If the DOCM control opens, collect its product and Writer PDFs separately using its own registered ID and bytes. The controls cannot establish parity for `macro.docm` if it still fails to load.
+
+## Physical Mac Hangul IME
+
+The receipt supplies synthetic HWP and HWPX inputs and the expected text for an approved physical Mac measurement. In Body Edit, put the caret at the end of the first `가A12 mixed 한글 Z89` paragraph, above `Lower guard 890`. With 2-Set Korean selected, press the physical `r`, then `k`, keys. Capture the composing `가` before confirming it by moving the caret. Save, reopen, and verify that the only text change is the appended `가` and that the original exports match the prepared hashes. Time the input event that completes the preedit syllable and the first physical display frame containing it on the same timebase. Record the two timestamps and elapsed milliseconds for each format. VM screenshot intervals do not satisfy the physical 500 ms criterion.
+
+When the guest reports `fixture_status: unavailable`, record its preparation diagnostic and retry this case after the graph provides a supported `rhwp`. The DOCM cases can run from the same receipt.
 
 ## Native input
 

@@ -1,4 +1,4 @@
-"""Prepare synthetic DOCX inputs in a disposable GitDoc VM job."""
+"""Prepare synthetic document inputs in a disposable GitDoc VM job."""
 
 import argparse
 from hashlib import sha256
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 RECEIPT = "evidence/prepared-fixtures.json"
@@ -22,6 +22,12 @@ SHARED_CASES = (
     "desktop.docx.shared-pdf-native-ui",
 )
 TABLE_EXPORT = "export.docx.table-writer-output"
+DOCM_TABLE = "mcp.docm.table-writer-fallback"
+DOCM_BASELINE = "writer.docm.pinned-baseline-parity"
+DOCM_DESKTOP = "desktop.docm.saved-preview-print"
+DOCM_WEB = "web.docm.saved-preview-download"
+DOCM_PREVIEW_CASES = (DOCM_BASELINE, DOCM_DESKTOP, DOCM_WEB)
+PHYSICAL_IME = "desktop.hangul.ime-physical-mac-500ms"
 
 
 def job_path(job, path):
@@ -62,7 +68,7 @@ def requested_cases(request):
         case = entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry
         if not isinstance(case, str) or not case.strip():
             raise ValueError("Expected a case ID for each requested case")
-        cases.add(case.partition(":")[0].partition(" · ")[0].strip())
+        cases.add(re.split(r":| [·—] ", case, maxsplit=1)[0].strip())
     return cases
 
 
@@ -165,12 +171,12 @@ def prepare_tracking(job):
     }
 
 
-def seed_comparison_target(job, original, data):
+def seed_comparison_target(job, original, data, *, relative, reason):
     from desktop import bridge
     from gitdoc.bootstrap import save_proposal
     from uploads import load_local_file
 
-    source = stage_source(job, "inputs/docx-preview/revised.docx", data)
+    source = stage_source(job, relative, data)
     doc, base = original["document_id"], original["base_version_id"]
     branch = "qa-target"
     if not any(row["name"] == branch for row in bridge.detail(doc, "main")["branches"]):
@@ -178,7 +184,7 @@ def seed_comparison_target(job, original, data):
     detail = bridge.detail(doc, branch)
     revisions = [row for row in detail["versions"] if row["id"] != base]
     if not revisions and detail["branch"]["head_id"] == base:
-        target = save_proposal(doc, branch, base, load_local_file(source), "Change Tail two to Tail new")
+        target = save_proposal(doc, branch, base, load_local_file(source), reason)
         bridge.review(doc, target, "approve", base)
     elif len(revisions) == 1:
         row = revisions[0]
@@ -228,7 +234,9 @@ def prepare_shared(job, requested):
         if parts[WORD_PART].count(old) != 1:
             raise ValueError("Expected one Tail two run in shared.docx")
         parts[WORD_PART] = parts[WORD_PART].replace(old, b"<w:t>Tail new</w:t>")
-        revised = seed_comparison_target(job, initial, fixed_package(parts))
+        revised = seed_comparison_target(job, initial, fixed_package(parts),
+                                         relative="inputs/docx-preview/revised.docx",
+                                         reason="Change Tail two to Tail new")
         entries[compare_case] = {
             "target": revised,
             "browser_path": document_path(doc, branch=revised["branch"], base=base,
@@ -242,11 +250,87 @@ def prepare_shared(job, requested):
             for case, entry in entries.items() if not requested or case in requested}
 
 
-def prepare_table(job):
+def docm_with_default_opc_namespaces(data):
+    from lxml import etree
+
+    from test_docx_rust_layout import MAIN_RELS, TYPES, VBA_RELS, fixed_package, members
+
+    parts = members(data)
+    for name in (TYPES, MAIN_RELS, VBA_RELS):
+        original = etree.fromstring(parts[name])
+        root = etree.Element(original.tag, nsmap={None: etree.QName(original).namespace})
+        root.extend(original)
+        parts[name] = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return fixed_package(parts)
+
+
+def prepare_docm(job, requested):
+    from desktop_link import desktop_url, document_path
+    from test_docx_rust_layout import (
+        ABOVE, BELOW, EDITED, TARGET, WORD_PART, fixed_package, keep_next_fixture, macro_document, members,
+    )
+
+    plain = keep_next_fixture()
+    macro = macro_document(plain)
+    initial = register_original(job, "inputs/docm-preview/macro.docm", "DOCM Preview QA · macro", macro)
+    doc, base = initial["document_id"], initial["base_version_id"]
+    version_path = document_path(doc, branch="main", version=base)
+    page_lines = [[ABOVE, "Protected second line", "Protected end"],
+                  ["Before heading", "Heading", TARGET], [BELOW, "Tail one", "Tail two"]]
+    output = "evidence/docm-preview"
+    job_path(job, output).mkdir(parents=True, exist_ok=True)
+    shared = {**initial, "expected_pages": len(page_lines), "expected_page": 2,
+              "expected_lines": page_lines[1], "expected_run": {"text": "Target 123", "color": "#8C2020"},
+              "reference_pdf": f"{output}/mcp.pdf"}
+    entries = {}
+    if requested.intersection((DOCM_DESKTOP, DOCM_WEB)):
+        parts = members(macro)
+        old = b"<w:t>Target 123</w:t>"
+        if parts[WORD_PART].count(old) != 1:
+            raise ValueError("Expected one Target 123 run in macro.docm")
+        parts[WORD_PART] = parts[WORD_PART].replace(old, b"<w:t>Edited 123</w:t>")
+        revised = seed_comparison_target(job, initial, fixed_package(parts),
+                                         relative="inputs/docm-preview/edited.docm",
+                                         reason="Change Target 123 to Edited 123")
+        target_path = document_path(doc, branch=revised["branch"], version=revised["target_version_id"], page=2)
+        shared["target"] = {**revised, "browser_path": target_path, "desktop_url": desktop_url(target_path),
+                            "expected_lines": [*page_lines[1][:-1], EDITED],
+                            "comparison_path": document_path(doc, branch=revised["branch"], base=base,
+                                                             target=revised["target_version_id"], page=2)}
+    if DOCM_DESKTOP in requested:
+        entries[DOCM_DESKTOP] = {**shared, "desktop_url": desktop_url(version_path),
+                                 "saved_pdf": f"{output}/native.pdf",
+                                 "page_screenshot": f"{output}/native-page-2.png",
+                                 "print_screenshot": f"{output}/native-print.png",
+                                 "input_recipe": "qa/vm/README.md#docm-native-save-and-print"}
+    if DOCM_WEB in requested:
+        entries[DOCM_WEB] = {**shared, "browser_path": version_path,
+                             "pdf_path": f"/documents/{doc}/versions/{base}/preview/export.pdf",
+                             "downloaded_pdf": f"{output}/browser.pdf",
+                             "page_screenshot": f"{output}/browser-page-2.png",
+                             "download_screenshot": f"{output}/browser-download.png",
+                             "input_recipe": "qa/vm/README.md#docm-browser-preview-and-download"}
+    if DOCM_BASELINE in requested:
+        control = stage_source(job, "inputs/docm-preview/plain.docx", plain)
+        opc = register_original(job, "inputs/docm-preview/default-opc.docm", "DOCM Preview QA · default OPC",
+                                docm_with_default_opc_namespaces(macro))
+        entries[DOCM_BASELINE] = {
+            **shared, "expected_page_lines": page_lines,
+            "docx_control": {"file": control.relative_to(job).as_posix(), "sha256": sha256(plain).hexdigest()},
+            "docm_opc_control": opc,
+            "writer_version": "LibreOfficeDev 26.8.0.0.alpha0",
+            "writer_build": "2c87e51eeaa2b413ff4ae097b2705eea1995d8e5", "samples": 3,
+            "evidence": f"{output}/writer-baseline.json",
+            "input_recipe": "qa/vm/README.md#docm-pinned-writer-baseline",
+        }
+    return entries
+
+
+def prepare_table(job, case=TABLE_EXPORT):
     from lxml import etree
 
     from desktop.document_objects import word, word_table
-    from test_docx_rust_layout import BELOW, TARGET, W, WORD_PART, fixed_package, fixture, members
+    from test_docx_rust_layout import BELOW, TARGET, W, WORD_PART, fixed_package, fixture, macro_document, members
 
     cells = [["Writer A1", "Writer B1"], ["Writer A2", "Writer B2"]]
     parts = members(fixture())
@@ -258,13 +342,68 @@ def prepare_table(job):
             word(word(cell.find(W + "p"), "r"), "t").text = value
     body.insert(body.index(body.findall(W + "p")[-1]), table)
     parts[WORD_PART] = etree.tostring(root, encoding="utf-8")
-    initial = register_original(job, "inputs/docx-preview/table.docx", "DOCX Preview QA · table", fixed_package(parts))
+    extension = "docm" if case == DOCM_TABLE else "docx"
+    data = fixed_package(parts)
+    if case == DOCM_TABLE:
+        data = docm_with_default_opc_namespaces(macro_document(data))
+    folder = f"{extension}-preview"
+    initial = register_original(job, f"inputs/{folder}/table.{extension}", f"{extension.upper()} Preview QA · table", data)
+    args = ["<job_dir>", "--case", case] if case == DOCM_TABLE else ["<job_dir>"]
     return {
         **initial, "before_table": TARGET, "cells": cells, "after_table": BELOW,
-        "expected_pages": 1, "action": {"script": "qa/vm/check_docx_table.py", "args": ["<job_dir>"]},
+        "expected_pages": 1, "action": {"script": "qa/vm/check_docx_table.py", "args": args},
         "input_recipe": "qa/vm/README.md#writer-table-export",
-        "evidence": "evidence/docx-preview/table/result.json",
+        "evidence": f"evidence/{folder}/table/result.json",
     }
+
+
+def prepare_physical_ime(job):
+    from desktop.exporting import convert_format
+    from desktop_link import desktop_url, document_path
+    from extract import extract_for_version
+    from preview import PreviewError, rhwp_command, run_converter
+
+    target = "가A12 mixed 한글 Z89"
+    paragraphs = ["Upper guard 012", target, "Lower guard 890", target]
+    hwpx_path = "inputs/hangul-ime/ime.hwpx"
+    hwp_path = "inputs/hangul-ime/ime.hwp"
+    staged_hwpx = job_path(job, hwpx_path)
+    staged_hwp = job_path(job, hwp_path)
+    job_path(job, "evidence/hangul-ime").mkdir(parents=True, exist_ok=True)
+    evidence = {"required_executor": "physical-mac", "max_input_to_visible_preedit_ms": 500,
+                "input_source": "Korean – 2-Set Korean", "keys": ["r", "k"], "paragraph_index": 1,
+                "initial_paragraphs": paragraphs,
+                "expected_paragraphs": [paragraphs[0], target + "가", *paragraphs[2:]],
+                "evidence": "evidence/hangul-ime/physical-mac.json",
+                "input_recipe": "qa/vm/README.md#physical-mac-hangul-ime"}
+    try:
+        if staged_hwpx.is_file():
+            hwpx = staged_hwpx.read_bytes()
+        else:
+            with TemporaryDirectory(dir=job) as directory:
+                scratch = Path(directory)
+                spec = scratch / "scaffold.json"
+                write_json(spec, {"version": "1", "blocks": [
+                    {"type": "paragraph", "text": text} for text in paragraphs]})
+                output = scratch / "ime.hwpx"
+                run_converter([rhwp_command(require_current=True), "scaffold", str(spec), "--format", "hwpx",
+                               "-o", str(output)], scratch, env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
+                if not output.is_file():
+                    raise PreviewError("rhwp did not write the synthetic HWPX scaffold")
+                hwpx = output.read_bytes()
+        hwp = staged_hwp.read_bytes() if staged_hwp.is_file() else convert_format("hwpx", "hwp", hwpx)
+    except PreviewError as error:
+        return {**evidence, "fixture_status": "unavailable", "diagnostic": str(error)}
+
+    fixtures = []
+    for relative, extension, data in ((hwp_path, "hwp", hwp), (hwpx_path, "hwpx", hwpx)):
+        text, note = extract_for_version(extension, data)
+        if note or text.splitlines() != paragraphs:
+            raise ValueError(f"Unexpected text in synthetic {extension.upper()} IME fixture")
+        fixture = register_original(job, relative, f"Hangul IME QA · {extension.upper()}", data)
+        path = document_path(fixture["document_id"], branch=fixture["branch"], version=fixture["base_version_id"])
+        fixtures.append({**fixture, "desktop_url": desktop_url(path)})
+    return {**evidence, "fixture_status": "prepared", "fixtures": fixtures}
 
 
 def main():
@@ -302,6 +441,12 @@ def main():
         cases.update(prepare_shared(job, requested))
     if not requested or TABLE_EXPORT in requested:
         cases[TABLE_EXPORT] = prepare_table(job)
+    if docm := requested.intersection(DOCM_PREVIEW_CASES):
+        cases.update(prepare_docm(job, docm))
+    if DOCM_TABLE in requested:
+        cases[DOCM_TABLE] = prepare_table(job, DOCM_TABLE)
+    if PHYSICAL_IME in requested:
+        cases[PHYSICAL_IME] = prepare_physical_ime(job)
     write_json(manifest, {**previous, "candidate": candidate, "database": relative_db, "status": "prepared",
                           "cases": {**previous["cases"], **cases}})
 
