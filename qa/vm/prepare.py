@@ -35,7 +35,9 @@ def requested_cases(request):
     ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
     if any(not isinstance(case, str) or not case for case in ids):
         raise ValueError("Expected a case ID for each requested case")
-    selected = {case: CASE_IDS[case] for case in ids if case in CASE_IDS}
+    # The guest's verification request can carry entries as "case ID: instructions".
+    case_ids = (case.partition(":")[0].strip() for case in ids)
+    selected = {case: CASE_IDS[case] for case in case_ids if case in CASE_IDS}
     if not selected:
         raise ValueError("The product QA request contains no DOCX insert-reflow VM cases")
     return selected

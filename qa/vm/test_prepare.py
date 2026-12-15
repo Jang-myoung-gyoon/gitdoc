@@ -22,6 +22,13 @@ class DocxPreparationTest(unittest.TestCase):
         self.assertEqual(requested_cases({"cases": [{"case_id": alias}, {"id": "other-case"}]}),
                          {alias: BROWSER})
 
+    def test_described_cases_use_case_ids(self):
+        self.assertEqual(requested_cases({"required": True, "cases": [
+            f"{NATIVE}: Seed the DOCX pairs.",
+            f"{BROWSER}: Verify the browser comparison.",
+            f"other-case: See also {NATIVE}.",
+        ]}), {NATIVE: NATIVE, BROWSER: BROWSER})
+
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):
         with TemporaryDirectory(prefix="gitdoc-docx-vm-test-") as temporary:
@@ -44,16 +51,19 @@ class DocxPreparationTest(unittest.TestCase):
                 "cases": {"previous-case": previous_case},
             }), encoding="utf-8")
 
-            def prepare(*case_ids):
-                request.write_text(json.dumps({"candidate": candidate, "case_ids": case_ids}), encoding="utf-8")
+            def prepare(*cases):
+                request.write_text(json.dumps({"candidate": candidate, "required": True, "cases": cases}),
+                                   encoding="utf-8")
                 subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("prepare.py")), job, request],
                                cwd=job, env=env, check=True, timeout=120)
                 return json.loads(manifest.read_text(encoding="utf-8"))
 
-            first = prepare(NATIVE)
+            native_request = f"{NATIVE}: Seed DOCX paragraph insertion and long-line reflow."
+            browser_request = f"{BROWSER}: Open the same seeded pair in the VM browser."
+            first = prepare(native_request)
             native = first["cases"][NATIVE]
             self.assertNotIn(BROWSER, first["cases"])
-            receipt = prepare(NATIVE, BROWSER)
+            receipt = prepare(native_request, browser_request)
             self.assertEqual(receipt["cases"]["previous-case"], previous_case)
             self.assertEqual(evidence.read_text(encoding="utf-8"), '{"passed":true}\n')
             self.assertEqual(receipt["cases"][NATIVE], native)
@@ -88,7 +98,7 @@ class DocxPreparationTest(unittest.TestCase):
                         self.assertEqual(sha256((job / fixture["path"]).read_bytes()).hexdigest(), fixture["sha256"])
 
             published = manifest.stat().st_mtime_ns
-            self.assertEqual(prepare(NATIVE, BROWSER), receipt)
+            self.assertEqual(prepare(native_request, browser_request), receipt)
             self.assertEqual(manifest.stat().st_mtime_ns, published)
 
 
