@@ -2015,9 +2015,15 @@ impl GitDoc {
             if let Some((preview, texture)) =
                 preview.and_then(|page| Some((page, page.textures.get(side)?.as_ref()?)))
             {
-                let image = ui
-                    .put(rect, Image::new(texture).fit_to_exact_size(rect.size()))
-                    .rect;
+                // The software OpenGL renderer can drop a zoomed, clipped Image widget's feathered mesh.
+                let painter = ui.painter();
+                let image = painter.round_rect_to_pixels(rect);
+                painter.image(
+                    texture.id(),
+                    image,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
                 let shade = if side == 0 {
                     Color32::from_rgba_unmultiplied(207, 49, 65, 59)
                 } else {
@@ -3482,13 +3488,12 @@ mod tests {
                 .shapes
                 .iter()
                 .find_map(|entry| {
-                    let Shape::Rect(shape) = &entry.shape else {
+                    let Shape::Mesh(mesh) = &entry.shape else {
                         return None;
                     };
-                    let brush = shape.brush.as_ref()?;
-                    (brush.fill_texture_id == texture).then_some((shape.rect, entry.clip_rect))
+                    (mesh.texture_id == texture).then(|| (mesh.calc_bounds(), entry.clip_rect))
                 })
-                .expect("the saved version's page texture")
+                .expect("the saved version's page painted directly as a texture mesh")
         };
         let (paper, clip) = page_bounds(frame(&mut app, vec![]));
         let title_area = paper_text::page_box(paper, title);
@@ -3528,6 +3533,8 @@ mod tests {
         }
         let (paper, clip) = page_bounds(frame(&mut app, vec![]));
         assert!(clip.contains(paper_text::page_box(paper, title).center()));
+        let (settled_paper, settled_clip) = page_bounds(frame(&mut app, vec![]));
+        assert!(settled_clip.contains(paper_text::page_box(settled_paper, title).center()));
         let expected = paper::HEADER + title[1] * paper.height() - 8.0;
         let offset = app.pane.paper_offset.unwrap();
         assert!(
@@ -3536,6 +3543,7 @@ mod tests {
         );
         assert_eq!(app.pane.page, 1);
         assert_eq!(app.ids, [82]);
+        assert_eq!(app.zoom, 200.0);
     }
 
     #[test]
