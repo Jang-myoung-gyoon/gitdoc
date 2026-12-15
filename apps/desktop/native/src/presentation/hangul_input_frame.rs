@@ -213,10 +213,8 @@ impl NativeInputFrame {
         elapsed: Option<f64>,
         reveal: bool,
         paragraph_marks: bool,
-    ) {
-        let Some(range) = edit.rendered_range else {
-            return;
-        };
+    ) -> Option<Rect> {
+        let range = edit.rendered_range?;
         // The widget may have changed the input after this frame's texture was
         // chosen. Use the geometry of the raster actually painted this frame.
         let displayed = self.display.as_ref().filter(|display| {
@@ -285,6 +283,7 @@ impl NativeInputFrame {
         } else {
             docx_selection::Row::paint(rows, ui, &painter, canvas, range, elapsed, Some(texture));
         }
+        elapsed.filter(|_| range.is_empty()).and(caret)
     }
 }
 

@@ -7340,7 +7340,16 @@ continuous_hangul_sample(Path(sys.argv[1]))
         assert_eq!(request["value"]["digest"], "before-split");
         assert_eq!(request["selection"], json!([3, 3]));
         assert_eq!(request["text_edit"]["text"], "Bo한dy");
-        assert!(frame(&ctx, &mut editor, size, vec![Event::Text("라".into())]).1.is_none());
+        let (waiting, command) = frame(&ctx, &mut editor, size, vec![Event::Text("라".into())]);
+        assert!(command.is_none());
+        let texture = editor.image.as_ref().unwrap().id();
+        assert!(waiting.shapes.iter().any(|entry| matches!(
+            &entry.shape, Shape::Mesh(mesh) if mesh.texture_id == texture
+        )));
+        assert!(waiting.shapes.iter().all(|entry| !matches!(
+            &entry.shape, Shape::Text(draft) if draft.galley.job.text == "Bo한dy"
+                && draft.galley.job.sections.iter().any(|section| section.format.color != Color32::TRANSPARENT)
+        )), "the waiting frame must leave the existing page glyphs on its original raster");
         assert_eq!(editor.text.as_ref().unwrap().value, "Bo한dy");
 
         let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
