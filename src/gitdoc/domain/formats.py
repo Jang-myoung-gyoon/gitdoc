@@ -29,6 +29,8 @@ FORMAT_FAMILIES = {
 FORMAT_FAMILY = {
     extension: family for family, extensions in FORMAT_FAMILIES.items() for extension in extensions
 }
+REFLOW_COMPARE_EXTENSIONS = ("pdf", "odt", *FORMAT_FAMILIES["word"], *FORMAT_FAMILIES["hangul"])
+
 EDIT_MODES = {**dict.fromkeys((*FORMAT_FAMILIES["hangul"], *OFFICE_TEXT_EXTENSIONS), "replace"),
               **dict.fromkeys(WORKBOOK_EXTENSIONS, "cell"), "pdf": "page"}
 

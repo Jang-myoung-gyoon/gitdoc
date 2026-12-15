@@ -17,7 +17,7 @@ from desktop.bug_report import draft_report
 from desktop.exporting import export_formats
 from blank_documents import BLANK_FORMATS, create_blank
 from desktop_link import checked_document_path, desktop_url, document_path
-from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
+from document_render import describe_page, position_changes, preview_layout, render_page, use_pdfium
 from editing import MAX_PASTE_TEXT, MODES, cell_position, read_pdf_notes
 from extract import comparison_text
 from formats import (
@@ -224,20 +224,22 @@ def list_visual_changes(document_id: int, base_version_id: int, target_version_i
                         limit: Annotated[int, Field(ge=1, le=20)] = 10) -> dict[str, object]:
     """Scan a window of aligned positions for visual changes. Follow next_offset to scan further."""
     records, paths, _, pairs, sources, footers = preview_layout(document_id, [base_version_id, target_version_id])
-    pdf_text = all(record["extension"] == "pdf" for record in records)
     prefer_pdfium = use_pdfium(paths)
     changes = []
     failures = []
     stop = min(len(pairs), offset + limit)
     for i in range(offset, stop):
         try:
-            regions, footer_only = visual_difference(paths, tuple(pairs[i]), footers[i], prefer_pdfium, pdf_text=pdf_text)
+            regions, footer_only, marks = position_changes(records, paths, pairs[i], footers[i], prefer_pdfium,
+                                                     sources[i])
         except (PreviewError, OSError) as error:
             failures.append({"position": i + 1, "error": str(error)})
             continue
         if regions:
             changes.append({**describe_page(i + 1, pairs[i], sources[i]), "footer_only": footer_only,
-                            "regions": [{"number": None if footer_only else j, "box": box}
+                            "regions": [{"number": None if footer_only else j, "box": box,
+                                         **({"version_boxes": [side and side["box"] for side in marks[j - 1]]}
+                                            if marks is not None else {})}
                                         for j, box in enumerate(regions, 1)]})
     return {"changes": changes, "failures": failures, "total_positions": len(pairs),
             "next_offset": stop if stop < len(pairs) else None}
