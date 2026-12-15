@@ -520,14 +520,112 @@ class RustRoundTripTests(unittest.TestCase):
         self.assertNotIn("soffice", self.calls)
         self.assertFalse(self.sentinel_log.exists())
 
-    def test_character_spacing_wraps_and_survives_edit_save_and_reopen(self):
+    def refuse_office_discovery(self):
         executable = preview.executable
 
-        def without_soffice(name, *args):
+        def find(name, *args):
             self.assertNotEqual(name, "soffice", "Rust path tried to find LibreOffice")
             return executable(name, *args)
 
-        self.enterContext(patch.object(preview, "executable", side_effect=without_soffice))
+        self.enterContext(patch.object(preview, "executable", side_effect=find))
+
+    def test_web_mcp_print_and_pdf_export_share_native_pages_without_office(self):
+        from pypdf import PdfReader
+
+        import app
+        import docvers
+        import mcp_server
+
+        self.refuse_office_discovery()
+        source = keep_next_fixture()
+        doc, base = self.register("shared.docx", source)
+        printed = bridge.print_preview(doc, base)
+        path = Path(printed["path"])
+        self.assertEqual(path.parent, self.cache / "docx-rust")
+        pdf_bytes = path.read_bytes()
+
+        web = app.app.test_client()
+        prefix = f"/documents/{doc}/versions/{base}/preview"
+        info = web.get(prefix)
+        self.assertEqual(info.status_code, 200, info.get_data(as_text=True))
+        self.assertEqual((info.json["pages"], info.json["requires_poppler"]), (3, False))
+        with web.get(prefix + "/2.png") as image:
+            self.assertEqual((image.status_code, image.mimetype), (200, "image/png"))
+            with Image.open(io.BytesIO(image.data)) as page:
+                self.assertIsNotNone(ImageChops.invert(page.convert("L")).getbbox())
+        with web.get(prefix + "/export.pdf") as exported:
+            self.assertEqual(exported.data, pdf_bytes)
+
+        self.assertEqual(len(mcp_server.get_preview_info(doc, base)["pages"]), 3)
+        mcp_server.export_document(document_id=doc, version_id=base, output_path=str(self.root / "mcp.pdf"))
+        self.assertEqual((self.root / "mcp.pdf").read_bytes(), pdf_bytes)
+        bridge.save_file(doc, base, self.root / "desktop.pdf", "pdf", overwrite=False)
+        self.assertEqual((self.root / "desktop.pdf").read_bytes(), pdf_bytes)
+        if os.name != "nt":
+            from types import SimpleNamespace
+
+            with patch("shutil.which", return_value="/synthetic/lp"), patch.object(subprocess, "run") as spooled:
+                docvers.print_document(SimpleNamespace(document_id=doc, version_id=base, printer=None))
+            self.assertEqual(spooled.call_args.args[0], ["/synthetic/lp", "-t", "shared.docx", str(path)])
+
+        # One layout serves every entry point, and the saved version is untouched.
+        self.assertEqual(self.calls, ["rust-layout"])
+        self.assertEqual(version(doc, base)["content"], source)
+        self.assertEqual(preview.conversion_log(), [])
+        self.assertFalse(self.sentinel_log.exists())
+
+        reader = PdfReader(path)
+        self.assertTrue(reader.trailer["/Root"]["/MarkInfo"]["/Marked"])
+        tags = reader.trailer["/Root"]["/StructTreeRoot"]["/K"]["/K"]
+        self.assertEqual([tag.get_object()["/S"] for tag in tags], ["/P"] * 8)
+        for page in reader.pages:
+            drawn = page["/Resources"]["/XObject"].values()
+            self.assertEqual({item.get_object()["/Subtype"] for item in drawn}, {"/Form"})
+
+    def test_vector_pdf_matches_the_editing_canvas(self):
+        from pypdfium2 import PdfDocument
+
+        doc, base = self.register("vector.docx", fixture())
+        frame, canvas = self.frame("vector-canvas", self.canvas.open, doc, "main", base, 1)
+        path = Path(bridge.print_preview(doc, base)["path"])
+        with preview.PDFIUM_LOCK, PdfDocument(path) as document:
+            rendered = document[0].render(scale=2).to_pil().convert("RGB")
+        rendered.save(self.root / "vector-pdf.png")
+        self.assertEqual(rendered.size, canvas.size)
+        ImageChops.difference(rendered, canvas.convert("RGB")).save(self.root / "vector-difference.png")
+
+        def ink(image, item):
+            # Ignore the faintest antialiasing, which differs between rasterizers.
+            rows = round(item["ink"][1] * image.height), round(item["ink"][3] * image.height)
+            strip = ImageChops.invert(image.convert("L").crop((0, rows[0], image.width, rows[1])))
+            mask = strip.point([0] * 64 + [255] * 192)
+            return mask.getbbox(), mask.histogram()[255]
+
+        for text in (ABOVE, TARGET, BELOW):
+            with self.subTest(text=text):
+                item = canvas_item(frame, text)
+                (expected, weight), (actual, actual_weight) = ink(canvas, item), ink(rendered, item)
+                self.assertIsNotNone(actual)
+                for first, second in zip(expected, actual):
+                    self.assertLessEqual(abs(first - second), 2)
+                self.assertLess(abs(weight - actual_weight), weight * 0.25)
+
+    def test_shared_pdf_falls_back_once_and_preserves_unsupported_documents(self):
+        source = fixture(table=True)
+        doc, base = self.register("shared-table.docx", source)
+        target = self.root / "table.pdf"
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                with patch.object(docx_layout, "model", wraps=docx_layout.model) as parsed, \
+                        self.assertRaises(preview.PreviewError):
+                    bridge.save_file(doc, base, target, "pdf", overwrite=False)
+                self.assertEqual(parsed.call_count, 1 if attempt == 1 else 0)
+                self.assertEqual(self.calls, ["soffice"] * attempt)
+        self.assertFalse(target.exists())
+        self.assertEqual(version(doc, base)["content"], source)
+
+    def test_character_spacing_wraps_and_survives_edit_save_and_reopen(self):
+        self.refuse_office_discovery()
         cases = (
             (0, ["MMMM AAAA 한글 한글", "Wrap"]),
             (20, ["MMMM AAAA 한글 한글", "Wrap"]),

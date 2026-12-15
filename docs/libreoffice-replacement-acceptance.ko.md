@@ -91,6 +91,21 @@ G는 제품군 기능 범위, F는 파일 구조의 기준이다. 아래 테스�
 
 W2의 DOCX 작업은 #170의 조판 모델을 재사용해 제한된 자간 확장을 데스크톱 편집·읽기 미리보기에 연결했다. [자간 근거와 검증](qa/docx-rust-layout.ko.md#본문-자간-확장)
 
+### 진입점별 현재 엔진과 남은 작업
+
+기준은 공식 main `71d5298850ab80f65461e47bedc705ebd9c2e964`이다. 코드 대조 결과이며 설치본 실행 결과가 아니다.
+
+| 용도 | 형식 | 현재 엔진 | LibreOffice로 남는 사유와 다음 단위 |
+| --- | --- | --- | --- |
+| 저장 버전 미리보기·인쇄·PDF(데스크톱·웹·CLI·MCP) | DOCX 일반 본문 | Rust, 이번 변경에서 공통 경로 연결 | 표·머리글/바닥글·목록·스타일·필드·그림·쪽을 넘는 문단은 [조판 범위](qa/docx-rust-layout.ko.md) 밖 |
+| 같은 용도 | DOC·DOCM·ODT | LibreOffice | DOCM은 본문 패키지 형식 판정과 매크로 보존 확인, DOC·ODT는 조판 모델 입력 어댑터가 필요 |
+| 같은 용도 | PPT·PPTX·PPTM·ODP | LibreOffice. PPT·ODP의 텍스트 보기는 직접 읽기 | 활성 슬라이드 파일럿(`DOCVERS_PPTX_NATIVE_SLIDE=1`)에 마스터 상속·그림·표와 전체 덱 출력이 없음 |
+| 같은 용도 | XLS·XLSX·XLSM·ODS·CSV·TSV의 인쇄 배치 | LibreOffice. 셀 보기는 ODS를 빼고 직접 읽기 | 열 너비·병합·숨김·쪽 나눔·차트를 그리는 시트 조판이 없음 |
+| ODS 셀 보기 | ODS | LibreOffice, `GITDOC_ODS_DIRECT_READ=1`이면 단순 시트를 직접 읽기 | 설치본 열기→보기 검증과 서식·수식 |
+| 호환 변환과 레거시 편집 저장 | DOC·ODT·PPT·ODP·XLS·ODS와 OOXML 상호 변환 | LibreOffice | 형식·방향별 직렬화기가 없음. 매크로·서명 문서는 [convert_for_edit](../src/gitdoc/adapters/documents/conversion.py)에서 계속 거부 |
+
+Writer 나머지, Impress, Calc는 각각 별도 구현 단위로 남아 있다. 이 문서의 LibreOffice 런타임 제거 판정은 계속 **보류**다.
+
 이관 이후 웹과 데스크톱의 공통 PDF 요청은 [preview_version](../src/gitdoc/entrypoints/formats.py#L12), 호환 내보내기는 [export_version](../src/gitdoc/entrypoints/formats.py#L26), 형식별 변환은 [convert_format](../src/gitdoc/adapters/documents/conversion.py#L57)에서 이어진다. CSV·TSV의 내보내기 선택지는 각 원본과 PDF다. DOCM·PPTM·XLSM 역시 원본과 PDF를 선택할 수 있다. 인쇄·PDF 내보내기의 Writer 공통 변환, Impress 전체 덱 출력과 원래 형식 왕복, Calc 통합문서 인쇄와 원래 형식 왕복은 각각 후속 검증이 필요하다. [형식·방향 표](../src/gitdoc/domain/formats.py#L32)
 
 ## 공통 엔진 연결과 제거 판정

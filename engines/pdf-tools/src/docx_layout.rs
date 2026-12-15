@@ -5,10 +5,18 @@ use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
+use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 use rustybuzz::{Face, UnicodeBuffer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, env, fs, io, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    fmt::Write as _,
+    fs,
+    io,
+    path::PathBuf,
+};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 use ttf_parser::{GlyphId, OutlineBuilder};
 use unicode_linebreak::linebreaks;
@@ -600,19 +608,158 @@ fn paint(
     Ok(image)
 }
 
-/// The desktop reader compares and reviews PDFs. Preserve that entry point
-/// with a searchable PDF made from the same layout as the editing canvas.
+/// Glyph outline as PDF path operators in font units.
+#[derive(Default)]
+struct PdfOutline {
+    path: String,
+    last: (f32, f32),
+}
+
+impl PdfOutline {
+    // Formatting into a String cannot fail.
+    fn push(&mut self, points: &[(f32, f32)], operator: &str) {
+        for (x, y) in points {
+            let _ = write!(self.path, "{x:.2} {y:.2} ");
+        }
+        self.path.push_str(operator);
+        self.path.push('\n');
+        if let Some(&point) = points.last() {
+            self.last = point;
+        }
+    }
+}
+
+impl OutlineBuilder for PdfOutline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.push(&[(x, y)], "m");
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.push(&[(x, y)], "l");
+    }
+    fn quad_to(&mut self, x: f32, y: f32, x1: f32, y1: f32) {
+        // PDF paths only have cubic curves.
+        let toward = |from: f32, control: f32| from + (control - from) * 2.0 / 3.0;
+        let (x0, y0) = self.last;
+        self.push(
+            &[
+                (toward(x0, x), toward(y0, y)),
+                (toward(x1, x), toward(y1, y)),
+                (x1, y1),
+            ],
+            "c",
+        );
+    }
+    fn curve_to(&mut self, x: f32, y: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
+        self.push(&[(x, y), (x1, y1), (x2, y2)], "c");
+    }
+    fn close(&mut self) {
+        self.push(&[], "h");
+    }
+}
+
+/// A reusable form for one glyph, or None for glyphs without ink. The form
+/// takes its fill color from the page content that draws it.
+fn glyph_form(face: &Face<'_>, id: u16) -> Result<Option<Stream>> {
+    let mut outline = PdfOutline::default();
+    let Some(bounds) = face.outline_glyph(GlyphId(id), &mut outline) else {
+        return Ok(None);
+    };
+    outline.path.push_str("f\n");
+    let bbox: Vec<Object> = vec![
+        (i64::from(bounds.x_min) - 1).into(),
+        (i64::from(bounds.y_min) - 1).into(),
+        (i64::from(bounds.x_max) + 1).into(),
+        (i64::from(bounds.y_max) + 1).into(),
+    ];
+    let mut form = Stream::new(
+        dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => bbox },
+        outline.path.into_bytes(),
+    );
+    form.compress()?;
+    Ok(Some(form))
+}
+
+/// Draw the placed lines as vector glyphs, at the coordinates `paint` uses.
+fn draw_lines(
+    pdf: &mut Document,
+    forms: &mut Dictionary,
+    known: &mut HashMap<(usize, u16), bool>,
+    page: &Page,
+    request: &Request,
+    faces: &[Face<'_>],
+) -> Result<String> {
+    let mut content = String::new();
+    for placed in &page.lines {
+        let mut pen = placed.left;
+        for (run, shape) in &placed.parts {
+            let face = &faces[run.font];
+            let scale = run.size / face.units_per_em() as f32;
+            let slant = if request.fonts[run.font].slant {
+                scale * 0.22
+            } else {
+                0.0
+            };
+            let [r, g, b] = run.color.map(|channel| f32::from(channel) / 255.0);
+            writeln!(content, "{r:.4} {g:.4} {b:.4} rg")?;
+            for glyph in &shape.glyphs {
+                let key = (run.font, glyph.id);
+                let name = format!("G{}_{}", run.font, glyph.id);
+                let inked = match known.get(&key) {
+                    Some(&inked) => inked,
+                    None => {
+                        let form = glyph_form(face, glyph.id)?;
+                        let inked = form.is_some();
+                        if let Some(form) = form {
+                            forms.set(name.clone(), pdf.add_object(form));
+                        }
+                        known.insert(key, inked);
+                        inked
+                    }
+                };
+                if inked {
+                    let x = pen + glyph.x;
+                    let y = request.height - placed.baseline + glyph.y;
+                    writeln!(
+                        content,
+                        "q {scale:.8} 0 {slant:.8} {scale:.8} {x:.4} {y:.4} cm /{name} Do Q"
+                    )?;
+                }
+            }
+            let width = *shape.edges.last().unwrap();
+            if run.underline && width > 0.0 {
+                let metrics = face.underline_metrics();
+                let top = placed.baseline
+                    - metrics.map_or(-run.size * 0.1, |m| m.position as f32 * scale);
+                let stroke = metrics
+                    .map_or(run.size * 0.05, |m| m.thickness as f32 * scale)
+                    .max(1.0 / SCALE);
+                let bottom = request.height - top - stroke;
+                writeln!(content, "{pen:.4} {bottom:.4} {width:.4} {stroke:.4} re f")?;
+            }
+            pen += width;
+        }
+    }
+    Ok(content)
+}
+
+/// Previews, printing and PDF export share this searchable, tagged PDF. Its
+/// vector glyphs come from the same layout as the editing canvas.
 fn write_reader_pdf(
     output: &std::ffi::OsStr,
     pages: &[Page],
     request: &Request,
     faces: &[Face<'_>],
 ) -> Result<()> {
-    use lopdf::{Dictionary, Document, Object, Stream, dictionary};
-    use std::{collections::BTreeSet, fmt::Write};
     let mut pdf = Document::with_version("1.5");
     let parent = pdf.new_object_id();
+    let resources = pdf.new_object_id();
+    let structure = pdf.new_object_id();
+    let body = pdf.new_object_id();
     let mut page_ids = Vec::new();
+    let mut elements: Vec<Object> = Vec::new();
+    let mut parents: Vec<Object> = Vec::new();
+    let mut forms = Dictionary::new();
+    let mut known = HashMap::new();
     let characters: Vec<_> = request
         .paragraphs
         .iter()
@@ -665,33 +812,23 @@ fn write_reader_pdf(
         font_resources.set(format!("T{subset}"), font);
     }
 
-    for page in pages {
-        let image = paint(
-            &page.lines,
-            request.width,
-            request.height,
-            &request.fonts,
-            faces,
-        )?;
-        let rgb = image
-            .data()
-            .chunks_exact(4)
-            .flat_map(|rgba| rgba[..3].iter().copied())
-            .collect();
-        let mut stream = Stream::new(
-            dictionary! {
-                "Type" => "XObject", "Subtype" => "Image", "Width" => image.width(), "Height" => image.height(),
-                "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
-            },
-            rgb,
-        );
-        stream.compress()?;
-        let picture = pdf.add_object(stream);
-        let mut content = format!(
-            "q {} 0 0 {} 0 0 cm /Body Do Q\n/Invisible gs BT 3 Tr\n",
-            request.width, request.height
-        );
+    for (index, page) in pages.iter().enumerate() {
+        let page_id = pdf.new_object_id();
+        let drawing = draw_lines(&mut pdf, &mut forms, &mut known, page, request, faces)?;
+        // The invisible text carries the tagged content; its drawing is decoration.
+        let mut content = format!("/Artifact BMC\nq\n{drawing}Q\nEMC\nq /Invisible gs\n");
+        let mut marked: Vec<Object> = Vec::new();
         for placement in &page.placements {
+            if placement.glyph_boxes.is_empty() {
+                continue;
+            }
+            let mark = marked.len() as i64;
+            let element = pdf.add_object(dictionary! {
+                "Type" => "StructElem", "S" => "P", "P" => body, "Pg" => page_id, "K" => mark,
+            });
+            marked.push(element.into());
+            elements.push(element.into());
+            writeln!(content, "/P <</MCID {mark}>> BDC\nBT 3 Tr")?;
             let chars: Vec<_> = request.paragraphs[placement.word_order]
                 .runs
                 .iter()
@@ -709,18 +846,45 @@ fn write_reader_pdf(
                     )?;
                 }
             }
+            content.push_str("ET\nEMC\n");
         }
-        content.push_str("ET\n");
-        let text = pdf.add_object(Stream::new(dictionary! {}, content.into_bytes()));
-        page_ids.push(Object::Reference(pdf.add_object(dictionary! {
-            "Type" => "Page", "Parent" => parent, "Contents" => text,
-            "Resources" => dictionary! {
-                "XObject" => dictionary! { "Body" => picture },
-                "Font" => font_resources.clone(),
-                "ExtGState" => dictionary! { "Invisible" => dictionary! {"ca" => 0, "CA" => 0} },
-            },
-        })));
+        content.push_str("Q\n");
+        let mut stream = Stream::new(dictionary! {}, content.into_bytes());
+        stream.compress()?;
+        let contents = pdf.add_object(stream);
+        parents.push((index as i64).into());
+        parents.push(marked.into());
+        pdf.objects.insert(
+            page_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Page", "Parent" => parent, "Contents" => contents,
+                "Resources" => resources, "StructParents" => index as i64, "Tabs" => "S",
+            }),
+        );
+        page_ids.push(Object::Reference(page_id));
     }
+    pdf.objects.insert(
+        resources,
+        Object::Dictionary(dictionary! {
+            "XObject" => forms,
+            "Font" => font_resources,
+            "ExtGState" => dictionary! { "Invisible" => dictionary! {"ca" => 0, "CA" => 0} },
+        }),
+    );
+    pdf.objects.insert(
+        body,
+        Object::Dictionary(dictionary! {
+            "Type" => "StructElem", "S" => "Document", "P" => structure, "K" => elements,
+        }),
+    );
+    pdf.objects.insert(
+        structure,
+        Object::Dictionary(dictionary! {
+            "Type" => "StructTreeRoot", "K" => body,
+            "ParentTree" => dictionary! { "Nums" => parents },
+            "ParentTreeNextKey" => pages.len() as i64,
+        }),
+    );
     pdf.objects.insert(
         parent,
         Object::Dictionary(dictionary! {
@@ -728,7 +892,10 @@ fn write_reader_pdf(
             "MediaBox" => vec![0.into(), 0.into(), request.width.into(), request.height.into()],
         }),
     );
-    let catalog = pdf.add_object(dictionary! {"Type" => "Catalog", "Pages" => parent});
+    let catalog = pdf.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => parent, "StructTreeRoot" => structure,
+        "MarkInfo" => dictionary! { "Marked" => true },
+    });
     pdf.trailer.set("Root", catalog);
     pdf.save(PathBuf::from(output))?;
     Ok(())

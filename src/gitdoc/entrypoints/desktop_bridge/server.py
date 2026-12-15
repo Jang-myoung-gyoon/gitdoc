@@ -44,7 +44,7 @@ from gitdoc.entrypoints.formats import export_version, preview_version, preview_
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
-from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, page_sizes, poppler_available, preview_png, unembedded_fonts
+from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_png, unembedded_fonts
 import render_trace
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled, find_branch,
@@ -248,8 +248,7 @@ def inspect_preview(record):
         if uses_hangul_layout(extension):
             path, layout = preview_version_with_layout(extension, record["sha256"], load)
         else:
-            native = docx_reader_preview(record["sha256"], load) if extension == "docx" else None
-            path = native or page_path(record)
+            path = page_path(record)
         dimensions = page_dimensions(path)
         ratios = [height / width if width > 0 and 0 < height / width < 100 else 1.4
                   for width, height in dimensions]

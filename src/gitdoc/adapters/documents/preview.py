@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import suppress
 from functools import lru_cache
 from hashlib import sha256
@@ -215,11 +215,40 @@ def convert_office(source, extension, env, *, page_range, hidden_slides):
     run_office_converter(command, args, profile, folder, env)
 
 
+# Outcome per stored DOCX, so each page request does not parse the body again.
+# None records a document that needs the existing converter.
+DOCX_READERS = OrderedDict()
+DOCX_READERS_LOCK = Lock()
+
+
 def docx_reader_preview(digest, load_content):
-    """Use the body compositor for the desktop reader beside the editor."""
+    """PDF from the body compositor for saved DOCX previews, printing and export, or None."""
     worker = docx_layout_worker()
     if worker is None:
         return None
+    try:
+        info = worker.stat()
+    except OSError:
+        return None
+    key = digest, str(CACHE), str(worker), info.st_size, info.st_mtime_ns, policy_key()
+    with DOCX_READERS_LOCK:
+        if key in DOCX_READERS:
+            path = DOCX_READERS[key]
+            if path is None or path.is_file():
+                DOCX_READERS.move_to_end(key)
+                return path
+    path, settled = compose_docx_reader(worker, digest, load_content)
+    if settled:
+        with DOCX_READERS_LOCK:
+            DOCX_READERS[key] = path
+            DOCX_READERS.move_to_end(key)
+            while len(DOCX_READERS) > 256:
+                DOCX_READERS.popitem(last=False)
+    return path
+
+
+def compose_docx_reader(worker, digest, load_content):
+    """Return the PDF, or None, and whether a later request would get the same answer."""
     from desktop import docx_layout
     try:
         model, _ = docx_layout.model(load_content())
@@ -233,15 +262,19 @@ def docx_reader_preview(digest, load_content):
         cache.mkdir(parents=True, exist_ok=True)
         path = cache / f"{digest}-{policy}.pdf"
         if path.is_file():
-            return path
+            return path, True
         with tempfile.TemporaryDirectory(dir=cache) as folder:
             staged = Path(folder) / "reader.pdf"
             render_docx_layout(worker, dict(model, number=1), staged)
             read_page_dimensions(staged)
             staged.replace(path)
-        return path
-    except (docx_layout.UnsupportedDocx, OSError, PreviewError, subprocess.SubprocessError, json.JSONDecodeError):
-        return None
+        return path, True
+    except (docx_layout.UnsupportedDocx, PreviewError) as error:
+        render_trace.record("docx_reader_fallback", 0, extension="docx", error=type(error).__name__)
+        return None, True
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+        render_trace.record("docx_reader_fallback", 0, extension="docx", error=type(error).__name__)
+        return None, False
 
 
 def read_page_dimensions(path):

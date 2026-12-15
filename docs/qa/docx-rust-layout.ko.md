@@ -58,4 +58,12 @@ macOS 27.2.1 arm64의 LibreOfficeDev 26.8.0.0.alpha0 빌드 `2c87e51eeaa2b413ff4
 
 후보 `0e3303c`의 macOS VM에서 `spacing-60.docx` 본문 편집 중 2벌식 r·k가 조합 중 `ㅏ`만 표시했고, 확정한 호환 자모가 Rust 조판의 지원 문자 범위를 벗어나 LibreOffice 폴백을 시도했습니다. macOS의 Apple 2벌식 첫 키 재시도가 HWP/HWPX 본문에만 켜져 있었기 때문입니다. 이제 Rust DOCX 본문이 입력 초점을 가진 프레임에서도 같은 재시도를 요청합니다. 재시도 요청과 `가` 확정 후의 Rust 조판 요청은 데스크톱 회귀 `rust_docx_body_opts_into_the_korean_first_key_retry`에서 확인합니다.
 
-표·개체의 배치와 원본 보존, 인쇄·내보내기 및 기타 포맷은 [LibreOffice 대체 수용 목록](../libreoffice-replacement-acceptance.ko.md)에서 추적합니다.
+## 미리보기·인쇄·PDF 내보내기 공통 경로
+
+지원하는 DOCX의 저장 버전은 데스크톱 읽기 화면, 웹 미리보기와 PDF 내보내기, MCP 미리보기·비교·내보내기, 데스크톱과 CLI 인쇄에서 같은 Rust PDF를 사용합니다. 진입점은 [preview_version](../../src/gitdoc/entrypoints/formats.py)이고, 조판과 캐시는 [docx_reader_preview](../../src/gitdoc/adapters/documents/preview.py)가 맡습니다. 헬퍼가 없거나 문서가 지원 범위를 벗어나면 LibreOffice로 변환합니다. 지원 여부는 문서 해시, 헬퍼, 글꼴 정책별로 프로세스 안에 기억하므로 쪽마다 본문을 다시 판정하지 않습니다. 폴백은 렌더 추적의 `docx_reader_fallback`에 예외 종류만 남깁니다.
+
+이 PDF의 글자는 144dpi 이미지 대신 글리프 윤곽선으로 그리므로 인쇄와 확대에서 선명합니다. 검색용 투명 텍스트에는 문단 단위 구조 태그를 붙입니다. LibreOffice PDF와 달리 글꼴 파일을 포함하지 않고, 문서 제목·작성자·언어 정보를 기록하지 않습니다. 한쪽 버전만 지원 범위에 드는 비교에서는 두 엔진의 래스터와 좌표 차이가 변경 영역으로 표시될 수 있습니다.
+
+회귀는 `tests/test_docx_rust_layout.py`의 `test_web_mcp_print_and_pdf_export_share_native_pages_without_office`, `test_vector_pdf_matches_the_editing_canvas`, `test_shared_pdf_falls_back_once_and_preserves_unsupported_documents`입니다. 공통 경로의 LibreOffice 탐색·실행 0회, 캔버스와 벡터 PDF의 잉크 경계 차이 2px 이하(2배 래스터), 미지원 표 문서의 폴백과 원본 보존을 확인합니다. 작성 세션에서는 `cargo`와 Python 실행이 허용되지 않아 빌드와 이 회귀를 실행하지 못했습니다. 이 PDF와 LibreOffice의 인쇄 결과 대조, 냉간·재실행 시간, macOS·Windows 설치본도 미실행입니다.
+
+표·개체의 배치와 원본 보존, 호환 형식 변환 및 기타 포맷은 [LibreOffice 대체 수용 목록](../libreoffice-replacement-acceptance.ko.md)에서 추적합니다.
