@@ -731,18 +731,25 @@
       "steps": [
         "두 버전 열기",
         "비교 대상 교체",
-        "변경 위치 순회",
+        "변경 위치 순회 및 수정 위치 복사",
+        "문장·줄·문단 삽입, 반복 문구, 페이지 이동, 글자 서식 변경을 합성 문서로 확인",
+        "DOCX에서 Protected below 앞에 PARAADD 문단을 삽입해 저장·재열기한 뒤, PARAADD 전체에만 변경 상자와 탐색 위치가 하나 생기는지 확인",
         "단일 보기 복귀 및 지원되는 HWP·HWPX 웹 PNG·PDF, MCP 및 설치본 데스크톱 보기 대조",
         "데스크톱의 기존 경로·쪽 번호 래스터 호출로 공통 조판 PDF 읽기"
       ],
-      "expected_target": "페이지 정렬·빈 대응칸·하단 변화 분리와 변경 상자",
-      "expected_unchanged_neighbor": "일치 페이지와 기준 버전",
+      "expected_target": "페이지 정렬·빈 대응칸·하단 변화 분리와 실제 콘텐츠·서식 변경의 버전별 상자",
+      "expected_unchanged_neighbor": "줄바꿈·페이지 이동 후 같은 내용, 일치 페이지와 양쪽 원본",
       "evidence": [
         "조작 전후 로그 또는 화면",
-        "원본 및 인접 대조 결과"
+        "원본 및 인접 대조 결과",
+        "삽입·삭제·교체의 버전별 상자와 이동·줄바꿈된 텍스트의 제외 결과"
       ],
       "source_evidence": [
         "page_alignment.py",
+        "document_render.py#comparison_marks",
+        "document_render.py#position_changes",
+        "pdf_visual_text.py#document_text_changes",
+        "tests/test_pdf_visual_changes.py",
         "preview.py",
         "apps/desktop/native/src/pages.rs",
         "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:pdf_changes",
@@ -782,6 +789,9 @@
       "regression_sources": [
         "tests/test_recorded_insertions.py",
         "tests/test_pdf_visual_changes.py",
+        "tests/test_docx_rust_layout.py",
+        "tests/test_browser_scroll.cjs",
+        "apps/desktop/native/src/screen.rs",
         "tests/test_layout_use_cases.py",
         "tests/test_layout_native_entrypoints.py"
       ],
@@ -859,6 +869,38 @@
       "backlog": {
         "owner": "logic",
         "automation_task": "설치 앱에서 합성 ODP 두 버전을 열고 비교해 슬라이드 순서·숨김·텍스트와 변환기 미실행을 단언한 뒤 증거를 보관한다."
+      }
+    },
+    {
+      "id": "compare.odt.text",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows", "linux"],
+      "formats": ["odt"],
+      "entry_point": "두 버전 비교 → 추출 텍스트 차이",
+      "fixture": "가운데 문단의 글자·공백·빈 문단 여부가 다르거나 문단 안 줄바꿈이 문단 나눔으로 바뀐 합성 ODT 버전, 메모·각주·도형이 추가되거나 삭제 문단이 변경 추적 기록에 남은 ODT, content.xml이 손상되거나 중복되거나 최상위 요소가 잘못된 ODT, 빈 ODT, 텍스트 본문 요소가 없거나 중복된 ODT, 텍스트 본문과 다른 본문 형식이 섞인 ODT",
+      "steps": [
+        "두 버전의 본문 비교 및 반복 문단 중 하나만 바뀐 버전 비교",
+        "기준이나 비교 버전 또는 양쪽을 본문 추출이 불가능한 버전으로 교체",
+        "본문에 명시적 공백만 담긴 두 버전에서 공백 개수의 차이 확인",
+        "명시적 공백의 반복 횟수에 선행 0이나 양수 부호가 있는 버전을 비교해 공백 수가 동일하면 차이가 없는지 확인",
+        "한 공백 구간 또는 여러 공백 구간의 합이 문단 길이 한도를 넘거나 content.xml이 읽기 크기 한도를 넘는 버전에서 비교 한도 초과 사유 확인"
+      ],
+      "expected_target": "현재 본문의 변경 전후를 원래 문단 순서대로 표시하고 메모, 각주·미주, 도형 안의 텍스트, 변경 추적 기록에 저장된 삭제 문단은 제외한다. 빈 문단과 공백만 있는 문단을 포함하며, 문단 안에서 줄이 바뀌면 이어지는 줄을 들여쓴다. 추출 실패 시 각 실패 버전과 사유를 표시한다.",
+      "expected_unchanged_neighbor": "첫 문단과 끝 문단, 편집 전후에 그대로인 반복 문단 및 양쪽 원본 패키지 바이트",
+      "evidence": ["순서가 있는 차이 출력", "원본 바이트 일치", "외부 변환 호출 0회"],
+      "source_evidence": [
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:view",
+        "apps/desktop/native/src/screen.rs",
+        "extract.py"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_office_odt.py", "apps/desktop/native/src/screen.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "격리 합성 DB의 ODT 버전을 데스크톱 브리지로 비교해 차이, 실패 사유, 원본 바이트, 변환기 호출 수를 단언한다."
       }
     },
     {

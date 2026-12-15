@@ -131,11 +131,38 @@ class OdtBodyReaderTests(unittest.TestCase):
                 reader.assert_called_with(source, native_text=True)
         self.converter.assert_not_called()
 
-    def test_page_mode_and_version_comparison_still_use_page_preview(self):
+    def test_single_body_and_version_comparison_share_the_document_without_conversion(self):
+        before = synthetic_odt()
+        after = synthetic_odt("""<office:text><text:h>첫 문단</text:h>
+            <text:p>바뀐 문단</text:p><text:p/><text:p>마지막 문단</text:p></office:text>""")
+        _, doc, base = self.register("synthetic.odt", before)
+        updated = self.folder / "updated.odt"
+        updated.write_bytes(after)
+        bridge.OPERATIONS["desktop_review"](enabled=False)
+        target = bridge.OPERATIONS["submit"](doc, "main", base, str(updated), "Change a paragraph")["id"]
+        view = bridge.OPERATIONS["view"]
+        with patch.object(bridge, "inspect_preview", side_effect=AssertionError("Unexpected page preview")):
+            for version, body in ((base, BODY), (target, "첫 문단\n바뀐 문단\n\n마지막 문단")):
+                single = view(doc, [version])
+                self.assertEqual(single["doc_body"], body)
+                self.assertNotIn("odt_comparison", single)
+            compared = view(doc, [base, target])
+        self.assertNotIn("doc_body", compared)
+        self.assertTrue(compared["text_only"])
+        self.assertEqual(compared["diff_faults"], [])
+        self.assertEqual(compared["diff"].splitlines(),
+                         ["@@ -1,4 +1,4 @@", " 첫 문단", "-둘째  문단", "+바뀐 문단", " ", " 마지막 문단"])
+        self.assertEqual([bridge.content(doc, version) for version in (base, target)], [before, after])
+        self.converter.assert_not_called()
+
+    def test_page_mode_still_uses_page_preview(self):
         _, doc, version = self.register("synthetic.odt", synthetic_odt())
         with patch.object(bridge, "inspect_preview", return_value=(0, "", None, [], None)) as preview:
             self.assertNotIn("doc_body", bridge.view(doc, [version], mode="pages"))
-            self.assertNotIn("doc_body", bridge.view(doc, [version, version]))
+            compared = bridge.view(doc, [version, version], mode="pages")
+            self.assertNotIn("doc_body", compared)
+            self.assertNotIn("text_only", compared)
+            self.assertTrue(compared["odt_comparison"])
             self.assertEqual(preview.call_count, 3)
 
     def test_unsupported_open(self):

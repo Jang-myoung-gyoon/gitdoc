@@ -228,16 +228,27 @@ def docx_reader_preview(digest, load_content):
         for path in inputs:
             info = path.stat()
             fingerprints.append((str(path), info.st_size, info.st_mtime_ns))
-        policy = sha256(json.dumps(fingerprints).encode()).hexdigest()
+        policy = sha256(json.dumps(["text-v1", fingerprints]).encode()).hexdigest()
         cache = CACHE / "docx-rust"
         cache.mkdir(parents=True, exist_ok=True)
         path = cache / f"{digest}-{policy}.pdf"
-        if path.is_file():
+        if path.is_file() and path.with_suffix(".text.json").is_file():
             return path
         with tempfile.TemporaryDirectory(dir=cache) as folder:
             staged = Path(folder) / "reader.pdf"
             render_docx_layout(worker, dict(model, number=1), staged)
             read_page_dimensions(staged)
+            # The reader PDF paints these paragraphs as one raster per page.
+            # Save the effective styles and explicit breaks from the model for comparison.
+            paragraphs = []
+            for paragraph in model["paragraphs"]:
+                style = {key: value for key, value in paragraph.items() if key not in ("id", "runs")}
+                runs = [[run["text"], model["fonts"][run["font"]], run["size"],
+                         run["color"], run["underline"]] for run in paragraph["runs"]]
+                paragraphs.append([style, runs])
+            metadata = staged.with_suffix(".text.json")
+            metadata.write_text(json.dumps(paragraphs, ensure_ascii=False), encoding="utf-8")
+            metadata.replace(path.with_suffix(".text.json"))
             staged.replace(path)
         return path
     except (docx_layout.UnsupportedDocx, OSError, PreviewError, subprocess.SubprocessError, json.JSONDecodeError):
