@@ -299,12 +299,25 @@ impl Editor {
             .or_insert_with(|| block.text.clone());
         ui.separator();
         let text = ui.label("본문");
+        // An outside press starts moving focus to another control. Stop taking
+        // body input at that press, including while the save button is held.
+        let previous_focus_policy = block.odt.then(|| {
+            ui.memory_mut(|memory| {
+                std::mem::replace(
+                    &mut memory.options.input_options.surrender_focus_on,
+                    SurrenderFocusOn::Presses,
+                )
+            })
+        });
         let output = TextEdit::multiline(update)
             .id_salt(("office-body", block.id))
             .desired_rows(4)
             .desired_width(f32::INFINITY)
             .return_key(None)
             .show(ui);
+        if let Some(previous) = previous_focus_policy {
+            ui.memory_mut(|memory| memory.options.input_options.surrender_focus_on = previous);
+        }
         if output.response.labelled_by(text.id).changed() {
             if block.odt {
                 // Formatting range offsets refer to the text at the time of formatting.

@@ -3366,6 +3366,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn odt_body_save_ignores_text_after_the_save_press() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        app.detail = json!({"branch":{"head_id":82}, "versions":[{"id":82, "extension":"odt"}]});
+        app.open_editor_form();
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "edit_contents");
+        app.receive(&ctx, None, Reply {
+            op: "edit_contents",
+            scope: request.scope,
+            result: Ok(json!([{
+                "id":2, "section":"본문", "text":"수량 12개", "format":"odt", "top_level":true,
+            }])),
+            images: vec![],
+            page: None,
+            preview_font: None,
+        });
+
+        let frame = |app: &mut GitDoc, events| {
+            ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 750.0))),
+                events,
+                ..Default::default()
+            }, |ctx| app.edit_dialog(ctx))
+        };
+        let visible_text = |output: FullOutput, value: &str| {
+            output.shapes.into_iter().find_map(|entry| match entry.shape {
+                Shape::Text(text) if text.galley.job.text == value => Some(text),
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing text {value}"))
+        };
+        let pointer = |pos, pressed| vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE },
+        ];
+        frame(&mut app, vec![]);
+        let body = visible_text(frame(&mut app, vec![]), "수량 12개");
+        let after_number =
+            body.pos + body.galley.pos_from_cursor(text::CCursor::new(5)).center().to_vec2();
+        frame(&mut app, pointer(after_number, true));
+        frame(&mut app, pointer(after_number, false));
+        frame(&mut app, vec![Event::Key {
+            key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT,
+        }]);
+        frame(&mut app, vec![Event::Text("8".into())]);
+        visible_text(frame(&mut app, vec![]), "수량 18개");
+
+        let save = visible_text(frame(&mut app, vec![]), "수정안 저장");
+        let pos = save.pos + save.galley.size() * 0.5;
+        frame(&mut app, pointer(pos, true));
+        frame(&mut app, vec![Event::Text("8".into())]);
+        assert!(requests.try_recv().is_err(), "save is dispatched on release");
+        frame(&mut app, pointer(pos, false));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "edit");
+        assert_eq!(request.params["fields"], json!({
+            "operation":"edit_odt_native_text", "changes":[{"id":2, "text":"수량 18개"}],
+        }));
+    }
+
+    #[test]
     fn odt_comparison_shows_text_or_version_failure_in_the_reader() {
         let (send, requests) = std::sync::mpsc::channel();
         let (_, read) = std::sync::mpsc::channel();
