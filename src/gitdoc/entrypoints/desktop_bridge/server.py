@@ -18,7 +18,7 @@ from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
 from blank_documents import create_blank, create_from_template
 from desktop_link import document_path
-from document_render import use_pdfium, visual_difference
+from document_render import comparison_marks, use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
 from desktop.bug_report import reporter
 from desktop.exporting import export_formats, write_export
@@ -28,7 +28,7 @@ from editing import (
     docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, office_macro_status, open_package,
     paste_cells, read_pdf_notes, rust_sheet_scope,
 )
-from extract import UnsupportedOdp, comparison_text, odp_lines, odp_slides
+from extract import UnsupportedOdp, comparison_text, extract_odt_comparison, odp_lines, odp_slides
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
@@ -36,13 +36,16 @@ from gitdoc.bootstrap import (
     reset_branch, resolve_view_branch, restore_revision, review_revision, save_document_edit, save_proposal,
     split_branch,
 )
+from gitdoc.adapters.storage.version_objects import CorruptVersion
+from gitdoc.domain.comparison import paragraph_diff
 from gitdoc.domain.layout import NATIVE_ENGINE, uses_hangul_layout
 from gitdoc.domain.revisions import require
 from gitdoc.entrypoints.formats import export_version, preview_version, preview_version_with_layout
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
-from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, page_sizes, poppler_available, preview_png, unembedded_fonts
+from gitdoc.domain.formats import REFLOW_COMPARE_EXTENSIONS
+from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_png, unembedded_fonts
 import render_trace
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled, find_branch,
@@ -131,18 +134,47 @@ def deck_text(slides):
         line.strip() for line in odp_lines(slides) if line.strip())})
 
 
+def odt_comparison(doc, records):
+    paragraphs, faults = [], []
+    for record in records:
+        try:
+            data = read_original(doc, record["id"])
+        except CorruptVersion:
+            data = None
+        if data is None:
+            lines, note = [], "저장된 원본 파일을 읽을 수 없습니다."
+        else:
+            lines, note = extract_odt_comparison(data)
+        paragraphs.append(lines)
+        if note:
+            faults.append(f"{record['version_label']} · 본문 비교 불가: {note}")
+    return dict(text_only=True, pages=0, diff_faults=faults,
+                diff="" if faults else format_odt_diff(*paragraph_diff(*paragraphs, limit=450)))
+
+
+def format_odt_diff(diff, truncated):
+    if truncated:
+        diff.append("… 일부 변경만 표시합니다.")
+    # Indent line breaks inside a paragraph so diff markers only label whole paragraphs.
+    return "\n".join(row.replace("\n", "\n  ") for row in diff)
+
+
 def view(doc, ids, mode="auto", row_key=None):
     records = versions(doc, ids, text=True)
     before, selected = records[0], records[-1]
+    result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
+              "save_as": export_formats(selected["extension"]),
+              "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
+    if len(records) == 2 and all(row["extension"] == "odt" for row in records):
+        result["odt_comparison"] = True
+        if mode == "auto":
+            return dict(result, **odt_comparison(doc, records))
     odp_decks = native_decks(doc, records) if mode == "auto" else None
     if odp_decks is not None:
         # The view and the comparison read the same stored slide order and hidden state.
         left, right = deck_text(odp_decks[0]), deck_text(odp_decks[-1])
     else:
         left, right = comparison_text(before), comparison_text(selected)
-    result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
-              "save_as": export_formats(selected["extension"]),
-              "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
     if mode == "auto" and selected["extension"] in DELIMITED_EXTENSIONS:
         try:
             tables = [table_rows(row["extension"], content(doc, row["id"])) for row in records]
@@ -191,7 +223,8 @@ def view(doc, ids, mode="auto", row_key=None):
                 footers=footer_regions(paths, pairs), reused=reused_pages(paths, pairs),
                 substitute_fonts=poppler_available() and any(path and unembedded_fonts(Path(path)) for path in paths),
                 pdfium_directory=str(Path(pypdfium2_raw.__file__).resolve().parent),
-                pdf_comparison=len(records) == 2 and all(row["extension"] == "pdf" for row in records),
+                text_comparison=len(records) == 2 and all(
+                    row["extension"] in REFLOW_COMPARE_EXTENSIONS for row in records),
                 pdf_notes=len(records) == 1 and records[0]["extension"] == "pdf")
 
 
@@ -217,8 +250,7 @@ def inspect_preview(record):
         if uses_hangul_layout(extension):
             path, layout = preview_version_with_layout(extension, record["sha256"], load)
         else:
-            native = docx_reader_preview(record["sha256"], load) if extension == "docx" else None
-            path = native or page_path(record)
+            path = page_path(record)
         dimensions = page_dimensions(path)
         ratios = [height / width if width > 0 and 0 < height / width < 100 else 1.4
                   for width, height in dimensions]
@@ -265,13 +297,17 @@ def font_raster(path, number, doc=None, version=None):
     return str(output)
 
 
-def pdf_changes(paths, pages, footer=None):
+def pdf_changes(paths, pages, footer=None, recorded=False):
     sources = tuple(Path(path).resolve() for path in paths)
     if len(sources) != 2 or not all(map(cached_preview_pdf, sources)):
         raise ValueError("미리보기 파일 경로를 확인하세요.")
-    if len(pages) != 2 or any(type(page) is not int or page < 1 for page in pages):
+    valid = len(pages) == 2 and any(pages) and all(
+        page is None or type(page) is int and page >= 1 for page in pages)
+    if not valid:
         raise ValueError("비교 페이지 번호를 확인하세요.")
     hint = tuple(footer) if footer else None
+    if not recorded and (result := comparison_marks(sources, tuple(pages), hint)) is not None:
+        return result
     # Match the native viewer's PDFium rendering when the optional Poppler tools are absent.
     native = not poppler_available()
     regions, footer_only = visual_difference(sources, tuple(pages), hint, native or use_pdfium(sources),

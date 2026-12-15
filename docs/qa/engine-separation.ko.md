@@ -30,7 +30,7 @@ PYTHONPATH=tests DOCVERS_RHWP=/path/to/pinned/rhwp \
 
 | 이관 전 사례 | 제품 확인 | 격리 계약 확인 |
 | --- | --- | --- |
-| `test_revision_transactions` 저장·재시도, 승인 실패, 같은 기준에서 두 저장, 반려 및 이전 본문 읽기 | 동일 테스트 이름과 메모리 RevisionRepository, `test_revision_write_failures.test_write_failure_atomicity` | `review_commit`, `write_rollback`, `head_race`, 상태·중복·외래 키 제약 사례 |
+| `test_revision_transactions` 저장·재시도, 승인 실패, 같은 기준에서 두 저장, 반려 및 이전 본문 읽기 | 동일 테스트 이름과 메모리 RevisionRepository, `test_revision_write_failures.test_write_failure_atomicity` | `review_commit`, `write_rollback`, `head_race`, 상태·중복·외래 키 제약 사례. `compatibility/test_revision_persistence.py`에서 실제 SQLite 객체 저장 실패와 트리거 롤백 후 재시도, 반려 기록·본문·두 head 재조회 |
 | `test_revision_boundaries` 저장소 정상·stale, 쪽 나눈 이력, 누락 기록, 비교와 브랜치 | 가짜 포트와 같은 사용자 오류·이력·비교 단언 | `review_commit`, `head_race`, `history_and_lookup` |
 | `test_desktop_review` 자동 확정, 검토 설정 변경, 기존 대기 승인 | `test_desktop_review`의 정책 규칙과 `test_revision_entrypoint_contract`의 실제 브리지 JSON·Flask HTTP·등록 MCP 도구 입력/출력 | `review_commit` |
 | `test_branch_reset`, `test_branch_split` 동시 복원, 복구 브랜치, 분리 시 원본 보존·검토 기록·롤백·중복 방지 | 기존 테스트를 업무 유스케이스와 `MemoryBranches`로 실행. `test_revision_entrypoint_contract.SplitEntrypointContractTests`에서 분리 확인, 데스크톱·웹 이전 링크와 등록 MCP 응답 대조 | `compatibility/test_branch_reset.py`, `compatibility/test_branch_split.py`의 기존 파일 DB·트리거·외래 키·MCP stdio 검사 7건 |

@@ -1429,7 +1429,9 @@
         "tests/test_revision_transactions.py::RevisionTransactionTests.test_save_rollback_includes_object_and_version_and_can_retry"
       ],
       "RevisionTransactionTests.test_stale_draft_can_be_rejected_without_moving_the_approved_head": [
-        "tests/test_revision_transactions.py::RevisionTransactionTests.test_stale_draft_can_be_rejected_without_moving_the_approved_head"
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_rejected_draft_persists_without_moving_either_head",
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_stale_draft_can_only_be_rejected_and_cannot_be_reviewed_twice",
+        "qa/engine_contracts/compatibility/test_revision_persistence.py::RevisionPersistenceTests.test_rejected_draft_persists_without_moving_either_head"
       ]
     },
     "tests/test_revision_use_cases.py": {
@@ -1440,18 +1442,23 @@
         "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_registration_validates_title_and_assigns_initial_label"
       ],
       "RevisionUseCaseTests.test_rejects_missing_stale_identical_and_inconsistent_uploads_before_writing": [
-        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_rejects_missing_stale_identical_and_inconsistent_uploads_before_writing"
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_save_identical_bytes_preserves_version_count_and_head",
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_stale_proposal_preserves_new_head",
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_proposal_rejects_invalid_input_before_writing"
       ],
       "RevisionUseCaseTests.test_render_runs_outside_transaction_and_head_is_rechecked": [
         "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_render_runs_outside_transaction_and_head_is_rechecked"
       ],
       "RevisionUseCaseTests.test_review_uses_clock_and_allows_rejecting_a_stale_draft": [
-        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_review_uses_clock_and_allows_rejecting_a_stale_draft"
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_review_approval_records_the_clock_and_moves_head",
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_stale_draft_can_only_be_rejected_and_cannot_be_reviewed_twice"
       ]
     },
     "tests/test_revision_write_failures.py": {
       "WriteFailureAtomicityTests.test_write_failure_atomicity": [
-        "tests/test_revision_write_failures.py::WriteFailureAtomicityTests.test_write_failure_atomicity"
+        "tests/test_revision_write_failures.py::WriteFailureAtomicityTests.test_write_failure_atomicity",
+        "tests/test_revision_use_cases.py::RevisionUseCaseTests.test_editor_and_clock_failures_leave_state_unchanged",
+        "qa/engine_contracts/compatibility/test_revision_persistence.py::RevisionPersistenceTests.test_object_storage_failure_leaves_no_partial_version_and_can_retry"
       ]
     },
     "tests/test_rust_boundaries.py": {

@@ -1,10 +1,9 @@
+import contextlib
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,14 +12,16 @@ from lxml import etree
 import olefile
 from pypdf import PdfReader
 
+import docvers
 from blank_documents import blank_bytes
-from desktop import legacy_word_text
+from desktop import bridge, legacy_word_text
 from desktop.exporting import convert_format
 from desktop.paged_editor import PagedEditor
 from editing import WORD, XML_SPACE, editable_office_blocks, open_package, parse_part, rewrite_package
 from preview import BUNDLED_BIN, PreviewError, executable, office_profile, run_office_converter
+from qa.engine_contracts.document_repository import document_repository
 
-W = f"{{{WORD}}}"
+W =f"{{{WORD}}}"
 NS = {"w": WORD}
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 LINK = "https://example.org/"
@@ -94,10 +95,11 @@ class LegacyWordTextTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.folder = folder = Path(scratch.name)
-        self.env = dict(os.environ, DOCVERS_DB=str(folder / "qa.sqlite3"))
-        self.bridge = subprocess.Popen([sys.executable, "-m", "desktop.bridge"],
-                                       env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.addCleanup(self.stop_bridge)
+        for module in ("preview", "desktop.bridge", "desktop.presentation"):
+            self.enterContext(patch(f"{module}.CACHE", folder / "previews"))
+        # The desktop operations and CLI share one repository, as they share one database file.
+        self.enterContext(document_repository())
+        self.addCleanup(bridge.canvas_editor.shutdown)
         self.source_path = folder / "source.doc"
         self.original = original if original is not None else self.source
         self.source_path.write_bytes(self.original)
@@ -108,25 +110,21 @@ class LegacyWordTextTests(unittest.TestCase):
         self.page = self.request("deck_open", doc=self.doc, branch="main", base=self.base, number=1)
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, "docvers.py", *args], env=self.env, check=True,
-                              capture_output=True, text=True).stdout
-
-    def stop_bridge(self):
-        self.bridge.stdin.close()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        working_directory = Path.cwd()
         try:
-            self.bridge.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            self.bridge.kill()
-            self.bridge.wait(timeout=10)
-        self.bridge.stdout.close()
+            with (patch("sys.argv", ["docvers", *args]), contextlib.redirect_stdout(stdout),
+                  contextlib.redirect_stderr(stderr)):
+                code = docvers.main()
+        finally:
+            os.chdir(working_directory)
+        self.assertEqual(code, 0, stderr.getvalue())
+        return stdout.getvalue()
 
     def request(self, op, **params):
-        self.bridge.stdin.write(json.dumps({"op": op, "params": params}) + "\n")
-        self.bridge.stdin.flush()
-        response = json.loads(self.bridge.stdout.readline())
-        if "error" in response:
-            raise ValueError(response["error"])
-        return response["result"]
+        # Keep the JSON boundary of the desktop protocol without a second process.
+        params = json.loads(json.dumps(params))
+        return json.loads(json.dumps(bridge.OPERATIONS[op](**params), ensure_ascii=False))
 
     def edit(self, operation, value=None, *, text=None, selection=None, number=None):
         if text is not None:

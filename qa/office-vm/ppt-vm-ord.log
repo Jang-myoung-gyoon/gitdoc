@@ -1,0 +1,37 @@
+Historical QA guest evidence. Paths shortened.
+preceding observation: worker/fallback-roundtrip/guest-soffice-path.png
+stage: interact_with_guest_app (failed)
+event ordinal, payload, and focus were absent from the captured evidence
+
+Traceback (most recent call last):
+  File "vm-control.py", line 135, in <module>
+    main(sys.argv[1:])
+  File "vm-control.py", line 129, in main
+    execute(client, home, args)
+  File "vm-control.py", line 82, in execute
+    client.keyPress(key_sequence(value))
+  File "vncdotool/api.py", line 122, in callable_threaded_proxy
+    result.raiseException()
+  File "twisted/python/failure.py", line 455, in raiseException
+    raise self.value.with_traceback(self.tb)
+  File "twisted/internet/defer.py", line 205, in maybeDeferred
+    result = f(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^
+  File "vncdotool/client.py", line 124, in keyPress
+    keys = self._decodeKey(key)
+           ^^^^^^^^^^^^^^^^^^^^
+  File "vncdotool/client.py", line 112, in _decodeKey
+    return [KEYMAP.get(k) or ord(k) for k in keys]
+                             ^^^^^^
+TypeError: ord() expected a character, but string of length 9 found
+
+Local synthetic decoder reproduction, without VM or event injection
+vncdotool 1.4.2, Twisted 26.10.0; vm-control not invoked
+Command (QA Python): python -B -c 'from types import SimpleNamespace; from vncdotool.client import VNCDoToolClient; VNCDoToolClient._decodeKey(SimpleNamespace(factory=SimpleNamespace(force_caps=False)), "abcdefghi")'
+Exit: 1
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "vncdotool/client.py", line 112, in _decodeKey
+    return [KEYMAP.get(k) or ord(k) for k in keys]
+                             ^^^^^^
+TypeError: ord() expected a character, but string of length 9 found

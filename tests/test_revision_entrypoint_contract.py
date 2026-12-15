@@ -221,3 +221,40 @@ class CLIRegisterContractTests(unittest.TestCase):
                     self.assertEqual(register.call_count, 2)
                 finally:
                     os.chdir(working_directory)
+
+
+class RepositoryDoubleEntrypointTests(unittest.TestCase):
+    """The in-process repository must cover functions that entry points bind at import."""
+
+    def test_desktop_review_operation_sets_the_policy_and_rejects_other_values(self):
+        from desktop import bridge
+        from qa.engine_contracts.document_repository import document_repository
+
+        with document_repository() as repo:
+            for enabled in (True, False):
+                self.assertIs(bridge.OPERATIONS["desktop_review"](enabled=enabled), enabled)
+                self.assertIs(repo.policy, enabled)
+            with self.assertRaisesRegex(ValueError, "검토 설정"):
+                bridge.OPERATIONS["desktop_review"](enabled=1)
+            self.assertIs(repo.policy, False)
+
+    def test_cli_registers_and_lists_a_document(self):
+        import os
+
+        import docvers as cli
+        from qa.engine_contracts.document_repository import document_repository
+
+        working_directory = Path.cwd()
+        with tempfile.TemporaryDirectory() as folder, document_repository() as repo:
+            source = Path(folder) / "synthetic.csv"
+            source.write_bytes(b"name,score\r\nalpha,1\r\n")
+            stdout = StringIO()
+            try:
+                for arguments in (["add", str(source), "--title", "Synthetic"], ["list"]):
+                    with patch("sys.argv", ["docvers", "-C", folder, *arguments]), redirect_stdout(stdout):
+                        self.assertEqual(cli.main(), 0)
+            finally:
+                os.chdir(working_directory)
+            self.assertEqual(stdout.getvalue().splitlines(),
+                             ["1 · main v1.0.0 · synthetic.csv", "1 · Synthetic · main v1.0.0"])
+            self.assertEqual(repo.content(1, 1), source.read_bytes())

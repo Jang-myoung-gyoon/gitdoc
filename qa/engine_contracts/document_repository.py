@@ -27,11 +27,18 @@ def document_repository():
     import mcp_server
     import page_alignment
     from desktop import bridge
+    from gitdoc.entrypoints.cli import commands
 
     repo = DocumentRevisions()
 
     def database(write=False, readonly=False):
         return repo.transaction(write=write)
+
+    def set_desktop_review(enabled):
+        if type(enabled) is not bool:
+            raise ValueError("검토 설정 값을 확인하세요.")
+        repo.policy = enabled
+        return enabled
 
     def find_version(db, document, version, fields=store.VERSION_FIELDS):
         return db.version(document, version, content="content" in {field.strip() for field in fields.split(",")})
@@ -78,19 +85,23 @@ def document_repository():
         "search_documents": search_documents,
         "find_documents": search_documents,
         "desktop_review_enabled": lambda db: db.review_enabled(),
-        "set_desktop_review": lambda enabled: setattr(repo, "policy", enabled),
+        "set_desktop_review": set_desktop_review,
         "split_origin": lambda db, doc: db.splits.get(doc),
         "detached_branch_document": lambda db, doc, name: db.detached_branch(doc, name),
         "create_document": revisions.register,
+        "revision_transaction": repo.transaction,
+        "SQLiteRevisions": lambda db: db,
+        "read_version_content": lambda db, version: db.objects[db.versions[version]["sha256"]],
         "read_original": repo.content,
         "read_full_history": lambda db, branch: db.history(branch),
     }
     with ExitStack() as stack:
-        for module in (store, app, desktop_link, bridge, mcp_server, page_alignment, bootstrap):
+        for module in (store, app, commands, desktop_link, bridge, mcp_server, page_alignment, bootstrap):
             for name, replacement in adapters.items():
                 if hasattr(module, name):
                     stack.enter_context(patch.object(module, name, replacement))
-        stack.enter_context(patch.multiple(bootstrap, revision_transaction=repo.transaction, SQLiteRevisions=lambda db: db))
+        # The bridge's dispatch table holds its own reference to the imported function.
+        stack.enter_context(patch.dict(bridge.OPERATIONS, desktop_review=set_desktop_review))
         yield repo
 
 

@@ -82,6 +82,17 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.mimetype, "image/png")
 
+                reflow = routes["reflow"]
+                response = client.get(reflow)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(b"data-pdf-changes", response.data)
+                changes = reflow.replace("/compare?", "/pdf-page-changes?")
+                # TAIL only moved to page 2, so the inserted lines are the only marks.
+                for pages, expected in (("left=1&right=1", ["ADD1", "ADD2"]), ("left=0&right=2", [])):
+                    response = client.get(f"{changes}&{pages}")
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual([target["text"] for _, target in response.json["marks"]], expected)
+
     def test_workspace_label_composes_a_decomposed_database_filename(self):
         title = "커서 동작 확인"
         path = Path(normalize("NFD", title) + ".sqlite3")

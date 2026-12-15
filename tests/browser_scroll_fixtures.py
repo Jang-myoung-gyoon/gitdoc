@@ -21,6 +21,7 @@ from qa.engine_contracts.document_repository import document_repository
 from uploads import load_local_file
 from workflow import save_proposal
 from browser_viewer import WORKSPACE_PREFIX
+from test_pdf_visual_changes import make_pdf as make_reflow_pdf
 
 
 def make_pdf(path, changed):
@@ -89,6 +90,14 @@ def browser_fixture(folder):
         base_path = f"{WORKSPACE_PREFIX}/documents/{doc}"
         routes[suffix] = [f"{base_path}?version={base}",
                           f"{base_path}/compare?base={base}&target={target}"]
+    before, after = (folder / f"reflow-{side}.pdf" for side in ("before", "after"))
+    black = "0 0 0"
+    make_reflow_pdf(before, [("HEAD", 710, black), ("KEEP", 640, black), ("TAIL", 60, black)])
+    make_reflow_pdf(after, [("HEAD", 710, black), ("ADD1", 675, black), ("KEEP", 640, black),
+                            ("ADD2", 60, black)], following_pages=[[("TAIL", 710, black)]])
+    doc, base = bootstrap.register_document("Text reflow comparison", load_local_file(str(before)))
+    target = save_proposal(doc, "main", base, load_local_file(str(after)), "Inserted text")
+    routes["reflow"] = f"{WORKSPACE_PREFIX}/documents/{doc}/compare?base={base}&target={target}"
     return previews, routes, hwp
 
 
