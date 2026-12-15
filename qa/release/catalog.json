@@ -1859,14 +1859,15 @@
         "pptm"
       ],
       "entry_point": "저장 / 원본 다운로드 / export_document",
-      "fixture": "17개 형식 원본과 변환기, 기존 대상 파일, 한글·영문·숫자가 섞인 여러 줄의 3쪽 일반 본문 DOCX",
+      "fixture": "17개 형식 원본과 변환기, 기존 대상 파일, 한글·영문·숫자가 섞인 여러 줄의 3쪽 일반 본문 DOCX, 같은 본문에 합성 VBA·VBA 서명 파트를 넣은 DOCM",
       "steps": [
         "원본·PDF·지원 호환 형식 저장",
         "기존 대상으로 저장 시도",
+        "실패하는 soffice 센티널을 두고 DOCM PDF를 같은 본문의 DOCX PDF와 쪽별 픽셀로 대조하고, 본문 수정 후 DOCM으로 저장·재열기",
         "DOCX PDF를 PDFium과 Poppler 기본·레이아웃 모드로 열어 쪽별 줄과 글자 순서를 대조"
       ],
-      "expected_target": "원본 바이트와 PDF/호환 형식 확인 및 덮어쓰기 정책 준수. DOCX PDF의 쪽별 줄과 글자 순서는 원문과 일치",
-      "expected_unchanged_neighbor": "기존 출력과 원본 이력",
+      "expected_target": "원본 바이트와 PDF/호환 형식 확인 및 덮어쓰기 정책 준수. DOCX PDF의 쪽별 줄과 글자 순서는 원문과 일치. DOCM PDF의 픽셀은 DOCX와 같고 LibreOffice 호출 0회",
+      "expected_unchanged_neighbor": "기존 출력과 원본 이력, DOCM의 VBA·VBA 서명 파트 바이트",
       "evidence": [
         "조작 전후 로그 또는 화면",
         "원본 및 인접 대조 결과",

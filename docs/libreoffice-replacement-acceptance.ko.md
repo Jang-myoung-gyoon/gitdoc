@@ -97,8 +97,9 @@ W2의 DOCX 작업은 #170의 조판 모델을 재사용해 제한된 자간 확�
 
 | 용도 | 형식 | 현재 엔진 | LibreOffice로 남는 사유와 다음 단위 |
 | --- | --- | --- | --- |
-| 저장 버전 미리보기·인쇄·PDF(데스크톱·웹·CLI·MCP) | DOCX 일반 본문 | Rust, 이번 변경에서 공통 경로 연결 | 표·머리글/바닥글·목록·스타일·필드·그림·쪽을 넘는 문단은 [조판 범위](qa/docx-rust-layout.ko.md) 밖 |
-| 같은 용도 | DOC·DOCM·ODT | LibreOffice | DOCM은 본문 패키지 형식 판정과 매크로 보존 확인, DOC·ODT는 조판 모델 입력 어댑터가 필요 |
+| 저장 버전 미리보기·인쇄·PDF(데스크톱·웹·CLI·MCP) | DOCX·DOCM 일반 본문 | Rust, 이번 변경에서 공통 경로 연결. DOCM은 매크로를 읽지 않고 본문만 조판 | 표·머리글/바닥글·목록·스타일·필드·그림·쪽을 넘는 문단은 [조판 범위](qa/docx-rust-layout.ko.md) 밖 |
+| 같은 용도 | DOC·ODT | LibreOffice | 조판 모델 입력 어댑터와 기준기 대조가 필요 |
+| 편집 캔버스 | DOC·DOCM | LibreOffice | DOCM은 편집 블록 번호와 빈 문단·줄바꿈 편집 규칙이 DOCX와 달라 좌표 연결이 필요. DOC은 DOCX 왕복 변환에 의존 |
 | 같은 용도 | PPT·PPTX·PPTM·ODP | LibreOffice. PPT·ODP의 텍스트 보기는 직접 읽기 | 활성 슬라이드 파일럿(`DOCVERS_PPTX_NATIVE_SLIDE=1`)에 마스터 상속·그림·표와 전체 덱 출력이 없음 |
 | 같은 용도 | XLS·XLSX·XLSM·ODS·CSV·TSV의 인쇄 배치 | LibreOffice. 셀 보기는 ODS를 빼고 직접 읽기 | 열 너비·병합·숨김·쪽 나눔·차트를 그리는 시트 조판이 없음 |
 | ODS 셀 보기 | ODS | LibreOffice, `GITDOC_ODS_DIRECT_READ=1`이면 단순 시트를 직접 읽기 | 설치본 열기→보기 검증과 서식·수식 |

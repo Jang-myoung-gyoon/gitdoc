@@ -70,4 +70,14 @@ macOS 27.2.1 arm64의 LibreOfficeDev 26.8.0.0.alpha0 빌드 `2c87e51eeaa2b413ff4
 
 같은 후보의 사전 빌드로 합성 파일에서 문제를 재현했습니다. 새 수치를 PDF 스트림에 적용한 실험 사본에서는 두 엔진이 세 쪽 모두 원문 순서로 추출했습니다. 두 엔진의 전후 픽셀은 144dpi에서 같았고 PDFium의 글자 선택 좌표도 일치했습니다. 수정된 Rust 헬퍼의 빌드와 회귀는 그래프 검증에서 확인합니다.
 
+Poppler가 없는 호스트에서는 Poppler 추출 대조를 실행하지 않고 로그에 남깁니다. 대신 모든 호스트에서 PDF에 저장된 텍스트 행렬을 읽어 행의 순서와 글자 수, 명목 글자 크기가 줄 간격의 절반보다 작은지 검사합니다. Poppler 추출 대조는 Poppler를 설치하는 macOS CI 작업에서 실행합니다.
+
+## DOCM 저장 버전
+
+매크로 문서의 본문은 DOCX와 같은 OOXML이므로 저장 버전의 미리보기·인쇄·PDF 내보내기에 같은 조판을 사용합니다. 지원 여부는 DOCM 본문 형식, 내부 `vbaProject.bin` 연결, 위의 DOCX 본문 조건으로 판정합니다. 이 경로는 매크로 프로젝트를 읽거나 실행하지 않으며 저장된 원본을 바꾸지 않습니다. 패키지 서명, 편집 제한, 켜진 변경 추적, 손상되거나 외부를 가리키는 매크로 연결이 있으면 매크로를 막은 기존 LibreOffice 변환을 사용합니다. VBA 프로젝트 서명은 배치에 영향이 없어 허용하며 유효성은 판정하지 않습니다.
+
+DOCM 편집 캔버스는 블록 번호 체계가 달라 LibreOffice 프레임을 계속 사용합니다. 편집 화면과 저장 버전 미리보기의 래스터가 다를 수 있습니다.
+
+회귀는 `test_docm_uses_the_docx_model_and_rejects_other_packages`와 `test_docm_preview_print_and_pdf_match_docx_and_keep_macro_parts`입니다. 같은 본문의 DOCX와 쪽별 픽셀을 대조하고, 본문 수정 후 원래 확장자로 저장·재열기했을 때 매크로와 서명 파트의 바이트, LibreOffice 탐색·실행 0회를 확인합니다. 표가 있는 DOCM의 폴백은 `test_shared_pdf_falls_back_once_and_preserves_unsupported_documents`에서 확인합니다. 작성 세션에서는 Python 스크립트와 `cargo` 실행이 허용되지 않아 이 회귀를 실행하지 못했습니다. LibreOffice의 DOCM 결과와 직접 비교하지 않았고 macOS·Windows 설치본도 미실행입니다.
+
 표·개체의 배치와 원본 보존, 호환 형식 변환 및 기타 포맷은 [LibreOffice 대체 수용 목록](../libreoffice-replacement-acceptance.ko.md)에서 추적합니다.
