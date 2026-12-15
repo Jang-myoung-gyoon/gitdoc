@@ -1907,7 +1907,8 @@
       "steps": [
         "넓은 화면의 도구 모음과 좁은 화면의 더보기에서 인쇄를 실행",
         "비교에서 각 버전을 선택해 인쇄",
-        "macOS Safari 시스템 미리보기의 쪽 수와 용지를 확인하고 브라우저 PDF 출력의 쪽 수·순서·용지 크기·본문과 여백을 대조",
+        "macOS Safari 시스템 미리보기와 저장 PDF에서 쪽 수·순서·용지 크기·본문과 여백을 대조하고, 동일 버전 재시도에서도 빈 쪽이 없는지 확인",
+        "Safari의 원본 용지 크기로 PDF 저장에서 혼합 용지 PDF의 각 쪽과 XLSX의 A4 가로 인쇄 범위·여백을 대조",
         "인쇄 취소 후 읽기 위치를 확인하고, 미지원 형식과 6쪽 렌더 실패를 재현"
       ],
       "expected_target": "선택 버전의 모든 페이지와 시트의 저장된 인쇄 설정을 적용하며 UI는 출력에서 제외",
@@ -1916,6 +1917,7 @@
       "source_evidence": [
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/print.css",
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/print-dialog.pdf",
         "src/gitdoc/entrypoints/web/static/viewer_print.js",
         "tests/test_browser_scroll.cjs",
         "tests/test_browser_workspace.py"
@@ -1926,7 +1928,8 @@
       "coverage": {
         "routes": [
           "GET /documents/<int:document_id>/versions/<int:version_id>/preview/print.css",
-          "GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf"
+          "GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf",
+          "GET /documents/<int:document_id>/versions/<int:version_id>/preview/print-dialog.pdf"
         ]
       },
       "pass_evidence_suffixes": [[".pdf"], [".log", ".txt", ".json"]]

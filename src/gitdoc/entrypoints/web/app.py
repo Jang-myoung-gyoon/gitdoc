@@ -8,7 +8,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, url_for
+from pypdf import PdfWriter
 from pypdf.errors import PyPdfError
+from pypdf.generic import DictionaryObject, NameObject, TextStringObject
 from werkzeug.exceptions import SecurityError
 
 from browser_viewer import HOST, STORE_ID, WORKSPACE_PREFIX, browser_port, workspace_info
@@ -64,8 +66,7 @@ def security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-store"
     # Safari prints from a same-origin frame containing the paginated PDF.
-    print_pdf = (request.endpoint == "preview_pdf" and request.args.get("print") == "1"
-                 and response.mimetype == "application/pdf")
+    print_pdf = request.endpoint == "print_dialog_pdf" and response.mimetype == "application/pdf"
     frame_ancestors = "'self'" if print_pdf else "'none'"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' blob:; style-src 'self'; form-action 'self'; "
@@ -409,7 +410,8 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
         count = len(dimensions)
         if export_pdf:
             filename = f"{Path(item['filename']).stem}.pdf"
-            response = send_file(path, mimetype="application/pdf", download_name=filename)
+            download = print_pages and request.args.get("download") == "1"
+            response = send_file(path, mimetype="application/pdf", download_name=filename, as_attachment=download)
             if pdf_layout is not None:
                 response.headers["X-GitDoc-Layout"] = layout_header(pdf_layout)
             return response
@@ -435,6 +437,8 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
             return render_template("error.html", message=str(error)), 422
         return jsonify(error=str(error)), 422
     extra = {"layout": layout} if layout is not None else {}
+    if print_pages:
+        extra["print_dialog_pdf"] = url_for("print_dialog_pdf", document_id=document_id, version_id=version_id)
     return jsonify(
         pages=count,
         dimensions=dimensions,
@@ -443,6 +447,33 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
         pdf=url_for("preview_pdf", document_id=document_id, version_id=version_id, print="1" if print_pages else None),
         **extra,
     )
+
+
+@app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/print-dialog.pdf")
+def print_dialog_pdf(document_id, version_id):
+    """Let Safari's PDF viewer request printing after it has installed the PDF."""
+    try:
+        item, path = document_preview(document_id, version_id, print_pages=True)
+        page_dimensions(path)
+        writer = PdfWriter(clone_from=path)
+        root = writer.root_object
+        # Keep the laid-out pages, fonts and destinations, and replace the
+        # document-level actions that could run on opening the print copy.
+        root.pop("/AA", None)
+        if "/Names" in root and isinstance(root["/Names"], DictionaryObject):
+            root["/Names"].pop("/JavaScript", None)
+        root[NameObject("/OpenAction")] = DictionaryObject({
+            NameObject("/S"): NameObject("/JavaScript"),
+            NameObject("/JS"): TextStringObject("this.print();"),
+        })
+        output = io.BytesIO()
+        writer.write(output)
+        output.seek(0)
+    except (PreviewError, PyPdfError, OSError, ValueError, RecursionError) as error:
+        message = str(error) if isinstance(error, PreviewError) else "인쇄용 PDF를 준비할 수 없습니다."
+        return render_template("error.html", message=message), 422
+    filename = f"{Path(item['filename']).stem}.pdf"
+    return send_file(output, mimetype="application/pdf", download_name=filename)
 
 
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/print.css")

@@ -1,3 +1,4 @@
+import io
 import os
 import re
 import runpy
@@ -7,7 +8,8 @@ from pathlib import Path
 from unicodedata import normalize
 from unittest.mock import patch
 
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
+from pypdf.actions import JavaScript
 
 from app import aligned_tables, app, approval_token, workbook_token
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
@@ -33,6 +35,9 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 writer = PdfWriter()
                 for _ in range(count):
                     writer.add_blank_page(840, 594)
+                if count == 2:
+                    writer.add_outline_item("Second print page", 1)
+                    writer.add_open_action(JavaScript("app.alert('synthetic fixture');"))
                 writer.write(path)
 
             url = f"{WORKSPACE_PREFIX}/documents/{doc}/versions/{version}/preview"
@@ -43,6 +48,8 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 info = client.get(url + "?print=1").json
                 self.assertEqual(info["dimensions"], [[840, 594], [840, 594]])
                 self.assertEqual(info["pdf"], url + "/export.pdf?print=1")
+                self.assertEqual(info["print_dialog_pdf"], url + "/print-dialog.pdf")
+                self.assertNotIn("print_dialog_pdf", client.get(url).json)
                 self.assertEqual(client.get(url + "/2.png").status_code, 404)
                 self.assertEqual(client.get(url + "/2.png?print=1").data, b"page")
                 raster.assert_called_once_with(paths[1], 2, prefer_pdfium=True)
@@ -50,10 +57,26 @@ class BrowserWorkspaceTests(unittest.TestCase):
                     self.assertEqual(print_pdf.mimetype, "application/pdf")
                     self.assertEqual(print_pdf.data, paths[1].read_bytes())
                     self.assertTrue(print_pdf.headers["Content-Disposition"].startswith("inline;"))
-                    self.assertIn("frame-ancestors 'self'; object-src 'none';",
+                    self.assertIn("frame-ancestors 'none'; object-src 'none';",
                                   print_pdf.headers["Content-Security-Policy"])
+                with client.get(info["pdf"] + "&download=1") as download:
+                    self.assertTrue(download.headers["Content-Disposition"].startswith("attachment;"))
+                    self.assertEqual(download.data, paths[1].read_bytes())
                 with client.get(url + "/export.pdf") as preview_pdf:
                     self.assertIn("frame-ancestors 'none';", preview_pdf.headers["Content-Security-Policy"])
+                with client.get(info["print_dialog_pdf"]) as native_print:
+                    self.assertEqual(native_print.mimetype, "application/pdf")
+                    self.assertTrue(native_print.headers["Content-Disposition"].startswith("inline;"))
+                    self.assertIn("frame-ancestors 'self'; object-src 'none';",
+                                  native_print.headers["Content-Security-Policy"])
+                    pdf = PdfReader(io.BytesIO(native_print.data))
+                    self.assertEqual([(page.cropbox.width, page.cropbox.height) for page in pdf.pages],
+                                     [(840, 594), (840, 594)])
+                    action = pdf.root_object["/OpenAction"]
+                    self.assertEqual(action["/S"], "/JavaScript")
+                    self.assertEqual(action["/JS"], "this.print();")
+                    self.assertNotIn("/JavaScript", pdf.root_object["/Names"])
+                    self.assertEqual(pdf.get_destination_page_number(pdf.outline[0]), 1)
                 styles = client.get(url + "/print.css?print=1")
                 self.assertEqual(styles.mimetype, "text/css")
                 self.assertIn("style-src 'self';", styles.headers["Content-Security-Policy"])
