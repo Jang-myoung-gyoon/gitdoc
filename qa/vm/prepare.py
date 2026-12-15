@@ -30,11 +30,18 @@ def requested_cases(request):
         return None
     if not isinstance(entries, list):
         raise ValueError("The QA request must list its case IDs")
-    ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry
-           for entry in entries]
-    if any(not isinstance(case, str) or not case for case in ids):
+    ids = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            entry = entry.get("id", entry.get("case_id"))
+        if isinstance(entry, str):
+            # Verification retries send missing-case entries as "case ID: reason".
+            case_id = entry.partition(":")[0].strip()
+            if case_id:
+                ids.add(case_id)
+                continue
         raise ValueError("Expected a case ID for each requested case")
-    return set(ids)
+    return ids
 
 
 def main():

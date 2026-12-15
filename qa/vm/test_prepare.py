@@ -138,6 +138,24 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(cases[NATIVE], original_cases[NATIVE])
         self.assertEqual(cases[AMBIGUOUS]["stage"], "find-soffice")
 
+    def test_verification_retry_selects_only_the_annotated_fallback_cases(self):
+        self.request.write_text(json.dumps({
+            "candidate": CANDIDATE,
+            "required": True,
+            "cases": [
+                f"{ROUNDTRIP}: Need valid positioned synthetic fallback-unique.ppt and converter.",
+                f"{AMBIGUOUS}: Need valid positioned synthetic fallback-duplicate.ppt and converter.",
+            ],
+        }))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(receipt["status"], "prepared")
+        self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
+        self.assertEqual(set(receipt["cases"]), {ROUNDTRIP, AMBIGUOUS})
+        for case in receipt["cases"].values():
+            self.assertTrue((self.job / case["authoring_seed"]["path"]).is_file())
+
     def test_guest_hook_restores_missing_native_inputs_from_seeded_versions(self):
         self.request.write_text(json.dumps({"candidate": CANDIDATE, "case_ids": [NATIVE]}))
         result = self.run_hook()
