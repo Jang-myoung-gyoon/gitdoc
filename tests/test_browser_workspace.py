@@ -38,6 +38,7 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 if count == 2:
                     writer.add_outline_item("Second print page", 1)
                     writer.add_open_action(JavaScript("app.alert('synthetic fixture');"))
+                    writer.add_js("app.alert('synthetic document script');")
                 writer.write(path)
 
             url = f"{WORKSPACE_PREFIX}/documents/{doc}/versions/{version}/preview"
@@ -67,15 +68,19 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 with client.get(info["print_dialog_pdf"]) as native_print:
                     self.assertEqual(native_print.mimetype, "application/pdf")
                     self.assertTrue(native_print.headers["Content-Disposition"].startswith("inline;"))
-                    self.assertIn("frame-ancestors 'self'; object-src 'none';",
-                                  native_print.headers["Content-Security-Policy"])
+                    # Safari's plugin wrapper needs the object and inline style allowances.
+                    self.assertEqual(native_print.headers["Content-Security-Policy"],
+                                     "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; "
+                                     "frame-ancestors 'self'; form-action 'none'; base-uri 'none'")
                     pdf = PdfReader(io.BytesIO(native_print.data))
                     self.assertEqual([(page.cropbox.width, page.cropbox.height) for page in pdf.pages],
                                      [(840, 594), (840, 594)])
-                    action = pdf.root_object["/OpenAction"]
+                    self.assertNotIn("/OpenAction", pdf.root_object)
+                    scripts = pdf.root_object["/Names"]["/JavaScript"]["/Names"]
+                    self.assertEqual(len(scripts), 2)
+                    action = scripts[1].get_object()
                     self.assertEqual(action["/S"], "/JavaScript")
                     self.assertEqual(action["/JS"], "this.print();")
-                    self.assertNotIn("/JavaScript", pdf.root_object["/Names"])
                     self.assertEqual(pdf.get_destination_page_number(pdf.outline[0]), 1)
                 styles = client.get(url + "/print.css?print=1")
                 self.assertEqual(styles.mimetype, "text/css")

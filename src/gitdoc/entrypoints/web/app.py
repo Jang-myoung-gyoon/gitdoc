@@ -10,15 +10,15 @@ from pathlib import Path
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, url_for
 from pypdf import PdfWriter
 from pypdf.errors import PyPdfError
-from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
 from werkzeug.exceptions import SecurityError
 
 from browser_viewer import HOST, STORE_ID, WORKSPACE_PREFIX, browser_port, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
-from document_render import use_pdfium, visual_difference
+from document_render import comparison_marks, use_pdfium, visual_difference
 from editing import read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, FORMAT_FAMILY, WORKBOOK_EXTENSIONS
+from formats import DELIMITED_EXTENSIONS, FORMAT_FAMILY, REFLOW_COMPARE_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions
 from page_text import page_text
 from preview import PreviewError, page_dimensions, preview_png, requires_poppler, workbook_print_path
@@ -40,7 +40,8 @@ from version_objects import CorruptVersion
 WEB = Path(__file__).resolve().parent
 app = Flask(__name__, root_path=str(WEB), template_folder=str(WEB / "templates"),
             static_folder=str(WEB / "static"))
-app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS, workspace=workspace_info())
+app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS,
+                             reflow_compare_extensions=REFLOW_COMPARE_EXTENSIONS, workspace=workspace_info())
 app.config["TRUSTED_HOSTS"] = ["localhost", "127.0.0.1"]
 REVIEW_KEY = secrets.token_bytes(32)
 
@@ -65,12 +66,17 @@ app.wsgi_app = workspace_routes
 def security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-store"
-    # Safari prints from a same-origin frame containing the paginated PDF.
-    print_pdf = request.endpoint == "print_dialog_pdf" and response.mimetype == "application/pdf"
-    frame_ancestors = "'self'" if print_pdf else "'none'"
+    if request.endpoint == "print_dialog_pdf" and response.mimetype == "application/pdf":
+        # Safari wraps the framed PDF in its own document, which embeds the same
+        # URL as a plugin and styles it inline. This policy also governs that wrapper.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; "
+            "frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+        )
+        return response
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' blob:; style-src 'self'; form-action 'self'; "
-        f"frame-ancestors {frame_ancestors}; object-src 'none'; base-uri 'none'"
+        "frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
     )
     return response
 
@@ -384,15 +390,19 @@ def page_alignment(document_id):
 @app.get("/documents/<int:document_id>/pdf-page-changes")
 def pdf_page_changes(document_id):
     ids = [request.args.get(key, type=int) for key in ("base", "target")]
-    pages = tuple(request.args.get(key, type=int) for key in ("left", "right"))
-    if not all(ids) or not all(pages):
+    requested = tuple(request.args.get(key, type=int) for key in ("left", "right"))
+    if not all(ids) or None in requested or not any(requested):
         abort(400)
+    pages = tuple(number or None for number in requested)
     try:
         records, paths = zip(*(document_preview(document_id, number) for number in ids))
-        if any(record["extension"] != "pdf" for record in records):
+        if any(record["extension"] not in REFLOW_COMPARE_EXTENSIONS for record in records):
             abort(404)
-        if any(not 1 <= number <= len(page_dimensions(path)) for path, number in zip(paths, pages)):
+        if any(number is not None and not 1 <= number <= len(page_dimensions(path))
+               for path, number in zip(paths, pages)):
             abort(404)
+        if (result := comparison_marks(paths, pages)) is not None:
+            return jsonify(result)
         regions, _ = visual_difference(paths, pages, None, use_pdfium(paths), pdf_text=True)
     except (PreviewError, OSError) as error:
         return jsonify(error=str(error)), 422
@@ -460,11 +470,20 @@ def print_dialog_pdf(document_id, version_id):
         # Keep the laid-out pages, fonts and destinations, and replace the
         # document-level actions that could run on opening the print copy.
         root.pop("/AA", None)
-        if "/Names" in root and isinstance(root["/Names"], DictionaryObject):
-            root["/Names"].pop("/JavaScript", None)
-        root[NameObject("/OpenAction")] = DictionaryObject({
-            NameObject("/S"): NameObject("/JavaScript"),
-            NameObject("/JS"): TextStringObject("this.print();"),
+        root.pop("/OpenAction", None)
+        names = root["/Names"] if "/Names" in root else None
+        if not isinstance(names, DictionaryObject):
+            names = root[NameObject("/Names")] = DictionaryObject()
+        # Safari runs the document-level scripts in this name tree after the PDF
+        # finishes loading. It ignores a script in the catalog's OpenAction.
+        names[NameObject("/JavaScript")] = DictionaryObject({
+            NameObject("/Names"): ArrayObject([
+                TextStringObject("GitDocPrint"),
+                DictionaryObject({
+                    NameObject("/S"): NameObject("/JavaScript"),
+                    NameObject("/JS"): TextStringObject("this.print();"),
+                }),
+            ]),
         })
         output = io.BytesIO()
         writer.write(output)

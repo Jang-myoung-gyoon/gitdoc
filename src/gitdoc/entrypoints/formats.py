@@ -4,7 +4,7 @@ from pathlib import Path
 
 from gitdoc.adapters.documents.conversion import convert_format, write_export
 from gitdoc.adapters.documents.pdf_exports import plain_text
-from gitdoc.adapters.documents.preview import preview_path
+from gitdoc.adapters.documents.preview import docx_reader_preview, preview_path
 from gitdoc.application.use_cases.formats import export
 from gitdoc.domain.layout import uses_hangul_layout
 
@@ -15,7 +15,8 @@ def preview_version(extension, digest, load_content):
 
 def preview_version_with_layout(extension, digest, load_content):
     if not uses_hangul_layout(extension):
-        return preview_path(extension, digest, load_content), None
+        native = docx_reader_preview(digest, load_content) if extension == "docx" else None
+        return native or preview_path(extension, digest, load_content), None
 
     from gitdoc.bootstrap import saved_hangul_preview_pdf
 

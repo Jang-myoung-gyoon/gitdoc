@@ -24,6 +24,7 @@ from store import create_document, database, find_document, initialize
 from uploads import load_local_file
 from workflow import save_proposal
 from browser_viewer import WORKSPACE_PREFIX
+from test_pdf_visual_changes import make_pdf as make_reflow_pdf
 
 
 def make_pdf(path, changed, *, for_print=False):
@@ -199,6 +200,13 @@ def fixtures(folder):
     with database(write=True) as db:
         version_id = int(unsupported[0].rsplit("=", 1)[1])
         db.execute("UPDATE versions SET extension = 'unsupported' WHERE id = ?", (version_id,))
+
+    before, after = (folder / f"reflow-{side}.pdf" for side in ("before", "after"))
+    black = "0 0 0"
+    make_reflow_pdf(before, [("HEAD", 710, black), ("KEEP", 640, black), ("TAIL", 60, black)])
+    make_reflow_pdf(after, [("HEAD", 710, black), ("ADD1", 675, black), ("KEEP", 640, black),
+                            ("ADD2", 60, black)], following_pages=[[("TAIL", 710, black)]])
+    routes["reflow"] = seed_pair(before, after, "Text reflow comparison")[1]
     return {"routes": routes, "hwp": hwp, "printing": {
         "pdf": pdf, "hwp": print_hwp, "xlsx": sheet, "unsupported": unsupported[0]}}
 
