@@ -51,9 +51,15 @@ BLOCKED_PARTS = {
 }
 
 RT_VBA_INFO = 0x03FF
+RT_VBA_INFO_ATOM = 0x0400
 RT_DRAWING = 0x040C
 RT_CRYPT_SESSION = 0x2F14
 RT_CLIENT_TEXTBOX = 0xF00D
+# The null project reference and zero macro flag indicate an empty marker.
+# Impress writes runtime version 1, while MS-PPT specifies version 2.
+EMPTY_VBA_INFO_ATOMS = tuple(
+    struct.pack("<HHIIII", 2, RT_VBA_INFO_ATOM, 12, 0, 0, version) for version in (1, 2)
+)
 # Fields, hyperlinks and bookmarks address character ranges whose meaning a
 # text replacement could change even when the length is kept.
 RT_RANGE_BOUND = {
@@ -134,6 +140,19 @@ def walk(data, record, depth=0):
     if record.version == 0xF:
         for child in records(data, record.body, record.end):
             yield from walk(data, child, depth + 1)
+
+
+def has_unsupported_project_records(stream, document):
+    empty_marker_atom = None
+    for item in walk(stream, document):
+        if item.kind == RT_VBA_INFO:
+            if (empty_marker_atom is not None or (item.version, item.instance) != (0xF, 1)
+                    or stream[item.body:item.end] not in EMPTY_VBA_INFO_ATOMS):
+                return True
+            empty_marker_atom = item.body
+        elif item.kind == RT_CRYPT_SESSION or (item.kind == RT_VBA_INFO_ATOM and item.start != empty_marker_atom):
+            return True
+    return False
 
 
 def text_groups(items):
@@ -236,7 +255,7 @@ class Deck:
         if document_ref not in self.directory:
             raise OutOfScope("missing document persist object")
         document = record_at(stream, self.directory[document_ref], RT_DOCUMENT)
-        if any(item.kind in (RT_VBA_INFO, RT_CRYPT_SESSION) for item in walk(stream, document)):
+        if has_unsupported_project_records(stream, document):
             raise OutOfScope("macro project or encryption")
         lists = [item for item in children(stream, document) if item.kind == RT_SLIDE_LIST and item.instance == 0]
         if len(lists) > 1:
@@ -322,8 +341,8 @@ def read_deck(data):
         deck = Deck(data)
     except struct.error as error:
         raise OutOfScope("truncated PowerPoint record") from error
-    visible = read_slides(data)
-    if not visible or [(slide.slide_id, slide.hidden) for slide in visible] != [
+    deck.view_slides = read_slides(data)
+    if not deck.view_slides or [(slide.slide_id, slide.hidden) for slide in deck.view_slides] != [
         (slide["slide_id"], slide["hidden"]) for slide in deck.slides
     ]:
         raise OutOfScope("deck is outside the native slide view")
@@ -500,14 +519,17 @@ def _visible_lines(deck, replacements):
     return [tuple(lines) for lines in slides]
 
 
-def verify_fallback_save(original, updated, deck, changes):
-    """Require the exported binary to reopen with the expected text and slide order."""
-    before = read_slides(original)
-    after = read_slides(updated)
+def verify_fallback_save(updated, deck, changes):
+    """Require the exported binary to reopen in the viewer and text editor."""
+    error_message = ("PPT 변환 저장본의 슬라이드와 편집값을 확인할 수 없어 저장하지 않았습니다. "
+                     "원본은 그대로 유지됩니다.")
+    try:
+        reopened = read_deck(updated)
+    except OutOfScope as error:
+        raise ValueError(error_message) from error
     replacements = {change["id"]: change["text"] for change in changes}
-    if (not before or not after or
-            [slide.hidden for slide in before] != [slide.hidden for slide in after] or
-            [slide.lines for slide in before] != _visible_lines(deck, {}) or
-            [slide.lines for slide in after] != _visible_lines(deck, replacements)):
-        raise ValueError("PPT 변환 저장본의 슬라이드와 편집값을 확인할 수 없어 저장하지 않았습니다. "
-                         "원본은 그대로 유지됩니다.")
+    expected = _visible_lines(deck, replacements)
+    if ([slide.hidden for slide in deck.view_slides] != [slide.hidden for slide in reopened.view_slides] or
+            [slide.lines for slide in deck.view_slides] != _visible_lines(deck, {}) or
+            [slide.lines for slide in reopened.view_slides] != expected or _visible_lines(reopened, {}) != expected):
+        raise ValueError(error_message)

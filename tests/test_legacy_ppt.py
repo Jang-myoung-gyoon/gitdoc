@@ -95,7 +95,12 @@ def text_records(text, wide=True, extra=()):
     return rec(0x0F9F, struct.pack("<I", 1)) + atom + style + b"".join(extra)
 
 
-def ppt_bytes(slides, *, last_edit=0, token=0xE391C05F, vba=False, storage=None):
+def vba_info(project_id=0, has_macros=0, version=1):
+    atom = rec(0x0400, struct.pack("<III", project_id, has_macros, version), version=2)
+    return box(0x03FF, atom, instance=1)
+
+
+def ppt_bytes(slides, *, last_edit=0, token=0xE391C05F, vba=False, storage=None, project_record=None):
     outline = []
     for index, slide in enumerate(slides):
         outline.append(rec(0x03F3, struct.pack("<IIiII", index + 2, 0, len(slide["outline"]), 256 + index, 0)))
@@ -103,6 +108,8 @@ def ppt_bytes(slides, *, last_edit=0, token=0xE391C05F, vba=False, storage=None)
     items = [rec(0x03E9, bytes(40)), box(0x0FF0, *outline)]
     if vba:
         items.append(box(0x07D0, box(0x03FF, rec(0x0400, bytes(12)))))
+    if project_record is not None:
+        items.append(box(0x07D0, project_record))
     stream = bytearray(box(0x03E8, *items, rec(0x03EA)))
     offsets = [0]
     for slide in slides:
@@ -130,7 +137,8 @@ def ppt_bytes(slides, *, last_edit=0, token=0xE391C05F, vba=False, storage=None)
     return cfb(streams)
 
 
-def deck(long_text=False, *, body="Body line A", neighbor="Body line B", hidden=True, order=(0, 1, 2)):
+def deck(long_text=False, *, body="Body line A", neighbor="Body line B", hidden=True, order=(0, 1, 2),
+         project_record=None):
     third = "Third ASCII" + (" padding" * 400 if long_text else "")
     slides = [
         {"outline": [("Synthetic Title One", True), (f"{body}\r{neighbor}", True)],
@@ -138,7 +146,7 @@ def deck(long_text=False, *, body="Body line A", neighbor="Body line B", hidden=
         {"outline": [("Hidden Slide Title", False)], "boxes": [0, ("Free text 둘", True)], "hidden": hidden},
         {"outline": [(third, long_text)], "boxes": [0]},
     ]
-    return ppt_bytes([slides[index] for index in order])
+    return ppt_bytes([slides[index] for index in order], project_record=project_record)
 
 
 EDITS = [{"id": NATIVE + 100002, "text": "Body line Z"}, {"id": NATIVE + 200002, "text": "Free text 셋"},
@@ -176,6 +184,23 @@ class ScopeTests(unittest.TestCase):
         with patch.dict(os.environ, ENABLED), patch("editing.convert_for_edit", side_effect=converter_guard):
             with self.assertRaisesRegex(ValueError, "직접 텍스트 편집을 지원하지 않습니다"):
                 editable_office_blocks("ppt", ppt_bytes(slides, last_edit=8))
+
+    def test_empty_vba_marker_stays_byte_identical_after_edit_and_reopen(self):
+        for version in (1, 2):
+            with self.subTest(version=version):
+                marker = vba_info(version=version)
+                original = deck(project_record=marker)
+                updated = legacy_ppt.edit_blocks(original, [EDITS[0]])
+                reopened = legacy_ppt.read_deck(updated)
+                self.assertIn(marker, reopened.stream)
+                self.assertEqual(reopened.blocks[1].text, "Body line Z")
+                self.assertTrue(legacy_ppt.compare(original, updated)["structure"])
+
+    def test_nonempty_or_malformed_vba_markers_are_rejected(self):
+        for marker in (vba_info(project_id=3), vba_info(has_macros=1), vba_info(version=0),
+                       vba_info() * 2, rec(0x0400, struct.pack("<III", 0, 0, 1), version=2)):
+            with self.subTest(marker=marker), self.assertRaisesRegex(legacy_ppt.OutOfScope, "macro project"):
+                legacy_ppt.read_deck(deck(project_record=marker))
 
     def test_disabled_scope_uses_the_converter(self):
         with patch.dict(os.environ, DISABLED), patch("editing.convert_for_edit", side_effect=ValueError("fallback")) as convert:
@@ -281,7 +306,7 @@ def fallback_pptx():
 class FallbackTests(unittest.TestCase):
     def test_unsupported_edit_continues_with_existing_conversion(self):
         original = deck()
-        saved = deck(body="Body line A, longer")
+        saved = deck(body="Body line A, longer", project_record=vba_info())
         calls = []
 
         def convert(extension, target, data):
@@ -298,6 +323,7 @@ class FallbackTests(unittest.TestCase):
             metrics = {}
             result = modify_document("ppt", original, {"operation": "edit_blocks", "changes": [
                 {"id": NATIVE + 100002, "text": "Body line A, longer"}]}, LIMIT, metrics=metrics)
+            self.assertEqual(editable_office_blocks("ppt", result)[1]["text"], "Body line A, longer")
         self.assertEqual(result, saved)
         self.assertEqual(calls, [("ppt", "pptx"), ("pptx", "ppt")])
         self.assertEqual(metrics["backend"], "fallback")
@@ -466,6 +492,7 @@ class DesktopSaveTests(unittest.TestCase):
         converted = fallback_pptx()
         for label, saved in (
             ("unreadable", b"not a binary PPT"),
+            ("unsupported VBA project", deck(body=replacement, project_record=vba_info(project_id=3))),
             ("edit missing", source),
             ("neighbor changed", deck(body=replacement, neighbor="Changed neighbor")),
             ("hidden state changed", deck(body=replacement, hidden=False)),
