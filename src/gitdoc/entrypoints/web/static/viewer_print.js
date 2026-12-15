@@ -14,7 +14,7 @@
     const cleanup = () => {
       window.removeEventListener('afterprint', cleanup);
       output.remove();
-      if (rules) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== rules);
+      rules?.remove();
       controls.forEach(button => { button.disabled = false; });
       if (document.activeElement === document.body) trigger.focus({ preventScroll: true });
     };
@@ -28,7 +28,9 @@
         throw new Error(info?.error || '문서의 인쇄 레이아웃을 불러올 수 없습니다.');
       }
 
-      rules = new CSSStyleSheet();
+      // A plain <style> with an unnamed @page keeps the sheet size in WebKit,
+      // which ignores named pages and constructed print rules.
+      const pageRules = [];
       const sizes = new Map();
       // Render every physical page of the chosen version outside the virtual reader.
       for (const [index, [width, height]] of info.dimensions.entries()) {
@@ -39,7 +41,8 @@
         const size = `${width}pt ${height}pt`;
         if (!sizes.has(size)) {
           const name = `gitdoc-print-${sizes.size}`;
-          rules.insertRule(`@page ${name} { size: ${size}; margin: 0; }`, rules.cssRules.length);
+          if (!sizes.size) pageRules.push(`@page { size: ${size}; margin: 0; }`);
+          pageRules.push(`@page ${name} { size: ${size}; margin: 0; }`);
           sizes.set(size, name);
         }
         const image = new Image();
@@ -59,7 +62,11 @@
         output.append(image);
       }
 
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, rules];
+      rules = document.createElement('style');
+      rules.media = 'print';
+      rules.dataset.printRules = '';
+      rules.textContent = pageRules.join('\n');
+      document.head.append(rules);
       document.body.append(output);
       message.textContent = '';
       window.addEventListener('afterprint', cleanup);

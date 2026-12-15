@@ -192,6 +192,15 @@ async function checkPrinting(context, config) {
     }, {preview, type});
     assert.equal(expected.dimensions.length, pages);
     assert.equal(expected.references.length, pages);
+    // WebKit ignores named pages, so the first sheet size must also be the default @page.
+    const sheetSize = await page.evaluate(() => {
+      const sheet = document.querySelector('style[data-print-rules]')?.sheet;
+      const rule = Array.from(sheet?.cssRules || []).find(rule => rule instanceof CSSPageRule && !rule.selectorText);
+      return (rule?.style.getPropertyValue('size') || '').split(/\s+/).map(value => parseFloat(value));
+    });
+    assert.equal(sheetSize.length, 2, 'Missing default @page sheet size');
+    sheetSize.forEach((value, i) => assert.ok(Math.abs(value - expected.dimensions[0][i]) < 0.01,
+      `Default @page size ${sheetSize} differs from ${expected.dimensions[0]}`));
     writeFileSync(join(fixtures, 'expected.json'), JSON.stringify(expected.dimensions));
     expected.references.forEach((image, i) => writeFileSync(join(fixtures, `expected-${i + 1}.png`), Buffer.from(image)));
     if (expected.layout) writeFileSync(join(fixtures, 'sheet-layout.pdf'), Buffer.from(expected.layout));
@@ -206,6 +215,7 @@ async function checkPrinting(context, config) {
     // Finish the intercepted dialog the same way the browser does on cancellation.
     await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
     assert.equal(await page.locator('.print-document').count(), 0);
+    assert.equal(await page.locator('style[data-print-rules]').count(), 0);
     assert.equal(await page.evaluate(() => window.printCalls), 1);
     const after = await readPosition(page, comparison);
     stable(before, after);
