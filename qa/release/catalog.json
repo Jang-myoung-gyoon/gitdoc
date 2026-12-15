@@ -1858,11 +1858,12 @@
         "docm",
         "pptm"
       ],
-      "entry_point": "저장 / 원본 다운로드 / export_document",
+      "entry_point": "저장 / 원본 다운로드 / 웹 더보기 → 미리보기 PDF 열기 / export_document",
       "fixture": "17개 형식 원본과 변환기, 기존 대상 파일, 한글·영문·숫자가 섞인 여러 줄의 3쪽 일반 본문 DOCX, 같은 본문에 합성 VBA·VBA 서명 파트를 넣은 DOCM",
       "steps": [
         "원본·PDF·지원 호환 형식 저장",
         "기존 대상으로 저장 시도",
+        "웹 문서 뷰어의 더보기에서 미리보기 PDF를 열어 내려받고 같은 버전의 MCP PDF와 바이트 대조",
         "실패하는 soffice 센티널을 두고 DOCM PDF를 같은 본문의 DOCX PDF와 쪽별 픽셀로 대조하고, 본문 수정 후 DOCM으로 저장·재열기",
         "DOCX PDF를 PDFium과 Poppler 기본·레이아웃 모드로 열어 쪽별 줄과 글자 순서를 대조"
       ],
@@ -1877,6 +1878,8 @@
         "desktop/exporting.py",
         "preview.py",
         "tests/test_docx_rust_layout.py",
+        "tests/test_browser_workspace.py",
+        "src/gitdoc/entrypoints/web/templates/viewer.html",
         "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:save",
         "src/gitdoc/entrypoints/mcp/server.py#export_document",
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/file",

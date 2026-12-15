@@ -3,9 +3,12 @@ import re
 import runpy
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unicodedata import normalize
 from unittest.mock import patch
+
+from pypdf import PdfWriter
 
 from app import aligned_tables, app, approval_token, workbook_token
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
@@ -139,6 +142,29 @@ class BrowserWorkspaceTests(unittest.TestCase):
             with store.database(readonly=True) as db:
                 self.assertEqual(store.find_document(db, doc)["current_id"], draft)
                 self.assertEqual(store.find_version(db, doc, stale)["status"], "pending")
+
+    def test_page_viewer_links_the_preview_pdf_of_the_open_version(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "link.sqlite"):
+            store.initialize()
+            blank = BytesIO()
+            writer = PdfWriter()
+            writer.add_blank_page(200, 200)
+            writer.write(blank)
+            with store.database(write=True) as db:
+                doc = store.create_document(db, "Table", prepare_upload("sample.csv", b"old,value\n"))
+                base = store.find_document(db, doc)["current_id"]
+                original = store.create_document(db, "Original", prepare_upload("sample.pdf", blank.getvalue()))
+            draft = save_proposal(doc, "main", base, prepare_upload("sample.csv", b"new,value\n"), "change")
+            documents = f"{WORKSPACE_PREFIX}/documents"
+            with app.test_client() as client:
+                for number in (base, draft):
+                    page = client.get(f"{documents}/{doc}?version={number}&view=pages").get_data(as_text=True)
+                    self.assertEqual(re.findall(r'<a href="([^"]+)">미리보기 PDF 열기', page),
+                                     [f"{documents}/{doc}/versions/{number}/preview/export.pdf"])
+                # A stored PDF already is its preview, so the original download is enough.
+                page = client.get(f"{documents}/{original}").get_data(as_text=True)
+                self.assertIn("원본 다운로드", page)
+                self.assertNotIn("미리보기 PDF 열기", page)
 
     def test_row_key_comparison_preserves_the_original_cell_row(self):
         left = {"extension": "csv", "content": b"id,value\na,first\nb,second\n"}

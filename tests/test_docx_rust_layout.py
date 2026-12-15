@@ -726,7 +726,14 @@ class RustRoundTripTests(unittest.TestCase):
         view = bridge.view(doc, [base])
         self.assertEqual((view["pages"], view["paths"]), (3, [str(path)]), view["faults"])
         prefix = f"/documents/{doc}/versions/{base}/preview"
-        with app.app.test_client().get(prefix + "/export.pdf") as exported:
+        web = app.app.test_client()
+        reader = web.get(f"/documents/{doc}?version={base}&branch=main").get_data(as_text=True)
+        link = re.search(r'<a href="([^"]+)">미리보기 PDF 열기', reader)
+        self.assertIsNotNone(link)
+        self.assertEqual(link[1], prefix + "/export.pdf")
+        with web.get(link[1]) as exported:
+            self.assertEqual((exported.status_code, exported.mimetype), (200, "application/pdf"))
+            self.assertIn("macro.pdf", exported.headers["Content-Disposition"])
             self.assertEqual(exported.data, path.read_bytes())
         target = self.root / "macro.pdf"
         mcp_server.export_document(document_id=doc, version_id=base, output_path=str(target))

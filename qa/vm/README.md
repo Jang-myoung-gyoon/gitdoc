@@ -34,7 +34,7 @@ Open `desktop_url` in the running guest QA app. Use the [native PDF and print pr
 
 ## DOCM browser preview and download
 
-Open `browser_path` through the registered browser QA path on the job's loopback viewer. Advance once and capture `2 / 3`, the receipt's ordered lines, and the colored `Target 123` run. Use the viewer's PDF action to open the PDF at `pdf_path`, download it to `downloaded_pdf`, and apply the [Browser PDF download checks](#browser-pdf-download). Check the ordered pages, Korean text extraction, colored run, and bookmark count with PDFium and Preview or Poppler. If comparison is assigned, use `target.comparison_path` and observe `작업 Edited 123` on the target side at page two.
+Open `browser_path` through the registered browser QA path on the job's loopback viewer. Advance once and capture `2 / 3`, the receipt's ordered lines, and the colored `Target 123` run. Choose **더보기 → 미리보기 PDF 열기** in the viewer to open the PDF at `pdf_path`, download it to `downloaded_pdf`, and apply the [Browser PDF download checks](#browser-pdf-download). Check the ordered pages, Korean text extraction, colored run, and bookmark count with PDFium and Preview or Poppler. If comparison is assigned, use `target.comparison_path` and observe `작업 Edited 123` on the target side at page two.
 
 ## DOCM pinned Writer baseline
 
