@@ -82,7 +82,8 @@ fn hangul_body_id() -> Id {
     Id::new("gitdoc-hangul-native-body-ime")
 }
 
-/// Allows the macOS backend to retry a first-key fallback for this body editor.
+/// Allows the macOS backend to retry a first-key fallback for this body editor
+/// (the native HWP/HWPX body or the Rust DOCX body).
 #[cfg(target_os = "macos")]
 pub(crate) fn accept_hangul_body_input(ctx: &Context) {
     let pass = ctx.cumulative_pass_nr();

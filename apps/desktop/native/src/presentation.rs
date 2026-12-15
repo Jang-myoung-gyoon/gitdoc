@@ -3064,8 +3064,11 @@ impl Editor {
             }
             let viewport_focused = ctx.input(|input| input.focused);
             let focused = rendered.response.has_focus() && viewport_focused;
+            // The Rust DOCX body also paints its own preedit over the page. Without the
+            // retry Apple 2-Set drops the first jamo, so r then k composes ㅏ alone and
+            // the committed compatibility jamo leaves the Rust layout range.
             #[cfg(target_os = "macos")]
-            if hangul && native_input && can_type && !picking
+            if ((hangul && native_input) || rust_docx) && can_type && !picking
                 && (focused || mapped_pointer && body_pointer && viewport_focused)
             {
                 crate::ime_reset::accept_hangul_body_input(&ctx);

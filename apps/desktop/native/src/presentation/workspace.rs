@@ -2703,6 +2703,47 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         assert_eq!(editor.text.as_ref().unwrap().value, "가A");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rust_docx_body_opts_into_the_korean_first_key_retry() {
+        // Without the AppKit retry Apple 2-Set drops the first r, composes k as ㅏ
+        // alone and commits a compatibility jamo outside the Rust DOCX layout range.
+        for rust in [true, false] {
+            let ctx = Context::default();
+            let size = vec2(1100.0, 900.0);
+            let mut editor = fixture(Format::Word, &ctx);
+            editor.extension = "DOCX".into();
+            editor.rust_docx = rust;
+            editor.start_text(editor.objects[0].target, Some(4));
+            frame(&ctx, &mut editor, size, vec![]);
+            let mut accepted = Vec::new();
+            let mut command = None;
+            for events in [
+                vec![],
+                vec![Event::Ime(ImeEvent::Enabled)],
+                vec![Event::Ime(ImeEvent::Preedit("ㄱ".into()))],
+                vec![Event::Ime(ImeEvent::Preedit("가".into()))],
+                vec![Event::Ime(ImeEvent::Preedit(String::new())), Event::Ime(ImeEvent::Commit("가".into()))],
+            ] {
+                let _ = ctx.run(RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                }, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        command = editor.show(ui, "Sample", "main · v1.0.0").or(command.take());
+                    });
+                    accepted.push(crate::ime_reset::hangul_body_accepts_input(ctx));
+                });
+            }
+            assert_eq!(accepted, [rust; 5], "rust_docx={rust}");
+            if rust {
+                let Some(Command::Page(params)) = command else { panic!("the commit did not request Rust layout") };
+                assert_eq!(params["text_edit"]["text"], "Body가");
+            }
+        }
+    }
+
     #[test]
     fn canvas_undo_keeps_hangul_ime_candidates_out_of_history() {
         let ctx = Context::default();

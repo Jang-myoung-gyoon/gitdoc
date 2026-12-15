@@ -56,4 +56,6 @@ macOS 27.2.1 arm64의 LibreOfficeDev 26.8.0.0.alpha0 빌드 `2c87e51eeaa2b413ff4
 
 세 파일의 PDF 생성 시간 중앙값은 LibreOffice에서 새 프로필 2,029ms, 같은 프로필로 새 프로세스를 실행했을 때 1,603ms였습니다. Rust 읽기 미리보기는 캐시 미적중 137ms, 적중 2.2ms였습니다. macOS의 기존 CGL 오프스크린 편집·저장·재열기 회귀도 통과했습니다. 자간이 있는 파일의 Windows·배포본 실행과 화면 표시 시간은 미측정입니다. `.build/docx-tracking/`에 합성 입력, 글꼴과 입력 해시, 비교 이미지, 추출 좌표와 실행 로그를 보존했습니다. 로컬 테스트는 `sh desktop/test-text-pixels.sh docx-rust`로 재현합니다.
 
+후보 `0e3303c`의 macOS VM에서 `spacing-60.docx` 본문 편집 중 2벌식 r·k가 조합 중 `ㅏ`만 표시했고, 확정한 호환 자모가 Rust 조판의 지원 문자 범위를 벗어나 LibreOffice 폴백을 시도했습니다. macOS의 Apple 2벌식 첫 키 재시도가 HWP/HWPX 본문에만 켜져 있었기 때문입니다. 이제 Rust DOCX 본문이 입력 초점을 가진 프레임에서도 같은 재시도를 요청합니다. 재시도 요청과 `가` 확정 후의 Rust 조판 요청은 데스크톱 회귀 `rust_docx_body_opts_into_the_korean_first_key_retry`에서 확인합니다.
+
 표·개체의 배치와 원본 보존, 인쇄·내보내기 및 기타 포맷은 [LibreOffice 대체 수용 목록](../libreoffice-replacement-acceptance.ko.md)에서 추적합니다.
