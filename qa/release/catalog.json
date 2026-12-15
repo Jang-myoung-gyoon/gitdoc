@@ -1914,13 +1914,18 @@
       "expected_unchanged_neighbor": "취소와 실패 후 선택 버전, 읽기 위치 및 단일 문서 스크롤",
       "evidence": ["브라우저 출력 PDF", "브라우저 프로필 실행 로그"],
       "source_evidence": [
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/print.css",
         "src/gitdoc/entrypoints/web/static/viewer_print.js",
         "tests/test_browser_scroll.cjs"
       ],
       "automation": "release_required",
       "current_execution": "unverified",
       "required_targets": ["macos", "windows"],
-      "coverage": {},
+      "coverage": {
+        "routes": [
+          "GET /documents/<int:document_id>/versions/<int:version_id>/preview/print.css"
+        ]
+      },
       "pass_evidence_suffixes": [[".pdf"], [".log", ".txt", ".json"]]
     },
     {

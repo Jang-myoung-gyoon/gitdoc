@@ -28,29 +28,15 @@
         throw new Error(info?.error || '문서의 인쇄 레이아웃을 불러올 수 없습니다.');
       }
 
-      // A plain <style> with an unnamed @page keeps the sheet size in WebKit,
-      // which ignores named pages and constructed print rules.
-      const pageRules = [];
-      const sizes = new Map();
       // Render every physical page of the chosen version outside the virtual reader.
       for (const [index, [width, height]] of info.dimensions.entries()) {
         const number = index + 1;
         if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)) {
           throw new Error(`${number}쪽의 용지 크기를 읽을 수 없습니다.`);
         }
-        const size = `${width}pt ${height}pt`;
-        if (!sizes.has(size)) {
-          const name = `gitdoc-print-${sizes.size}`;
-          if (!sizes.size) pageRules.push(`@page { size: ${size}; margin: 0; }`);
-          pageRules.push(`@page ${name} { size: ${size}; margin: 0; }`);
-          sizes.set(size, name);
-        }
         const image = new Image();
         image.className = 'print-page';
         image.alt = '';
-        image.style.setProperty('page', sizes.get(size));
-        image.style.width = `${width}pt`;
-        image.style.height = `${height}pt`;
         const page = new URL(preview);
         page.pathname += `/${number}.png`;
         image.src = page.href;
@@ -62,11 +48,19 @@
         output.append(image);
       }
 
-      rules = document.createElement('style');
+      // The CSP allows only same-origin stylesheets, so page sizes cannot use an inline <style>.
+      rules = document.createElement('link');
+      rules.rel = 'stylesheet';
       rules.media = 'print';
       rules.dataset.printRules = '';
-      rules.textContent = pageRules.join('\n');
-      document.head.append(rules);
+      const stylesheet = new URL(preview);
+      stylesheet.pathname += '/print.css';
+      rules.href = stylesheet.href;
+      await new Promise((resolve, reject) => {
+        rules.addEventListener('load', resolve, { once: true });
+        rules.addEventListener('error', () => reject(new Error('인쇄 용지 설정을 불러올 수 없습니다.')), { once: true });
+        document.head.append(rules);
+      });
       document.body.append(output);
       message.textContent = '';
       window.addEventListener('afterprint', cleanup);

@@ -221,7 +221,10 @@ body.document-reader { height: 100dvh; overflow: clip; }
   }
   body:has(> .print-document) > :not(.print-document) { display: none; }
   .print-document { display: block; }
-  .print-page { display: block; break-inside: avoid; break-after: page; }
+  .print-page {
+    display: block; object-fit: cover; object-position: top left;
+    break-inside: avoid; break-after: page;
+  }
   .print-page:last-child { break-after: auto; }
 }
 .review-compact { display: none; }

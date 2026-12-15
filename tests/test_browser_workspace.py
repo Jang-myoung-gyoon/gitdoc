@@ -46,6 +46,12 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.get(url + "/2.png").status_code, 404)
                 self.assertEqual(client.get(url + "/2.png?print=1").data, b"page")
                 raster.assert_called_once_with(paths[1], 2, prefer_pdfium=True)
+                styles = client.get(url + "/print.css?print=1")
+                self.assertEqual(styles.mimetype, "text/css")
+                self.assertIn("style-src 'self';", styles.headers["Content-Security-Policy"])
+                self.assertRegex(styles.text, r"^@page \{ size: 840(\.0)?pt 594(\.0)?pt; margin: 0; \}")
+                self.assertEqual(styles.text.count("@page gitdoc-print-"), 1)
+                self.assertEqual(styles.text.count(".print-page:nth-child("), 2)
 
     def test_calc_print_export_keeps_saved_page_settings(self):
         with tempfile.TemporaryDirectory() as folder, patch("preview.executable", return_value="soffice"), \

@@ -441,6 +441,30 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
     )
 
 
+@app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/print.css")
+def print_stylesheet(document_id, version_id):
+    """Serve page sizes from this origin because the CSP blocks inline print styles."""
+    try:
+        _, path, _ = document_preview(document_id, version_id, with_layout=True, print_pages=True)
+        dimensions = page_dimensions(path)
+    except PreviewError as error:
+        return jsonify(error=str(error)), 422
+    names = {}
+    rules = []
+    for number, (width, height) in enumerate(dimensions, 1):
+        size = f"{width}pt {height}pt"
+        if size not in names:
+            # The unnamed rule sets the sheet for browsers without named pages.
+            if not names:
+                rules.append(f"@page {{ size: {size}; margin: 0; }}")
+            names[size] = f"gitdoc-print-{len(names)}"
+            rules.append(f"@page {names[size]} {{ size: {size}; margin: 0; }}")
+        # Leave room for sheets rounded down to whole pixels, or the image spills onto an empty page.
+        rules.append(f".print-page:nth-child({number}) {{ page: {names[size]}; "
+                     f"width: {width}pt; height: calc({height}pt - 2px); }}")
+    return Response("\n".join(rules), mimetype="text/css")
+
+
 def layout_header(layout):
     if layout.fallback is None:
         return layout.engine

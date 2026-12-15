@@ -154,6 +154,11 @@ async function checkPrinting(context, config) {
   page.setDefaultTimeout(15000);
   await page.addInitScript(() => {
     window.printCalls = 0;
+    window.cspViolations = [];
+    document.addEventListener('securitypolicyviolation', event => {
+      // Other viewer scripts are outside this check; only stylesheet blocking breaks the print layout.
+      if (event.violatedDirective === 'style-src-elem') window.cspViolations.push(event.blockedURI);
+    });
     window.print = () => { window.printCalls++; };
   });
   const print = page.getByRole('button', {name: '인쇄', exact: true});
@@ -194,10 +199,11 @@ async function checkPrinting(context, config) {
     assert.equal(expected.references.length, pages);
     // WebKit ignores named pages, so the first sheet size must also be the default @page.
     const sheetSize = await page.evaluate(() => {
-      const sheet = document.querySelector('style[data-print-rules]')?.sheet;
+      const sheet = document.querySelector('link[data-print-rules]')?.sheet;
       const rule = Array.from(sheet?.cssRules || []).find(rule => rule instanceof CSSPageRule && !rule.selectorText);
       return (rule?.style.getPropertyValue('size') || '').split(/\s+/).map(value => parseFloat(value));
     });
+    assert.deepEqual(await page.evaluate(() => window.cspViolations), []);
     assert.equal(sheetSize.length, 2, 'Missing default @page sheet size');
     sheetSize.forEach((value, i) => assert.ok(Math.abs(value - expected.dimensions[0][i]) < 0.01,
       `Default @page size ${sheetSize} differs from ${expected.dimensions[0]}`));
@@ -215,7 +221,7 @@ async function checkPrinting(context, config) {
     // Finish the intercepted dialog the same way the browser does on cancellation.
     await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
     assert.equal(await page.locator('.print-document').count(), 0);
-    assert.equal(await page.locator('style[data-print-rules]').count(), 0);
+    assert.equal(await page.locator('[data-print-rules]').count(), 0);
     assert.equal(await page.evaluate(() => window.printCalls), 1);
     const after = await readPosition(page, comparison);
     stable(before, after);
@@ -286,6 +292,14 @@ async function checkPrinting(context, config) {
     assert.equal(await print.isEnabled(), true);
     assert.deepEqual((await readPosition(page, false)).owner, beforeFailure.owner);
     await page.unroute(failsOnPageSix);
+
+    const printStyles = url => url.pathname.endsWith('/preview/print.css');
+    await page.route(printStyles, route => route.abort());
+    await print.click();
+    await status.getByText(/인쇄 용지 설정을 불러올 수 없습니다/).waitFor();
+    assert.equal(await page.evaluate(() => window.printCalls), 0);
+    assert.equal(await page.locator('.print-document, [data-print-rules]').count(), 0);
+    await page.unroute(printStyles);
     await print.click();
     await capture('pdf', config.origin + printing.pdf[2], beforeFailure, false, 8);
     console.log('Print pagination, version selection, mobile keyboard, browser PDF output, and recovery passed.');
