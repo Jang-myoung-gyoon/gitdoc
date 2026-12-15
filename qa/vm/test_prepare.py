@@ -1,0 +1,142 @@
+"""Exercise the ODT preparation hook and its inputs against the desktop bridge."""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from odt_cases import AFTER, BEFORE, CASE, COLOR, SCENARIOS
+from odt_edit import NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, NS, q
+from editing import open_package, parse_part
+from tests import test_odt_native_text as odt_regression
+
+
+class PrepareOdtTests(unittest.TestCase):
+    def setUp(self):
+        self.job = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.request = self.job / "product-qa-request.json"
+        self.receipt = self.job / "evidence/prepared-fixtures.json"
+        self.candidate = "753a4a670e07c2a8dcd47e903f215386d73e9b00"
+        self.env = dict(os.environ, DOCVERS_DB=str(self.job / "artifacts/workspace.sqlite"),
+                        GITDOC_VERSION_READER="python")
+
+    def hook(self, cases):
+        self.request.write_text(json.dumps({"candidate": self.candidate, "case_ids": cases}), encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).with_name("prepare.py")), str(self.job), str(self.request)],
+            env=self.env, capture_output=True, text=True, timeout=30,
+        )
+
+    def prepare(self, cases):
+        result = self.hook(cases)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(self.receipt.read_text(encoding="utf-8"))
+
+    def bridge(self, env, commands):
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", odt_regression.BRIDGE_WITH_AUDIT],
+            input="".join(json.dumps({"op": op, "params": params}) + "\n" for op, params in commands),
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stderr), [])
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def test_seeded_scenarios_round_trip_or_preserve_original(self):
+        suite = f"{CASE}.macos-gui"
+        receipt = self.prepare([{"case_id": suite}])
+        self.assertEqual(receipt["candidate"], self.candidate)
+        self.assertEqual(receipt["status"], "prepared")
+        self.assertEqual(receipt["database"], "artifacts/workspace.sqlite")
+        self.assertTrue((self.job / receipt["database"]).is_file())
+        cases = receipt["cases"][suite]
+        self.assertEqual(set(cases), set(SCENARIOS))
+        self.assertEqual(len({case["document_id"] for case in cases.values()}), len(cases))
+        for name, case in cases.items():
+            with self.subTest(name=name):
+                self.check_scenario(name, case, receipt["launch_environment"])
+
+    def check_scenario(self, name, case, launch):
+        env = dict(self.env, **launch)
+        for key in case["unset_environment"]:
+            env.pop(key)
+        fixture, = case["fixtures"]
+        source = (self.job / fixture["path"]).read_bytes()
+        self.assertEqual(sha256(source).hexdigest(), fixture["sha256"])
+        self.assertEqual(launch[NATIVE_TEXT_QA_FIXTURE], fixture["sha256"])
+        self.assertEqual(Path(launch["GITDOC_RENDER_TRACE"]), self.job / case["render_trace"])
+        self.assertEqual(case["edit"], SCENARIOS[name])
+
+        doc, base = case["document_id"], case["base_version_id"]
+        edit = case["edit"]
+        blocks = case["initial_blocks"]
+        self.assertEqual(blocks[1]["text"], BEFORE)
+        fields = {"operation": NATIVE_TEXT_EDIT}
+        if edit["mode"] == "본문 편집":
+            fields["changes"] = [{"id": blocks[1]["id"], "text": edit["text"]}]
+        else:
+            fields.update(find=edit["find"], replacement=edit["replacement"])
+        before, edited, history = self.bridge(env, [
+            ("edit_contents", {"doc": doc, "version": base}),
+            ("edit", {"doc": doc, "branch": "main", "base": base, "fields": fields, "reason": name}),
+            ("detail", {"doc": doc}),
+        ])
+        self.assertEqual(before["result"], blocks)
+        versions = history["result"]["versions"]
+        self.assertEqual(len(versions), case["expected"]["version_count"])
+        self.assertEqual([(row["id"], row["sha256"]) for row in versions if row["id"] == base],
+                         [(base, fixture["sha256"])])
+        original = self.job / f"{name}-base.odt"
+        requests = [("save", {"doc": doc, "version": base, "path": str(original), "format": "odt"})]
+        if len(versions) == 2:
+            current = edited["result"]["id"]
+            saved_version, = [row for row in versions if row["id"] == current]
+            self.assertEqual(
+                (saved_version["base_id"], saved_version["extension"], saved_version["status"]),
+                (base, "odt", "approved"),
+            )
+            target = self.job / f"{name}-new.odt"
+            requests.extend([
+                ("edit_contents", {"doc": doc, "version": current}),
+                ("save", {"doc": doc, "version": current, "path": str(target), "format": "odt"}),
+            ])
+            exported, reopened, saved = self.bridge(env, requests)
+            self.assertEqual(saved["result"], "odt")
+            self.assertEqual(reopened["result"], [blocks[0], dict(blocks[1], text=AFTER), *blocks[2:]])
+            # Reuse the product regression's package, bookmark, and image checks.
+            regression = odt_regression.OdtNativeTextTests()
+            regression.source = source
+            regression.check_package(target.read_bytes(), "18")
+            with open_package(target.read_bytes()) as package:
+                styles = parse_part(package, STYLES)
+                number = styles.find(".//style:style[@style:name='NumberStyle']/style:text-properties", NS)
+                self.assertEqual(number.get(q("fo:color")), COLOR)
+        else:
+            self.assertIn(case["expected"]["error_contains"], edited["error"])
+            exported, = self.bridge(env, requests)
+        self.assertEqual(exported["result"], "odt")
+        self.assertEqual(original.read_bytes(), source)
+
+    def test_selected_case_uses_same_fixture_with_default_database(self):
+        from odt_cases import fixture_data
+
+        del self.env["DOCVERS_DB"]
+        case = f"{CASE}/unqualified"
+        receipt = self.prepare([case])
+        selected = receipt["cases"][case]
+        self.assertEqual(set(selected), {"unqualified"})
+        fixture = selected["unqualified"]["fixtures"][0]
+        self.assertEqual((self.job / fixture["path"]).read_bytes(), fixture_data())
+
+    def test_rejects_database_outside_the_job(self):
+        outside = self.job.parent / f"{self.job.name}.sqlite"
+        self.env["DOCVERS_DB"] = str(outside)
+        result = self.hook([CASE])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("inside the disposable QA job", result.stderr)
+        self.assertFalse(outside.exists())
+        self.assertFalse(self.receipt.exists())
