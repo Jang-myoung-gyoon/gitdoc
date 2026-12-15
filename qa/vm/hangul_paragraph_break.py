@@ -1,0 +1,326 @@
+"""Synthetic HWP/HWPX originals and guest actions for the Hangul Enter cases."""
+
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+PREFIX = "editor.hangul.paragraph-break.vm-"
+INPUT = PREFIX + "input"
+SOFT_BREAK = PREFIX + "soft-break-wrap"
+NEIGHBORS = PREFIX + "neighbors"
+FRAMES = PREFIX + "frame-fidelity"
+CONVERTER = PREFIX + "cold-warm-converter-save"
+CASE_IDS = {INPUT, SOFT_BREAK, NEIGHBORS, FRAMES, CONVERTER}
+SECTION = "Contents/section0.xml"
+GUARD = "보호 R78"
+TAIL = "후속 S90"
+BODY = "가A12 굵은글 뒤문단 B34"
+SPLIT = BODY.index("뒤문단")
+WRAP = "자동 줄바꿈 " + "한글 Ab12 가나다 345 " * 11 + "끝 Z90"
+SOFT = "줄바꿈 AB12 다음 CD34"
+FALLBACK = "변환기 AB12\n다음 줄 CD34"
+TABLE_TARGET = "표 다음 문단 T12"
+SHAPE_TARGET = "도형 다음 문단 S34"
+FIXTURES = {
+    INPUT: ("single",),
+    SOFT_BREAK: ("wrap",),
+    NEIGHBORS: ("objects", "overflow"),
+    FRAMES: ("single", "six-pages"),
+    CONVERTER: ("converter",),
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def body_package(template, rows, *, short=False, styled=None):
+    from lxml import etree
+
+    from desktop.hangul_format import HANGUL, format_paragraph, set_text_with_breaks
+    from editing import open_package, parse_part, rewrite_package
+
+    with open_package(template) as archive:
+        root = parse_part(archive, SECTION)
+        first, = root.findall(HANGUL + "p")
+        for stale in first.findall(HANGUL + "linesegarray") + first.findall(f"{HANGUL}run/{HANGUL}t"):
+            stale.getparent().remove(stale)
+        if short:
+            page = first.find(f".//{HANGUL}pagePr")
+            margin = page.find(HANGUL + "margin")
+            reserved = sum(int(margin.get(edge, "0")) for edge in ("top", "bottom", "header", "footer"))
+            page.set("height", str(reserved + 5_000))
+        for index, (value, new_page) in enumerate(rows):
+            item = first if index == 0 else etree.SubElement(root, HANGUL + "p", **dict(first.attrib))
+            item.attrib.update({"id": str(index), "pageBreak": str(int(new_page)), "columnBreak": "0"})
+            run = etree.SubElement(item, HANGUL + "run", charPrIDRef="0")
+            set_text_with_breaks(etree.SubElement(run, HANGUL + "t"), value)
+        data = rewrite_package(archive, {SECTION: root})
+
+    if styled is not None:
+        emphasis = BODY.index("굵은글"), SPLIT - 1
+        for effect, value, span in (
+            ("bold", True, emphasis),
+            ("italic", True, emphasis),
+            ("underline", True, (BODY.index("굵은글"), len(BODY))),
+            ("size", 18, emphasis),
+            ("color", "3145A6", (SPLIT, len(BODY))),
+        ):
+            data = format_paragraph(data, 0, styled, effect, value, selection=span, original=BODY)
+    return data
+
+
+def object_package(template, folder):
+    from desktop.hangul_format import HANGUL
+    from desktop.paged_editor import rhwp
+    from editing import open_package, parse_part, rewrite_package
+
+    source = folder / "objects-seed.hwpx"
+    source.write_bytes(body_package(template, [(GUARD, False), ("표", False), (TABLE_TARGET, False),
+                                               ("도형 자리", True), (SHAPE_TARGET, False), (TAIL, False)]))
+    table = folder / "table.hwpx"
+    rhwp(["edit", "insert-table", str(source), "--para", "1", "--rows", "2", "--cols", "2",
+          "-o", str(table)], folder)
+    with open_package(table.read_bytes()) as archive:
+        root = parse_part(archive, SECTION)
+        grid, = root.iter(HANGUL + "tbl")
+        grid.find(HANGUL + "pos").set("treatAsChar", "1")
+        for index, cell in enumerate(grid.iter(HANGUL + "tc"), 1):
+            cell.find(HANGUL + "cellSz").set("height", "1800")
+            cell.find(f".//{HANGUL}t").text = f"보호 셀 {index}"
+        paragraphs = root.findall(HANGUL + "p")
+        host, = (i for i, p in enumerate(paragraphs)
+                 if any(t.text == "도형 자리" for t in p.iter(HANGUL + "t")))
+        source.write_bytes(rewrite_package(archive, {SECTION: root}))
+    shape = folder / "shape.hwpx"
+    rhwp(["edit", "insert-shape", str(source), "--para", str(host), "--offset", "2",
+          "--width", "3000", "--height", "1800", "--treat-as-char", "-o", str(shape)], folder)
+    return shape.read_bytes()
+
+
+def six_page_rows(padding=0):
+    return [("첫 쪽", False), ("둘째 쪽", True), ("셋째 쪽", True), (GUARD, True),
+            *[("채움", False)] * padding, (BODY, False), ("다섯째 쪽", True), ("여섯째 쪽", True)]
+
+
+def page_count(path):
+    from desktop.paged_editor import rhwp
+
+    return json.loads(rhwp(["info", str(path), "--json"], path.parent))["pageCount"]
+
+
+def source_bytes(kind, template, folder):
+    if kind == "objects":
+        return object_package(template, folder)
+    if kind == "six-pages":
+        return body_package(template, six_page_rows(), styled=4)
+    if kind == "overflow":
+        probe = folder / "page-capacity.hwpx"
+        # As in the paragraph-break regression, fill page 4 one short paragraph
+        # at a time. Keep the last six-page form so Return pushes the caret to page 5.
+        previous = None
+        for padding in range(9):
+            source = body_package(template, six_page_rows(padding), short=True)
+            probe.write_bytes(source)
+            pages = page_count(probe)
+            if pages == 7 and previous is not None:
+                return previous
+            require(pages == 6, f"Unexpected short-page fixture layout: {pages} pages")
+            previous = source
+        raise ValueError("The short-page Hangul fixture did not reach the page boundary")
+    paragraphs = {
+        "single": (GUARD, BODY, "", TAIL),
+        "wrap": (GUARD, WRAP, SOFT, TAIL),
+        "converter": (GUARD, BODY, FALLBACK, TAIL),
+    }[kind]
+    return body_package(template, [(value, False) for value in paragraphs], styled=1 if kind == "single" else None)
+
+
+def generate_pair(kind, template, folder):
+    from desktop.paged_editor import rhwp
+
+    seed = folder / "source.hwpx"
+    seed.write_bytes(source_bytes(kind, template, folder))
+    hwp, hwpx = (folder / f"fixture.{extension}" for extension in ("hwp", "hwpx"))
+    rhwp(["convert", str(seed), str(hwp), "--verify", "--verify-pages"], folder)
+    # Use the same serialization as the packaged worker uses for HWPX checkpoints.
+    rhwp(["export-hwpx", str(hwp), str(hwpx)], folder)
+    return hwp, hwpx
+
+
+def structure(data):
+    from desktop.hangul_format import HANGUL
+    from desktop.paged_editor import hwp_paragraphs
+    from editing import open_package, parse_part
+
+    with open_package(data) as package:
+        root = parse_part(package, SECTION)
+    return {
+        "paragraphs": [text for _, text in hwp_paragraphs(data)],
+        "line_break_count": sum(1 for _ in root.iter(HANGUL + "lineBreak")),
+        "table_count": sum(1 for _ in root.iter(HANGUL + "tbl")),
+        "rectangle_count": sum(1 for _ in root.iter(HANGUL + "rect")),
+    }
+
+
+def prepare_fixture_pair(job, fixtures, kind, template):
+    from desktop.paged_editor import rhwp
+
+    paths = [fixtures / f"{kind}.{extension}" for extension in ("hwp", "hwpx")]
+    require(all(path.resolve().parent == fixtures for path in paths), "Fixture paths must stay inside the QA job")
+    with TemporaryDirectory(prefix=f"{kind}-", dir=fixtures) as temporary:
+        folder = Path(temporary)
+        if not all(path.is_file() for path in paths):
+            for path, generated in zip(paths, generate_pair(kind, template, folder), strict=True):
+                if not path.exists():
+                    generated.replace(path)
+        inspect = folder / "hwp-structure.hwpx"
+        rhwp(["export-hwpx", str(paths[0]), str(inspect)], folder)
+        baseline = structure(paths[1].read_bytes())
+        require(baseline == structure(inspect.read_bytes()), f"HWP/HWPX structure differs: {kind}")
+    expected_pages = {"objects": 2, "six-pages": 6, "overflow": 6}.get(kind, 1)
+    expected_markers = {"objects": (TABLE_TARGET, SHAPE_TARGET), "wrap": (WRAP, SOFT),
+                        "converter": (BODY, FALLBACK)}.get(kind, (BODY,))
+    require(all(baseline["paragraphs"].count(marker) == 1 for marker in expected_markers),
+            f"Expected one copy of each input marker: {kind}")
+    require(baseline["line_break_count"] == (1 if kind == "converter" else 0),
+            f"Unexpected explicit line breaks in the base: {kind}")
+    if kind == "objects":
+        require(baseline["table_count"] == baseline["rectangle_count"] == 1,
+                "Expected one table and one rectangle in the neighbor fixture")
+    records = []
+    for path in paths:
+        require(page_count(path) == expected_pages, f"Unexpected base page count: {path.name}")
+        data = path.read_bytes()
+        records.append({
+            "path": path.relative_to(job).as_posix(), "format": path.suffix[1:], "variant": kind,
+            "sha256": sha256(data).hexdigest(), "size": len(data), "page_count": expected_pages,
+            "paragraph_count": len(baseline["paragraphs"]), **baseline,
+        })
+    return records
+
+
+def seed(job, source, case):
+    from desktop import bridge
+
+    path = job / source["path"]
+    extension = source["format"]
+    title = f"VM Hangul {case.removeprefix(PREFIX)} {source['variant']} {extension.upper()}"
+    matches = [item["id"] for item in bridge.library(title) if item["title"] == title]
+    require(len(matches) <= 1, f"Duplicate scratch document: {title}")
+    doc = matches[0] if matches else bridge.register(str(path), title)
+    history = bridge.detail(doc, "main")
+    version, = history["versions"]
+    base = version["id"]
+    require(history["branch"]["head_id"] == base and version["status"] == "approved"
+            and version["base_id"] is None and version["extension"] == extension
+            and version["sha256"] == source["sha256"] == sha256(bridge.content(doc, base)).hexdigest(),
+            f"Unexpected scratch original: {title}")
+    return dict(source, title=title, branch="main", document_id=doc, version_id=base,
+                base_version_id=base, base_version_label=version["version_label"])
+
+
+OPEN = ("In the guest candidate, match the 문서함 label to workspace.desktop_label and open each exact "
+        "fixture title. Confirm the recorded base version, then click 본문 편집. For independent trials "
+        "discard the unsaved edit and open that same base again.")
+SAVE = ("Save a revision and approve it if workspace review is enabled. Close the editor, reopen "
+        "the saved version, then export via 저장 → 원본 in the fixture format to a new job-local file. "
+        "Count top-level paragraphs and hp:lineBreak in HWPX or in the rhwp HWP→HWPX export. "
+        "Record both version IDs, the revised file hash and the unchanged SHA-256 of the base version.")
+
+CASE_DETAILS = {
+    INPUT: {
+        "expected": {"paragraph_delta_per_return": 1, "line_break_delta": 0, "new_paragraph_caret": 0},
+        "actions": [
+            f"At page 1, click the start, then the end of «{BODY}» in independent trials. "
+            "Press Return and immediately type NEW. Repeat from the empty paragraph before the tail marker.",
+            f"Drag-select A12 in «{BODY}», press Return and type NEW. Confirm the resulting text is "
+            "«가» followed by «NEW 굵은글 뒤문단 B34» in the next paragraph.",
+            f"Click before 뒤문단 in «{BODY}», press Left then Right, and verify the original caret boundary. "
+            "With the guest Korean input source compose 한, commit it, press Return immediately, then type 글. "
+            "Confirm 한 ends the first paragraph and 글 begins the next, ahead of 뒤문단.",
+            "From a fresh base, start before 뒤문단, press Return and type A, then press Return and "
+            "type B in quick succession. Check the first and second new paragraphs begin with A and B. "
+            "Record the input source and the caret and text after each Return in the guest capture.",
+        ],
+    },
+    SOFT_BREAK: {
+        "expected": {"paragraph_delta": 0, "line_break_delta": 1,
+                     "soft_break_paragraph": SOFT.replace("다음", "\n다음"), "automatic_wrap": WRAP},
+        "actions": [
+            "On page 1 confirm the paragraph starting 자동 줄바꿈 spans visual rows. Move across its "
+            "automatic wrap with the arrow keys and confirm the paragraph remains a single object.",
+            f"In «{SOFT}» put the caret before 다음. Press Shift+Return once and verify 다음 moves to "
+            "the next visual row of the same paragraph. Verify the saved and reopened document has exactly "
+            "one explicit line break at this location and no explicit line break in the wrapped paragraph.",
+        ],
+    },
+    NEIGHBORS: {
+        "expected": {"paragraph_delta_per_return": 1, "line_break_delta": 0, "new_paragraph_caret": 0,
+                     "overflow_destination_page": 5, "overflow_page_count": 7},
+        "actions": [
+            f"In the objects fixture, capture the table box on page 1 and rectangle box on page 2 in "
+            f"page coordinates. Split «{TABLE_TARGET}» before T12 on page 1 and «{SHAPE_TARGET}» "
+            "before S34 on page 2. Verify the boxes, object sizes and four cell texts are unchanged.",
+            f"In the overflow fixture, go to page 4 and place the caret after «{BODY}». Press Return "
+            "and verify the viewport follows the start of the new paragraph onto page 5. Type NEXT. "
+            "Confirm subsequent page markers advance one page, and capture page numbers and caret coordinates.",
+        ],
+    },
+    FRAMES: {
+        "expected": {"single_edit_page": 1, "six_pages_edit_page": 4, "six_pages_count": 6,
+                     "six_pages_reused_prefix": 3, "new_paragraph_caret": 0, "sibling_line_breaks": 0},
+        "actions": [
+            f"On page 1 in single and page 4 in six-pages, split «{BODY}» before 뒤문단, then repeat "
+            "at the end in a separate trial. Keep the mixed Korean/Latin/digit and styled text visible. "
+            "Record each frame sequence at unchanged zoom and viewport from before Return through "
+            "the first confirmed frame, and capture the reopened frame after saving the last trial.",
+            "Correlate hangul_native_break, hangul_break_render, shell_decode, hangul_enter_revision "
+            "and hangul_enter_next_frame. Verify caret and body first appear at the same new revision "
+            "and any intervening frame retains the old caret/body pair.",
+            f"Compare the pixels and positions of «{GUARD}» above the edit, and glyph positions relative "
+            "to their line origins, including font fallback, bold, italic, underline, size and color. "
+            "For six-pages capture pages 1–3 before and after and verify their rasters and glyph coordinates "
+            "are unchanged and render tree builds and raster pixels are zero for the revisions that reuse them.",
+        ],
+    },
+    CONVERTER: {
+        "expected": {"plain_edit_backend": "native-rhwp", "converter_edit_backend": {
+                         "hwp": "rhwp-cli", "hwpx": "hwpx-xml"},
+                     "paragraph_delta": 1, "line_break_delta": 0},
+        "actions": [
+            "Start with a fresh guest app process. In 한 버전 보기 record the fixture SHA-256, "
+            "visible preview and actual render backend before opening 본문 편집. Record the first worker "
+            "connection and warm reopen of the same version. Match both preview records to the same base "
+            "SHA-256 and record the actual edit and render paths from hangul_enter_revision.",
+            f"Split the plain paragraph «{BODY}» before 뒤문단 and capture the resident worker path. "
+            "Discard this edit and reopen the same original.",
+            "In the converter fixture, place the caret before CD34 on the second visual row of "
+            "변환기 AB12 / 다음 줄 CD34. Press Return. The existing explicit soft break exercises "
+            "the compatibility edit route while rendering may still use the worker. Record both backends.",
+            "Undo and verify the original text and caret. Redo and verify the split leaves CD34 at "
+            "the next paragraph start and preserves exactly one explicit soft break in the preceding "
+            "paragraph. Save the redo result in the original format and reopen it.",
+        ],
+    },
+}
+
+
+def prepare_cases(job, fixtures, selected):
+    from blank_documents import blank_hangul
+
+    template = blank_hangul("hwpx")
+    variants = {}
+    cases = {}
+    for case in sorted(selected):
+        sources = []
+        for kind in FIXTURES[case]:
+            if kind not in variants:
+                variants[kind] = prepare_fixture_pair(job, fixtures, kind, template)
+            sources.extend(seed(job, item, case) for item in variants[kind])
+        details = CASE_DETAILS[case]
+        cases[case] = {"fixtures": sources, "expected": details["expected"],
+                       "actions": [OPEN, *details["actions"], SAVE]}
+    return cases

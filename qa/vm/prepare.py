@@ -11,13 +11,15 @@ from tempfile import NamedTemporaryFile
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 
-from docx_reflow import BROWSER, NATIVE, prepare_cases
+from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx
+from hangul_paragraph_break import CASE_IDS as HANGUL_CASE_IDS, prepare_cases as prepare_hangul
 
 CASE_IDS = {
     NATIVE: NATIVE,
     BROWSER: BROWSER,
     "docx.compare.insert-reflow.native-gui": NATIVE,
     "docx.compare.insert-reflow.browser-gui": BROWSER,
+    **{case: case for case in HANGUL_CASE_IDS},
 }
 
 
@@ -35,11 +37,11 @@ def requested_cases(request):
     ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
     if any(not isinstance(case, str) or not case for case in ids):
         raise ValueError("Expected a case ID for each requested case")
-    # The guest's verification request can carry entries as "case ID: instructions".
-    case_ids = (case.partition(":")[0].strip() for case in ids)
+    # Verification handoffs can append instructions to the ID with a colon or em dash.
+    case_ids = (re.split(r":|\s+—\s+", case, maxsplit=1)[0].strip() for case in ids)
     selected = {case: CASE_IDS[case] for case in case_ids if case in CASE_IDS}
     if not selected:
-        raise ValueError("The product QA request contains no DOCX insert-reflow VM cases")
+        raise ValueError("The product QA request contains no supported fixture cases")
     return selected
 
 
@@ -88,25 +90,34 @@ def prepare(job, request):
     if not pending:
         return
 
-    fixtures = job_path(job, "inputs/docx-insert-reflow")
-    trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
-    launch_environment = dict(previous.get("launch_environment", {}), DOCVERS_DB=str(database))
+    recipes = set(pending.values())
+    docx = recipes & {NATIVE, BROWSER}
+    hangul = recipes & HANGUL_CASE_IDS
+    preparation_env = {"DOCVERS_DB": str(database)}
+    launch_environment = dict(previous.get("launch_environment", {}))
     launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
-    helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
-    if not helper:
-        raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
-    launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
-    if BROWSER in pending.values():
+    if docx:
+        helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
+        if not helper:
+            raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
+        preparation_env["DOCVERS_DOCX_LAYOUT"] = helper
+    if BROWSER in docx:
         web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
         if web:
             launch_environment["DOCVERS_AXUM_BIN"] = web
+    if hangul:
+        converter = guest_executable(job, "rhwp", "DOCVERS_RHWP")
+        if not converter:
+            raise ValueError("The Hangul fixtures require the staged candidate rhwp helper")
+        preparation_env["DOCVERS_RHWP"] = converter
+    launch_environment.update(preparation_env)
 
     manifest.parent.mkdir(parents=True, exist_ok=True)
     database.parent.mkdir(parents=True, exist_ok=True)
-    fixtures.mkdir(parents=True, exist_ok=True)
 
     # The store and render trace read their configuration at import time.
-    os.environ.update(DOCVERS_DB=str(database), DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
+    trace_name = "docx-reflow-preparation.jsonl" if docx else "hangul-paragraph-break-preparation.jsonl"
+    os.environ.update(preparation_env, GITDOC_RENDER_TRACE=str(job_path(job, Path("evidence") / trace_name)))
     sys.path.insert(0, str(ROOT))
     import store
     from browser_viewer import workspace_info
@@ -114,7 +125,15 @@ def prepare(job, request):
     if store.DATABASE != database:
         raise ValueError("The product store must use the disposable QA database")
     store.initialize()
-    prepared = prepare_cases(job, fixtures, pending.values())
+    prepared = {}
+    if docx:
+        fixtures = job_path(job, "inputs/docx-insert-reflow")
+        fixtures.mkdir(parents=True, exist_ok=True)
+        prepared.update(prepare_docx(job, fixtures, docx))
+    if hangul:
+        fixtures = job_path(job, "inputs/hangul-paragraph-break")
+        fixtures.mkdir(parents=True, exist_ok=True)
+        prepared.update(prepare_hangul(job, fixtures, hangul))
     cases.update({case: prepared[recipe] for case, recipe in pending.items()})
     workspace = dict(previous.get("workspace", {}), **workspace_info())
     workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"

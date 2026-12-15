@@ -1,4 +1,4 @@
-"""Tests for the DOCX product QA hook and its job-local handoff."""
+"""Tests for the product QA hook and its job-local handoff."""
 
 from hashlib import sha256
 import json
@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
+from hangul_paragraph_break import CASE_IDS as HANGUL_CASE_IDS
 from prepare import BROWSER, NATIVE, ROOT, requested_cases
 
 
@@ -28,6 +29,14 @@ class DocxPreparationTest(unittest.TestCase):
             f"{BROWSER}: Verify the browser comparison.",
             f"other-case: See also {NATIVE}.",
         ]}), {NATIVE: NATIVE, BROWSER: BROWSER})
+
+    def test_hangul_verification_handoff_uses_only_fixture_case_ids(self):
+        request = {"cases": [
+            *(f"{case} — macOS QA VM 준비: 합성 HWP 및 HWPX" for case in sorted(HANGUL_CASE_IDS)),
+            "CI release-catalog · 기존 작업 152406670376 — Run dependency checks",
+            "CI document-objects (core) · 기존 작업 152406808262 — Run editor regressions",
+        ]}
+        self.assertEqual(requested_cases(request), {case: case for case in HANGUL_CASE_IDS})
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):
