@@ -2,6 +2,7 @@
 
 Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook.
+Fallback cases use the guest's LibreOffice installation or DOCVERS_SOFFICE.
 """
 
 import argparse
@@ -68,12 +69,12 @@ def main():
     if store.DATABASE != db_path:
         raise ValueError("The product store must use the disposable QA job database")
 
-    launch_environment = prepare_ppt(job, cases, requested_cases(request))
+    launch_env = prepare_ppt(job, cases, requested_cases(request))
     manifest.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=manifest.parent, delete=False) as output:
         temporary = Path(output.name)
         try:
-            json.dump(dict(receipt, launch_environment=launch_environment, cases=cases),
+            json.dump(dict(receipt, launch_env=launch_env, cases=cases),
                       output, ensure_ascii=False, indent=2)
             output.write("\n")
             output.close()

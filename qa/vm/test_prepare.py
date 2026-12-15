@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from ppt_cases import AMBIGUOUS, BEFORE, LONGER, NATIVE, ROUNDTRIP, fallback_seed, prepare_ppt
+from ppt_cases import AMBIGUOUS, BEFORE, LONGER, NATIVE, ROUNDTRIP, fallback_seed, normalize_impress_fixture, prepare_ppt
 from desktop import bridge
 from editing import editable_office_blocks
 from gitdoc.adapters.documents import legacy_ppt
@@ -21,6 +21,16 @@ import store
 
 HOOK = Path(__file__).with_name("prepare.py")
 CANDIDATE = "993d5df403cfc3ac1aaca40a52312dbcab63d991"
+
+
+def impress_ppt(count, *, project_id=0, has_macros=0):
+    data = ppt_bytes([{"outline": [], "boxes": [(BEFORE, True)] * count}], vba=True)
+    stream = legacy_ppt.container_streams(data)[0][legacy_ppt.DOCUMENT_STREAM]
+    document = legacy_ppt.record_at(stream, 0, legacy_ppt.RT_DOCUMENT)
+    marker = next(item for item in legacy_ppt.walk(stream, document) if item.kind == legacy_ppt.RT_VBA_INFO)
+    atom = bytes.fromhex("1f00ff0314000000020000040c000000")
+    atom += project_id.to_bytes(4, "little") + has_macros.to_bytes(4, "little") + b"\x01\x00\x00\x00"
+    return legacy_ppt.patch_stream(data, [(marker.start, atom)])[0]
 
 
 class PrepareTests(unittest.TestCase):
@@ -76,7 +86,7 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(receipt["candidate"], CANDIDATE)
         self.assertEqual(receipt["status"], "prepared")
         self.assertEqual(receipt["database"], "artifacts/workspace.sqlite")
-        self.assertEqual(receipt["launch_environment"], {"DOCVERS_DB": str(self.database), legacy_ppt.ENV: "1"})
+        self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
         cases = receipt["cases"]
         self.assertEqual(set(cases), {NATIVE, ROUNDTRIP, AMBIGUOUS})
         for case in (ROUNDTRIP, AMBIGUOUS):
@@ -154,10 +164,11 @@ class PrepareTests(unittest.TestCase):
         def binary(count, text=BEFORE):
             return ppt_bytes([{"outline": [], "boxes": [(text, True)] * count}])
 
-        unique_ppt, duplicate_ppt = binary(1), binary(2)
+        unique_export, duplicate_export = impress_ppt(1), impress_ppt(2)
+        unique_ppt, duplicate_ppt = map(normalize_impress_fixture, (unique_export, duplicate_export))
         conversions = [
-            (("pptx", "ppt", unique_pptx), unique_ppt), (("ppt", "pptx", unique_ppt), unique_pptx),
-            (("pptx", "ppt", duplicate_pptx), duplicate_ppt), (("ppt", "pptx", duplicate_ppt), duplicate_pptx),
+            (("pptx", "ppt", unique_pptx), unique_export), (("ppt", "pptx", unique_ppt), unique_pptx),
+            (("pptx", "ppt", duplicate_pptx), duplicate_export), (("ppt", "pptx", duplicate_ppt), duplicate_pptx),
         ]
 
         def convert(extension, target, data):
@@ -170,11 +181,12 @@ class PrepareTests(unittest.TestCase):
         with (patch("ppt_cases.executable", return_value=os.path.relpath("/usr/bin/true")),
               patch("ppt_cases.convert_format", side_effect=convert)):
             launch = prepare_ppt(self.job, cases)
-        self.assertEqual(launch["DOCVERS_SOFFICE"], "/usr/bin/true")
+        self.assertEqual(launch, {legacy_ppt.ENV: "1"})
         self.assertEqual(conversions, [])
         for case, converted, count in ((ROUNDTRIP, unique_pptx, 1), (AMBIGUOUS, duplicate_pptx, 2)):
             evidence = cases[case]
             self.assertEqual(evidence["status"], "prepared")
+            self.assertEqual(evidence["converter"]["path"], "/usr/bin/true")
             self.assertEqual(evidence["converted_target_count"], count)
             self.assertEqual(evidence["expected_converter_calls"], 2 if count == 1 else 1)
             source, action = evidence["source"], evidence["action"]
@@ -202,6 +214,14 @@ class PrepareTests(unittest.TestCase):
                     converter.assert_called_once()
                     self.assert_head(source, 1, base)
             self.assert_original(source)
+
+    def test_impress_fixture_normalization_retains_nonempty_vba_info(self):
+        for fields in ({"project_id": 3}, {"has_macros": 1}):
+            with self.subTest(fields=fields):
+                data = impress_ppt(1, **fields)
+                self.assertEqual(normalize_impress_fixture(data), data)
+                with self.assertRaisesRegex(legacy_ppt.OutOfScope, "macro project or encryption"):
+                    legacy_ppt.read_deck(data)
 
     def test_retry_reuses_binary_when_reverse_preflight_failed(self):
         from gitdoc.adapters.documents.external_tools import PreviewError

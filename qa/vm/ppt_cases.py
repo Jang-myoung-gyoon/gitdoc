@@ -4,6 +4,8 @@ from hashlib import sha256
 from io import BytesIO
 import os
 from shutil import which
+from struct import error as StructError
+from struct import pack, unpack_from
 from zipfile import ZipFile, ZipInfo
 
 from pptx import Presentation
@@ -13,7 +15,7 @@ from blank_documents import blank_builtin_bytes
 from desktop import bridge
 from editing import editable_office_blocks
 from gitdoc.adapters.documents import legacy_ppt
-from gitdoc.adapters.documents.conversion import convert_format, write_export
+from gitdoc.adapters.documents.conversion import OFFICE_FORMATS, convert_format, write_export
 from gitdoc.adapters.documents.external_tools import BUNDLED_BIN, PreviewError, executable
 from test_legacy_ppt import deck, ppt_bytes
 import store
@@ -27,6 +29,10 @@ AMBIGUOUS = "editor.slides.binary-ppt-fallback-ambiguous"
 BEFORE = "Body line A"
 LONGER = "Body line A, longer"
 FIRST_SLIDE = "슬라이드 1"
+DOC_INFO_LIST = 0x07D0
+# Impress writes this container even when the VBA persist ID and macro flag
+# are both zero. The final DWORD is the VBAInfoAtom version.
+EMPTY_IMPRESS_VBA_INFO = pack("<HHIHHIIII", 0x1F, legacy_ppt.RT_VBA_INFO, 20, 2, 0x0400, 12, 0, 0, 1)
 FALLBACK_CASES = (
     (ROUNDTRIP, "fallback-roundtrip", "fallback-unique", 1),
     (AMBIGUOUS, "fallback-ambiguous", "fallback-duplicate", 2),
@@ -122,13 +128,44 @@ def fallback_seed(target_count):
     return fixed.getvalue()
 
 
+def normalize_impress_fixture(data):
+    """Remove only Impress's empty VBA marker from a freshly generated QA deck."""
+    streams, _ = legacy_ppt.container_streams(data)
+    stream = streams[legacy_ppt.DOCUMENT_STREAM]
+    try:
+        edit_offset, = unpack_from("<I", streams[legacy_ppt.CURRENT_USER], 16)
+        edit = legacy_ppt.record_at(stream, edit_offset, legacy_ppt.RT_USER_EDIT)
+        directory_offset, document_ref = unpack_from("<II", stream, edit.body + 12)
+        directory = legacy_ppt.persist_directory(stream, directory_offset)
+        document_offset = directory[document_ref]
+    except (StructError, KeyError) as error:
+        raise legacy_ppt.OutOfScope("Invalid document reference in the synthetic Impress output") from error
+    document = legacy_ppt.record_at(stream, document_offset, legacy_ppt.RT_DOCUMENT)
+    for info in legacy_ppt.children(stream, document):
+        if info.kind != DOC_INFO_LIST:
+            continue
+        for marker in legacy_ppt.children(stream, info):
+            if stream[marker.start:marker.end] != EMPTY_IMPRESS_VBA_INFO:
+                continue
+            size = marker.end - marker.start
+            # Compact the two containers and leave padding outside DocumentContainer
+            # so that the slide, persist directory and user edit offsets stay fixed.
+            patches = [
+                (document.start + 4, pack("<I", document.end - document.body - size)),
+                (info.start + 4, pack("<I", info.end - info.body - size)),
+                (marker.start, stream[marker.end:document.end] + bytes(size)),
+            ]
+            return legacy_ppt.patch_stream(data, patches)[0]
+    return data
+
+
 def prepare_fallback(job, folder, name, target_count, previous):
     seed_data = fallback_seed(target_count)
     authoring_seed = artifact(job, folder, f"{name}-seed.pptx", seed_data)
     evidence = {}
     if previous.get("authoring_seed") == authoring_seed:
         evidence.update({key: previous[key] for key in ("binary_fixture", "source", "action") if key in previous})
-    evidence.update(authoring_seed=authoring_seed, environment={legacy_ppt.ENV: "1"})
+    evidence["authoring_seed"] = authoring_seed
     stage = "find-soffice"
     try:
         converter = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
@@ -138,7 +175,9 @@ def prepare_fallback(job, folder, name, target_count, previous):
         # The product converter runs in a different cwd. Pin the executable
         # before invoking it so a relative guest configuration still works.
         os.environ["DOCVERS_SOFFICE"] = os.path.abspath(path)
-        evidence["environment"]["DOCVERS_SOFFICE"] = os.environ["DOCVERS_SOFFICE"]
+        evidence["converter"] = {"path": os.environ["DOCVERS_SOFFICE"],
+                                 "ppt_to_pptx_filter": OFFICE_FORMATS["ppt"]["pptx"],
+                                 "pptx_to_ppt_filter": OFFICE_FORMATS["pptx"]["ppt"]}
 
         stage = "pptx-to-ppt"
         # Retain the previously recorded synthetic export when retrying the
@@ -155,6 +194,8 @@ def prepare_fallback(job, folder, name, target_count, previous):
                 raise ValueError("The previous synthetic PPT does not match its receipt")
         if binary is None:
             binary = convert_format("pptx", "ppt", seed_data)
+            stage = "normalize-impress-fixture"
+            binary = normalize_impress_fixture(binary)
         stage = "native-ppt-targets"
         parsed = legacy_ppt.read_deck(binary)
         native_targets = [block for block in parsed.blocks if (block.slide, block.text) == (1, BEFORE)]
@@ -196,7 +237,6 @@ def prepare_ppt(job, cases, requested=None):
             restore_original(job, native["unsupported"])
         else:
             cases[NATIVE] = prepare_native(job, job_path(job, "inputs/native-ui"))
-    launch_environment = {"DOCVERS_DB": str(store.DATABASE), legacy_ppt.ENV: "1"}
     for case, evidence_dir, name, count in FALLBACK_CASES:
         if case not in selected:
             continue
@@ -214,6 +254,4 @@ def prepare_ppt(job, cases, requested=None):
                 artifact(job, path.parent, path.name, data)
         else:
             cases[case] = prepare_fallback(job, folder, name, count, previous)
-        if cases[case]["status"] == "prepared":
-            launch_environment["DOCVERS_SOFFICE"] = cases[case]["environment"]["DOCVERS_SOFFICE"]
-    return launch_environment
+    return {legacy_ppt.ENV: "1"}
