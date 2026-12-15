@@ -66,4 +66,8 @@ macOS 27.2.1 arm64의 LibreOfficeDev 26.8.0.0.alpha0 빌드 `2c87e51eeaa2b413ff4
 
 회귀는 `tests/test_docx_rust_layout.py`의 `test_web_mcp_print_and_pdf_export_share_native_pages_without_office`, `test_vector_pdf_matches_the_editing_canvas`, `test_shared_pdf_falls_back_once_and_preserves_unsupported_documents`입니다. 공통 경로의 LibreOffice 탐색·실행 0회, 캔버스와 벡터 PDF의 잉크 경계 차이 2px 이하(2배 래스터), 미지원 표 문서의 폴백과 원본 보존을 확인합니다. 작성 세션에서는 `cargo`와 Python 실행이 허용되지 않아 빌드와 이 회귀를 실행하지 못했습니다. 이 PDF와 LibreOffice의 인쇄 결과 대조, 냉간·재실행 시간, macOS·Windows 설치본도 미실행입니다.
 
+후보 `6763ec4`의 여러 쪽 PDF에서는 투명 텍스트의 글꼴 크기가 줄 상자 높이와 같았습니다. Poppler 26.11.0은 이 크기로 인접 줄의 텍스트를 묶어 한글과 영문을 섞었습니다. 투명 Type 3 글리프를 줄 중심에 놓고 글리프의 세로 경계를 확장해 선택 상자를 유지하면서 텍스트 크기를 줄였습니다. 기존 내보내기 회귀는 MCP가 저장한 3쪽 합성 DOCX PDF의 줄 순서를 PDFium과 Poppler의 기본·레이아웃 추출로 대조합니다. 벡터 PDF 회귀는 캔버스와 PDFium의 첫 글자 선택 상자도 대조합니다.
+
+같은 후보의 사전 빌드로 합성 파일에서 문제를 재현했습니다. 새 수치를 PDF 스트림에 적용한 실험 사본에서는 두 엔진이 세 쪽 모두 원문 순서로 추출했습니다. 두 엔진의 전후 픽셀은 144dpi에서 같았고 PDFium의 글자 선택 좌표도 일치했습니다. 수정된 Rust 헬퍼의 빌드와 회귀는 그래프 검증에서 확인합니다.
+
 표·개체의 배치와 원본 보존, 호환 형식 변환 및 기타 포맷은 [LibreOffice 대체 수용 목록](../libreoffice-replacement-acceptance.ko.md)에서 추적합니다.

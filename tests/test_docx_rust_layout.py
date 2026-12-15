@@ -5,12 +5,14 @@ import json
 import math
 import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
@@ -531,6 +533,7 @@ class RustRoundTripTests(unittest.TestCase):
 
     def test_web_mcp_print_and_pdf_export_share_native_pages_without_office(self):
         from pypdf import PdfReader
+        from pypdfium2 import PdfDocument
 
         import app
         import docvers
@@ -557,8 +560,9 @@ class RustRoundTripTests(unittest.TestCase):
             self.assertEqual(exported.data, pdf_bytes)
 
         self.assertEqual(len(mcp_server.get_preview_info(doc, base)["pages"]), 3)
-        mcp_server.export_document(document_id=doc, version_id=base, output_path=str(self.root / "mcp.pdf"))
-        self.assertEqual((self.root / "mcp.pdf").read_bytes(), pdf_bytes)
+        mcp_pdf = self.root / "mcp.pdf"
+        mcp_server.export_document(document_id=doc, version_id=base, output_path=str(mcp_pdf))
+        self.assertEqual(mcp_pdf.read_bytes(), pdf_bytes)
         bridge.save_file(doc, base, self.root / "desktop.pdf", "pdf", overwrite=False)
         self.assertEqual((self.root / "desktop.pdf").read_bytes(), pdf_bytes)
         if os.name != "nt":
@@ -582,6 +586,34 @@ class RustRoundTripTests(unittest.TestCase):
             drawn = page["/Resources"]["/XObject"].values()
             self.assertEqual({item.get_object()["/Subtype"] for item in drawn}, {"/Form"})
 
+        expected = [
+            [ABOVE, "Protected second line", "Protected end"],
+            ["Before heading", "Heading", TARGET],
+            [BELOW, "Tail one", "Tail two"],
+        ]
+
+        def lines(text):
+            return [line.strip() for line in text.splitlines() if line.strip()]
+
+        pdfium_pages = []
+        with preview.PDFIUM_LOCK, PdfDocument(mcp_pdf) as document:
+            for page_number in range(len(document)):
+                with closing(document[page_number]) as page, closing(page.get_textpage()) as text_page:
+                    pdfium_pages.append(text_page.get_text_bounded())
+        (self.root / "pdfium.txt").write_text("\f".join(pdfium_pages), encoding="utf-8")
+        self.assertEqual([lines(page) for page in pdfium_pages], expected)
+
+        pdftotext = shutil.which("pdftotext")
+        for mode in ([], ["-layout"]):
+            with self.subTest(extractor="Poppler", mode=mode or "default"):
+                if not pdftotext:
+                    self.skipTest("Install Poppler to check geometric PDF text order")
+                result = subprocess.run([pdftotext, *mode, "-enc", "UTF-8", mcp_pdf, "-"],
+                                        check=True, capture_output=True, encoding="utf-8", timeout=15)
+                name = "poppler-layout.txt" if mode else "poppler.txt"
+                (self.root / name).write_text(result.stdout, encoding="utf-8")
+                self.assertEqual([lines(page) for page in result.stdout.rstrip("\f").split("\f")], expected)
+
     def test_vector_pdf_matches_the_editing_canvas(self):
         from pypdfium2 import PdfDocument
 
@@ -589,7 +621,13 @@ class RustRoundTripTests(unittest.TestCase):
         frame, canvas = self.frame("vector-canvas", self.canvas.open, doc, "main", base, 1)
         path = Path(bridge.print_preview(doc, base)["path"])
         with preview.PDFIUM_LOCK, PdfDocument(path) as document:
-            rendered = document[0].render(scale=2).to_pil().convert("RGB")
+            with closing(document[0]) as page, closing(page.get_textpage()) as text_page:
+                left, top, right, bottom = canvas_item(frame, ABOVE)["glyph_boxes"][0][1]
+                width, height = page.get_size()
+                selection = (left * width, (1 - bottom) * height, right * width, (1 - top) * height)
+                for expected, actual in zip(selection, text_page.get_charbox(0)):
+                    self.assertAlmostEqual(expected, actual, delta=0.01)
+                rendered = page.render(scale=2).to_pil().convert("RGB")
         rendered.save(self.root / "vector-pdf.png")
         self.assertEqual(rendered.size, canvas.size)
         ImageChops.difference(rendered, canvas.convert("RGB")).save(self.root / "vector-difference.png")

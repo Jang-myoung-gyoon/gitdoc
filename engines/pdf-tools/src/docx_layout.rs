@@ -23,6 +23,7 @@ use unicode_linebreak::linebreaks;
 
 const SCALE: f32 = 2.0;
 const UNSUPPORTED: &str = "DOCX body exceeds the supported layout range";
+const TEXT_MARKER_HEIGHT: i64 = 4000;
 
 #[derive(Deserialize)]
 struct Request {
@@ -771,9 +772,14 @@ fn write_reader_pdf(
         .collect();
     let mut font_resources = Dictionary::new();
     let mut codes = HashMap::new();
+    let marker_bottom = -TEXT_MARKER_HEIGHT / 2;
+    let marker_top = TEXT_MARKER_HEIGHT / 2;
     let marker = pdf.add_object(Stream::new(
         dictionary! {},
-        b"1000 0 0 0 1000 1000 d1\n0 0 1000 1000 re f".to_vec(),
+        format!(
+            "1000 0 0 {marker_bottom} 1000 {marker_top} d1\n0 {marker_bottom} 1000 {TEXT_MARKER_HEIGHT} re f"
+        )
+        .into_bytes(),
     ));
     for (subset, group) in characters.chunks(200).enumerate() {
         // Invisible Type 3 glyphs supply selection boundaries and Unicode text.
@@ -801,7 +807,7 @@ fn write_reader_pdf(
         differences.extend((0..group.len()).map(|_| Object::Name(b"mark".to_vec())));
         let font = pdf.add_object(dictionary! {
             "Type" => "Font", "Subtype" => "Type3", "Name" => "GitDocText",
-            "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+            "FontBBox" => vec![0.into(), marker_bottom.into(), 1000.into(), marker_top.into()],
             "FontMatrix" => vec![0.001.into(), 0.into(), 0.into(), 0.001.into(), 0.into(), 0.into()],
             "CharProcs" => dictionary! { "mark" => marker },
             "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => differences },
@@ -837,12 +843,15 @@ fn write_reader_pdf(
             for &(index, [left, top, right, bottom]) in &placement.glyph_boxes {
                 if let Some(&(subset, code)) = codes.get(&chars[index]) {
                     let width = (right - left) * request.width;
-                    let height = (bottom - top) * request.height;
+                    // Keep the full selection box, but give geometric text
+                    // extractors a smaller nominal size so adjacent rows stay separate.
+                    let vertical_scale =
+                        (bottom - top) * request.height * (1000.0 / TEXT_MARKER_HEIGHT as f32);
                     let x = left * request.width;
-                    let y = (1.0 - bottom) * request.height;
+                    let y = (1.0 - (top + bottom) / 2.0) * request.height;
                     writeln!(
                         content,
-                        "/T{subset} 1 Tf {width:.4} 0 0 {height:.4} {x:.4} {y:.4} Tm <{code:02X}> Tj"
+                        "/T{subset} 1 Tf {width:.4} 0 0 {vertical_scale:.4} {x:.4} {y:.4} Tm <{code:02X}> Tj"
                     )?;
                 }
             }

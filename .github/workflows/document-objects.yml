@@ -321,12 +321,16 @@ jobs:
         env:
           DOCVERS_DOCX_LAYOUT: ${{ github.workspace }}/apps/desktop/native/target/debug/gitdoc-pdf
         run: |
+          set -o pipefail
           evidence="$DOCVERS_QA_ARTIFACTS/docx-rust"
           test -x "$DOCVERS_DOCX_LAYOUT"
           mkdir -p "$evidence"
+          if ! command -v pdftotext >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install poppler
+          fi
+          pdftotext -v 2>&1 | tee "$evidence/poppler-version.txt"
           export DOCVERS_DB="$evidence/unused.sqlite3"
           export GITDOC_DOCX_RUST_EVIDENCE="$evidence"
-          set -o pipefail
           python -m unittest discover -s tests -p test_docx_rust_layout.py -v 2>&1 | tee "$evidence/bridge.log"
       - name: Upload desktop pixel evidence
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
