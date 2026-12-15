@@ -1,14 +1,21 @@
-"""Regression checks for the PPT VM job contract and its synthetic inputs."""
+"""Regression checks for the PPT and DOCX VM job contract and its synthetic inputs."""
 
+from hashlib import sha256
 import json
 import os
-from hashlib import sha256
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
+from prepare import PPT_CASES, ROOT, requested_cases, select_cases
+
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from ppt_cases import AMBIGUOUS, BEFORE, LONGER, NATIVE, ROUNDTRIP, fallback_seed, normalize_impress_fixture, prepare_ppt
 from desktop import bridge
@@ -39,7 +46,7 @@ class PrepareTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.job = Path(folder.name).resolve()
         self.request = self.job / "product-qa-request.json"
-        self.request.write_text(json.dumps({"candidate": CANDIDATE}), encoding="utf-8")
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": PPT_CASES}), encoding="utf-8")
         self.database = self.job / "artifacts/workspace.sqlite"
         for module, key, value in ((store, "DATABASE", self.database), (preview, "CACHE", self.job / "cache")):
             patcher = patch.object(module, key, value)
@@ -51,7 +58,8 @@ class PrepareTests(unittest.TestCase):
 
     def run_hook(self, database=None):
         env = {**os.environ, "DOCVERS_SOFFICE": str(self.job / "missing-soffice")}
-        env.pop("DOCVERS_DB", None)
+        for key in ("DOCVERS_DB", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR"):
+            env.pop(key, None)
         if database is not None:
             env["DOCVERS_DB"] = str(database)
         return subprocess.run(
@@ -285,3 +293,120 @@ class PrepareTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("inside the disposable QA job", result.stderr)
         self.assertFalse((self.job / "evidence/prepared-fixtures.json").exists())
+
+    def test_request_without_cases_keeps_ppt_inputs_when_the_docx_helper_is_missing(self):
+        self.request.write_text(json.dumps({"candidate": CANDIDATE}), encoding="utf-8")
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gitdoc-pdf helper", result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(set(receipt["cases"]), set(PPT_CASES))
+        self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
+
+    def test_hook_rejects_a_request_without_supported_cases(self):
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": ["other-case"]}), encoding="utf-8")
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no supported PPT or DOCX VM cases", result.stderr)
+        self.assertFalse((self.job / "evidence/prepared-fixtures.json").exists())
+
+
+class DocxPreparationTest(unittest.TestCase):
+    def selected(self, **request):
+        return select_cases(requested_cases(request))
+
+    def test_case_ids_and_recipe_aliases(self):
+        both = {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}
+        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both))
+        self.assertEqual(self.selected(), (set(PPT_CASES), both))
+        alias = "docx.compare.insert-reflow.browser-gui"
+        self.assertEqual(self.selected(cases=[{"case_id": alias}, {"id": "other-case"}]),
+                         (set(), {alias: DOCX_BROWSER}))
+
+    def test_described_cases_use_case_ids(self):
+        self.assertEqual(self.selected(required=True, cases=[
+            f"{DOCX_NATIVE}: Seed the DOCX pairs.",
+            f"{DOCX_BROWSER}: Verify the browser comparison.",
+            f"{NATIVE}: Seed the PPT deck.",
+            f"other-case: See also {ROUNDTRIP}.",
+        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}))
+
+    @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
+    def test_seed_and_resume_in_scratch_workspace(self):
+        with TemporaryDirectory(prefix="gitdoc-docx-vm-test-") as temporary:
+            job = Path(temporary).resolve()
+            db = job / "artifacts" / "workspace.sqlite"
+            manifest = job / "evidence" / "prepared-fixtures.json"
+            request = job / "product-qa-request.json"
+            candidate = "a" * 40
+            env = dict(os.environ, DOCVERS_DB=str(db))
+            subprocess.run(
+                [sys.executable, "-B", "-c", "import store; store.initialize(); store.set_desktop_review(True)"],
+                cwd=ROOT, env=env, check=True, timeout=30,
+            )
+            manifest.parent.mkdir()
+            previous_case = {"status": "passed", "evidence": ["previous-case.json"]}
+            evidence = manifest.parent / "previous-case.json"
+            evidence.write_text('{"passed":true}\n', encoding="utf-8")
+            manifest.write_text(json.dumps({
+                "candidate": candidate, "status": "prepared", "database": db.relative_to(job).as_posix(),
+                "cases": {"previous-case": previous_case},
+            }), encoding="utf-8")
+
+            def prepare(*cases):
+                request.write_text(json.dumps({"candidate": candidate, "required": True, "cases": cases}),
+                                   encoding="utf-8")
+                subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("prepare.py")), job, request],
+                               cwd=job, env=env, check=True, timeout=120)
+                return json.loads(manifest.read_text(encoding="utf-8"))
+
+            native_request = f"{DOCX_NATIVE}: Seed DOCX paragraph insertion and long-line reflow."
+            browser_request = f"{DOCX_BROWSER}: Open the same seeded pair in the VM browser."
+            first = prepare(native_request)
+            native = first["cases"][DOCX_NATIVE]
+            self.assertNotIn(DOCX_BROWSER, first["cases"])
+            receipt = prepare(native_request, browser_request)
+            self.assertEqual(receipt["cases"]["previous-case"], previous_case)
+            self.assertEqual(evidence.read_text(encoding="utf-8"), '{"passed":true}\n')
+            self.assertEqual(receipt["cases"][DOCX_NATIVE], native)
+            self.assertEqual(receipt["launch_env"], {})
+            browser = receipt["cases"][DOCX_BROWSER]
+            page = native["comparisons"]["page_reflow"]
+            line = native["comparisons"]["line_reflow"]
+            self.assertEqual(page["fixtures"], browser["fixtures"])
+            self.assertEqual(page["document_id"], browser["document_id"])
+            self.assertEqual(parse_qs(urlsplit(browser["compare_path"]).query), {
+                "base": [str(page["base_version_id"])], "target": [str(page["target_version_id"])],
+            })
+            self.assertEqual(browser["expected"]["clipboard"]["selected_text"], "PARAADD")
+            self.assertEqual(browser["expected"]["clipboard"]["end"]["offset_utf16"], 7)
+
+            with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM versions").fetchone(), (4,))
+                self.assertEqual(connection.execute(
+                    "SELECT value FROM workspace_settings WHERE key = 'desktop_review'"
+                ).fetchone(), (1,))
+                for pair in (page, line):
+                    rows = connection.execute(
+                        "SELECT id, base_id, status, extension, sha256 FROM versions "
+                        "WHERE document_id = ? ORDER BY number", (pair["document_id"],)
+                    ).fetchall()
+                    base, target = pair["fixtures"]
+                    self.assertEqual(rows, [
+                        (base["version_id"], None, "approved", "docx", base["sha256"]),
+                        (target["version_id"], base["version_id"], "approved", "docx", target["sha256"]),
+                    ])
+                    for fixture in (base, target):
+                        self.assertEqual(sha256((job / fixture["path"]).read_bytes()).hexdigest(), fixture["sha256"])
+
+            published = manifest.stat().st_mtime_ns
+            self.assertEqual(prepare(native_request, browser_request), receipt)
+            self.assertEqual(manifest.stat().st_mtime_ns, published)
+
+            mixed = prepare(NATIVE, native_request, browser_request)
+            self.assertEqual(mixed["cases"].pop(NATIVE)["status"], "prepared")
+            self.assertEqual(mixed, dict(receipt, launch_env={legacy_ppt.ENV: "1"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

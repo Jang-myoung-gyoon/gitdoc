@@ -1,8 +1,10 @@
-"""Prepare synthetic PPT inputs for a disposable VM job.
+"""Prepare synthetic PPT and DOCX inputs for a disposable VM job.
 
 Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
-The guest app must use the same job-local DOCVERS_DB as this hook.
-Fallback execution needs the guest's LibreOffice installation or DOCVERS_SOFFICE.
+The guest app must use the same job-local DOCVERS_DB as this hook. A request
+without a case list selects every PPT and DOCX case.
+PPT fallback execution needs the guest's LibreOffice installation or DOCVERS_SOFFICE.
+DOCX cases need the staged candidate gitdoc-pdf helper.
 """
 
 import argparse
@@ -13,8 +15,23 @@ import re
 import sys
 from tempfile import NamedTemporaryFile
 
-
 ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+
+from docx_reflow import BROWSER, NATIVE, prepare_cases
+
+DOCX_CASES = {
+    NATIVE: NATIVE,
+    BROWSER: BROWSER,
+    "docx.compare.insert-reflow.native-gui": NATIVE,
+    "docx.compare.insert-reflow.browser-gui": BROWSER,
+}
+# ppt_cases imports the product store, so its case IDs are needed before that import.
+PPT_CASES = (
+    "editor.slides.binary-ppt-text",
+    "editor.slides.binary-ppt-fallback-roundtrip",
+    "editor.slides.binary-ppt-fallback-ambiguous",
+)
 
 
 def job_path(job, path):
@@ -32,6 +49,7 @@ def scratch_database(job, path):
 
 
 def requested_cases(request):
+    """Return the requested case IDs, or None when the request has no case list."""
     entries = request.get("case_ids", request.get("cases"))
     if entries is None:
         return None
@@ -51,6 +69,17 @@ def requested_cases(request):
     return ids
 
 
+def select_cases(requested):
+    """Return the selected PPT case IDs and the DOCX recipe for each DOCX case ID."""
+    if requested is None:
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}
+    ppt = requested.intersection(PPT_CASES)
+    docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
+    if not ppt and not docx:
+        raise ValueError("The QA request contains no supported PPT or DOCX VM cases")
+    return ppt, docx
+
+
 def read_request(path):
     request = json.loads(path.read_text(encoding="utf-8"))
     candidate = request.get("candidate") or request.get("candidate_sha")
@@ -59,45 +88,106 @@ def read_request(path):
     return request, candidate
 
 
+def write_receipt(path, receipt):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(receipt, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def guest_executable(job, name, *overrides):
+    for key in overrides:
+        if configured := os.environ.get(key):
+            path = Path(configured).resolve(strict=True)
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError(f"{key} must name an executable candidate helper")
+            return str(path)
+    for directory in ("GitDoc VM QA.app/Contents/MacOS", "artifacts"):
+        path = job_path(job, Path(directory) / name)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def prepare_docx(job, database, receipt, pending, helper):
+    if not helper:
+        raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
+    launch_environment = dict(receipt.get("launch_environment", {}), DOCVERS_DB=str(database))
+    launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+    launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
+    if BROWSER in pending.values():
+        web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
+        if web:
+            launch_environment["DOCVERS_AXUM_BIN"] = web
+
+    import store
+    from browser_viewer import workspace_info
+
+    fixtures = job_path(job, "inputs/docx-insert-reflow")
+    fixtures.mkdir(parents=True, exist_ok=True)
+    store.initialize()
+    prepared = prepare_cases(job, fixtures, pending.values())
+    receipt["cases"].update({case: prepared[recipe] for case, recipe in pending.items()})
+    workspace = dict(receipt.get("workspace", {}), **workspace_info())
+    workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
+    receipt.update(launch_environment=launch_environment, workspace=workspace)
+
+
+def prepare(job, request, candidate):
+    ppt, docx = select_cases(requested_cases(request))
+    manifest = job_path(job, "evidence/prepared-fixtures.json")
+    database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
+    identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
+    receipt = dict(identity, launch_env={}, cases={})
+    if manifest.exists():
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+        if any(previous.get(key) != value for key, value in identity.items()) or not database.is_file():
+            raise ValueError("The QA job already has a mismatched fixture receipt")
+        receipt.update(previous)
+    pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
+    if not ppt and not pending:
+        return
+
+    database.parent.mkdir(parents=True, exist_ok=True)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    # The store and render trace read their configuration at import time.
+    os.environ["DOCVERS_DB"] = str(database)
+    helper = None
+    if pending:
+        helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
+        os.environ["GITDOC_RENDER_TRACE"] = str(job_path(job, "evidence/docx-reflow-preparation.jsonl"))
+        if helper:
+            os.environ["DOCVERS_DOCX_LAYOUT"] = helper
+    sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+    import store
+
+    if store.DATABASE != database:
+        raise ValueError("The product store must use the disposable QA job database")
+
+    # Publish each format separately so a DOCX failure keeps the prepared PPT inputs.
+    if ppt:
+        from ppt_cases import prepare_ppt
+
+        launch_env = prepare_ppt(job, receipt["cases"], ppt)
+        receipt["launch_env"] = dict(receipt["launch_env"], **launch_env)
+        write_receipt(manifest, receipt)
+    if pending:
+        prepare_docx(job, database, receipt, pending, helper)
+        write_receipt(manifest, receipt)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job_dir", type=Path)
     parser.add_argument("request", type=Path)
     args = parser.parse_args()
-    job = args.job_dir.resolve(strict=True)
-    request, candidate = read_request(args.request)
-
-    db_path = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
-    manifest = job_path(job, "evidence/prepared-fixtures.json")
-    receipt = {"candidate": candidate, "status": "prepared", "database": db_path.relative_to(job).as_posix()}
-    cases = {}
-    if manifest.exists():
-        previous = json.loads(manifest.read_text(encoding="utf-8"))
-        if any(previous.get(key) != value for key, value in receipt.items()) or not db_path.is_file():
-            raise ValueError("The QA job already has a mismatched fixture manifest")
-        cases.update(previous["cases"])
-
-    # The store reads DOCVERS_DB at import time.
-    os.environ["DOCVERS_DB"] = str(db_path)
-    sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
-    import store
-    from ppt_cases import prepare_ppt
-
-    if store.DATABASE != db_path:
-        raise ValueError("The product store must use the disposable QA job database")
-
-    launch_env = prepare_ppt(job, cases, requested_cases(request))
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=manifest.parent, delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            json.dump(dict(receipt, launch_env=launch_env, cases=cases),
-                      output, ensure_ascii=False, indent=2)
-            output.write("\n")
-            output.close()
-            temporary.replace(manifest)
-        finally:
-            temporary.unlink(missing_ok=True)
+    prepare(args.job_dir.resolve(strict=True), *read_request(args.request))
 
 
 if __name__ == "__main__":

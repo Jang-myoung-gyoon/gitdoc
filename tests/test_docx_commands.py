@@ -288,7 +288,7 @@ class DocxCommandTests(unittest.TestCase):
         # test sandbox when macOS cannot create a nested sandbox.
         direct = os.environ.get("GITDOC_DOCX_TEST_DIRECT_RENDER") == "1"
         try:
-            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+            soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
         except PreviewError:
             self.skipTest("LibreOffice is unavailable")
         sandbox = Path("/usr/bin/sandbox-exec")
@@ -300,9 +300,9 @@ class DocxCommandTests(unittest.TestCase):
         command = [sys.executable, "-m", "desktop.bridge"]
         if direct:
             command = [sys.executable, "-c", """
-import preview
-preview.converter_args = lambda args, macos_socket=None: args
 from desktop.bridge import main
+from gitdoc.adapters.documents import external_tools
+external_tools.converter_args = lambda args, macos_socket=None: args
 main()
 """]
         with tempfile.TemporaryDirectory(prefix="gitdoc-docx-qa-") as directory:
@@ -314,9 +314,10 @@ main()
             image = folder / "figure.png"
             Image.new("RGB", (60, 30), "#165ca4").save(image)
 
-            env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TMPDIR", "DOCVERS_SOFFICE",
+            env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TMPDIR",
                                                     "DOCVERS_FONT_DIRS", "SAL_USE_VCLPLUGIN", "SYSTEMROOT")
                    if key in os.environ}
+            env["DOCVERS_SOFFICE"] = soffice
             env["HOME"] = str(folder)
             env["DOCVERS_DB"] = str(folder / "synthetic.sqlite3")
             self.assertEqual(env.get("HOME"), directory, "Bridge startup needs HOME for unmapped UIDs")

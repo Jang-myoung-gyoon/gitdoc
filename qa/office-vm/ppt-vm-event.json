@@ -1,0 +1,37 @@
+{
+  "id": "VM-ORD-01",
+  "owner": "Graprogramer vm-control",
+  "source": {
+    "card": "b7dcc720-3b74-5e1f-8a59-00df3e9fbf89",
+    "candidate": "01a72c0d17e2f9869c840b5970138e5413281acc",
+    "lease_evidence_id": "11c5cd7112484633bcd1fd47917a64c7",
+    "files": ["verification-result.json", "worker/vm-stages.jsonl"],
+    "preceding_capture": "worker/fallback-roundtrip/guest-soffice-path.png",
+    "ppt_registered": false
+  },
+  "historical_event": {
+    "kind": "key press",
+    "dispatch": "client.keyPress(key_sequence(value))",
+    "event_ordinal": null,
+    "request_arguments": null,
+    "focused_control": null,
+    "preceding_input_events": null,
+    "decoded_token": {"type": "str", "length": 9, "value": null},
+    "historical_tool_version": null,
+    "status": "blocked_missing_exact_event"
+  },
+  "missing_evidence": ["Original vm-control argv and event sequence", "Focused control immediately before dispatch", "Exact original key token and intended effect", "Historical tool build identifier"],
+  "regression": {
+    "historical": "After recovering the original event, replay it on a fresh QA guest and verify the intended GUI effect without a Python exception.",
+    "synthetic": {
+      "method": "VNCDoToolClient._decodeKey",
+      "argument": "abcdefghi",
+      "argument_type": "str",
+      "argument_length": 9,
+      "force_caps": false,
+      "expected_before_fix": "TypeError: ord() expected a character, but string of length 9 found",
+      "expected_after_fix": ["The vm-control boundary handles an unknown key token without an ord() exception or unintended key injection.", "A supported single-character key and a supported named shortcut still reach the intended control."],
+      "status": "decoder_reproduced_without_vm"
+    }
+  }
+}

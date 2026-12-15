@@ -20,12 +20,10 @@ from gitdoc.adapters.documents.conversion import OFFICE_FORMATS, convert_format,
 from gitdoc.adapters.documents.external_tools import BUNDLED_BIN, PreviewError, executable
 import store
 
-from prepare import job_path
+from prepare import PPT_CASES, job_path
 
 
-NATIVE = "editor.slides.binary-ppt-text"
-ROUNDTRIP = "editor.slides.binary-ppt-fallback-roundtrip"
-AMBIGUOUS = "editor.slides.binary-ppt-fallback-ambiguous"
+NATIVE, ROUNDTRIP, AMBIGUOUS = PPT_CASES
 BEFORE = "Body line A"
 LONGER = "Body line A, longer"
 FIRST_SLIDE = "슬라이드 1"

@@ -692,24 +692,25 @@ fn render(
     let reused = params["reused"] == true && paths.len() == 2;
     let compare = request.op == "changes" || params["comparable"] == true;
     let native_hangul = params["native_hangul"] == true && paths.len() == 1;
-    let pdf_difference = (params["pdf_comparison"] == true
+    let pdf_difference = (params["text_comparison"] == true
         && !reused
         && compare
         && physical_pages.len() == 2
-        && physical_pages.iter().all(Value::is_u64))
+        && physical_pages.iter().any(Value::is_u64))
     .then(|| {
         let value = call(
             "pdf_changes",
-            &json!({"paths": paths, "pages": physical_pages, "footer": params["footer"]}),
+            &json!({"paths": paths, "pages": physical_pages, "footer": params["footer"],
+                    "recorded": params["recorded"] == true}),
         )
         .ok()?;
         let regions =
             serde_json::from_value::<Vec<pages::Region>>(value["regions"].clone()).ok()?;
-        Some((regions, value["footer_only"].as_bool()?))
+        Some((regions, value["footer_only"].as_bool()?, value["marks"].clone()))
     })
     .flatten();
     if request.op == "changes"
-        && let Some((regions, footer_only)) = &pdf_difference
+        && let Some((regions, footer_only, _)) = &pdf_difference
     {
         let count = if *footer_only { 0 } else { regions.len() };
         return Ok(json!({"count": count, "footer_only": footer_only}));
@@ -749,7 +750,7 @@ fn render(
         .iter()
         .zip(physical_pages)
         .any(|(image, p)| image.is_none() && !p.is_null());
-    let (regions, footer_only) = pdf_difference.filter(|_| !failed).unwrap_or_else(|| {
+    let (regions, footer_only, marks) = pdf_difference.filter(|_| !failed).unwrap_or_else(|| {
         let regions = match rendered.as_slice() {
             [before, after] if !failed && !reused && compare => {
                 pages::regions(before.as_ref(), after.as_ref())
@@ -758,7 +759,7 @@ fn render(
         };
         let footer_only = serde_json::from_value::<pages::Region>(params["footer"].clone())
             .is_ok_and(|footer| pages::only_footer(&regions, footer));
-        (regions, footer_only)
+        (regions, footer_only, Value::Null)
     });
     if request.op == "changes" {
         return Ok(if failed {
@@ -779,5 +780,5 @@ fn render(
     } else {
         json!([])
     };
-    Ok(json!({"regions": regions, "notes": notes, "footer_only":footer_only}))
+    Ok(json!({"regions": regions, "marks": marks, "notes": notes, "footer_only":footer_only}))
 }
