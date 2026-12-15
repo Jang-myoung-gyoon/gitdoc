@@ -11,14 +11,15 @@ from tempfile import NamedTemporaryFile
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 
-from docx_reflow import BROWSER, NATIVE, prepare_cases
+import office_readers
+from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_reflow_cases
 
 CASE_IDS = {
     NATIVE: NATIVE,
     BROWSER: BROWSER,
     "docx.compare.insert-reflow.native-gui": NATIVE,
     "docx.compare.insert-reflow.browser-gui": BROWSER,
-}
+} | {case: case for case in office_readers.CASE_IDS}
 
 
 def job_path(job, path):
@@ -35,11 +36,11 @@ def requested_cases(request):
     ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
     if any(not isinstance(case, str) or not case for case in ids):
         raise ValueError("Expected a case ID for each requested case")
-    # The guest's verification request can carry entries as "case ID: instructions".
-    case_ids = (case.partition(":")[0].strip() for case in ids)
+    # Verification can include instructions after a colon or middle dot.
+    case_ids = (re.split(r"[:·]", case, maxsplit=1)[0].strip() for case in ids)
     selected = {case: CASE_IDS[case] for case in case_ids if case in CASE_IDS}
     if not selected:
-        raise ValueError("The product QA request contains no DOCX insert-reflow VM cases")
+        raise ValueError("The product QA request contains no supported VM fixture cases")
     return selected
 
 
@@ -69,6 +70,23 @@ def guest_executable(job, name, *overrides):
     return None
 
 
+def prepare_docx_cases(job, selected, launch_environment):
+    helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
+    if not helper:
+        raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
+    launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
+    if BROWSER in selected:
+        web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
+        if web:
+            launch_environment["DOCVERS_AXUM_BIN"] = web
+
+    fixtures = job_path(job, "inputs/docx-insert-reflow")
+    fixtures.mkdir(parents=True, exist_ok=True)
+    trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
+    os.environ.update(DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
+    return prepare_reflow_cases(job, fixtures, selected)
+
+
 def prepare(job, request):
     candidate = request.get("candidate") or request.get("candidate_sha")
     if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
@@ -88,25 +106,13 @@ def prepare(job, request):
     if not pending:
         return
 
-    fixtures = job_path(job, "inputs/docx-insert-reflow")
-    trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
     launch_environment = dict(previous.get("launch_environment", {}), DOCVERS_DB=str(database))
     launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
-    helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
-    if not helper:
-        raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
-    launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
-    if BROWSER in pending.values():
-        web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
-        if web:
-            launch_environment["DOCVERS_AXUM_BIN"] = web
-
     manifest.parent.mkdir(parents=True, exist_ok=True)
     database.parent.mkdir(parents=True, exist_ok=True)
-    fixtures.mkdir(parents=True, exist_ok=True)
 
-    # The store and render trace read their configuration at import time.
-    os.environ.update(DOCVERS_DB=str(database), DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
+    # The product store selects its database at import time.
+    os.environ["DOCVERS_DB"] = str(database)
     sys.path.insert(0, str(ROOT))
     import store
     from browser_viewer import workspace_info
@@ -114,7 +120,14 @@ def prepare(job, request):
     if store.DATABASE != database:
         raise ValueError("The product store must use the disposable QA database")
     store.initialize()
-    prepared = prepare_cases(job, fixtures, pending.values())
+    recipes = set(pending.values())
+    prepared = {}
+    if reader_cases := recipes.intersection(office_readers.CASE_IDS):
+        fixtures = job_path(job, "inputs/office-readers")
+        fixtures.mkdir(parents=True, exist_ok=True)
+        prepared.update(office_readers.prepare_cases(job, fixtures, reader_cases))
+    if docx_cases := recipes.intersection((NATIVE, BROWSER)):
+        prepared.update(prepare_docx_cases(job, docx_cases, launch_environment))
     cases.update({case: prepared[recipe] for case, recipe in pending.items()})
     workspace = dict(previous.get("workspace", {}), **workspace_info())
     workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"

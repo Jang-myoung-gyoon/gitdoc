@@ -1,4 +1,4 @@
-"""Tests for the DOCX product QA hook and its job-local handoff."""
+"""Tests for the product QA hook and its job-local handoff."""
 
 from hashlib import sha256
 import json
@@ -11,7 +11,37 @@ from tempfile import TemporaryDirectory
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
+from office_readers import CASE_IDS as READER_CASES, REOPEN, ROUTES
 from prepare import BROWSER, NATIVE, ROOT, requested_cases
+
+
+class OfficeReaderPreparationTest(unittest.TestCase):
+    def test_verification_request_prepares_only_reader_inputs_without_docx_helper(self):
+        with TemporaryDirectory(prefix="gitdoc-reader-fixture-test-") as temporary:
+            job = Path(temporary).resolve()
+            request = job / "product-qa-request.json"
+            candidate = "b" * 40
+            request.write_text(json.dumps({"candidate": candidate, "cases": [
+                f"{case} · 문서함 → 문서 등록" for case in READER_CASES
+            ]}), encoding="utf-8")
+            subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("prepare.py")), job, request],
+                           cwd=job, env=dict(os.environ, DOCVERS_DB=str(job / "workspace.sqlite"),
+                                             DOCVERS_DOCX_LAYOUT=str(job / "missing-gitdoc-pdf")),
+                           check=True, timeout=30)
+            receipt = json.loads((job / "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))
+            self.assertEqual((receipt["candidate"], receipt["status"]), (candidate, "prepared"))
+            self.assertEqual(set(receipt["cases"]), set(READER_CASES))
+            self.assertEqual(receipt["launch_env"], {})
+            self.assertNotIn("DOCVERS_DOCX_LAYOUT", receipt["launch_environment"])
+            cases = receipt["cases"]
+            self.assertEqual([Path(fixture["path"]).name for fixture in cases[ROUTES]["fixtures"]],
+                             ["synthetic.doc", "synthetic.odt"])
+            self.assertTrue(cases[REOPEN]["original_check_argv"])
+            for case in cases.values():
+                for fixture in case["fixtures"]:
+                    self.assertEqual(sha256((job / fixture["path"]).read_bytes()).hexdigest(), fixture["sha256"])
+            with sqlite3.connect((job / receipt["database"]).as_uri() + "?mode=ro", uri=True) as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM versions").fetchone(), (0,))
 
 
 class DocxPreparationTest(unittest.TestCase):
