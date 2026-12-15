@@ -714,6 +714,31 @@ def render(document, destination):
     return len(pages), len(links)
 
 
+def bookmark_links(path):
+    """Return ``(page, rectangle, target page, target point)`` for each bookmark link in a built-in preview.
+
+    Coordinates are fractions of the page measured from its top-left corner, so
+    the desktop reader can place them over a page at any zoom.
+    """
+    reader = PdfReader(path)
+    sizes = [(float(page.mediabox.width), float(page.mediabox.height)) for page in reader.pages]
+    numbers = {page.indirect_reference.idnum: number for number, page in enumerate(reader.pages, 1)}
+    links = []
+    for number, page in enumerate(reader.pages, 1):
+        width, height = sizes[number - 1]
+        for reference in page.annotations or ():
+            annotation = reference.get_object()
+            if "/Dest" not in annotation:
+                continue
+            left, bottom, right, top = map(float, annotation["/Rect"])
+            page_reference, _, x, y, _ = annotation["/Dest"]
+            target = numbers[page_reference.idnum]
+            target_width, target_height = sizes[target - 1]
+            links.append((number, (left / width, 1 - top / height, right / width, 1 - bottom / height),
+                          target, (float(x) / target_width, 1 - float(y) / target_height)))
+    return links
+
+
 def policy():
     fingerprints = [RENDERER]
     for path in FONT_FILES.values():

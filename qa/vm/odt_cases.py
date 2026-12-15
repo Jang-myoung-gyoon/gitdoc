@@ -36,6 +36,8 @@ def requested_cases(request):
     ids = [case.partition(":")[0].strip() for case in ids]
     supported = {suite: tuple(SCENARIOS) for suite in SUITES}
     supported.update({f"{suite}/{name}": (name,) for suite in SUITES for name in SCENARIOS})
+    # Bookmark navigation is checked in both versions of the saved body edit.
+    supported.update({f"{suite}/bookmark-navigation": ("body-edit",) for suite in SUITES})
     selected = {case: supported[case] for case in ids if case in supported}
     if not selected:
         raise ValueError("The product QA request contains no ODT native text-save VM cases")
@@ -135,6 +137,8 @@ def scenario(job, name, fixture, bridge):
         actions.extend([
             "문서함으로 돌아간 뒤 버전 목록에서 새 버전과 시작 버전을 각각 다시 연다. "
             f"새 버전의 본문 편집에서 “{AFTER}”를 확인하고, 내장 읽기 화면에서 두 버전의 같은 요소를 대조한다.",
+            "두 버전의 읽기 화면을 각각 200%로 확대하고 제목을 화면 밖으로 스크롤한 뒤 ‘제목으로 이동’을 클릭한다. "
+            "제목이 화면에 나타나는지 클릭 전후 화면으로 확인한다.",
             "두 버전에서 저장 → 원본 (ODT)으로 내보내 SHA-256을 기록한다. 이전 버전은 픽스처와 바이트 단위로 대조한다.",
             "새 버전의 ZIP 항목 순서, mimetype, PNG·manifest·책갈피 참조를 확인한다. content.xml의 숫자 18만 12로 되돌려 기준 XML과 대조하고 다른 ZIP 항목은 바이트 단위로 대조한다.",
         ])

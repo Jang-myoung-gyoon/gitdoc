@@ -171,6 +171,12 @@ class PrepareOdtTests(unittest.TestCase):
         self.assertEqual(data, fixture_data())
         self.assertEqual(receipt["launch_env"], {NATIVE_TEXT_QA_FIXTURE: sha256(data).hexdigest()})
 
+    def test_bookmark_navigation_case_seeds_the_saved_body_edit(self):
+        case = "editor.odt.styled-roundtrip/bookmark-navigation"
+        selected = self.prepare([case])["cases"][case]
+        self.assertEqual(set(selected), {"body-edit"})
+        self.assertTrue(any("‘제목으로 이동’을 클릭" in action for action in selected["body-edit"]["actions"]))
+
     def test_resume_without_odt_cases_does_not_seed_the_default_suite(self):
         result = self.hook(["editor.odt.native-text-save.bridge: Previous bridge pass."], request_field="missing_cases")
         self.assertNotEqual(result.returncode, 0)

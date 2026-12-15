@@ -227,9 +227,22 @@ struct PagePreview {
     text: Option<Vec<Lines>>,
 }
 
+/// Page number, link area, target page number and target point. Coordinates are page fractions.
+type BookmarkLink = (usize, [f32; 4], usize, [f32; 2]);
+
+/// Where to scroll inside the page selected by `page_jump`.
+struct LinkTarget {
+    side: usize,
+    top: f32,
+    /// Distance from the first page's left edge, set when the target is outside the horizontal view.
+    left: Option<f32>,
+}
+
 #[derive(Default)]
 struct Pane {
     data: Value,
+    links: Vec<Vec<BookmarkLink>>,
+    link_target: Option<LinkTarget>,
     ratios: Vec<Vec<f32>>,
     page_pairs: Vec<Vec<Option<usize>>>,
     previews: HashMap<usize, Option<PagePreview>>,
@@ -492,6 +505,7 @@ impl GitDoc {
             self.pane.page = page;
             self.pane.selected_region = highlight.map(|region| (page, region));
             self.pane.page_jump = Some(page);
+            self.pane.link_target = None;
             self.pane.follow_region = false;
             self.pane.seek = None;
         }
@@ -1015,6 +1029,8 @@ impl GitDoc {
                         .unwrap_or_default();
                     self.pane.page_pairs =
                         serde_json::from_value(self.pane.data["pairs"].clone()).unwrap_or_default();
+                    self.pane.links =
+                        serde_json::from_value(self.pane.data["links"].clone()).unwrap_or_default();
                     let saved_page = self.committed_canvas.as_ref().and_then(|preview| {
                         self.pane.page_pairs.iter().position(|pair| pair.last() == Some(&Some(preview.page)))
                             .map(|index| index + 1)
@@ -1829,6 +1845,7 @@ impl GitDoc {
         let height = paper[pages - 1].bottom;
         let left = ((available - span) / 2.0).max(0.0);
         let jump = self.pane.page_jump.take();
+        let link_target = self.pane.link_target.take();
         let mut area = ScrollArea::both()
             .id_salt("paper")
             .scroll_source(
@@ -1856,6 +1873,16 @@ impl GitDoc {
                     }
                 } else {
                     self.pane.follow_region = true;
+                }
+            }
+            if let Some(target) = link_target
+                && let Some(page_height) = row.heights[target.side]
+            {
+                offset += paper::HEADER + target.top * page_height - 8.0;
+                if let Some(x) = target.left {
+                    area = area.horizontal_scroll_offset(
+                        (left + x - 32.0).clamp(0.0, (left + span - ui.available_width()).max(0.0)),
+                    );
                 }
             }
             area = area.vertical_scroll_offset(
@@ -1941,6 +1968,7 @@ impl GitDoc {
         let preview = self.pane.previews.get(&number).and_then(Option::as_ref);
         let pair = &self.pane.page_pairs[number - 1];
         let gap_label = self.page_gap(number);
+        let mut followed = None;
         for side in 0..self.ids.len() {
             let missing = pair[side].is_none() && gap_label.is_some();
             let start = origin + vec2(side as f32 * (width + gap), row.top);
@@ -2020,6 +2048,25 @@ impl GitDoc {
                         &mut self.pane.text_selection,
                     );
                 }
+                // Added after the text layer so a click reaches the link; drags still select text.
+                let links = self.pane.links.get(side).into_iter().flatten().enumerate();
+                for (index, &(_, area, target, [x, top])) in
+                    links.filter(|(_, link)| pair[side] == Some(link.0))
+                {
+                    let response = ui
+                        .interact(
+                            paper_text::page_box(image, area),
+                            ui.id().with(("bookmark-link", number, side, index)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    if response.clicked() {
+                        let x = image.left() + x * image.width();
+                        let hidden = !ui.clip_rect().x_range().contains(x);
+                        let left = hidden.then_some(x - origin.x);
+                        followed = Some((target, LinkTarget { side, top, left }));
+                    }
+                }
             } else if let Some(saved) = self.committed_canvas.as_ref().filter(|saved| {
                 self.ids[side] == saved.version && pair[side] == Some(saved.page)
             }) {
@@ -2048,6 +2095,14 @@ impl GitDoc {
                 let label = Rect::from_min_size(rect.min, vec2(width, 28.0));
                 ui.put(label, Label::new(RichText::new(message).weak()).truncate());
             }
+        }
+        if let Some((page, target)) = followed
+            && let Some(index) = self.pane.page_pairs.iter()
+                .position(|pair| pair.get(target.side) == Some(&Some(page)))
+        {
+            self.go_to_page(index + 1, None);
+            self.pane.link_target = Some(target);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -2545,12 +2600,16 @@ impl GitDoc {
                 }
             }
             self.right_header(ui);
+            let text_only = self.pane.data["text_only"] == true;
+            let odt_comparison = self.pane.data["odt_comparison"] == true;
             ui.horizontal(|ui| {
-                if self.pane.data["workbook"] == true {
-                    let sheets = !self.selection.pages;
+                if self.pane.data["workbook"] == true || odt_comparison {
+                    let pages = !self.selection.pages;
                     if ui
-                        .button(if sheets {
+                        .button(if pages {
                             "인쇄 레이아웃"
+                        } else if odt_comparison {
+                            "추출 텍스트 차이"
                         } else {
                             "시트 보기"
                         })
@@ -2559,29 +2618,37 @@ impl GitDoc {
                         self.open_view(
                             self.ids.clone(),
                             Destination {
-                                pages: sheets,
+                                pages,
                                 row_key: self.selection.row_key.clone(),
                                 ..Default::default()
                             },
                         );
                     }
                 }
-                if self.ids.len() == 2 {
+                if self.ids.len() == 2 && !odt_comparison {
                     ui.checkbox(&mut self.show_diff, "추출 텍스트 차이");
                 }
             });
-            if self.ids.len() == 2 && self.show_diff {
+            if self.ids.len() == 2 && (text_only || (!odt_comparison && self.show_diff)) {
                 let report = text(&self.pane.data["diff"]);
+                let faults = rows(&self.pane.data["diff_faults"]);
                 ScrollArea::vertical()
                     .id_salt("diff")
-                    .max_height(160.0)
+                    .max_height(if text_only { ui.available_height() } else { 160.0 })
                     .show(ui, |ui| {
-                        if report.is_empty() {
+                        if !faults.is_empty() {
+                            for fault in faults {
+                                ui.label(text(fault));
+                            }
+                        } else if report.is_empty() {
                             ui.weak("추출 텍스트 차이가 없습니다.");
                         } else {
                             ui.monospace(report);
                         }
                     });
+            }
+            if text_only {
+                return;
             }
             if self.pane.data["books"].is_array() {
                 self.sheets(ui);
@@ -3291,6 +3358,107 @@ mod worksheet_roundtrip_qa;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odt_comparison_shows_text_or_version_failure_in_the_reader() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        app.detail = json!({"title":"Synthetic ODT","branch":{"head_id":82},"versions":[
+            {"id":81,"extension":"odt"}, {"id":82,"base_id":81,"extension":"odt"}
+        ]});
+        app.display(82, Some(81));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "view");
+        assert_eq!(request.params["ids"], json!([81, 82]));
+        assert_eq!(request.params["mode"], "auto");
+
+        let diff = " First\n-Before\n+After\n Last";
+        let failure = "v1.0.1 · 본문 비교 불가";
+        for (report, faults, expected) in [(diff, json!([]), diff), ("", json!([failure]), failure)] {
+            app.receive(&ctx, None, Reply {
+                op: "view",
+                scope: request.scope,
+                result: Ok(json!({"odt_comparison":true,"text_only":true,"pages":0,
+                    "diff":report,"diff_faults":faults})),
+                images: vec![],
+                page: None,
+                preview_font: None,
+            });
+            let output = ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                ..Default::default()
+            }, |ctx| app.central(ctx));
+            assert!(output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == expected)
+            }), "missing {expected:?}");
+        }
+    }
+
+    #[test]
+    fn clicking_an_odt_bookmark_link_scrolls_to_its_target() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let pixel = ColorImage::filled([1, 1], Color32::WHITE);
+        let icon = ctx.load_texture("test icon", pixel.clone(), TextureOptions::LINEAR);
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        app.doc = 5;
+        app.detail = json!({"title":"Synthetic ODT","branch":{"head_id":82},"versions":[
+            {"id":82,"extension":"odt"}
+        ]});
+        app.display(82, None);
+        let scope = app.epoch;
+        let reply = |op, result, images, page| Reply {
+            op, scope, result: Ok(result), images, page, preview_font: None,
+        };
+        // The first link is on screen at the top; the second one is on screen after following it.
+        app.receive(&ctx, None, reply("view", json!({
+            "odt_comparison":false,"pages":1,"counts":[1],"faults":[""],"paths":["reader.pdf"],
+            "ratios":[[3.0]],"pairs":[[1]],"versions":["v1.0.1"],
+            "links":[[[1,[0.0,0.0,1.0,0.35],1,[0.1,0.5]], [1,[0.0,0.45,1.0,0.9],1,[0.1,0.1]]]]
+        }), vec![], None));
+        let frame = |app: &mut GitDoc, events| {
+            let _ = ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                events,
+                ..Default::default()
+            }, |ctx| app.central(ctx));
+        };
+        frame(&mut app, vec![]);
+        assert!(requests.try_iter().any(|request| request.op == "page"));
+        app.receive(&ctx, None, reply("page", json!({}), vec![Some(std::sync::Arc::new(pixel))], Some(1)));
+        // Text covers the whole page, as it does under a real link.
+        app.receive(&ctx, None, reply("page_text", json!([[[["제목", [0.0, 0.0, 1.0, 1.0]]]]]), vec![], Some(1)));
+        frame(&mut app, vec![]);
+        assert_eq!(app.pane.paper_offset, Some(0.0));
+        let pos = pos2(480.0, 400.0);
+        for top in [0.5_f32, 0.1] {
+            frame(&mut app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(&mut app, vec![Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                }]);
+            }
+            frame(&mut app, vec![]);
+            let expected = paper::HEADER + top * 3.0 * 790.0 - 8.0;
+            let offset = app.pane.paper_offset.unwrap();
+            assert!((offset - expected).abs() < 1.5, "expected {expected}, got {offset}");
+        }
+    }
+
     #[test]
     #[ignore = "requires local document converters and a new DOCVERS_DB"]
     fn create_blank_in_the_app_then_click_type_save_and_reopen() {

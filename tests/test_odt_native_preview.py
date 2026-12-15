@@ -151,12 +151,24 @@ class OdtNativePreviewTests(unittest.TestCase):
         base = request("detail", doc=doc)["branch"]["head_id"]
         fields = {"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "18"}
         current = request("edit", doc=doc, branch="main", base=base, fields=fields, reason="수량 수정")["id"]
-        views = [request("view", doc=doc, ids=ids) for ids in ([base], [current], [base, current])]
+        comparison = request("view", doc=doc, ids=[base, current])
+        self.assertTrue(comparison["text_only"])
+        self.assertEqual(comparison["diff_faults"], [])
+        changed = [line for line in comparison["diff"].splitlines() if line.startswith(("-", "+"))]
+        self.assertEqual(changed, ["-수량 12개", "+수량 18개"])
+        # Print layout of the same comparison uses the built-in reader pages.
+        views = [request("view", doc=doc, ids=[base]), request("view", doc=doc, ids=[current]),
+                 request("view", doc=doc, ids=[base, current], mode="pages")]
         for view in views:
             self.assertGreater(view["pages"], 0)
             self.assertEqual(set(view["faults"]), {""})
-            for path in view["paths"]:
+            for path, links in zip(view["paths"], view["links"], strict=True):
                 self.assertEqual(Path(path).parent.name, FOLDER)
+                (page, (left, top, right, bottom), target, (x, y)), = links
+                self.assertEqual((page, target), (1, 1))
+                self.assertTrue(0 < left < right < 1 and 0 < top < bottom < 1)
+                # The title bookmark sits above the link, at the left text margin.
+                self.assertTrue(0 < y < top and 0 < x < left)
         raster_path = request("font_raster", path=views[1]["paths"][0], number=1)
         self.assertTrue(Path(raster_path).read_bytes().startswith(b"\x89PNG"))
         child.stdin.close()
