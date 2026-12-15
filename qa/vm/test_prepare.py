@@ -91,14 +91,18 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(set(cases), {NATIVE, ROUNDTRIP, AMBIGUOUS})
         for case in (ROUNDTRIP, AMBIGUOUS):
             with self.subTest(case=case):
-                self.assertEqual(cases[case]["status"], "blocked")
-                self.assertEqual(cases[case]["stage"], "find-soffice")
-                self.assertTrue((self.job / cases[case]["authoring_seed"]["path"]).is_file())
+                evidence = cases[case]
+                self.assertEqual(evidence["status"], "prepared")
+                self.assertEqual(evidence["converter_preflight"]["status"], "blocked")
+                self.assertEqual(evidence["converter_preflight"]["stage"], "find-soffice")
+                self.assertTrue((self.job / evidence["authoring_seed"]["path"]).is_file())
+                self.assert_original(evidence["source"])
+                self.assert_head(evidence["source"], 1, evidence["source"]["initial_version_id"])
 
         native = cases[NATIVE]
         self.assertEqual(native["status"], "prepared")
         with store.database(readonly=True) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 4)
         for source in (native["source"], native["unsupported"]):
             self.assert_original(source)
             self.assert_head(source, 1, source["initial_version_id"])
@@ -136,7 +140,7 @@ class PrepareTests(unittest.TestCase):
         cases = self.read_receipt()["cases"]
         self.assertEqual(set(cases), {NATIVE, AMBIGUOUS})
         self.assertEqual(cases[NATIVE], original_cases[NATIVE])
-        self.assertEqual(cases[AMBIGUOUS]["stage"], "find-soffice")
+        self.assertEqual(cases[AMBIGUOUS]["converter_preflight"]["stage"], "find-soffice")
 
     def test_verification_retry_selects_only_the_annotated_fallback_cases(self):
         self.request.write_text(json.dumps({
@@ -144,7 +148,7 @@ class PrepareTests(unittest.TestCase):
             "required": True,
             "cases": [
                 f"{ROUNDTRIP}: Need valid positioned synthetic fallback-unique.ppt and converter.",
-                f"{AMBIGUOUS}: Need valid positioned synthetic fallback-duplicate.ppt and converter.",
+                f"{AMBIGUOUS} — 게스트 준비 단계에서 fallback-duplicate.ppt가 생성·등록되지 않았습니다.",
             ],
         }))
         result = self.run_hook()
@@ -153,8 +157,14 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "prepared")
         self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
         self.assertEqual(set(receipt["cases"]), {ROUNDTRIP, AMBIGUOUS})
-        for case in receipt["cases"].values():
-            self.assertTrue((self.job / case["authoring_seed"]["path"]).is_file())
+        expected = {
+            ROUNDTRIP: "1894d3002fa8a11f02672d7d9fd5a6cd41984154dab64d3565022b38bae31a6f",
+            AMBIGUOUS: "569ccd72a3bdb491a0d6f4517c0a7b41333c0ab8123f7ec227fc5d4f7d971c46",
+        }
+        for case_id, digest in expected.items():
+            evidence = receipt["cases"][case_id]
+            self.assertEqual(evidence["source"]["sha256"], digest)
+            self.assert_original(evidence["source"])
 
     def test_guest_hook_restores_missing_native_inputs_from_seeded_versions(self):
         self.request.write_text(json.dumps({"candidate": CANDIDATE, "case_ids": [NATIVE]}))
@@ -182,16 +192,12 @@ class PrepareTests(unittest.TestCase):
         def binary(count, text=BEFORE):
             return ppt_bytes([{"outline": [], "boxes": [(text, True)] * count}])
 
-        unique_export, duplicate_export = impress_ppt(1), impress_ppt(2)
-        unique_ppt, duplicate_ppt = map(normalize_impress_fixture, (unique_export, duplicate_export))
-        conversions = [
-            (("pptx", "ppt", unique_pptx), unique_export), (("ppt", "pptx", unique_ppt), unique_pptx),
-            (("pptx", "ppt", duplicate_pptx), duplicate_export), (("ppt", "pptx", duplicate_ppt), duplicate_pptx),
-        ]
+        conversions = [(1, unique_pptx), (2, duplicate_pptx)]
 
         def convert(extension, target, data):
-            expected, output = conversions.pop(0)
-            self.assertEqual((extension, target, data), expected)
+            count, output = conversions.pop(0)
+            self.assertEqual((extension, target), ("ppt", "pptx"))
+            self.assertEqual([block.text for block in legacy_ppt.read_deck(data).blocks].count(BEFORE), count)
             self.assertEqual(os.environ["DOCVERS_SOFFICE"], "/usr/bin/true")
             return output
 
@@ -205,6 +211,7 @@ class PrepareTests(unittest.TestCase):
             evidence = cases[case]
             self.assertEqual(evidence["status"], "prepared")
             self.assertEqual(evidence["converter"]["path"], "/usr/bin/true")
+            self.assertEqual(evidence["converter_preflight"], {"status": "passed"})
             self.assertEqual(evidence["converted_target_count"], count)
             self.assertEqual(evidence["expected_converter_calls"], 2 if count == 1 else 1)
             source, action = evidence["source"], evidence["action"]
@@ -245,21 +252,23 @@ class PrepareTests(unittest.TestCase):
         from gitdoc.adapters.documents.external_tools import PreviewError
 
         authoring = fallback_seed(1)
-        binary = ppt_bytes([{"outline": [], "boxes": [(BEFORE, True)]}])
         cases = {}
         with patch("ppt_cases.executable", return_value="/usr/bin/true"):
-            with patch("ppt_cases.convert_format", side_effect=[binary, PreviewError("conversion failed")]):
+            with patch("ppt_cases.convert_format", side_effect=PreviewError("conversion failed")):
                 prepare_ppt(self.job, cases, {ROUNDTRIP})
-            self.assertEqual(cases[ROUNDTRIP]["stage"], "ppt-to-pptx")
+            self.assertEqual(cases[ROUNDTRIP]["converter_preflight"]["stage"], "ppt-to-pptx")
             source = cases[ROUNDTRIP]["source"]
             self.assert_original(source)
             self.assertEqual(cases[ROUNDTRIP]["action"]["changes"][0]["text"], LONGER)
             fixture = cases[ROUNDTRIP]["binary_fixture"]
-            (self.job / fixture["path"]).unlink()
+            path = self.job / fixture["path"]
+            binary = path.read_bytes()
+            path.unlink()
             with patch("ppt_cases.convert_format", return_value=authoring) as converter:
                 prepare_ppt(self.job, cases, {ROUNDTRIP})
                 converter.assert_called_once_with("ppt", "pptx", binary)
         self.assertEqual(cases[ROUNDTRIP]["status"], "prepared")
+        self.assertEqual(cases[ROUNDTRIP]["converter_preflight"], {"status": "passed"})
         self.assertEqual(cases[ROUNDTRIP]["source"], source)
         self.assert_original(cases[ROUNDTRIP]["source"])
 

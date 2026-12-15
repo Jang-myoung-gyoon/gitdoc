@@ -3,6 +3,7 @@
 from hashlib import sha256
 from io import BytesIO
 import os
+from pathlib import Path
 from shutil import which
 from struct import error as StructError
 from struct import pack, unpack_from
@@ -17,7 +18,6 @@ from editing import editable_office_blocks
 from gitdoc.adapters.documents import legacy_ppt
 from gitdoc.adapters.documents.conversion import OFFICE_FORMATS, convert_format, write_export
 from gitdoc.adapters.documents.external_tools import BUNDLED_BIN, PreviewError, executable
-from test_legacy_ppt import deck, ppt_bytes
 import store
 
 from prepare import job_path
@@ -33,6 +33,9 @@ DOC_INFO_LIST = 0x07D0
 # Impress writes this container even when the VBA persist ID and macro flag
 # are both zero. The final DWORD is the VBAInfoAtom version.
 EMPTY_IMPRESS_VBA_INFO = pack("<HHIHHIIII", 0x1F, legacy_ppt.RT_VBA_INFO, 20, 2, 0x0400, 12, 0, 0, 1)
+# Impress exports of fallback_seed(1) and fallback_seed(2), captured from
+# LibreOffice build 2c87e51eeaa2b413ff4ae097b2705eea1995d8e5.
+FALLBACK_FIXTURES = Path(__file__).with_name("ppt-fallback-fixtures.zip")
 FALLBACK_CASES = (
     (ROUNDTRIP, "fallback-roundtrip", "fallback-unique", 1),
     (AMBIGUOUS, "fallback-ambiguous", "fallback-duplicate", 2),
@@ -87,6 +90,8 @@ def input_action(document, replacement, target_count):
 
 
 def prepare_native(job, folder):
+    from test_legacy_ppt import deck, ppt_bytes
+
     original = deck()
     supported = seed(job, artifact(job, folder, "three-slides.ppt", original), "QA PPT three slides")
     action = input_action(supported, "Body line Z", 1)
@@ -160,12 +165,35 @@ def normalize_impress_fixture(data):
 
 
 def prepare_fallback(job, folder, name, target_count, previous):
-    seed_data = fallback_seed(target_count)
-    authoring_seed = artifact(job, folder, f"{name}-seed.pptx", seed_data)
-    evidence = {}
-    if previous.get("authoring_seed") == authoring_seed:
-        evidence.update({key: previous[key] for key in ("binary_fixture", "source", "action") if key in previous})
-    evidence["authoring_seed"] = authoring_seed
+    source = previous.get("source")
+    if source is not None:
+        binary = restore_original(job, source)
+        fixture = previous["binary_fixture"]
+        authoring_seed = previous["authoring_seed"]
+        restore_authoring_seed(job, authoring_seed, target_count)
+    else:
+        with ZipFile(FALLBACK_FIXTURES) as fixtures:
+            binary = normalize_impress_fixture(fixtures.read(f"{name}.ppt"))
+        authoring_seed = artifact(job, folder, f"{name}-seed.pptx", fallback_seed(target_count))
+
+    parsed = legacy_ppt.read_deck(binary)
+    targets = [block for block in parsed.blocks if (block.slide, block.text) == (1, BEFORE)]
+    if len(targets) != target_count or not all(block.editable for block in targets):
+        raise ValueError(f"Expected {target_count} editable native targets on slide 1 of {name}.ppt")
+    if source is None:
+        fixture = artifact(job, folder, f"{name}.ppt", binary)
+        source = seed(job, fixture, f"QA PPT {name}")
+    evidence = {
+        "status": "prepared",
+        "authoring_seed": authoring_seed,
+        "binary_fixture": fixture,
+        "source": source,
+        "action": input_action(source, LONGER, target_count),
+        "expected_converter_calls": 2 if target_count == 1 else 1,
+        "expected_result": "new-ppt-version" if target_count == 1 else "ambiguous-mapping-rejected",
+    }
+
+    # Converter availability gates execution, after the inputs are ready.
     stage = "find-soffice"
     try:
         converter = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
@@ -179,34 +207,6 @@ def prepare_fallback(job, folder, name, target_count, previous):
                                  "ppt_to_pptx_filter": OFFICE_FORMATS["ppt"]["pptx"],
                                  "pptx_to_ppt_filter": OFFICE_FORMATS["pptx"]["ppt"]}
 
-        stage = "pptx-to-ppt"
-        # Retain the previously recorded synthetic export when retrying the
-        # reverse conversion. Impress exports can have different timestamps.
-        binary_path = job_path(job, folder / f"{name}.ppt")
-        cached = evidence.get("binary_fixture", {})
-        binary = None
-        if cached.get("path") == binary_path.relative_to(job).as_posix():
-            if "source" in evidence:
-                binary = restore_original(job, evidence["source"])
-            elif binary_path.is_file():
-                binary = binary_path.read_bytes()
-            if binary is not None and sha256(binary).hexdigest() != cached["sha256"]:
-                raise ValueError("The previous synthetic PPT does not match its receipt")
-        if binary is None:
-            binary = convert_format("pptx", "ppt", seed_data)
-            stage = "normalize-impress-fixture"
-            binary = normalize_impress_fixture(binary)
-        stage = "native-ppt-targets"
-        parsed = legacy_ppt.read_deck(binary)
-        native_targets = [block for block in parsed.blocks if (block.slide, block.text) == (1, BEFORE)]
-        if len(native_targets) != target_count or not all(block.editable for block in native_targets):
-            raise ValueError(f"Expected {target_count} editable native targets on slide 1")
-        evidence["binary_fixture"] = artifact(job, folder, f"{name}.ppt", binary)
-
-        stage = "seed-ppt"
-        source = seed(job, evidence["binary_fixture"], f"QA PPT {name}")
-        evidence.update(source=source, action=input_action(source, LONGER, target_count))
-
         stage = "ppt-to-pptx"
         converted = convert_format("ppt", "pptx", binary)
         stage = "converted-pptx-targets"
@@ -214,13 +214,22 @@ def prepare_fallback(job, folder, name, target_count, previous):
         matches = [block for block in blocks if (block["section"], block["text"]) == (FIRST_SLIDE, BEFORE)]
         if len(matches) != target_count:
             raise ValueError(f"Expected {target_count} edit target(s) on slide 1 after conversion")
-    except (PreviewError, ValueError, legacy_ppt.OutOfScope) as error:
-        return dict(evidence, status="blocked", stage=stage, reason=str(error))
+    except (PreviewError, ValueError) as error:
+        evidence["converter_preflight"] = {"status": "blocked", "stage": stage, "reason": str(error)}
+    else:
+        evidence["converter_preflight"] = {"status": "passed"}
+        evidence["converted_target_count"] = len(matches)
+    return evidence
 
-    return dict(evidence, status="prepared",
-                converted_target_count=len(matches),
-                expected_converter_calls=2 if target_count == 1 else 1,
-                expected_result="new-ppt-version" if target_count == 1 else "ambiguous-mapping-rejected")
+
+def restore_authoring_seed(job, authoring, target_count):
+    path = job_path(job, authoring["path"])
+    exists = path.is_file()
+    data = path.read_bytes() if exists else fallback_seed(target_count)
+    if sha256(data).hexdigest() != authoring["sha256"]:
+        raise ValueError(f"The authoring seed does not match its receipt: {path.name}")
+    if not exists:
+        artifact(job, path.parent, path.name, data)
 
 
 def prepare_ppt(job, cases, requested=None):
@@ -242,16 +251,10 @@ def prepare_ppt(job, cases, requested=None):
             continue
         previous = cases.get(case, {})
         folder = job_path(job, f"inputs/{evidence_dir}")
-        if previous.get("status") == "prepared":
+        preflight = previous.get("converter_preflight", {})
+        if previous.get("status") == "prepared" and preflight.get("status") != "blocked":
             restore_original(job, previous["source"])
-            authoring = previous["authoring_seed"]
-            path = job_path(job, authoring["path"])
-            exists = path.is_file()
-            data = path.read_bytes() if exists else fallback_seed(count)
-            if sha256(data).hexdigest() != authoring["sha256"]:
-                raise ValueError(f"The authoring seed does not match its receipt: {path.name}")
-            if not exists:
-                artifact(job, path.parent, path.name, data)
+            restore_authoring_seed(job, previous["authoring_seed"], count)
         else:
             cases[case] = prepare_fallback(job, folder, name, count, previous)
     return {legacy_ppt.ENV: "1"}

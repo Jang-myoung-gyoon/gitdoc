@@ -2,7 +2,7 @@
 
 Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook.
-Fallback cases use the guest's LibreOffice installation or DOCVERS_SOFFICE.
+Fallback execution needs the guest's LibreOffice installation or DOCVERS_SOFFICE.
 """
 
 import argparse
@@ -35,8 +35,8 @@ def requested_cases(request):
         if isinstance(entry, dict):
             entry = entry.get("id", entry.get("case_id"))
         if isinstance(entry, str):
-            # Verification retries send missing-case entries as "case ID: reason".
-            case_id = entry.partition(":")[0].strip()
+            # Retry lists may append a reason after a colon or a spaced em dash.
+            case_id = re.split(r":|\s+—\s+", entry, maxsplit=1)[0].strip()
             if case_id:
                 ids.add(case_id)
                 continue
