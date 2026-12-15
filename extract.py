@@ -198,9 +198,9 @@ def odf_lines(data, *, native_text=False, body_only=False):
             raise
         if native_text:
             text_tag = ODF_OFFICE + "text"
+            if content.tag != ODF_OFFICE + "document-content":
+                raise ValueError("Invalid ODT content root")
             if body_only:
-                if content.tag != ODF_OFFICE + "document-content":
-                    raise ValueError("Invalid ODT content root")
                 bodies = content.findall(ODF_OFFICE + "body")
                 if len(bodies) != 1 or len(bodies[0]) != 1 or bodies[0][0].tag != text_tag:
                     raise ValueError("ODT requires a single text body")
