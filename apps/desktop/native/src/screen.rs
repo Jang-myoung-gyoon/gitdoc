@@ -365,6 +365,10 @@ impl GitDoc {
         self.error = error;
     }
     fn request(&mut self, op: &'static str, scope: u64, params: Value) -> bool {
+        // Editors report their own failures, so an earlier result must not stay beside them.
+        if matches!(op, "edit_contents" | "edit" | "deck_save" | "sheet_save") {
+            self.notify("", false);
+        }
         if self.bridge.send.send(Message { op, scope, params }).is_ok() {
             if !matches!(op, "page" | "changes" | "page_text" | "deck_open" | "deck_close") {
                 self.busy += 1;
@@ -396,6 +400,7 @@ impl GitDoc {
         id(&self.detail["branch"]["head_id"])
     }
     fn open_doc(&mut self, doc: i64, place: Destination) {
+        self.notify("", false);
         self.cancel_canvas_open();
         self.committed_canvas = None;
         self.doc = doc;
@@ -3835,6 +3840,47 @@ mod tests {
         app.receive(&ctx, None, stale);
         assert_eq!(app.deck.as_ref().unwrap().page, 1);
         assert_eq!(app.ids, vec![83]);
+    }
+
+    #[test]
+    fn refused_ppt_edit_does_not_keep_an_earlier_save_notice() {
+        let (send, _requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
+                                    TextureOptions::LINEAR);
+        let mut app = GitDoc::new(Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon);
+        let detail = json!({"branch":{"head_id":82},"versions":[{"id":82,"extension":"ppt"}]});
+        let reply = |op, scope, result| Reply {
+            op, scope, result, images: vec![], page: None, preview_font: None,
+        };
+        let saved = saved_message(&json!({"id":83}));
+        // The refusal can follow a save in another document or in the same one.
+        for switch in [true, false] {
+            for refused in ["edit_contents", "edit"] {
+                app.doc = 5;
+                app.detail = detail.clone();
+                app.receive(&ctx, None, reply("edit", 0, Ok(json!({"id":83}))));
+                assert_eq!(app.notice, saved);
+                if switch {
+                    app.open_doc(6, Destination::default());
+                    assert_eq!(app.notice, "", "notice followed the user to another document");
+                }
+
+                app.detail = detail.clone();
+                app.open_editor();
+                if refused == "edit" {
+                    app.receive(&ctx, None, reply("edit_contents", app.epoch, Ok(json!([]))));
+                    app.notify(saved, false);
+                    assert!(app.request("edit", 0, json!({})));
+                }
+                app.receive(&ctx, None, reply(refused, app.epoch, Err("Synthetic refusal".into())));
+                assert_eq!(app.form.as_ref().unwrap().error.as_deref(), Some("Synthetic refusal"));
+                assert_eq!((app.notice.as_str(), app.error), ("", false), "{refused}");
+                app.form = None;
+            }
+        }
     }
 
     #[test]

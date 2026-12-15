@@ -1033,7 +1033,8 @@
         "지원되는 문단을 같은 바이트 길이로 편집하고 새 PPT 버전으로 저장",
         "캐시를 비우고 새 버전을 재열어 원본 버전과 비교",
         "길이 변경을 변환 경로로 저장하고 같은 형식의 저장본을 재열어 편집값, 슬라이드 순서, 숨김 상태와 텍스트 편집 대상 확인",
-        "미지원 입력, 모호한 변환 편집 대상 또는 변환 저장본 검증 실패 시 원본 및 기존 버전 이력 보존 확인"
+        "미지원 입력, 모호한 변환 편집 대상 또는 변환 저장본 검증 실패 시 원본 및 기존 버전 이력 보존 확인",
+        "저장에 성공한 문서에서 편집이 거부되는 PPT로 이동해 오류만 표시되고 이전 저장 성공 안내가 남지 않음을 확인"
       ],
       "expected_target": "새 버전의 실제 바이너리 PPT 형식과 편집값",
       "expected_unchanged_neighbor": "편집 대상 밖의 화면, 슬라이드 순서·숨김 속성, 문서 구조 및 원본 SHA-256",
@@ -1045,13 +1046,14 @@
       "source_evidence": [
         "src/gitdoc/adapters/documents/editing.py#edit_ppt_blocks",
         "src/gitdoc/adapters/documents/legacy_ppt.py",
+        "apps/desktop/native/src/screen.rs",
         "docs/ppt-binary-text.ko.md"
       ],
       "automation": "manual",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["tests/test_legacy_ppt.py#DesktopSaveTests", "tests/test_legacy_ppt.py#FallbackTests", "tests/test_legacy_ppt.py#ScopeTests"],
+      "regression_sources": ["tests/test_legacy_ppt.py#DesktopSaveTests", "tests/test_legacy_ppt.py#FallbackTests", "tests/test_legacy_ppt.py#ScopeTests", "apps/desktop/native/src/screen.rs"],
       "backlog": {
         "owner": "verification",
         "automation_task": "양쪽 설치본에서 열기·저장·재열기·화면 비교와 변환기 미호출을 검증한다."
