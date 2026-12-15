@@ -1,5 +1,6 @@
 """Inputs and actions for the installed ODT native text-save cases."""
 
+from base64 import b64decode
 from hashlib import sha256
 from io import BytesIO
 from zipfile import ZipFile, ZipInfo
@@ -9,6 +10,12 @@ CASE = "editor.odt.native-text-save"
 SUITES = (CASE, f"{CASE}.macos-gui", f"{CASE}.windows-gui", "editor.odt.styled-roundtrip")
 BEFORE, AFTER = "수량 12개", "수량 18개"
 COLOR = "#1e59b5"
+BOOKMARK = "title"
+IMAGE = "Pictures/synthetic.png"
+# The regression fixture's solid green 12 × 10 PNG, fixed across PNG encoders.
+IMAGE_DATA = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAKCAIAAAAPTiitAAAAGElEQVR4nGNkaGAgCJgIK2EYVcRAXBAAAMfmAJQhJiipAAAAAElFTkSuQmCC"
+)
 SCENARIOS = {
     "body-edit": {"mode": "본문 편집", "before": BEFORE, "text": AFTER},
     "find-replace": {"mode": "찾기·바꾸기", "find": "12", "replacement": "18"},
@@ -19,12 +26,14 @@ SCENARIOS = {
 
 
 def requested_cases(request):
-    entries = request.get("case_ids", request.get("cases", [CASE]))
+    entries = request.get("case_ids", request.get("cases", request.get("missing_cases", [CASE])))
     if not isinstance(entries, list):
         raise ValueError("The product QA request must list its case IDs")
     ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
-    if any(not isinstance(case, str) or not case for case in ids):
+    if any(not isinstance(case, str) or not case.strip() for case in ids):
         raise ValueError("Expected a case ID for each requested case")
+    # Verification resume entries can append a description to the case ID.
+    ids = [case.partition(":")[0].strip() for case in ids]
     supported = {suite: tuple(SCENARIOS) for suite in SUITES}
     supported.update({f"{suite}/{name}": (name,) for suite in SUITES for name in SCENARIOS})
     selected = {case: supported[case] for case in ids if case in supported}
@@ -36,23 +45,50 @@ def requested_cases(request):
 def fixture_data():
     from lxml import etree
 
-    from odt_edit import NS, STYLES, q
-    from editing import parse_part
-    from tests.test_odt_native_text import styled_linked_image
+    from editing import open_package, parse_part
+    from odt_edit import CONTENT, MANIFEST, NS, STYLES, blank_odt, element, q
 
     output = BytesIO()
-    with ZipFile(BytesIO(styled_linked_image())) as source, ZipFile(output, "w") as stable:
-        styles = parse_part(source, STYLES)
-        number = styles.find(".//style:style[@style:name='NumberStyle']/style:text-properties", NS)
-        number.set(q("fo:color"), COLOR)
-        for name in source.namelist():
-            # ZIP dates and deflate output can differ between guests. Store members
-            # under fixed metadata so the source qualification hash is reproducible.
+    with open_package(blank_odt()) as source:
+        content, styles, manifest = (parse_part(source, part) for part in (CONTENT, STYLES, MANIFEST))
+        mimetype = source.read("mimetype")
+
+    named = styles.find(q("office:styles"))
+    for name, size in (("TitleStyle", "18pt"), ("QuantityStyle", "12pt"), ("EndStyle", "10pt")):
+        style = element("style:style", named, style_name=name, style_family="paragraph")
+        element("style:text-properties", style, fo_font_size=size)
+    style = element("style:style", named, style_name="NumberStyle", style_family="text")
+    element("style:text-properties", style, fo_font_weight="bold", fo_color=COLOR)
+
+    body = content.find("office:body/office:text", NS)
+    body.remove(body[0])
+    title = element("text:h", body, text_style_name="TitleStyle", text_outline_level="1")
+    element("text:bookmark", title, text_name=BOOKMARK).tail = "합성 문서 제목"
+    quantity = element("text:p", body, text_style_name="QuantityStyle")
+    quantity.text = "수량 "
+    number = element("text:span", quantity, text_style_name="NumberStyle")
+    number.text, number.tail = "12", "개"
+    end = element("text:p", body, text_style_name="EndStyle")
+    end.text = "끝 문단 "
+    element("text:a", end, xlink_href=f"#{BOOKMARK}", xlink_type="simple").text = "제목으로 이동"
+    frame = element("draw:frame", end, text_anchor_type="as-char", svg_width="12mm", svg_height="10mm")
+    element("draw:image", frame, xlink_href=IMAGE, xlink_type="simple")
+    element("manifest:file-entry", manifest, manifest_full_path=IMAGE, manifest_media_type="image/png")
+    content.addprevious(etree.Comment("Keep this package comment"))
+
+    members = (
+        ("mimetype", mimetype),
+        (CONTENT, etree.tostring(content.getroottree())),
+        (STYLES, etree.tostring(styles, encoding="UTF-8", xml_declaration=True)),
+        (MANIFEST, etree.tostring(manifest, encoding="UTF-8", xml_declaration=True)),
+        (IMAGE, IMAGE_DATA),
+    )
+    with ZipFile(output, "w") as stable:
+        # A fixed date, origin system, and stored members yield a stable QA hash.
+        for name, data in members:
             entry = ZipInfo(name)
             entry.create_system = 3
-            part = (etree.tostring(styles, encoding="UTF-8", xml_declaration=True)
-                    if name == STYLES else source.read(name))
-            stable.writestr(entry, part)
+            stable.writestr(entry, data)
     return output.getvalue()
 
 
@@ -130,7 +166,6 @@ def scenario(job, name, fixture, bridge):
 
 def prepare_cases(job, path, selected, bridge):
     from odt_edit import CONTENT
-    from tests.test_odt_native_text import BOOKMARK, IMAGE
 
     data = fixture_data()
     path.write_bytes(data)

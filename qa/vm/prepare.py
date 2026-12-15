@@ -8,6 +8,7 @@ import re
 import sys
 from tempfile import NamedTemporaryFile
 
+sys.dont_write_bytecode = True
 from odt_cases import prepare_cases, requested_cases
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +47,6 @@ def prepare(job, request):
 
     # Import the product store only after setting the job-local database.
     os.environ["DOCVERS_DB"] = str(database)
-    sys.dont_write_bytecode = True
     sys.path.insert(0, str(ROOT))
     import store
     from browser_viewer import workspace_info

@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from shutil import copy2, copytree, ignore_patterns
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -20,21 +21,37 @@ class PrepareOdtTests(unittest.TestCase):
         self.job = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.request = self.job / "product-qa-request.json"
         self.receipt = self.job / "evidence/prepared-fixtures.json"
-        self.candidate = "fa7e819ef118108ba7b5042becbc7c4800c67d85"
+        self.candidate = "c0574640129ee522cef624a896a56349fecc13f3"
         self.env = dict(os.environ, DOCVERS_DB=str(self.job / "artifacts/ODT QA.sqlite"),
                         GITDOC_VERSION_READER="python")
 
-    def hook(self, cases):
-        self.request.write_text(json.dumps({"candidate": self.candidate, "case_ids": cases}), encoding="utf-8")
+    def hook(self, cases, *, request_field="case_ids", hook_path=None):
+        self.request.write_text(json.dumps({"candidate": self.candidate, request_field: cases}), encoding="utf-8")
+        hook_path = hook_path or Path(__file__).with_name("prepare.py").resolve()
         return subprocess.run(
-            [sys.executable, "-B", str(Path(__file__).with_name("prepare.py").resolve()), str(self.job), str(self.request)],
+            [sys.executable, "-B", str(hook_path), str(self.job), str(self.request)],
             cwd=self.job, env=self.env, capture_output=True, text=True, timeout=30,
         )
 
-    def prepare(self, cases):
-        result = self.hook(cases)
+    def prepare(self, cases, **options):
+        result = self.hook(cases, **options)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(self.receipt.read_text(encoding="utf-8"))
+
+    def staged_hook(self):
+        root = Path(__file__).resolve().parents[2]
+        app = self.job / "GitDoc VM QA.app/Contents/Resources/app"
+        hook_folder = app / "qa/vm"
+        hook_folder.mkdir(parents=True)
+        for file in root.glob("*.py"):
+            copy2(file, app)
+        copytree(root / "src", app / "src", ignore=ignore_patterns("__pycache__"))
+        (app / "desktop").mkdir()
+        for file in (root / "desktop").glob("*.py"):
+            copy2(file, app / "desktop")
+        for name in ("prepare.py", "odt_cases.py"):
+            copy2(root / "qa/vm" / name, hook_folder)
+        return hook_folder / "prepare.py"
 
     def bridge(self, env, commands):
         result = subprocess.run(
@@ -46,12 +63,16 @@ class PrepareOdtTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stderr), [])
         return [json.loads(line) for line in result.stdout.splitlines()]
 
-    def test_seeded_scenarios_round_trip_or_preserve_original(self):
+    def test_resumed_installation_scenarios_round_trip_or_preserve_original(self):
         suite = "editor.odt.styled-roundtrip"
         self.receipt.parent.mkdir()
         previous_evidence = self.receipt.with_name("body.jsonl")
         previous_evidence.write_bytes(b'{"previous_bridge_pass":true}\n')
-        receipt = self.prepare([{"case_id": suite}, "editor.odt.native-text-save.bridge"])
+        receipt = self.prepare(
+            [f"{suite}: Prepare styled-linked-image.odt in the isolated VM database.",
+             "editor.odt.native-text-save.bridge: Previous bridge pass."],
+            request_field="missing_cases", hook_path=self.staged_hook(),
+        )
         self.assertEqual(receipt["candidate"], self.candidate)
         self.assertEqual(receipt["status"], "prepared")
         self.assertEqual(receipt["database"], "artifacts/ODT QA.sqlite")
@@ -141,7 +162,7 @@ class PrepareOdtTests(unittest.TestCase):
 
         del self.env["DOCVERS_DB"]
         case = "editor.odt.styled-roundtrip/unqualified"
-        receipt = self.prepare([case])
+        receipt = self.prepare([{"case_id": f"{case}: Check the fixture without the opt-in."}])
         self.assertEqual(receipt["database"], "artifacts/workspace.sqlite")
         selected = receipt["cases"][case]
         self.assertEqual(set(selected), {"unqualified"})
@@ -149,6 +170,14 @@ class PrepareOdtTests(unittest.TestCase):
         data = (self.job / fixture["path"]).read_bytes()
         self.assertEqual(data, fixture_data())
         self.assertEqual(receipt["launch_env"], {NATIVE_TEXT_QA_FIXTURE: sha256(data).hexdigest()})
+
+    def test_resume_without_odt_cases_does_not_seed_the_default_suite(self):
+        result = self.hook(["editor.odt.native-text-save.bridge: Previous bridge pass."], request_field="missing_cases")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("contains no ODT native text-save VM cases", result.stderr)
+        self.assertFalse((self.job / "inputs").exists())
+        self.assertFalse((self.job / "artifacts").exists())
+        self.assertFalse(self.receipt.exists())
 
     def test_rejects_database_outside_the_job(self):
         outside = self.job.parent / f"{self.job.name}.sqlite"
