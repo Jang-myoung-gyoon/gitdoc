@@ -1,4 +1,4 @@
-"""Prepare synthetic DOCX inputs after candidate installation and before workspace launch."""
+"""Guest-only hook: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON."""
 
 import argparse
 import json
@@ -8,9 +8,17 @@ import re
 import sys
 from tempfile import NamedTemporaryFile
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+
 from docx_reflow import BROWSER, NATIVE, prepare_cases
 
-ROOT = Path(__file__).resolve().parents[2]
+CASE_IDS = {
+    NATIVE: NATIVE,
+    BROWSER: BROWSER,
+    "docx.compare.insert-reflow.native-gui": NATIVE,
+    "docx.compare.insert-reflow.browser-gui": BROWSER,
+}
 
 
 def job_path(job, path):
@@ -27,7 +35,7 @@ def requested_cases(request):
     ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
     if any(not isinstance(case, str) or not case for case in ids):
         raise ValueError("Expected a case ID for each requested case")
-    selected = [case for case in (NATIVE, BROWSER) if case in ids]
+    selected = {case: CASE_IDS[case] for case in ids if case in CASE_IDS}
     if not selected:
         raise ValueError("The product QA request contains no DOCX insert-reflow VM cases")
     return selected
@@ -36,11 +44,13 @@ def requested_cases(request):
 def write_receipt(path, receipt):
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
-    try:
-        temporary.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            json.dump(receipt, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def guest_executable(job, name, *overrides):
@@ -63,31 +73,38 @@ def prepare(job, request):
         raise ValueError("Expected a full candidate SHA in the product QA request")
     selected = requested_cases(request)
     manifest = job_path(job, "evidence/prepared-fixtures.json")
-    database = job_path(job, "artifacts/workspace.sqlite")
-    sidecars = [job_path(job, str(database) + suffix) for suffix in ("-wal", "-shm", "-journal")]
+    database = job_path(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
+    for suffix in ("-wal", "-shm", "-journal"):
+        job_path(job, str(database) + suffix)
+    identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
+    previous = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
+    if previous and (any(previous.get(key) != value for key, value in identity.items())
+                     or not database.is_file()):
+        raise ValueError("The QA job already has a mismatched fixture receipt")
+    cases = previous.get("cases", {})
+    pending = {case: recipe for case, recipe in selected.items() if case not in cases}
+    if not pending:
+        return
+
     fixtures = job_path(job, "inputs/docx-insert-reflow")
     trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
-    if any(path.exists() for path in [manifest, database, *sidecars, fixtures, trace]):
-        raise ValueError("DOCX preparation requires a fresh scratch database and fixture paths")
-
-    launch_environment = {"DOCVERS_DB": str(database)}
+    launch_environment = dict(previous.get("launch_environment", {}), DOCVERS_DB=str(database))
+    launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
     helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
-    if helper:
-        launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
-    if BROWSER in selected:
-        if not helper:
-            raise ValueError("The DOCX browser fixture requires the staged candidate gitdoc-pdf helper")
+    if not helper:
+        raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
+    launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
+    if BROWSER in pending.values():
         web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
         if web:
             launch_environment["DOCVERS_AXUM_BIN"] = web
 
     manifest.parent.mkdir(parents=True, exist_ok=True)
     database.parent.mkdir(parents=True, exist_ok=True)
-    fixtures.mkdir(parents=True)
+    fixtures.mkdir(parents=True, exist_ok=True)
 
     # The store and render trace read their configuration at import time.
-    os.environ.update(launch_environment, GITDOC_RENDER_TRACE=str(trace))
-    sys.dont_write_bytecode = True
+    os.environ.update(DOCVERS_DB=str(database), DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
     sys.path.insert(0, str(ROOT))
     import store
     from browser_viewer import workspace_info
@@ -95,16 +112,12 @@ def prepare(job, request):
     if store.DATABASE != database:
         raise ValueError("The product store must use the disposable QA database")
     store.initialize()
-    store.set_desktop_review(False)
-    cases = prepare_cases(job, fixtures, selected)
-    write_receipt(manifest, {
-        "candidate": candidate,
-        "status": "prepared",
-        "database": database.relative_to(job).as_posix(),
-        "launch_environment": launch_environment,
-        "workspace": workspace_info(),
-        "cases": cases,
-    })
+    prepared = prepare_cases(job, fixtures, pending.values())
+    cases.update({case: prepared[recipe] for case, recipe in pending.items()})
+    workspace = dict(previous.get("workspace", {}), **workspace_info())
+    workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
+    write_receipt(manifest, dict(previous, **identity, launch_environment=launch_environment,
+                                 launch_env=previous.get("launch_env", {}), workspace=workspace, cases=cases))
 
 
 def main():
