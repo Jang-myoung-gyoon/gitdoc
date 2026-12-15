@@ -149,7 +149,9 @@ class OdtNativePreviewTests(unittest.TestCase):
 
         doc = request("register", file=str(original), title="Synthetic Writer")
         base = request("detail", doc=doc)["branch"]["head_id"]
-        fields = {"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "18"}
+        blocks = request("edit_contents", doc=doc, version=base)
+        quantity, = (block for block in blocks if block["text"] == "수량 12개")
+        fields = {"operation": NATIVE_TEXT_EDIT, "changes": [{"id": quantity["id"], "text": "수량 18개"}]}
         current = request("edit", doc=doc, branch="main", base=base, fields=fields, reason="수량 수정")["id"]
         comparison = request("view", doc=doc, ids=[base, current])
         self.assertTrue(comparison["text_only"])
@@ -169,6 +171,9 @@ class OdtNativePreviewTests(unittest.TestCase):
                 self.assertTrue(0 < left < right < 1 and 0 < top < bottom < 1)
                 # The title bookmark sits above the link, at the left text margin.
                 self.assertTrue(0 < y < top and 0 < x < left)
+        base_links = views[0]["links"][0]
+        self.assertEqual(views[1]["links"], [base_links])
+        self.assertEqual(views[2]["links"], [base_links, base_links])
         raster_path = request("font_raster", path=views[1]["paths"][0], number=1)
         self.assertTrue(Path(raster_path).read_bytes().startswith(b"\x89PNG"))
         child.stdin.close()

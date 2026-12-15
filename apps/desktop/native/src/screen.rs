@@ -3405,7 +3405,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_an_odt_bookmark_link_scrolls_to_its_target() {
+    fn clicking_a_reopened_odt_bookmark_link_at_200_percent_reveals_the_title() {
         let (send, requests) = std::sync::mpsc::channel();
         let (_, read) = std::sync::mpsc::channel();
         let ctx = Context::default();
@@ -3413,50 +3413,129 @@ mod tests {
         let pixel = ColorImage::filled([1, 1], Color32::WHITE);
         let icon = ctx.load_texture("test icon", pixel.clone(), TextureOptions::LINEAR);
         let mut app = GitDoc::new(
-            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+            Bridge::from_channels(send, read),
+            Ok(Destination::default()),
+            updates,
+            icon,
         );
         app.doc = 5;
         app.detail = json!({"title":"Synthetic ODT","branch":{"head_id":82},"versions":[
             {"id":82,"extension":"odt"}
         ]});
         app.display(82, None);
+        app.zoom = 200.0;
         let scope = app.epoch;
         let reply = |op, result, images, page| Reply {
-            op, scope, result: Ok(result), images, page, preview_font: None,
+            op,
+            scope,
+            result: Ok(result),
+            images,
+            page,
+            preview_font: None,
         };
-        // The first link is on screen at the top; the second one is on screen after following it.
+        // Use the narrow link rectangle and title position from the ODT QA fixture.
+        let link = [0.1523, 0.1271, 0.2527, 0.1390];
+        let title = [0.0952, 0.0673, 0.2810, 0.0910];
         app.receive(&ctx, None, reply("view", json!({
             "odt_comparison":false,"pages":1,"counts":[1],"faults":[""],"paths":["reader.pdf"],
-            "ratios":[[3.0]],"pairs":[[1]],"versions":["v1.0.1"],
-            "links":[[[1,[0.0,0.0,1.0,0.35],1,[0.1,0.5]], [1,[0.0,0.45,1.0,0.9],1,[0.1,0.1]]]]
+            "ratios":[[1.4143]],"pairs":[[1]],"versions":["v1.0.1"],
+            "links":[[[1,link,1,[title[0],title[1]]]]]
         }), vec![], None));
         let frame = |app: &mut GitDoc, events| {
-            let _ = ctx.run(RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
-                events,
-                ..Default::default()
-            }, |ctx| app.central(ctx));
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.central(ctx),
+            )
         };
         frame(&mut app, vec![]);
         assert!(requests.try_iter().any(|request| request.op == "page"));
-        app.receive(&ctx, None, reply("page", json!({}), vec![Some(std::sync::Arc::new(pixel))], Some(1)));
-        // Text covers the whole page, as it does under a real link.
-        app.receive(&ctx, None, reply("page_text", json!([[[["제목", [0.0, 0.0, 1.0, 1.0]]]]]), vec![], Some(1)));
-        frame(&mut app, vec![]);
-        assert_eq!(app.pane.paper_offset, Some(0.0));
-        let pos = pos2(480.0, 400.0);
-        for top in [0.5_f32, 0.1] {
-            frame(&mut app, vec![Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                frame(&mut app, vec![Event::PointerButton {
-                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
-                }]);
-            }
+        app.receive(
+            &ctx,
+            None,
+            reply(
+                "page",
+                json!({}),
+                vec![Some(std::sync::Arc::new(pixel))],
+                Some(1),
+            ),
+        );
+        app.receive(
+            &ctx,
+            None,
+            reply(
+                "page_text",
+                json!([[[["제목", title]], [["제목으로 이동", link]]]]),
+                vec![],
+                Some(1),
+            ),
+        );
+        let texture = app.pane.previews[&1].as_ref().unwrap().textures[0]
+            .as_ref()
+            .unwrap()
+            .id();
+        let page_bounds = |output: FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|entry| {
+                    let Shape::Rect(shape) = &entry.shape else {
+                        return None;
+                    };
+                    let brush = shape.brush.as_ref()?;
+                    (brush.fill_texture_id == texture).then_some((shape.rect, entry.clip_rect))
+                })
+                .expect("the saved version's page texture")
+        };
+        let (paper, clip) = page_bounds(frame(&mut app, vec![]));
+        let title_area = paper_text::page_box(paper, title);
+        let link_center = paper_text::page_box(paper, link).center();
+        assert!(clip.contains(title_area.center()));
+        let scroll = (title_area.bottom() + link_center.y) / 2.0 - clip.top();
+        frame(
+            &mut app,
+            vec![
+                Event::PointerMoved(link_center),
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0.0, -scroll),
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        // Allow egui to settle the wheel motion before clicking the link.
+        for _ in 0..24 {
             frame(&mut app, vec![]);
-            let expected = paper::HEADER + top * 3.0 * 790.0 - 8.0;
-            let offset = app.pane.paper_offset.unwrap();
-            assert!((offset - expected).abs() < 1.5, "expected {expected}, got {offset}");
         }
+        let (paper, clip) = page_bounds(frame(&mut app, vec![]));
+        assert!(paper_text::page_box(paper, title).bottom() < clip.top());
+        let pos = paper_text::page_box(paper, link).center();
+        assert!(clip.contains(pos));
+        frame(&mut app, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        let (paper, clip) = page_bounds(frame(&mut app, vec![]));
+        assert!(clip.contains(paper_text::page_box(paper, title).center()));
+        let expected = paper::HEADER + title[1] * paper.height() - 8.0;
+        let offset = app.pane.paper_offset.unwrap();
+        assert!(
+            (offset - expected).abs() < 1.5,
+            "expected {expected}, got {offset}"
+        );
+        assert_eq!(app.pane.page, 1);
+        assert_eq!(app.ids, [82]);
     }
 
     #[test]
