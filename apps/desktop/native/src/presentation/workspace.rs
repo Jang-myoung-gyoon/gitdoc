@@ -7368,6 +7368,66 @@ continuous_hangul_sample(Path(sys.argv[1]))
     }
 
     #[test]
+    fn hangul_enter_keeps_the_next_ime_composition_in_the_new_paragraph() {
+        for commit_in_enter_frame in [false, true] {
+            let ctx = Context::default();
+            let size = vec2(1080.0, 870.0);
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.objects[0] = Object::read(&json!({
+                "id": 1, "box": [0.2, 0.3, 0.8, 0.32], "text": "앞뒤문단 B34",
+                "native_body": true,
+            })).unwrap();
+            editor.start_text(editor.objects[0].target, Some(1));
+            frame(&ctx, &mut editor, size, vec![]);
+            frame(&ctx, &mut editor, size, vec![
+                Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("한".into())),
+            ]);
+            assert!(editor.text.as_ref().unwrap().history.composing());
+
+            let mut events = vec![
+                Event::Ime(ImeEvent::Disabled), Event::Ime(ImeEvent::Commit("한".into())),
+            ];
+            if !commit_in_enter_frame {
+                assert!(frame(&ctx, &mut editor, size, std::mem::take(&mut events)).1.is_none());
+            }
+            events.extend(doc_key(Key::Enter, Modifiers::NONE));
+            events.extend([Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("ㄱ".into()))]);
+            let mut command = frame(&ctx, &mut editor, size, events).1;
+            if commit_in_enter_frame {
+                assert!(command.is_none());
+                command = frame(&ctx, &mut editor, size, vec![]).1;
+            }
+            let Some(Command::Page(request)) = command else {
+                panic!("Enter must split the paragraph before the next IME composition");
+            };
+            assert_eq!(request["operation"], "hangul_text_break");
+            assert_eq!(request["selection"], json!([2, 2]));
+            assert_eq!(request["text_edit"]["text"], "앞한뒤문단 B34");
+
+            assert!(frame(&ctx, &mut editor, size, vec![
+                Event::Ime(ImeEvent::Disabled), Event::Ime(ImeEvent::Commit("글".into())),
+            ]).1.is_none());
+            let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
+            editor.update_background(&ctx, &json!({
+                "page": 1, "count": 1, "edit_digest": "split", "width": 612, "height": 792,
+                "objects": [
+                    {"id": 1, "box": [0.2, 0.3, 0.8, 0.32], "text": "앞한", "native_body": true},
+                    {"id": 2, "box": [0.2, 0.33, 0.8, 0.35], "text": "뒤문단 B34", "native_body": true},
+                ],
+                "selected": {"id": 2}, "hangul_selection": [0, 0], "undo": true,
+            }), Some(page)).unwrap();
+            for _ in 0..2 {
+                assert!(frame(&ctx, &mut editor, size, vec![]).1.is_none());
+            }
+            let edit = editor.text.as_ref().unwrap();
+            assert_eq!(edit.target.id, 2);
+            assert_eq!(edit.value, "글뒤문단 B34");
+            assert!(!edit.history.composing());
+            assert_eq!(editor.selection(&ctx), Some([1, 1]));
+        }
+    }
+
+    #[test]
     #[ignore = "requires document renderers and a fresh synthetic DOCVERS_DB"]
     fn vertical_key_inputs_survive_same_format_save_and_reopen() {
         use std::{path::{Path, PathBuf}, process::Command as Process, time::Duration};
