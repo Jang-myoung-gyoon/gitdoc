@@ -202,3 +202,15 @@ python -B qa/perf/measure_engine_separation.py --output /tmp/gitdoc-engine-separ
 - 저장·검토의 동일 사건 4건을 기준과 후보에서 각각 9회 번갈아 실행했다. 매번 새 합성 홈·DB·캐시 경로를 썼고 운영체제 파일 캐시는 유지했다. 기준 p50/p95는 1.842/2.501초, 후보는 2.541/3.134초였다. 후보 9회 모두 가드 차단 시도는 0건이었다. 같은 기기에서 다른 검증도 실행 중이었다. 전체 제품 검사 전후 백분위는 성공한 전체 표본을 확보한 뒤 산출한다. [실행별 시간과 가드 원자료](../../qa/perf/engine-separation/native-descendant-revision-timings.json)
 - 격리 SQLite만 별도로 9회 실행했을 때 p50/p95는 0.138/0.149초였다. 각 명령에서 같은 계약 사례 7개와 계약 변이를 확인했다. macOS Rust 데스크톱 기본 검사 139건과 업데이트 검사 3건도 링크 검사와 함께 통과했고 차단 시도는 0건이었다. [SQLite 시간과 Rust 실행 기록](../../qa/perf/engine-separation/native-descendant-recheck.json)
 - 이 검증의 작업 기준은 `d2ec5088f3c9a54f79a941e61147dabe5be8bc63`이다. 로컬에서 확인한 `origin/main`은 `7f7df7726dc4ca6e6af4636beef5c4062f264afb`이고 공통 조상은 `58b6a0387059214d3bd2e0ad3d741fa3d36f2706`이다. 최신 main과의 통합 검증은 그래프에서 이어간다.
+
+## main 8998179 병합과 배포 전 검사 실패 대조
+
+후보 `8a39c4c1e33a59387e2ef1f38456a2d298602026`에 `origin/main` `8998179eebe4675bc79f4dcb56bb919c99cd32e0`을 병합한 `7628dc4`의 소스를 대조했다. 이 절의 내용은 소스 확인 결과이며, 병합 트리의 검사 실행은 그래프 검증에서 확인한다.
+
+| 기록된 실패 | 원인 | 병합 트리의 상태 |
+| --- | --- | --- |
+| `test_docx_commands.DocxCommandTests.test_bridge_round_trip_with_renderer` | 브리지의 `OPERATIONS`가 import 시점의 `set_desktop_review`를 보관해 저장소 더블을 우회했다. | `document_repository`가 `OPERATIONS` 항목도 교체한다. `RepositoryDoubleEntrypointTests.test_desktop_review_operation_sets_the_policy_and_rejects_other_values`에서 확인한다. |
+| `test_legacy_word_structure.LegacyWordTests.test_cli_links_live_fields_and_notes` | CLI 모듈이 직접 import한 `initialize`가 교체 대상에서 빠졌다. | CLI 모듈도 교체한다. `RepositoryDoubleEntrypointTests.test_cli_registers_and_lists_a_document`에서 확인한다. |
+| `test_version_reader.RustParityTests`, `test_hangul_native_draft.NativeDraftFrames`, `test_revision_transactions`의 `test_experimental_rust_snapshots_reopen_in_both_readers` | 실제 엔진을 사용하는 검사로, `tests/`에서 격리 계약으로 옮겼다. 첨부된 실행 로그에는 이 세 항목의 실행이나 오류 출력이 없고, 수집된 검사는 모두 `OK`로 끝났다. | [Python 검사 ID 대조](../../qa/perf/engine-separation/python-case-inventory.json)의 새 경로에서 실행해야 한다. Rust 읽기 엔진 또는 rhwp와 네이티브 워커가 없으면 클래스 전체를 건너뛰므로, 건너뜀은 통과 근거가 아니다. |
+
+`test_hangul_paragraph_break.py`의 구조 검사는 제품 검사에 남아 있다. 저장·재열기 검사는 `hangul_regressions/test_hangul_paragraph_roundtrip.py`로 옮겼다. main에서 바뀐 `final_data()` 비교와 실행 취소·다시 실행의 캐럿 하위 검사가 새 파일에 포함된 것을 확인했다. 두 파일의 차이는 import 정리와 저장소 더블 적용이다.
