@@ -3259,6 +3259,7 @@
       ],
       "source_evidence": [
         "src/gitdoc/adapters/documents/odt.py#edit_odt",
+        "src/gitdoc/adapters/documents/odt_preview.py#odt_reader_preview",
         "apps/desktop/native/src/office_editor.rs",
         "apps/desktop/native/src/screen.rs"
       ],
@@ -3266,7 +3267,7 @@
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["tests/test_odt_native_text.py"],
+      "regression_sources": ["tests/test_odt_native_text.py", "tests/test_odt_native_preview.py"],
       "backlog": {
         "owner": "verification",
         "automation_task": "ODT 내장 읽기 경로에서 macOS와 Windows 설치본별로 화면·패키지·원본 보존, 저장 차단 및 변환 미호출 증거를 수집한다."

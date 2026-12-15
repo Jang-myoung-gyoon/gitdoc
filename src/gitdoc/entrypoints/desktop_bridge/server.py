@@ -36,6 +36,7 @@ from gitdoc.bootstrap import (
     reset_branch, resolve_view_branch, restore_revision, review_revision, save_document_edit, save_proposal,
     split_branch,
 )
+from gitdoc.adapters.documents.odt_preview import FOLDER as ODT_READER_FOLDER, odt_reader_preview
 from gitdoc.domain.layout import NATIVE_ENGINE, uses_hangul_layout
 from gitdoc.domain.revisions import require
 from gitdoc.entrypoints.formats import export_version, preview_version, preview_version_with_layout
@@ -217,7 +218,8 @@ def inspect_preview(record):
         if uses_hangul_layout(extension):
             path, layout = preview_version_with_layout(extension, record["sha256"], load)
         else:
-            native = docx_reader_preview(record["sha256"], load) if extension == "docx" else None
+            native = (docx_reader_preview(record["sha256"], load) if extension == "docx" else
+                      odt_reader_preview(record["sha256"], load) if extension == "odt" else None)
             path = native or page_path(record)
         dimensions = page_dimensions(path)
         ratios = [height / width if width > 0 and 0 < height / width < 100 else 1.4
@@ -241,7 +243,8 @@ def font_raster_folder():
 
 def cached_preview_pdf(path):
     cache = CACHE.resolve()
-    return path.suffix == ".pdf" and path.parent in (cache, cache / "docx-rust", cache / "hangul-native")
+    return path.suffix == ".pdf" and path.parent in (cache, cache / "docx-rust", cache / "hangul-native",
+                                                     cache / ODT_READER_FOLDER)
 
 
 def font_raster(path, number, doc=None, version=None):

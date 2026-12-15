@@ -125,11 +125,12 @@ def scenario(job, name, fixture, bridge):
     ]
     if allowed:
         actions.append(
-            "내장 ODT 읽기 화면이 제공되면 제목과 끝 문단, 파란색 굵은 숫자, PNG와 책갈피 이동을 기록한다. "
-            "화면을 확인할 수 없으면 해당 항목을 미검증으로 기록하고 편집을 계속한다."
+            "내장 ODT 읽기 화면에서 제목과 끝 문단, 파란색 굵은 숫자, PNG와 책갈피 이동을 기록한다. "
+            "render_trace에 이 버전의 odt_native_preview(ok, converter none) 이벤트가 있고 convert 이벤트가 없는지 확인한다."
         )
     actions.extend([input_action, "수정안 저장을 눌러 화면의 결과와 버전 목록을 기록한다."])
-    outcome = {"version_count": 2 if allowed else 1, "external_converter_calls": 0}
+    outcome = {"version_count": 2 if allowed else 1, "external_converter_calls": 0,
+               "reader_preview": "odt_native_preview"}
     if allowed:
         actions.extend([
             "문서함으로 돌아간 뒤 버전 목록에서 새 버전과 시작 버전을 각각 다시 연다. "
