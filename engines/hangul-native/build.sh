@@ -111,6 +111,19 @@ assert split.count(old) == 1
 split = split.replace(old, """            if preserve_left_origin { new_para_idx } else { para_idx },
             Some(new_para_idx..new_para_idx + 1),
 """)
+old = """        crate::renderer::composer::recalculate_section_vpos(
+            &mut self.document.sections[section_idx].paragraphs,
+"""
+assert split.count(old) == 1, "rhwp split flow update differs from v0.9.0"
+split = split.replace(old, """        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+        // An explicit page start owns its saved origin, even when the source
+        // encodes cumulative coordinates. Keep the next page's own rows intact.
+        let reflow_end = self.editor_break_window.as_ref()
+            .and_then(|window| window.following.map(|(_, paragraph)| paragraph))
+            .unwrap_or(paragraphs.len());
+        crate::renderer::composer::recalculate_section_vpos(
+            &mut paragraphs[..reflow_end],
+""")
 path.write_text(prefix + split + suffix)
 path = workspace / "src/renderer/composer/line_breaking.rs"
 source = path.read_text()
@@ -239,21 +252,22 @@ source = source[:start] + """                let run = |range, endnote_deferral|
                         && Self::editor_break_profile_is_local(para_src, &self.styles, self.dpi)
                 });
                 if let Some(window) = window {
-                    let reuse_following = window.following_is_stable(para_src);
-                    let end = if reuse_following { window.next_paragraph } else { para_src.len() };
+                    let end = window.following.map_or(para_src.len(), |(_, paragraph)| paragraph);
                     let mut changed = run(Some((window.first_paragraph, end)), EndnoteDeferral::None)?;
                     crate::diagnostics::perf_counters::record_editor_typeset_pages(changed.pages.len());
-                    let converged = reuse_following && changed.pages.last().is_some_and(|page| {
-                        page.column_contents.iter().any(|column| !column.items.is_empty())
+                    let following_page = window.following.map(|(page, _)| page).filter(|_| {
+                        changed.pages.last().is_some_and(|page| {
+                            page.column_contents.iter().any(|column| !column.items.is_empty())
+                        })
                     });
-                    if reuse_following && !converged {
+                    if window.following.is_some() && following_page.is_none() {
                         // An empty final page might be shared with the next hard break.
                         // Let the ordinary solver resolve that boundary.
                         changed = run(Some((window.first_paragraph, para_src.len())), EndnoteDeferral::None)?;
                         crate::diagnostics::perf_counters::record_editor_typeset_pages(changed.pages.len());
                     }
                     self.editor_break_prefix = window.first_page as u32;
-                    window.join(&self.pagination[idx], changed, converged)
+                    window.join(&self.pagination[idx], changed, following_page)
                 } else {
                     let result = run(None, endnote_deferral)?;
                     crate::diagnostics::perf_counters::record_editor_typeset_pages(result.pages.len());
@@ -304,6 +318,10 @@ source = path.read_text()
 marker = "        for (para_idx, para) in paragraphs.iter().enumerate() {"
 assert source.count(marker) == 1
 source = source.replace(marker, """        let (start, end) = self.editor_paragraph_range.get().unwrap_or((0, paragraphs.len()));
+        if start != 0 {
+            // Resume in the same empty page state as the explicit break in a full run.
+            st.push_new_page_with_storage(storage)?;
+        }
         for (para_idx, para) in paragraphs.iter().enumerate().take(end).skip(start) {""")
 path.write_text(source)
 path = workspace / "src/renderer/skia/renderer.rs"

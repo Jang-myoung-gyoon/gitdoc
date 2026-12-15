@@ -3,6 +3,7 @@
 from contextlib import closing
 import hashlib
 import io
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -180,6 +181,8 @@ class DesktopParagraphBreakTests(unittest.TestCase):
             with open_package(template) as archive:
                 root = parse_part(archive, SECTION)
                 first = root.find(HANGUL + "p")
+                # rhwp fills missing rows with cumulative vertical positions.
+                # An explicit page break stays independent of that coordinate system.
                 for segments in first.findall(HANGUL + "linesegarray"):
                     first.remove(segments)
                 if short:
@@ -209,7 +212,7 @@ class DesktopParagraphBreakTests(unittest.TestCase):
 
         def frame_payload(frame):
             meta, _, pixels = frame
-            return meta["geometry"], meta["glyphs"], meta["caret"], pixels
+            return meta["geometry"], meta["glyphs"], meta["fragments"], meta["caret"], pixels
 
         def guard(frame):
             meta, _, pixels = frame
@@ -226,7 +229,7 @@ class DesktopParagraphBreakTests(unittest.TestCase):
             return glyph, Image.frombytes("RGBA", (width, height), pixels).crop(region).tobytes()
 
         for extension in ("hwp", "hwpx"):
-            for offset, overflow in ((body.index("뒤"), False), (len(body), False), (body.index("뒤"), True)):
+            for overflow, offset in product((False, True), (body.index("뒤"), len(body))):
                 with self.subTest(format=extension, offset=offset, overflow=overflow), closing(
                         NativeHangul(executable)) as worker:
                     source = fixture(extension, short=overflow)
@@ -252,10 +255,12 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                     self.assertEqual(selected[0]["caretPage"], destination - 1)
                     self.assertEqual(selected[0]["geometry"]["pageCount"], count)
                     self.assertTrue(selected[0]["caret"]["rects"])
+                    self.assertEqual(selected[0]["revision"], worker.revision)
                     pages = [worker.render(page, False, passive=True) for page in (1, 2, 3)]
                     for before, after in zip(protected, pages):
                         before[0]["geometry"]["pageCount"] = count
                         self.assertEqual(frame_payload(after), frame_payload(before))
+                        self.assertEqual(after[0]["revision"], worker.revision)
                         self.assertEqual(after[0]["treeBuilds"], 0)
                         self.assertEqual(after[0]["timings"]["rasterPixels"], 0)
                     pages.extend(selected if page == destination else worker.render(page, False)
