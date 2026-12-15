@@ -2376,8 +2376,7 @@ class PagedEditor:
             start, end = first + start, first + end
             # Enter leaves the caret at the start of the new paragraph, on its page.
             follow_hangul = hwp_id(section, paragraph + 1), 0
-            candidate = (None if text_edit else
-                         self.native_paragraph_break(pending, identity, start, end, number, follow_hangul))
+            candidate = self.native_paragraph_break(pending, identity, start, end, number, follow_hangul)
             if candidate is None:
                 updated = self.split_paragraph(pending, section, paragraph, start, end)
             else:
@@ -2580,9 +2579,13 @@ class PagedEditor:
             result["text_backend"] = "native-rhwp" if self.native_text_applied else "legacy"
         if hangul_break:
             result["break_backend"] = break_backend
+            result["break_render_backend"] = "native-rhwp" if result.get("native_frame") else "pdf"
+            render_trace.record("hangul_enter_revision", 0, version=render_trace.version(result["edit_digest"]),
+                                page=result["page"], edit_backend=break_backend,
+                                render_backend=result["break_render_backend"])
             metrics = (result.get("native_frame") or {}).get("edit") or {}
             prefix = metrics.get("reusedPrefixPages") if break_frame else None
-            if prefix:
+            if prefix and not text_edit:
                 result["hangul_reuse_prefix"] = {
                     "base": previous_key, "pages": prefix,
                 }
@@ -2915,16 +2918,26 @@ class PagedEditor:
         """Edit the loaded rhwp document and validate its checkpoint before publishing."""
         if not getattr(self.native, "paragraph_break", False):
             return None
-        selected = self.native_selected({"id": identity}, source, body=True)
-        if selected is None or not selected.get("native_body"):
-            return None
         section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
-        original = self.texts[section, paragraph]
-        if not 0 <= start <= end <= len(original) or "\n" in original:
+        address = (section, paragraph)
+        key = hashlib.sha256(source).hexdigest()
+        pending_text = self.native_text_applied and self.native.digest == key and key in self.native_expected
+        if pending_text:
+            original = self.native_expected[key].get(address)
+        elif key == self.current_key and (self.native_selected({"id": identity}, None, body=True) or {}).get("native_body"):
+            original = self.texts.get(address)
+        else:
             return None
-        before = self.hwp_move_xml if self.extension == "hwp" else source
+        if original is None or not 0 <= start <= end <= len(original) or "\n" in original:
+            return None
         with render_trace.span("hangul_native_break", extension=self.extension) as trace:
             try:
+                before = self.hwp_move_xml if self.extension == "hwp" else source
+                if pending_text and self.extension == "hwp":
+                    with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                        pending = Path(work) / "pending.hwp"
+                        pending.write_bytes(source)
+                        before = hangul_xml(pending)
                 # The old worker has no split opcode. Its compatibility route is selected
                 # before sending an edit, so a preview can still use that worker to render.
                 if split_plan(before, section, paragraph, start) != original:
@@ -2932,26 +2945,28 @@ class PagedEditor:
                 checkpoint = self.native.edit("paragraphBreak", identity, original, start, end, insert="")
                 trace.update(typeset_pages=self.native.last_edit.get("typesetPages"),
                              edit_ms=self.native.last_edit.get("editMs"),
+                             mutation_ms=self.native.last_edit.get("mutationMs"),
+                             checkpoint_ms=self.native.last_edit.get("checkpointMs"),
                              reused_prefix_pages=self.native.last_edit.get("reusedPrefixPages"),
                              layout_update=self.native.last_edit.get("layoutUpdate"))
                 if self.extension == "hwp":
                     verify_hwp_streams(source, io.BytesIO(checkpoint), section)
                 else:
-                    verify_split(before, checkpoint, section, paragraph, start, end=end)
                     # Preserve original HWPX parts and stable IDs using the package editor.
-                    checkpoint = split_hwpx(source, section, paragraph, start, end)
+                    checkpoint = split_hwpx(source, section, paragraph, start, end, laid_out=checkpoint)
                 self.native.digest = hashlib.sha256(checkpoint).hexdigest()
                 with render_trace.span("hangul_break_render", extension=self.extension) as render:
                     frame = self.native_frame(checkpoint, number, self.native.digest, follow)
                     meta, catalog, _ = frame
                     render.update(page=meta["geometry"]["page"] + 1, tree_builds=meta["treeBuilds"],
-                                  glyph_ms=meta["timings"]["glyphMs"], raster_ms=meta["timings"]["rasterMs"])
+                                  layout_ms=meta["timings"]["layoutMs"], glyph_ms=meta["timings"]["glyphMs"],
+                                  raster_ms=meta["timings"]["rasterMs"], catalog_ms=meta["timings"]["catalogMs"])
                 if "caretPage" not in meta or not (meta.get("caret") or {}).get("rects"):
                     raise ValueError(HANGUL_BREAK_TARGET)
                 if self.extension == "hwp":
                     verify_split(before, catalog, section, paragraph, start, end=end)
                 return checkpoint, frame
-            except (OSError, ValueError, TypeError, KeyError, BadZipFile, etree.XMLSyntaxError):
+            except (OSError, ValueError, TypeError, KeyError, BadZipFile, PreviewError, etree.XMLSyntaxError):
                 trace["fallback"] = True
                 self.reset_hangul_worker()
                 return None

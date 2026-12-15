@@ -69,6 +69,49 @@ assert local.count(old) == 1
 local = local.replace(old, r'\"charOffset\":{},\"documentPaginationPending\":{},\"flowChanged\":{},\"layoutReused\":{}",')
 local = local.replace("            flow_changed\n", "            flow_changed,\n            layout_reused\n")
 path.write_text(prefix + local + suffix)
+source = path.read_text()
+start = source.index("    pub fn split_paragraph_native(")
+end = source.index("        if section_idx >=", start)
+signature = source[start:end]
+source = source[:start] + signature + """        self.split_paragraph_with_layout(section_idx, para_idx, char_offset, restore_meta, false)
+    }
+
+""" + signature.replace("pub fn split_paragraph_native(", "pub(crate) fn split_paragraph_with_layout(").replace(
+    "        restore_meta: Option<ParaMeta>,\n", "        restore_meta: Option<ParaMeta>,\n        preserve_body_rows: bool,\n"
+) + source[end:]
+old = "        // 문단 분리\n        let mut new_para ="
+assert source.count(old) == 1, "rhwp paragraph split differs from v0.9.0"
+source = source.replace(old, """        let preserved_rows = preserve_body_rows
+            .then(|| self.editor_break_rows(section_idx, para_idx, char_offset))
+            .flatten();
+        // 문단 분리
+        let mut new_para =""")
+start = source.index("        let preserved_rows = preserve_body_rows")
+end = source.index("        for _ in 0..2 {", start)
+prefix, split, suffix = source[:start], source[start:end], source[end:]
+old = """        self.reflow_paragraph(section_idx, para_idx);
+        self.reflow_paragraph(section_idx, new_para_idx);
+"""
+assert split.count(old) == 1
+split = split.replace(old, """        let [left, right] = preserved_rows.unwrap_or_default();
+        let preserve_left_origin = !left.0.is_empty();
+        for (index, (rows, metrics)) in [(para_idx, left), (new_para_idx, right)] {
+            if rows.is_empty() {
+                self.reflow_paragraph(section_idx, index);
+            } else {
+                self.document.sections[section_idx].paragraphs[index]
+                    .replace_line_segs_with_space_metrics(rows, metrics);
+            }
+        }
+""")
+old = """            para_idx,
+            Some(new_para_idx..new_para_idx + 1),
+"""
+assert split.count(old) == 1
+split = split.replace(old, """            if preserve_left_origin { new_para_idx } else { para_idx },
+            Some(new_para_idx..new_para_idx + 1),
+""")
+path.write_text(prefix + split + suffix)
 path = workspace / "src/renderer/composer/line_breaking.rs"
 source = path.read_text()
 start = source.index("pub(crate) fn recalculate_section_vpos(")
@@ -171,6 +214,7 @@ old = """        self.invalidate_page_tree_cache();
 assert source.count(old) == 1
 source = source.replace(old, """        let editor_break = self.editor_break_window.take();
         if editor_break.is_none() {
+            self.editor_break_prefix = 0;
             self.invalidate_page_tree_cache();
         }
         let issue2424_invalidate_elapsed""")
@@ -185,7 +229,7 @@ end = source.index("            };\n" + marker, start)
 call = source[start:end].rstrip()
 assert call.endswith(")?")
 call = call[:-1]
-source = source[:start] + """                let run = |range| {
+source = source[:start] + """                let run = |range, endnote_deferral| {
                     typesetter.editor_paragraph_range.set(range);
 """ + "\n".join("    " + line for line in call.splitlines()) + """
                 };
@@ -197,7 +241,7 @@ source = source[:start] + """                let run = |range| {
                 if let Some(window) = window {
                     let reuse_following = window.following_is_stable(para_src);
                     let end = if reuse_following { window.next_paragraph } else { para_src.len() };
-                    let mut changed = run(Some((window.first_paragraph, end)))?;
+                    let mut changed = run(Some((window.first_paragraph, end)), EndnoteDeferral::None)?;
                     crate::diagnostics::perf_counters::record_editor_typeset_pages(changed.pages.len());
                     let converged = reuse_following && changed.pages.last().is_some_and(|page| {
                         page.column_contents.iter().any(|column| !column.items.is_empty())
@@ -205,13 +249,13 @@ source = source[:start] + """                let run = |range| {
                     if reuse_following && !converged {
                         // An empty final page might be shared with the next hard break.
                         // Let the ordinary solver resolve that boundary.
-                        changed = run(Some((window.first_paragraph, para_src.len())))?;
+                        changed = run(Some((window.first_paragraph, para_src.len())), EndnoteDeferral::None)?;
                         crate::diagnostics::perf_counters::record_editor_typeset_pages(changed.pages.len());
                     }
                     self.editor_break_prefix = window.first_page as u32;
                     window.join(&self.pagination[idx], changed, converged)
                 } else {
-                    let result = run(None)?;
+                    let result = run(None, endnote_deferral)?;
                     crate::diagnostics::perf_counters::record_editor_typeset_pages(result.pages.len());
                     result
                 }
@@ -235,12 +279,14 @@ assert source.count(marker) == 1
 source = source.replace(marker, marker + """    editor_break_window: Option<queries::rendering::EditorBreakWindow>,
     editor_break_prefix: u32,
 """, 1)
-marker = "            para_offset: Vec::new(),\n"
-assert source.count(marker) == 1
-source = source.replace(marker, marker + """            editor_break_window: None,
-            editor_break_prefix: 0,
-""", 1)
 path.write_text(source)
+for initializer in (path, workspace / "src/document_core/commands/document.rs"):
+    source = initializer.read_text()
+    marker = "            para_offset: Vec::new(),\n"
+    assert source.count(marker) == 1, f"rhwp DocumentCore initializer changed: {initializer.name}"
+    initializer.write_text(source.replace(marker, marker + """            editor_break_window: None,
+            editor_break_prefix: 0,
+"""))
 path = workspace / "src/renderer/typeset.rs"
 source = path.read_text()
 marker = "    section_column_spacing_hu: std::cell::Cell<Option<i32>>,\n"

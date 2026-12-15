@@ -532,7 +532,7 @@ impl Editor {
                     !taken
                 });
                 self.docx_selection.hangul_break = taken;
-                if taken && crate::bridge::tracing() {
+                if taken && crate::bridge::tracing() && self.hangul_enter_started.is_none() {
                     self.hangul_enter_started = Some(std::time::Instant::now());
                 }
             });

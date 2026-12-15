@@ -103,6 +103,37 @@ class SplitStructureTests(unittest.TestCase):
         self.assertEqual("".join(char for char, _ in chars), "첫 줄\n둘째 줄")
         verify_split(before, split_hwpx(before, 0, 0, 4, 4), 0, 0, 4)
 
+    def test_enter_checkpoint_preserves_stored_rows_and_stable_paragraph_ids(self):
+        from editing import open_package, parse_part, rewrite_package
+
+        layout = HANGUL + "linesegarray"
+
+        def with_rows(data, positions):
+            with open_package(data) as archive:
+                root = parse_part(archive, SECTION)
+                for item, rows in zip(root.findall(HANGUL + "p"), positions, strict=True):
+                    lines = etree.SubElement(item, layout)
+                    for offset, position in rows:
+                        etree.SubElement(lines, HANGUL + "lineseg", textpos=str(offset), vertpos=str(position),
+                                         vertsize="1234", textheight="1100", baseline="940")
+                return rewrite_package(archive, {SECTION: root})
+
+        source = with_rows(package([("0", [("1", "가😀A12뒤")]), ("0", [("0", "다음 S90")])]),
+                           [[(0, 200), (4, 1800)], [(0, 3400)]])
+        result = split_hwpx(source, 0, 0, 6, 6)
+        original, _, following = sections(result)[1][0].findall(HANGUL + "p")
+        self.assertEqual([row.get("vertpos") for row in original.find(layout)], ["200", "1800"])
+        self.assertEqual(following.get("id"), "1")
+
+        worker_output = with_rows(package([("0", [("1", "가😀A")]), ("0", [("1", "12뒤")]),
+                                           ("0", [("0", "다음 S90")])]),
+                                  [[(0, 200)], [(0, 1750)], [(0, 3450)]])
+        result = split_hwpx(source, 0, 0, 3, 3, laid_out=worker_output)
+        paragraphs = sections(result)[1][0].findall(HANGUL + "p")
+        self.assertEqual([item.get("id") for item in paragraphs], ["0", "2", "1"])
+        self.assertEqual([item.find(layout)[0].get("vertpos") for item in paragraphs], ["200", "1750", "3450"])
+        self.assertEqual([item.find(layout)[0].get("baseline") for item in paragraphs], ["940"] * 3)
+
     def test_paragraph_with_inline_tab_or_bad_caret_is_not_split(self):
         data = package([("0", [("0", "가나")])])
         with self.assertRaises(ValueError):
@@ -132,6 +163,7 @@ class DesktopParagraphBreakTests(unittest.TestCase):
         from desktop.exporting import convert_format
         from desktop.hangul_native import NativeHangul, hwp_id, native_worker
         from editing import open_package, parse_part, rewrite_package
+        from PIL import Image
         from preview import PreviewError, rhwp_command
 
         executable = native_worker()
@@ -179,6 +211,20 @@ class DesktopParagraphBreakTests(unittest.TestCase):
             meta, _, pixels = frame
             return meta["geometry"], meta["glyphs"], meta["caret"], pixels
 
+        def guard(frame):
+            meta, _, pixels = frame
+            glyph = next(item for item in meta["glyphs"] if item["text"] == "넷째 페이지")
+            width, height = meta["width"], meta["height"]
+            page = meta["geometry"]["tree"]["bbox"]
+            boxes = [bounds for _, bounds in glyph["boxes"]]
+            region = (
+                max(0, int(min(box[0] for box in boxes) * width / page["w"]) - 1),
+                max(0, int(min(box[1] for box in boxes) * height / page["h"]) - 1),
+                int(max(box[0] + box[2] for box in boxes) * width / page["w"]) + 2,
+                int(max(box[1] + box[3] for box in boxes) * height / page["h"]) + 2,
+            )
+            return glyph, Image.frombytes("RGBA", (width, height), pixels).crop(region).tobytes()
+
         for extension in ("hwp", "hwpx"):
             for offset, overflow in ((body.index("뒤"), False), (len(body), False), (body.index("뒤"), True)):
                 with self.subTest(format=extension, offset=offset, overflow=overflow), closing(
@@ -195,6 +241,7 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                             self.fail("short page did not overflow")
                     self.assertEqual(load(worker, extension, source), 6)
                     protected = [worker.render(page, False, passive=True) for page in (1, 2, 3)]
+                    old_page = worker.render(4, False)
                     worker.edit("paragraphBreak", hwp_id(0, 4 + padding), body, offset, offset, insert="")
                     self.assertEqual(worker.last_edit["reusedPrefixPages"], 3)
                     self.assertEqual(worker.last_edit["typesetPages"], 2 if overflow else 1)
@@ -213,6 +260,8 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                         self.assertEqual(after[0]["timings"]["rasterPixels"], 0)
                     pages.extend(selected if page == destination else worker.render(page, False)
                                  for page in range(4, count + 1))
+                    # The paragraph at the top of the edited page never moves.
+                    self.assertEqual(guard(old_page), guard(pages[3]))
 
                     reference = [worker.render(1, False, reference_layout=True)]
                     reference.extend(worker.render(page, False, caret if page == destination else None)
@@ -247,7 +296,12 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                 set_text_with_breaks(etree.SubElement(run, HANGUL + "t"), value)
             hwpx = rewrite_package(archive, {SECTION: root})
         bold = body.index("굵은글")
-        hwpx = format_paragraph(hwpx, 0, 1, "bold", True, selection=(bold, bold + 3), original=body)
+        for effect, value, span in (
+            ("bold", True, (bold, bold + 3)), ("italic", True, (bold, bold + 3)),
+            ("underline", True, (bold, bold + 3)), ("size", 18, (bold, bold + 3)),
+            ("color", "3145A6", (caret, caret + 3)),
+        ):
+            hwpx = format_paragraph(hwpx, 0, 1, effect, value, selection=span, original=body)
 
         def structure(path):
             xml = hangul_xml(path)

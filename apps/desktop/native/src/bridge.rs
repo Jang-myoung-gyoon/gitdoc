@@ -67,6 +67,7 @@ pub(crate) fn trace_frame(name: &str, value: &Value, ms: f64) {
         "request": value["trace"]["request"], "name": name, "ms": ms, "end_wall_ms": end_wall_ms,
         "version": version, "page": value["page"], "draft_generation": value["draft_generation"], "process": "shell",
         "sequence": value["request_sequence"], "break_backend": value["break_backend"],
+        "break_render_backend": value["break_render_backend"],
     });
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let line = format!("{event}\n");

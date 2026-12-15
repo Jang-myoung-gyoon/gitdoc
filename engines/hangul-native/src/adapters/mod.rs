@@ -429,7 +429,9 @@ impl Session {
         if edit.first < edit.last {
             edit.apply(&mut self.doc)?;
         }
-        let prefix = self.doc.editor_split_body_paragraph(section, paragraph, edit.first)?;
+        let prefix = self.doc.editor_split_body_paragraph(
+            section, paragraph, edit.first, edit.first == edit.last,
+        )?;
         let paragraphs = &self.doc.document().sections[section].paragraphs;
         let left = &paragraphs[paragraph];
         let right = &paragraphs[paragraph + 1];
@@ -1126,6 +1128,7 @@ impl Worker {
         let deferred = request["deferExport"] == true;
         let typeset_pages =
             rhwp::diagnostics::perf_counters::thread_editor_typeset_pages() - typeset_before;
+        let mutation_time = started.elapsed();
         let edited = if deferred {
             vec![]
         } else {
@@ -1137,11 +1140,14 @@ impl Worker {
             current.edited_doc_info = false;
             bytes
         };
-        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let elapsed = started.elapsed();
         Ok((
             json!({
                 "revision": current.revision, "pageCount": current.doc.page_count(),
-                "timings": {"editMs": elapsed, "exports": u32::from(!deferred), "typesetPages": typeset_pages,
+                "timings": {"editMs": elapsed.as_secs_f64() * 1000.0,
+                            "mutationMs": mutation_time.as_secs_f64() * 1000.0,
+                            "checkpointMs": if deferred { 0.0 } else { (elapsed - mutation_time).as_secs_f64() * 1000.0 },
+                            "exports": u32::from(!deferred), "typesetPages": typeset_pages,
                             "reusedPrefixPages": current.break_prefix_pages,
                             "layoutUpdate": current.layout_update},
             }),
