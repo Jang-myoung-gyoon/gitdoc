@@ -13,7 +13,7 @@ from prepare import FALLBACK, RECEIPT, configure_workspace, job_path, write_json
 CONTROLS = ("negative", "over-limit", "hangul-boundary", "ligature")
 
 
-def check(job, name):
+def check(job, name, *, body_edit_only=False):
     receipt = json.loads(job_path(job, RECEIPT).read_text(encoding="utf-8"))
     if receipt["status"] != "prepared":
         raise ValueError("Run the VM preparation hook before collecting fallback evidence")
@@ -31,11 +31,12 @@ def check(job, name):
     import preview
     import render_trace
 
-    report_path = job_path(job, f"evidence/docx-tracking/{name}/result.json")
+    report_name = "body-edit-result.json" if body_edit_only else "result.json"
+    report_path = job_path(job, f"evidence/docx-tracking/{name}/{report_name}")
     report_path.parent.mkdir(parents=True, exist_ok=True)
     doc, base = fixture["document_id"], fixture["base_version_id"]
     result = {"candidate": receipt["candidate"], "case": FALLBACK + name,
-              "fixture_sha256": fixture["sha256"], "errors": {}}
+              "document_id": doc, "base_version_id": base, "fixture_sha256": fixture["sha256"], "errors": {}}
 
     def collect(operation, run):
         render_trace.events(clear=True)
@@ -66,6 +67,8 @@ def check(job, name):
                 "image": capture(BytesIO(preview.preview_png(pdf, 1, prefer_pdfium=True)), "version-view.png")}
 
     def deck_open():
+        if bridge.detail(doc, fixture["branch"])["branch"]["head_id"] != base:
+            raise ValueError("Initial version is no longer the branch head. Capture Body Edit before any GUI save.")
         canvas = bridge.CanvasSession()
         try:
             opened = canvas.open(doc, fixture["branch"], base, 1)
@@ -95,9 +98,11 @@ def check(job, name):
         try:
             if preview.docx_layout_worker() is None:
                 result["errors"]["worker"] = "The candidate's gitdoc-pdf helper is missing"
-            collect("view", view)
+            if not body_edit_only:
+                collect("view", view)
             collect("deck_open", deck_open)
-            collect("original", verify_original)
+            if not body_edit_only:
+                collect("original", verify_original)
         finally:
             preview.CACHE = original_cache
 
@@ -110,8 +115,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job_dir", type=Path)
     parser.add_argument("case", choices=CONTROLS)
+    parser.add_argument("--body-edit-only", action="store_true", help="Collect only the initial Body Edit PNG")
     args = parser.parse_args()
-    return 0 if check(args.job_dir.resolve(strict=True), args.case) else 1
+    return 0 if check(args.job_dir.resolve(strict=True), args.case, body_edit_only=args.body_edit_only) else 1
 
 
 if __name__ == "__main__":
