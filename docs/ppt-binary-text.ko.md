@@ -17,7 +17,7 @@
 
 저장 전에 다시 연 파일을 원본과 비교한다. 바뀐 바이트가 편집한 문단 범위 안에만 있어야 한다. 파일 크기, 슬라이드 순서·ID·숨김 속성, 텍스트를 가린 문서 스트림 해시, 다른 스트림과 저장소가 모두 같아야 한다. 하나라도 다르면 저장을 중단한다.
 
-지원되는 입력에서 직접 저장 조건을 벗어난 편집은 기존 LibreOffice 변환 경로로 처리한다. 변환 전후의 같은 슬라이드에서 원래 텍스트가 한 곳씩 확인될 때만 편집을 적용한다. 파일이 QA 입력 조건을 벗어나거나 대상이 모호하면 원본과 기존 버전 이력을 보존한다. QA 경로에서 발급한 단락 ID는 변환본의 단락 번호와 구분된다. 설정을 바꾼 뒤에는 문서를 다시 열어 편집 대상을 선택한다.
+지원되는 입력에서 직접 저장 조건을 벗어난 편집은 기존 LibreOffice 변환 경로로 처리한다. 변환 전후의 같은 슬라이드에서 원래 텍스트가 한 곳씩 확인될 때만 편집을 적용한다. 새 버전을 기록하기 전에 변환 결과를 바이너리 PPT로 읽어 같은 순서에서 기대한 슬라이드 텍스트와 숨김 상태를 확인한다. 파일이 QA 입력 조건을 벗어나거나 대상이 모호하거나 저장본의 내용이 기대와 다르면 원본과 기존 버전 이력을 보존한다. QA 경로에서 발급한 단락 ID는 변환본의 단락 번호와 구분된다. 설정을 바꾼 뒤에는 문서를 다시 열어 편집 대상을 선택한다.
 
 ## 기본 활성화
 
@@ -40,15 +40,16 @@
 
 ## 회귀 검사 재개
 
-배정된 `origin/main`은 `58b6a0387059214d3bd2e0ad3d741fa3d36f2706`이며 PR #167의 병합 커밋 `fcdd8b9`와 XLSM 픽스처 수정 `9a7bc19`를 포함한다. 작업 환경에서 GitHub DNS 조회가 실패해 원격 HEAD는 배정된 참조를 사용했다. 리팩터링 이후 `editing.edit_presentation`에 편집을 연결했고, 데스크톱 브리지의 `edit_contents`, `edit`, `save_file`, `register`, `view`로 저장과 빈 캐시 재열기를 검증했다. 이전 후보의 검사 결과는 이번 판정에 사용하지 않았다.
+현재 카드의 배정된 `origin/main`은 `8998179eebe4675bc79f4dcb56bb919c99cd32e0`이다. 이 커밋에는 리팩터링 후 기준 `58b6a038`, PR #167의 병합 커밋 `fcdd8b9`, XLSM 픽스처 수정 PR #180의 병합 커밋 `7f7df77`이 포함된다. 작업 환경에서 GitHub DNS 조회가 실패해 배정된 참조에서 이력을 확인했다. 데스크톱 브리지의 `edit_contents`, `edit`, `save_file`, `register`, `view`가 편집, 버전 저장, 빈 캐시 재열기 검사의 진입점이다.
 
-격리된 합성 데이터베이스에서 아래 검사를 실행해 66건 중 62건이 통과했다. `tests/test_legacy_ppt.py`의 `ppt_bytes`와 `deck`은 숨김 슬라이드, 서식 레코드와 비대상 OLE 스트림을 갖는 합성 파일을 만든다. XLSM은 `tests/test_worksheet_desktop.py`의 `preservation_fixture`, `active_fixture` 및 빈 XLSM에 VBA 스트림을 추가한 픽스처를 사용한다. 설치본 카탈로그 케이스 ID는 `editor.slides.binary-ppt-text`다.
+`tests/test_legacy_ppt.py`의 `ppt_bytes`와 `deck`은 숨김 슬라이드, 서식 레코드와 비대상 OLE 스트림을 갖는 합성 파일을 만든다. XLSM은 `tests/test_worksheet_desktop.py`의 `preservation_fixture`, `active_fixture` 및 빈 XLSM에 VBA 스트림을 추가한 픽스처를 사용한다. 설치본 카탈로그 케이스 ID는 `editor.slides.binary-ppt-text`다. 통합 후보의 그래프 검증에서는 아래 검사를 우선 실행한다.
 
 ```sh
 qa_dir=$(mktemp -d)
 DOCVERS_DB="$qa_dir/synthetic.sqlite3" PYTHONPATH=.:tests:qa/release python -m unittest -v \
   test_legacy_ppt test_legacy_slides \
   test_office_text_edit_style_ranges.SlideRangePreservationTests test_presentation_edit \
+  test_office_text_edit_data_preservation.BlockFormTextPreservationTests \
   test_odp_native_edit test_revision_transactions test_revision_write_failures \
   test_worksheet_desktop.WorksheetDesktopTests.test_xlsm_save_copies_vba_and_preserves_adjacent_formula \
   test_worksheet_desktop.WorksheetDesktopTests.test_xlsm_roundtrip_preserves_vba_bytes_relationship_and_content_types \
@@ -56,4 +57,6 @@ DOCVERS_DB="$qa_dir/synthetic.sqlite3" PYTHONPATH=.:tests:qa/release python -m u
   test_catalog
 ```
 
-슬라이드 화면 검사 두 건은 격리된 Office 변환기와 픽스처 글꼴을 사용할 수 없어 건너뛰었다. PPTX 수명 주기 검사 한 건은 macOS가 변환기의 중첩 샌드박스 실행을 거부해 건너뛰었고, 버전 트랜잭션 검사 한 건은 빌드된 Rust 버전 리더가 필요해 건너뛰었다. 통합 커밋의 필수 CI와 macOS·Windows 설치본 검증은 남아 있으며 기본 활성화는 잠겨 있다.
+이전 `58b6a038` 기준 기록은 66건 중 62건 통과, 4건 건너뜀이다. 이번 후보의 회귀 검사, 필수 CI 및 macOS·Windows 설치본 검증은 그래프에서 실행한다. 이전 후보의 통과 결과는 재사용하지 않으며 설치본 증거가 기록되기 전까지 기본 비활성 상태를 적용한다.
+
+직전 그래프의 `python: full 3/4`에서는 `test_hangul_text_edit_preservation.HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property`의 HWP·HWPX `wrapped suffix`가 RGB 오차 `0.5972`로 한도 `0.2`를 넘었다. 배정된 `origin/main`과 카드의 한글 엔진 및 해당 테스트 소스가 같은 것을 확인했다. 최신 기준에서의 실행 결과는 아직 없다.

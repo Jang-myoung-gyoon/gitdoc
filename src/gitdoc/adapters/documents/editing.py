@@ -1627,7 +1627,9 @@ def edit_ppt_blocks(data, changes, metrics):
                       for number, section, *_, runs in office_blocks(archive, "pptx", include_empty=True)]
         remapped = legacy_ppt.remap_changes(deck, changes, blocks)
         updated = replace_office_blocks("pptx", converted, remapped, include_empty=True)
-        return convert_for_edit("pptx", "ppt", updated)
+        saved = convert_for_edit("pptx", "ppt", updated)
+        legacy_ppt.verify_fallback_save(data, saved, deck, changes)
+        return saved
     if metrics is not None:
         metrics.update(backend="ppt-native", scope=legacy_ppt.SCOPE, converter_calls=0)
     return updated

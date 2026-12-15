@@ -130,14 +130,15 @@ def ppt_bytes(slides, *, last_edit=0, token=0xE391C05F, vba=False, storage=None)
     return cfb(streams)
 
 
-def deck(long_text=False):
+def deck(long_text=False, *, body="Body line A", neighbor="Body line B", hidden=True, order=(0, 1, 2)):
     third = "Third ASCII" + (" padding" * 400 if long_text else "")
-    return ppt_bytes([
-        {"outline": [("Synthetic Title One", True), ("Body line A\rBody line B", True)],
+    slides = [
+        {"outline": [("Synthetic Title One", True), (f"{body}\r{neighbor}", True)],
          "boxes": [0, 1, ("Footer box", True, [rec(0x0FD8, bytes(4))])], "hidden": False},
-        {"outline": [("Hidden Slide Title", False)], "boxes": [0, ("Free text 둘", True)], "hidden": True},
+        {"outline": [("Hidden Slide Title", False)], "boxes": [0, ("Free text 둘", True)], "hidden": hidden},
         {"outline": [(third, long_text)], "boxes": [0]},
-    ])
+    ]
+    return ppt_bytes([slides[index] for index in order])
 
 
 EDITS = [{"id": NATIVE + 100002, "text": "Body line Z"}, {"id": NATIVE + 200002, "text": "Free text 셋"},
@@ -264,44 +265,46 @@ class DirectWriteTests(unittest.TestCase):
                 legacy_ppt.edit_blocks(original, [change])
 
 
-class FallbackTests(unittest.TestCase):
-    def converted(self):
-        presentation = Presentation()
-        texts = [["Synthetic Title One", "Body line A", "Body line B", "Footer box"],
-                 ["Hidden Slide Title", "Free text 둘"], ["Third ASCII"]]
-        for slide_texts in texts:
-            slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-            for text in slide_texts:
-                slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = text
-        output = io.BytesIO()
-        presentation.save(output)
-        return output.getvalue()
+def fallback_pptx():
+    presentation = Presentation()
+    texts = [["Synthetic Title One", "Body line A", "Body line B", "Footer box"],
+             ["Hidden Slide Title", "Free text 둘"], ["Third ASCII"]]
+    for slide_texts in texts:
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        for text in slide_texts:
+            slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = text
+    output = io.BytesIO()
+    presentation.save(output)
+    return output.getvalue()
 
+
+class FallbackTests(unittest.TestCase):
     def test_unsupported_edit_continues_with_existing_conversion(self):
         original = deck()
+        saved = deck(body="Body line A, longer")
         calls = []
 
         def convert(extension, target, data):
             calls.append((extension, target))
             if target == "pptx":
                 self.assertEqual(data, original)
-                return self.converted()
+                return fallback_pptx()
             blocks = {block["id"]: block["text"] for block in editable_office_blocks("pptx", data)}
             self.assertIn("Body line A, longer", blocks.values())
             self.assertIn("Synthetic Title One", blocks.values())
-            return b"converted-ppt"
+            return saved
 
         with patch.dict(os.environ, ENABLED), patch("editing.convert_for_edit", side_effect=convert):
             metrics = {}
             result = modify_document("ppt", original, {"operation": "edit_blocks", "changes": [
                 {"id": NATIVE + 100002, "text": "Body line A, longer"}]}, LIMIT, metrics=metrics)
-        self.assertEqual(result, b"converted-ppt")
+        self.assertEqual(result, saved)
         self.assertEqual(calls, [("ppt", "pptx"), ("pptx", "ppt")])
         self.assertEqual(metrics["backend"], "fallback")
         self.assertEqual(original, deck())
 
     def test_unmappable_fallback_refuses_to_save(self):
-        with patch.dict(os.environ, ENABLED), patch("editing.convert_for_edit", return_value=self.converted()):
+        with patch.dict(os.environ, ENABLED), patch("editing.convert_for_edit", return_value=fallback_pptx()):
             with self.assertRaisesRegex(ValueError, "원본은 그대로"):
                 modify_document("ppt", ppt_bytes([{"outline": [("Only native", True)], "boxes": [0]}]),
                                 {"operation": "edit_blocks", "changes": [{"id": NATIVE + 100001, "text": "Changed text"}]},
@@ -449,6 +452,30 @@ class DesktopSaveTests(unittest.TestCase):
         self.assertEqual((working_format, saved_format), ("pptx", "ppt"))
         self.assertEqual([block["text"] for block in editable_office_blocks("pptx", working_data)], [replacement])
         self.assert_original_only(doc, base, original, source)
+
+    def test_fallback_export_with_changed_slide_state_keeps_only_original_version(self):
+        source = deck()
+        original = self.case / "synthetic.ppt"
+        original.write_bytes(source)
+        doc = bridge.register(str(original), "Synthetic PPT")
+        with store.database(readonly=True) as db:
+            base = store.find_branch(db, doc, "main")["head_id"]
+        target = next(block for block in bridge.edit_contents(doc, base) if block["text"] == "Body line A")
+        replacement = "Body line A, longer"
+        changes = [{"id": target["id"], "text": replacement}]
+        converted = fallback_pptx()
+        for label, saved in (
+            ("unreadable", b"not a binary PPT"),
+            ("edit missing", source),
+            ("neighbor changed", deck(body=replacement, neighbor="Changed neighbor")),
+            ("hidden state changed", deck(body=replacement, hidden=False)),
+            ("order changed", deck(body=replacement, order=(2, 1, 0))),
+        ):
+            with self.subTest(label=label), patch("editing.convert_for_edit", side_effect=[converted, saved]) as convert:
+                with self.assertRaisesRegex(ValueError, "변환 저장본의 슬라이드와 편집값"):
+                    bridge.edit(doc, "main", base, {"operation": "edit_blocks", "changes": changes}, "PPT fallback")
+                self.assertEqual(convert.call_count, 2)
+                self.assert_original_only(doc, base, original, source)
 
     def test_ambiguous_fallback_creates_no_version_and_preserves_the_original(self):
         source = deck()

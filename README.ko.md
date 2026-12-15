@@ -320,7 +320,7 @@ HWP·HWPX의 문자 종류별 글꼴을 바꾸려면 본문 범위를 선택한 
 
 [office_oxide](https://github.com/yfedoseev/office_oxide)는 DOCX/PPTX의 호환되는 찾기·바꾸기에 사용합니다. 단락별 텍스트와 서식 변경, 셀 편집은 GitDoc이 문서 XML에 적용합니다. 여러 단락을 수정안 하나로 저장한 뒤 렌더링된 비교 화면에서 검토합니다. MCP에서는 `list_editable_blocks`로 단락을 조회하고 `edit_revision`에 `operation: edit_blocks`를 지정합니다.
 
-설치본 QA에서 `DOCVERS_PPT_NATIVE_TEXT=1`을 지정하면 지원 범위의 슬라이드 텍스트를 같은 바이트 길이로 바꿔 바이너리 PPT로 저장할 수 있습니다. 기본 활성화에는 macOS와 Windows 설치본 양쪽의 읽기·화면 비교·저장 증거가 필요합니다. [바이너리 PPT 지원 범위와 검증 절차](docs/ppt-binary-text.ko.md)
+설치본 QA에서 `DOCVERS_PPT_NATIVE_TEXT=1`을 지정하면 지원 범위의 슬라이드 텍스트를 같은 바이트 길이로 바꿔 바이너리 PPT로 저장할 수 있습니다. 변환 경로를 사용하는 편집은 저장본을 다시 읽어 슬라이드 텍스트·순서·숨김 상태를 확인한 뒤 새 버전으로 기록합니다. 기본 활성화에는 macOS와 Windows 설치본 양쪽의 읽기·화면 비교·저장 증거가 필요합니다. [바이너리 PPT 지원 범위와 검증 절차](docs/ppt-binary-text.ko.md)
 
 DOCX와 DOCM의 데스크톱 뷰어에서 **변경 추적 검토**를 열고 삽입·삭제 항목을 고른 뒤 **변경 수락** 또는 **변경 거절**을 선택하여 저장합니다. 본문 단락과 표 셀의 텍스트를 지원하며 이동과 서식 변경 같은 나머지 표시는 파일에 보존합니다. MCP에서는 `list_docx_tracked_changes`로 목록을 조회합니다. `edit_revision`에 `operation: resolve_docx_tracked_change`, 조회한 `id`를 `change_id`로, 수락이나 거절을 각각 `action: accept` 또는 `reject`로 전달하면 원래 형식으로 검토 대기 버전이 저장됩니다. 다음 변경을 검토하기 전에 최신 확정본의 목록을 다시 조회하세요.
 

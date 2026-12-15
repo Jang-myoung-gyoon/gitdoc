@@ -489,3 +489,25 @@ def remap_changes(deck, changes, converted_blocks):
             raise ValueError("PPT 단락을 변환한 편집본에서 찾을 수 없어 저장하지 않았습니다. 원본은 그대로 유지됩니다.")
         result.append(dict(change, id=matches[0]))
     return result
+
+
+def _visible_lines(deck, replacements):
+    slides = [[] for _ in deck.slides]
+    for block in deck.blocks:
+        text = replacements.get(block.id, block.text)
+        lines = (line.strip() for line in text.split("\n"))
+        slides[block.slide - 1].extend(filter(None, lines))
+    return [tuple(lines) for lines in slides]
+
+
+def verify_fallback_save(original, updated, deck, changes):
+    """Require the exported binary to reopen with the expected text and slide order."""
+    before = read_slides(original)
+    after = read_slides(updated)
+    replacements = {change["id"]: change["text"] for change in changes}
+    if (not before or not after or
+            [slide.hidden for slide in before] != [slide.hidden for slide in after] or
+            [slide.lines for slide in before] != _visible_lines(deck, {}) or
+            [slide.lines for slide in after] != _visible_lines(deck, replacements)):
+        raise ValueError("PPT 변환 저장본의 슬라이드와 편집값을 확인할 수 없어 저장하지 않았습니다. "
+                         "원본은 그대로 유지됩니다.")
