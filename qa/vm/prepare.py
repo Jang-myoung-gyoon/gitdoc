@@ -66,11 +66,8 @@ def prepare(job, request):
         "candidate": candidate,
         "status": "prepared",
         "database": database.relative_to(job).as_posix(),
-        "launch_environment": {
-            "DOCVERS_DB": str(database),
-            "GITDOC_RENDER_TRACE": str(trace),
-            NATIVE_TEXT_QA_FIXTURE: digest,
-        },
+        "render_trace": trace.relative_to(job).as_posix(),
+        "launch_env": {NATIVE_TEXT_QA_FIXTURE: digest},
         "workspace": workspace,
         "cases": cases,
     })

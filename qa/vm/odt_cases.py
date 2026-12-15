@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZipInfo
 
 
 CASE = "editor.odt.native-text-save"
-SUITES = (CASE, f"{CASE}.macos-gui", f"{CASE}.windows-gui")
+SUITES = (CASE, f"{CASE}.macos-gui", f"{CASE}.windows-gui", "editor.odt.styled-roundtrip")
 BEFORE, AFTER = "수량 12개", "수량 18개"
 COLOR = "#1e59b5"
 SCENARIOS = {
@@ -72,31 +72,45 @@ def scenario(job, name, fixture, bridge):
     unqualified = name == "unqualified"
     edit = SCENARIOS[name]
     if edit["mode"] == "본문 편집":
-        input_action = f'본문 편집에서 “{BEFORE}” 입력란을 “{AFTER}”로 바꾼다.'
+        input_action = f'본문 편집에서 “{BEFORE}” 문단을 선택하고 편집란의 숫자 12를 18로 바꾼다.'
     else:
         input_action = f'본문 편집 → 찾기·바꾸기에서 찾을 문구 “{edit["find"]}”, 바꿀 문구 “{edit["replacement"]}”를 입력한다.'
 
+    qualification = (
+        f"launch_env에서 {NATIVE_TEXT_QA_FIXTURE}를 제거한 환경으로 설치 앱을 새로 실행한다."
+        if unqualified else "launch_env를 적용해 설치 앱을 실행한다."
+    )
     actions = [
-        "설치 앱을 launch_environment로 실행하고 작업 공간 표시를 확인한다.",
-        "후보 SHA와 설치 앱 빌드, 이 케이스의 문서 제목과 시작 버전 ID를 기록한다. 앱 조작 전에 변환 진입점, 자식 프로세스, 변환 서비스 추적을 시작한다.",
+        "앱 실행 전에 변환 진입점, 자식 프로세스, 변환 서비스 추적을 시작한다.",
+        "작업 디렉터리 기준 database와 render_trace 경로를 각각 DOCVERS_DB와 GITDOC_RENDER_TRACE에 지정한다. "
+        f"{qualification}",
+        "후보 SHA, 설치 앱 빌드, 작업 공간 표시를 기록한다.",
+        f"문서함에서 “{title}”을 열고 시작 버전 ID {base}와 버전 표시를 확인한다.",
     ]
-    if unqualified:
-        actions[0] = f"launch_environment에서 {NATIVE_TEXT_QA_FIXTURE}를 제거하고 설치 앱을 새로 실행한다. 작업 공간 표시로 같은 DB를 확인한다."
+    if allowed:
+        actions.append(
+            "내장 ODT 읽기 화면이 제공되면 제목과 끝 문단, 파란색 굵은 숫자, PNG와 책갈피 이동을 기록한다. "
+            "화면을 확인할 수 없으면 해당 항목을 미검증으로 기록하고 편집을 계속한다."
+        )
     actions.extend([input_action, "수정안 저장을 눌러 화면의 결과와 버전 목록을 기록한다."])
     outcome = {"version_count": 2 if allowed else 1, "external_converter_calls": 0}
     if allowed:
-        actions.insert(2, "내장 ODT 읽기 화면에서 제목과 끝 문단, 숫자 서식, PNG와 책갈피 링크 이동을 기록한다.")
         actions.extend([
-            "두 버전을 버전 목록에서 각각 다시 열고 같은 화면 요소를 확인한다.",
+            "문서함으로 돌아간 뒤 버전 목록에서 새 버전과 시작 버전을 각각 다시 연다. "
+            f"새 버전의 본문 편집에서 “{AFTER}”를 확인하고, 내장 읽기 화면에서 두 버전의 같은 요소를 대조한다.",
             "두 버전에서 저장 → 원본 (ODT)으로 내보내 SHA-256을 기록한다. 이전 버전은 픽스처와 바이트 단위로 대조한다.",
             "새 버전의 ZIP 항목 순서, mimetype, PNG·manifest·책갈피 참조를 확인한다. content.xml의 숫자 18만 12로 되돌려 기준 XML과 대조하고 다른 ZIP 항목은 바이트 단위로 대조한다.",
         ])
         outcome.update(saved_extension="odt", saved_quantity=AFTER)
     else:
         outcome["error_contains"] = "검증된 ODT" if unqualified else "서식 구간"
-        actions.append("새 버전이 생기지 않았는지 확인하고 시작 버전의 ODT 해시를 대조한다.")
+        actions.append(
+            "오류를 기록하고 편집 창을 닫는다. 버전 목록에 시작 버전만 있는지 확인하고 "
+            "저장 → 원본 (ODT)으로 내보내 픽스처와 SHA-256을 대조한다."
+        )
     actions.append(
-        "작업 화면과 버전 ID, 내보낸 ODT 및 추적을 기록한다. 내장 ODT 화면 또는 변환 호출 추적을 확인할 수 없으면 설치본 합격 판정을 보류한다."
+        "작업 화면과 버전 ID, 내보낸 ODT 및 추적을 기록한다. 감시한 외부 변환 호출이 있으면 미호출 검증은 실패다. "
+        "필요한 화면이나 변환 호출 추적을 확인할 수 없으면 설치본 합격 판정을 보류한다."
     )
     return {
         "fixtures": [fixture],

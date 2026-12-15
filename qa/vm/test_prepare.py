@@ -20,15 +20,15 @@ class PrepareOdtTests(unittest.TestCase):
         self.job = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.request = self.job / "product-qa-request.json"
         self.receipt = self.job / "evidence/prepared-fixtures.json"
-        self.candidate = "753a4a670e07c2a8dcd47e903f215386d73e9b00"
-        self.env = dict(os.environ, DOCVERS_DB=str(self.job / "artifacts/workspace.sqlite"),
+        self.candidate = "fa7e819ef118108ba7b5042becbc7c4800c67d85"
+        self.env = dict(os.environ, DOCVERS_DB=str(self.job / "artifacts/ODT QA.sqlite"),
                         GITDOC_VERSION_READER="python")
 
     def hook(self, cases):
         self.request.write_text(json.dumps({"candidate": self.candidate, "case_ids": cases}), encoding="utf-8")
         return subprocess.run(
-            [sys.executable, "-B", str(Path(__file__).with_name("prepare.py")), str(self.job), str(self.request)],
-            env=self.env, capture_output=True, text=True, timeout=30,
+            [sys.executable, "-B", str(Path(__file__).with_name("prepare.py").resolve()), str(self.job), str(self.request)],
+            cwd=self.job, env=self.env, capture_output=True, text=True, timeout=30,
         )
 
     def prepare(self, cases):
@@ -47,34 +47,49 @@ class PrepareOdtTests(unittest.TestCase):
         return [json.loads(line) for line in result.stdout.splitlines()]
 
     def test_seeded_scenarios_round_trip_or_preserve_original(self):
-        suite = f"{CASE}.macos-gui"
-        receipt = self.prepare([{"case_id": suite}])
+        suite = "editor.odt.styled-roundtrip"
+        self.receipt.parent.mkdir()
+        previous_evidence = self.receipt.with_name("body.jsonl")
+        previous_evidence.write_bytes(b'{"previous_bridge_pass":true}\n')
+        receipt = self.prepare([{"case_id": suite}, "editor.odt.native-text-save.bridge"])
         self.assertEqual(receipt["candidate"], self.candidate)
         self.assertEqual(receipt["status"], "prepared")
-        self.assertEqual(receipt["database"], "artifacts/workspace.sqlite")
+        self.assertEqual(receipt["database"], "artifacts/ODT QA.sqlite")
         self.assertTrue((self.job / receipt["database"]).is_file())
+        self.assertEqual(previous_evidence.read_bytes(), b'{"previous_bridge_pass":true}\n')
+        self.assertEqual(set(receipt["cases"]), {suite})
+        self.assertEqual(set(receipt["launch_env"]), {NATIVE_TEXT_QA_FIXTURE})
+        self.assertEqual(receipt["render_trace"], "evidence/render.jsonl")
         cases = receipt["cases"][suite]
         self.assertEqual(set(cases), set(SCENARIOS))
         self.assertEqual(len({case["document_id"] for case in cases.values()}), len(cases))
         for name, case in cases.items():
             with self.subTest(name=name):
-                self.check_scenario(name, case, receipt["launch_environment"])
+                self.check_scenario(name, case, receipt)
 
-    def check_scenario(self, name, case, launch):
-        env = dict(self.env, **launch)
+    def check_scenario(self, name, case, receipt):
+        launch = receipt["launch_env"]
+        env = dict(
+            self.env,
+            DOCVERS_DB=str(self.job / receipt["database"]),
+            GITDOC_RENDER_TRACE=str(self.job / receipt["render_trace"]),
+            **launch,
+        )
         for key in case["unset_environment"]:
             env.pop(key)
         fixture, = case["fixtures"]
+        self.assertEqual(fixture["path"], "inputs/styled-linked-image.odt")
         source = (self.job / fixture["path"]).read_bytes()
         self.assertEqual(sha256(source).hexdigest(), fixture["sha256"])
         self.assertEqual(launch[NATIVE_TEXT_QA_FIXTURE], fixture["sha256"])
-        self.assertEqual(Path(launch["GITDOC_RENDER_TRACE"]), self.job / case["render_trace"])
+        self.assertEqual(receipt["render_trace"], case["render_trace"])
         self.assertEqual(case["edit"], SCENARIOS[name])
 
         doc, base = case["document_id"], case["base_version_id"]
         edit = case["edit"]
         blocks = case["initial_blocks"]
-        self.assertEqual(blocks[1]["text"], BEFORE)
+        self.assertEqual([block["text"] for block in blocks],
+                         ["합성 문서 제목", BEFORE, "끝 문단 ", "제목으로 이동"])
         fields = {"operation": NATIVE_TEXT_EDIT}
         if edit["mode"] == "본문 편집":
             fields["changes"] = [{"id": blocks[1]["id"], "text": edit["text"]}]
@@ -125,12 +140,15 @@ class PrepareOdtTests(unittest.TestCase):
         from odt_cases import fixture_data
 
         del self.env["DOCVERS_DB"]
-        case = f"{CASE}/unqualified"
+        case = "editor.odt.styled-roundtrip/unqualified"
         receipt = self.prepare([case])
+        self.assertEqual(receipt["database"], "artifacts/workspace.sqlite")
         selected = receipt["cases"][case]
         self.assertEqual(set(selected), {"unqualified"})
         fixture = selected["unqualified"]["fixtures"][0]
-        self.assertEqual((self.job / fixture["path"]).read_bytes(), fixture_data())
+        data = (self.job / fixture["path"]).read_bytes()
+        self.assertEqual(data, fixture_data())
+        self.assertEqual(receipt["launch_env"], {NATIVE_TEXT_QA_FIXTURE: sha256(data).hexdigest()})
 
     def test_rejects_database_outside_the_job(self):
         outside = self.job.parent / f"{self.job.name}.sqlite"
