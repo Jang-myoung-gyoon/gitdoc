@@ -182,7 +182,10 @@ async function checkPrinting(context, config) {
       url.searchParams.set('print', '1');
       const response = await fetch(url);
       if (!response.ok) throw Error(await response.text());
-      const { dimensions, pdf } = await response.json();
+      const { dimensions, pdf, requires_poppler } = await response.json();
+      if (type === 'pdf' && requires_poppler) {
+        throw Error('The synthetic PDF should render without Poppler.');
+      }
       const pages = Array.from(document.querySelectorAll('.print-document img'));
       const references = await Promise.all(pages.map(async (image, index) => {
         const source = new URL(url);

@@ -63,9 +63,13 @@ app.wsgi_app = workspace_routes
 def security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-store"
+    # Safari prints from a same-origin frame containing the paginated PDF.
+    print_pdf = (request.endpoint == "preview_pdf" and request.args.get("print") == "1"
+                 and response.mimetype == "application/pdf")
+    frame_ancestors = "'self'" if print_pdf else "'none'"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' blob:; style-src 'self'; form-action 'self'; "
-        "frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
+        f"frame-ancestors {frame_ancestors}; object-src 'none'; base-uri 'none'"
     )
     return response
 

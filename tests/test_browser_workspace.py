@@ -46,6 +46,14 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.get(url + "/2.png").status_code, 404)
                 self.assertEqual(client.get(url + "/2.png?print=1").data, b"page")
                 raster.assert_called_once_with(paths[1], 2, prefer_pdfium=True)
+                with client.get(info["pdf"]) as print_pdf:
+                    self.assertEqual(print_pdf.mimetype, "application/pdf")
+                    self.assertEqual(print_pdf.data, paths[1].read_bytes())
+                    self.assertTrue(print_pdf.headers["Content-Disposition"].startswith("inline;"))
+                    self.assertIn("frame-ancestors 'self'; object-src 'none';",
+                                  print_pdf.headers["Content-Security-Policy"])
+                with client.get(url + "/export.pdf") as preview_pdf:
+                    self.assertIn("frame-ancestors 'none';", preview_pdf.headers["Content-Security-Policy"])
                 styles = client.get(url + "/print.css?print=1")
                 self.assertEqual(styles.mimetype, "text/css")
                 self.assertIn("style-src 'self';", styles.headers["Content-Security-Policy"])

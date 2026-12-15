@@ -1907,7 +1907,7 @@
       "steps": [
         "넓은 화면의 도구 모음과 좁은 화면의 더보기에서 인쇄를 실행",
         "비교에서 각 버전을 선택해 인쇄",
-        "브라우저 PDF 출력의 페이지 수·순서·용지 크기·본문과 여백을 대조",
+        "macOS Safari 시스템 미리보기의 쪽 수와 용지를 확인하고 브라우저 PDF 출력의 쪽 수·순서·용지 크기·본문과 여백을 대조",
         "인쇄 취소 후 읽기 위치를 확인하고, 미지원 형식과 6쪽 렌더 실패를 재현"
       ],
       "expected_target": "선택 버전의 모든 페이지와 시트의 저장된 인쇄 설정을 적용하며 UI는 출력에서 제외",
@@ -1915,15 +1915,18 @@
       "evidence": ["브라우저 출력 PDF", "브라우저 프로필 실행 로그"],
       "source_evidence": [
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/print.css",
+        "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf",
         "src/gitdoc/entrypoints/web/static/viewer_print.js",
-        "tests/test_browser_scroll.cjs"
+        "tests/test_browser_scroll.cjs",
+        "tests/test_browser_workspace.py"
       ],
       "automation": "release_required",
       "current_execution": "unverified",
       "required_targets": ["macos", "windows"],
       "coverage": {
         "routes": [
-          "GET /documents/<int:document_id>/versions/<int:version_id>/preview/print.css"
+          "GET /documents/<int:document_id>/versions/<int:version_id>/preview/print.css",
+          "GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf"
         ]
       },
       "pass_evidence_suffixes": [[".pdf"], [".log", ".txt", ".json"]]

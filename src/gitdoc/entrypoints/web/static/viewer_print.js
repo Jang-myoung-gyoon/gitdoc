@@ -1,6 +1,8 @@
 (() => {
   const controls = document.querySelectorAll('[data-print], [data-print-preview]');
   const message = document.querySelector('[data-print-message]');
+  const usesNativePDFPrint = /Macintosh.*Version\/[\d.]+.*Safari\//.test(navigator.userAgent)
+    && navigator.pdfViewerEnabled;
 
   async function printPages(url, trigger) {
     controls.forEach(button => { button.disabled = true; });
@@ -10,11 +12,13 @@
     output.className = 'print-document';
     output.setAttribute('aria-hidden', 'true');
     let rules;
+    let pdfFrame;
 
     const cleanup = () => {
       window.removeEventListener('afterprint', cleanup);
       output.remove();
       rules?.remove();
+      pdfFrame?.remove();
       controls.forEach(button => { button.disabled = false; });
       if (document.activeElement === document.body) trigger.focus({ preventScroll: true });
     };
@@ -45,7 +49,30 @@
         } catch {
           throw new Error(`${number}쪽을 렌더링할 수 없습니다.`);
         }
-        output.append(image);
+        if (!usesNativePDFPrint) output.append(image);
+      }
+
+      if (usesNativePDFPrint) {
+        // Safari passes the PDF's first-page size to the system print preview.
+        pdfFrame = document.createElement('iframe');
+        pdfFrame.className = 'print-pdf-frame';
+        pdfFrame.title = '인쇄용 PDF';
+        pdfFrame.tabIndex = -1;
+        pdfFrame.setAttribute('aria-hidden', 'true');
+        pdfFrame.src = info.pdf;
+        await new Promise(resolve => {
+          pdfFrame.addEventListener('load', resolve, { once: true });
+          document.body.append(pdfFrame);
+        });
+        if (pdfFrame.contentDocument?.contentType !== 'application/pdf') {
+          throw new Error('인쇄용 PDF를 불러올 수 없습니다.');
+        }
+        // Let the PDF frame finish its load event before calling Safari's synchronous print operation.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        message.textContent = '';
+        pdfFrame.contentWindow.print();
+        cleanup();
+        return;
       }
 
       // The CSP allows only same-origin stylesheets, so page sizes cannot use an inline <style>.

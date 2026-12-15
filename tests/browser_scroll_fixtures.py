@@ -1,9 +1,11 @@
 """Start the normal GitDoc browser app with disposable PDF, XLSX and HWP versions."""
 
+import ctypes
 import json
 import os
 import re
 import sys
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
@@ -11,9 +13,8 @@ from zipfile import ZipFile
 from lxml import etree
 from office_oxide import XlsxWriter
 from PIL import Image, ImageChops, ImageStat
-from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-from pypdfium2 import PdfDocument
+from pypdf import PdfReader
+from pypdfium2 import PdfDocument, raw
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 from app import app
@@ -26,28 +27,38 @@ from browser_viewer import WORKSPACE_PREFIX
 
 
 def make_pdf(path, changed, *, for_print=False):
-    pdf = PdfWriter()
-    font = pdf._add_object(DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/Helvetica"),
-    }))
-    for index in range(8 if for_print else 11):
-        width, height = (700, 480) if for_print and index == 5 else (480, 700)
-        page = pdf.add_blank_page(width, height)
-        page[NameObject("/Resources")] = DictionaryObject({
-            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
-        })
-        content = DecodedStreamObject()
-        marker = "changed" if changed and index == 4 else "fixture"
-        if for_print:
-            version = f"PDF {'B' if changed else 'A'} PAGE {index + 1}"
-            text = (f"BT /F1 20 Tf 38 {height - 90} Td ({version} START) Tj ET "
-                    f"BT /F1 20 Tf 38 60 Td ({version} END) Tj ET")
-        else:
-            text = f"BT /F1 20 Tf 38 610 Td (Page {index + 1} {marker}) Tj ET"
-        content.set_data(text.encode("ascii"))
-        page[NameObject("/Contents")] = pdf._add_object(content)
-    pdf.write(path)
+    # Embed the fixture font so page and comparison checks also run without Poppler.
+    font_path = Path(__file__).resolve().parents[1] / "assets/fonts/nanummyeongjo/NanumMyeongjo-Regular.ttf"
+    font_bytes = font_path.read_bytes()
+    data = (ctypes.c_ubyte * len(font_bytes)).from_buffer_copy(font_bytes)
+    with PdfDocument.new() as pdf:
+        font = raw.FPDFText_LoadFont(pdf, data, len(data), raw.FPDF_FONT_TRUETYPE, 1)
+        if not font:
+            raise ValueError("Could not embed the browser fixture font")
+        try:
+            for index in range(8 if for_print else 11):
+                width, height = (700, 480) if for_print and index == 5 else (480, 700)
+                if for_print:
+                    version = f"PDF {'B' if changed else 'A'} PAGE {index + 1}"
+                    markers = ((version + " START", height - 90), (version + " END", 60))
+                else:
+                    marker = "changed" if changed and index == 4 else "fixture"
+                    markers = ((f"Page {index + 1} {marker}", 610),)
+                with closing(pdf.new_page(width, height)) as page:
+                    for text, y in markers:
+                        encoded = text.encode("utf-16-le") + b"\0\0"
+                        chars = (ctypes.c_ushort * (len(encoded) // 2)).from_buffer_copy(encoded)
+                        line = raw.FPDFPageObj_CreateTextObj(pdf, font, 20)
+                        if not line:
+                            raise ValueError("Could not create a browser fixture marker")
+                        raw.FPDFPage_InsertObject(page, line)
+                        if not raw.FPDFText_SetText(line, chars):
+                            raise ValueError("Could not encode a browser fixture marker")
+                        raw.FPDFPageObj_Transform(line, 1, 0, 0, 1, 38, y)
+                    page.gen_content()
+            pdf.save(path, flags=raw.FPDF_NO_INCREMENTAL)
+        finally:
+            raw.FPDFFont_Close(font)
 
 
 def make_sheet(path, changed):
