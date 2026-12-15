@@ -24,6 +24,13 @@ def job_path(job, path):
     return resolved
 
 
+def scratch_database(job, path):
+    database = job_path(job, path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        job_path(job, str(database) + suffix)
+    return database
+
+
 def requested_cases(request):
     entries = request.get("case_ids", request.get("cases"))
     if entries is None:
@@ -44,20 +51,23 @@ def requested_cases(request):
     return ids
 
 
+def read_request(path):
+    request = json.loads(path.read_text(encoding="utf-8"))
+    candidate = request.get("candidate") or request.get("candidate_sha")
+    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
+        raise ValueError("Expected a full candidate SHA in the QA request")
+    return request, candidate
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job_dir", type=Path)
     parser.add_argument("request", type=Path)
     args = parser.parse_args()
     job = args.job_dir.resolve(strict=True)
-    request = json.loads(args.request.read_text(encoding="utf-8"))
-    candidate = request.get("candidate") or request.get("candidate_sha")
-    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
-        raise ValueError("Expected a full candidate SHA in the QA request")
+    request, candidate = read_request(args.request)
 
-    db_path = job_path(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
-    for suffix in ("-wal", "-shm", "-journal"):
-        job_path(job, str(db_path) + suffix)
+    db_path = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
     manifest = job_path(job, "evidence/prepared-fixtures.json")
     receipt = {"candidate": candidate, "status": "prepared", "database": db_path.relative_to(job).as_posix()}
     cases = {}

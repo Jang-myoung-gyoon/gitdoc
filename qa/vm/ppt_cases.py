@@ -257,4 +257,5 @@ def prepare_ppt(job, cases, requested=None):
             restore_authoring_seed(job, previous["authoring_seed"], count)
         else:
             cases[case] = prepare_fallback(job, folder, name, count, previous)
+        cases[case].setdefault("state_probe", {"script": "qa/vm/ppt_state.py", "case_id": case})
     return {legacy_ppt.ENV: "1"}
