@@ -8,15 +8,17 @@ import sys
 import tempfile
 import time
 from collections import deque
-from contextlib import suppress
+from contextlib import closing, suppress
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+from pypdf.generic import RectangleObject
 from pypdfium2 import PdfDocument, PdfiumError, raw
 
 import render_trace
@@ -149,11 +151,12 @@ class WriterPreviewSession:
             record_conversion("docx", None, started, ok, reused=True)
 
 
-def convert(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
+def convert(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False,
+            paginated_sheet=False):
     started, ok = time.perf_counter(), False
     try:
         convert_once(source, destination, extension, page_range=page_range,
-                     hidden_slides=hidden_slides, hangul_editor=hangul_editor)
+                     hidden_slides=hidden_slides, hangul_editor=hangul_editor, paginated_sheet=paginated_sheet)
         ok = True
     finally:
         record_conversion(extension, page_range, started, ok)
@@ -171,12 +174,14 @@ def record_conversion(extension, page_range, started, ok, *, reused=False):
                         else "process_start+document_load+layout+pdf_export")
 
 
-def convert_once(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False):
+def convert_once(source, destination, extension, *, page_range=None, hidden_slides=False, hangul_editor=False,
+                 paginated_sheet=False):
     env = font_environment(CACHE)
     if extension in ("hwp", "hwpx"):
         convert_hangul(source, destination, env, hangul_editor=hangul_editor)
     else:
-        convert_office(source, extension, env, page_range=page_range, hidden_slides=hidden_slides)
+        convert_office(source, extension, env, page_range=page_range, hidden_slides=hidden_slides,
+                       paginated_sheet=paginated_sheet)
 
 
 def convert_hangul(source, destination, env, *, hangul_editor):
@@ -193,13 +198,13 @@ def convert_hangul(source, destination, env, *, hangul_editor):
     run_converter(args, source.parent, env)
 
 
-def convert_office(source, extension, env, *, page_range, hidden_slides):
+def convert_office(source, extension, env, *, page_range, hidden_slides, paginated_sheet=False):
     folder = source.parent
     command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
     profile = office_profile(folder, office_replacements(source))
     options = OFFICE_FILTERS[extension]
     properties = {}
-    if extension in WORKBOOK_EXTENSIONS and extension not in DELIMITED_EXTENSIONS:
+    if extension in WORKBOOK_EXTENSIONS and extension not in DELIMITED_EXTENSIONS and not paginated_sheet:
         properties["SinglePageSheets"] = {"type": "boolean", "value": "true"}
     if page_range:
         properties["PageRange"] = {"type": "string", "value": page_range}
@@ -255,16 +260,31 @@ def docx_reader_preview(digest, load_content):
         return None
 
 
-def read_page_dimensions(path):
+def print_page_geometry(page, number):
+    """Return the visible page box and the number of PDF points per user unit."""
+    media, crop = page.mediabox, page.cropbox
+    visible = RectangleObject((max(media.left, crop.left), max(media.bottom, crop.bottom),
+                               min(media.right, crop.right), min(media.top, crop.top)))
+    try:
+        unit = float(page.user_unit)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise PreviewError(f"{number}쪽의 용지 크기를 읽을 수 없습니다.") from error
+    sizes = (float(visible.width) * unit, float(visible.height) * unit)
+    if unit <= 0 or not all(isfinite(size) and size > 0 for size in sizes):
+        raise PreviewError(f"{number}쪽의 용지 크기를 읽을 수 없습니다.")
+    return visible, unit
+
+
+def read_page_dimensions(path, *, for_print=False):
     try:
         with path.open("rb") as stream:
             pdf = PdfReader(stream)
             if pdf.is_encrypted:
                 raise PreviewError("암호가 걸린 PDF입니다. 원본을 열어 확인하세요.")
             sizes = []
-            for page in pdf.pages:
-                box = page.cropbox
-                width, height = float(box.width), float(box.height)
+            for number, page in enumerate(pdf.pages, 1):
+                box, unit = print_page_geometry(page, number) if for_print else (page.cropbox, 1)
+                width, height = float(box.width) * unit, float(box.height) * unit
                 sizes.append((height, width) if page.rotation % 180 else (width, height))
     except (OSError, PdfReadError, ValueError, RecursionError) as error:
         raise PreviewError("PDF 페이지를 읽을 수 없습니다.") from error
@@ -312,6 +332,37 @@ def preview_path(extension, digest, load_content, *, hangul_editor=False, writer
                                     writer=writer, cache=cache)[0]
 
 
+def workbook_print_path(extension, digest, load_content):
+    """Export Calc's printed pages, with their print ranges and page styles."""
+    return _cached_preview_path(extension, digest, load_content, paginated_sheet=True)[0]
+
+
+def workbook_print_blank_insets(path):
+    """Find symmetric blank margins shared by the paginated Calc pages."""
+    horizontal = vertical = float("inf")
+    try:
+        with PDFIUM_LOCK, PdfDocument(path) as document:
+            for number in range(len(document)):
+                with closing(document[number]) as page:
+                    if raw.FPDFPage_GetAnnotCount(page) != 0:
+                        return 0, 0
+                    left, bottom, right, top = page.get_bbox()
+                    for obj in page.get_objects(max_depth=1):
+                        if obj.type in (raw.FPDF_PAGEOBJ_UNKNOWN, raw.FPDF_PAGEOBJ_SHADING):
+                            return 0, 0
+                        x0, y0, x1, y1 = obj.get_bounds()
+                        if not all(isfinite(value) for value in (left, bottom, right, top, x0, y0, x1, y1)):
+                            return 0, 0
+                        horizontal = min(horizontal, x0 - left, right - x1)
+                        vertical = min(vertical, y0 - bottom, top - y1)
+    except (OSError, PdfiumError, ValueError):
+        return 0, 0
+    if not isfinite(horizontal):
+        return 0, 0
+    # Keep clearance for rendered edges and PDF coordinate rounding.
+    return max(0, horizontal - 2), max(0, vertical - 2)
+
+
 def preview_with_cache_state(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):
     """Return the preview path and whether it existed before the request."""
     with render_trace.span("pdf_ready", extension=extension, version=render_trace.version(digest)) as trace:
@@ -325,13 +376,13 @@ def render_pdf_source(extension, content, destination, *, hangul_editor, writer)
     destination.write_bytes(content)
 
 
-def render_converted_source(extension, content, destination, *, hangul_editor, writer):
+def render_converted_source(extension, content, destination, *, hangul_editor, writer, paginated_sheet=False):
     source = destination.with_suffix(f".{extension}")
     if extension in DELIMITED_EXTENSIONS:
         content = normalized_table(extension, content)
     source.write_bytes(content)
     if writer is None or not writer.convert(source, destination):
-        convert(source, destination, extension, hangul_editor=hangul_editor)
+        convert(source, destination, extension, hangul_editor=hangul_editor, paginated_sheet=paginated_sheet)
 
 
 PREVIEW_RENDERERS = {
@@ -344,8 +395,11 @@ PREVIEW_RENDERERS = {
 }
 
 
-def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):
+def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None,
+                         paginated_sheet=False):
     cache_digest = f"{digest}-hangul-editor" if hangul_editor else digest
+    if paginated_sheet:
+        cache_digest += "-print-pages"
     path = preview_cache_path(extension, cache_digest, cache=cache)
     if path.is_file():
         return path, True
@@ -356,8 +410,12 @@ def _cached_preview_path(extension, digest, load_content, *, hangul_editor=False
         with tempfile.TemporaryDirectory(dir=path.parent) as directory:
             folder = Path(directory)
             output = folder / "document.pdf"
-            render_preview(PREVIEW_RENDERERS, extension, load_content(), output,
-                           hangul_editor=hangul_editor, writer=writer)
+            if paginated_sheet:
+                render_converted_source(extension, load_content(), output, hangul_editor=False, writer=None,
+                                        paginated_sheet=True)
+            else:
+                render_preview(PREVIEW_RENDERERS, extension, load_content(), output,
+                               hangul_editor=hangul_editor, writer=writer)
             if not output.is_file() or not 0 < output.stat().st_size <= MAX_PREVIEW:
                 raise PreviewError("미리보기를 생성할 수 없거나 변환 결과가 너무 큽니다.")
             read_page_dimensions(output)

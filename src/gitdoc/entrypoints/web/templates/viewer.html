@@ -11,6 +11,52 @@
         type="button" data-fullscreen>전체 화면</button>
 {% endmacro %}
 
+{% macro print_button(document_id, before, after, overflow=false) %}
+<button class="secondary {{ 'print-mobile' if overflow else 'print-toolbar' }}" type="button" data-print
+        {% if after %}data-open-document-dialog aria-haspopup="dialog" aria-controls="print-dialog"
+        {% else %}title="시스템 인쇄 미리보기 열기. 더보기에서 원본 용지 크기로 PDF를 저장할 수 있습니다."
+        aria-describedby="print-paper-help"
+        data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=before.id) }}"{% endif %}>인쇄</button>
+{% endmacro %}
+
+{% macro print_paper_help() %}
+<p class="small subtle" id="print-paper-help">시스템 인쇄창에서 출력하거나 PDF를 저장하면 선택한 용지, 방향과 배율에 따라 본문 위치와 여백이 달라질 수 있습니다. 문서의 쪽별 크기, 방향과 여백을 유지하려면 원본 용지 크기로 PDF를 저장하세요.</p>
+{% endmacro %}
+
+{% macro original_size_pdf_button(document_id, item, version_label='') %}
+<button class="secondary print-original-size" type="button"
+        title="각 쪽의 크기, 방향, 여백을 유지해 PDF로 저장"
+        data-print-download="{{ url_for('preview_pdf', document_id=document_id, version_id=item.id, print='1', download='1') }}"
+        data-print-filename="{{ pdf_filename(item.filename) }}">
+  원본 용지 크기로 PDF 저장{% if version_label %}<span class="sr-only"> · {{ version_label }}</span>{% endif %}
+</button>
+{% endmacro %}
+
+{% macro print_menu(document_id, before, after) %}
+{% if not after %}{{ print_paper_help() }}{% endif %}
+{{ print_button(document_id, before, after, overflow=true) }}
+{% if not after %}{{ original_size_pdf_button(document_id, before) }}{% endif %}
+{% endmacro %}
+
+{% macro print_dialog(document_id, before, after) %}
+{% call dialog('print', '인쇄할 버전 선택') %}
+{{ print_paper_help() }}
+<div class="print-versions">
+  {% for item in (before, after) %}
+  {% set label = ('기준본' if loop.first else '수정본') ~ ' · ' ~ item.branch_name ~ ' · ' ~ item.version_label %}
+  <fieldset class="print-version">
+    <legend>{{ label }}</legend>
+    <div class="print-version-actions">
+      <button class="secondary" type="button" aria-label="{{ label }} 인쇄" aria-describedby="print-paper-help"
+              data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=item.id) }}">인쇄</button>
+      {{ original_size_pdf_button(document_id, item, label) }}
+    </div>
+  </fieldset>
+  {% endfor %}
+</div>
+{% endcall %}
+{% endmacro %}
+
 {% macro version_location(item) %}
 data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" data-version-branch="{{ item.branch_name }}"
 {% endmacro %}
@@ -39,6 +85,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
 {% set destination = url_for('compare', document_id=document_id, base=before.id, target=after.id, branch=branch, row_key=row_key) if comparing else
                      url_for('detail', document_id=document_id, version=before.id, branch=branch) %}
 <script src="{{ url_for('static', filename='edit_location.js') }}" defer></script>
+<script src="{{ url_for('static', filename='viewer_print.js') }}" defer></script>
 {% if before.extension in workbook_extensions and request.args.get('view') != 'pages' %}
   {{ sheet_viewer(document_id, before, after, destination, title, actions, branch, confirmed, review, review_enabled) }}
 {% else %}
@@ -68,10 +115,12 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
     {% endif %}
     {{ review }}
     {{ fullscreen_button() }}
+    {{ print_button(document_id, before, after) }}
     <details class="reader-more">
       <summary aria-label="더보기" title="더보기">⋯</summary>
       <div class="reader-popover">
         {{ reader_details(title, (after or before).filename) }}
+        {{ print_menu(document_id, before, after) }}
         {{ fullscreen_button(overflow=true) }}
         {{ actions }}
         <p class="viewer-message small" data-status role="status">문서를 불러오는 중입니다.</p>
@@ -104,12 +153,14 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
     </details>
   </div>
   <p class="reader-message small" data-fullscreen-message role="status"></p>
+  <p class="reader-message small" data-print-message role="status"></p>
   <p class="viewer-message reader-message small" data-reader-alert role="status"></p>
   <noscript><p>뷰어를 사용하려면 JavaScript를 활성화하세요.</p></noscript>
   <div class="viewer-scroll paper-scroll{{ ' paper-single' if not comparing }}" data-paper-scroll tabindex="0" aria-label="문서 페이지">
     <div class="paper-stack" data-paper-stack></div>
   </div>
   {% if comparing %}
+    {{ print_dialog(document_id, before, after) }}
     {% call dialog('changes', '변경 목록') %}{{ change_list(paged=true) }}{% endcall %}
   {% elif before.extension == 'pdf' %}
     {% call dialog('notes', '페이지 메모') %}
@@ -157,10 +208,12 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
     <select data-sheet-tabs aria-label="시트" title="시트"></select>
     {{ review }}
     {{ fullscreen_button() }}
+    {{ print_button(document_id, before, after) }}
     <details class="reader-more">
       <summary aria-label="더보기" title="더보기">⋯</summary>
       <div class="reader-popover">
         {{ reader_details(title, (after or before).filename) }}
+        {{ print_menu(document_id, before, after) }}
         {{ fullscreen_button(overflow=true) }}
         {{ actions }}
         <p class="viewer-message small" data-status role="status">시트를 불러오는 중입니다.</p>
@@ -183,6 +236,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
     </details>
   </div>
   <p class="reader-message small" data-fullscreen-message role="status"></p>
+  <p class="reader-message small" data-print-message role="status"></p>
   <p class="viewer-message reader-message small" data-reader-alert role="status"></p>
   <div class="viewer-scroll sheet-scroll" data-sheet-scroll tabindex="0" aria-label="{{ '시트 대조' if comparing else '문서 시트' }}">
     <div class="sheet-track"><div class="sheet-panes">
@@ -210,6 +264,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
     {% endcall %}
   {% endif %}
   {% if comparing %}
+    {{ print_dialog(document_id, before, after) }}
     {% call dialog('changes', '변경 목록') %}{{ change_list() }}{% endcall %}
   {% endif %}
 </section>
