@@ -388,9 +388,13 @@ For CSV and TSV, pass the header name as `row_key` to `compare_versions` to alig
 | View a page or a side-by-side diff as a PNG attachment | `render_document_page` |
 | Find numbered visual changes and footer-only changes | `list_visual_changes` |
 | Read PDF notes or inspect and compare cells, formulas, styles, and merges | `get_pdf_notes`, `inspect_workbook` |
+| Read an exact version's plain text or blocks, then apply a version delta | `read_document`, `read_document_delta` |
+| Fetch an embedded image or PDF render evidence from an exact version | `read_document_image` |
 | Save the original, PDF, or a compatible format | `export_document` |
 
-The MCP image is returned as `image/png`. For side-by-side images, pass the target as `version_id`, the baseline as `base_version_id`, and the aligned position as `page`. Use `change` to outline a numbered change. Follow `next_offset` to continue listing positions or changes. For exports, supply an absolute local path. Set `overwrite` explicitly to replace an existing file.
+See [the original-version MCP contract](docs/mcp-document-reading.md) for scope, replay, image references, and format coverage.
+
+The preview tool returns its image as `image/png`. For side-by-side images, pass the target as `version_id`, the baseline as `base_version_id`, and the aligned position as `page`. Use `change` to outline a numbered change. Follow `next_offset` to continue listing positions or changes. For exports, supply an absolute local path. Set `overwrite` explicitly to replace an existing file.
 
 Every MCP tool can also run directly through the CLI. Run `docvers tool` to list tools and argument schemas. Use `--json -` to read a JSON object from standard input or `--output -` to stream an image as PNG.
 

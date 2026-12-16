@@ -388,9 +388,13 @@ CSV·TSV의 행 순서가 바뀐 경우 `compare_versions`의 `row_key`에 열 �
 | 단일 페이지 또는 두 버전 비교를 PNG로 받기 | `render_document_page` |
 | 시각적 변경 영역 번호 및 하단 표시 변경 찾기 | `list_visual_changes` |
 | PDF 메모와 시트의 셀·수식·서식·병합 조회 및 비교 | `get_pdf_notes`, `inspect_workbook` |
+| 지정 버전의 일반 텍스트·구조 블록을 읽고 버전 변경분 적용 | `read_document`, `read_document_delta` |
+| 지정 버전에 포함된 그림이나 PDF 렌더 증거 읽기 | `read_document_image` |
 | 원본·PDF·호환 형식으로 저장 | `export_document` |
 
-MCP는 렌더링 결과를 `image/png` 이미지로 직접 반환합니다. 비교 이미지는 대상 버전을 `version_id`, 기준 버전을 `base_version_id`, 정렬된 비교 위치를 `page`에 전달합니다. `change`를 지정하면 해당 변경 영역을 강조합니다. 위치나 변경 목록은 `next_offset`으로 이어서 조회할 수 있습니다. 내보내려면 로컬 절대 경로를 지정하고, 기존 파일을 교체하려면 `overwrite`를 명시하세요.
+범위 지정, 변경분 재적용, 이미지 참조와 형식별 지원 범위는 [원본 버전 MCP 계약](docs/mcp-document-reading.md)을 참고하세요.
+
+미리보기 도구는 렌더링 결과를 `image/png` 이미지로 직접 반환합니다. 비교 이미지는 대상 버전을 `version_id`, 기준 버전을 `base_version_id`, 정렬된 비교 위치를 `page`에 전달합니다. `change`를 지정하면 해당 변경 영역을 강조합니다. 위치나 변경 목록은 `next_offset`으로 이어서 조회할 수 있습니다. 내보내려면 로컬 절대 경로를 지정하고, 기존 파일을 교체하려면 `overwrite`를 명시하세요.
 
 모든 MCP 도구는 CLI에서도 실행할 수 있습니다. `docvers tool`은 도구 목록과 입력 스키마를 출력합니다. `--json -`는 표준 입력으로 JSON을 받고, `--output -`는 표준 출력으로 PNG를 보냅니다.
 
