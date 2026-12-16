@@ -415,10 +415,20 @@ class PrepareTests(unittest.TestCase):
         for case in (first, second):
             prepared = receipt["cases"][case]
             expected = prepared["paper_expectations"]
-            self.assertIn("selected in Safari's print dialog", expected["system_print"])
-            self.assertIn("preserves the source print layout", expected["original_size_pdf"])
-            for criterion in expected.values():
-                self.assertTrue(any(criterion in step for step in prepared["steps"]))
+            self.assertIn("recorded in Safari's print dialog", expected["system_print"]["expected"])
+            self.assertIn("with the source print layout", expected["original_size_pdf"]["expected"])
+            self.assertEqual(set(expected["system_print"]), {"expected"})
+            for output in expected.values():
+                self.assertTrue(any(output["expected"] in step for step in prepared["steps"]))
+                for field in output.keys() - {"expected"}:
+                    self.assertNotIn(field, prepared)
+        pdf = receipt["cases"][first]["paper_expectations"]["original_size_pdf"]
+        self.assertEqual(pdf["default_size_pt"], [480, 700])
+        self.assertEqual(pdf["page_6_size_pt"], [700, 480])
+        self.assertEqual(pdf["frame_inset_pt"], 12)
+        xlsx = receipt["cases"][second]["paper_expectations"]["original_size_pdf"]
+        self.assertEqual(xlsx["paper"], "A4 landscape")
+        self.assertEqual(xlsx["margin_mm"], 15)
         with store.database(readonly=True) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 4)
@@ -435,15 +445,18 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
         self.assertEqual(receipt["launch_environment"]["DOCVERS_DB"], str(self.database))
         printing = receipt["cases"][PRINT_CASE]
-        self.assertEqual(printing["pdf-output"]["page_6_size_pt"], [700, 480])
         self.assertEqual(printing["pdf-output"]["pages"], 8)
-        self.assertEqual(printing["pdf-output"]["frame_inset_pt"], 12)
         self.assertEqual(printing["hwp-output"]["pages"], 8)
         self.assertEqual(printing["xlsx-output"]["range"], "A1:H40")
-        self.assertEqual(printing["xlsx-output"]["paper"], "A4 landscape")
-        self.assertEqual(printing["xlsx-output"]["margin_mm"], 15)
         self.assertEqual(printing["xlsx-output"]["break_after_row"], 20)
-        self.assertEqual(receipt["cases"][HWP_PAGE_COUNT]["pages"], 2)
+        table = receipt["cases"][HWP_PAGE_COUNT]
+        self.assertEqual(table["pages"], 2)
+        for hwp in (printing["hwp-output"], table):
+            self.assertNotIn("paper", hwp)
+            self.assertNotIn("paper", hwp["paper_expectations"]["system_print"])
+            self.assertEqual(hwp["paper_expectations"]["original_size_pdf"]["paper"], "A4 portrait")
+        comparison = receipt["cases"][f"{PRINT_CASE}.compare-version"]
+        self.assertEqual(set(comparison["paper_expectations"]), {"system_print", "original_size_pdf"})
 
         for output, extension in (("pdf-output", "pdf"), ("hwp-output", "hwp"), ("xlsx-output", "xlsx")):
             case = printing[output]
@@ -509,7 +522,8 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         first = self.read_receipt()
         self.assertEqual(set(first["cases"]), {open_case, PRINT_CASE, PENDING_CONTROLS, print_case})
-        self.assertEqual(first["cases"][print_case]["page_6_size_pt"], [700, 480])
+        original = first["cases"][print_case]["paper_expectations"]["original_size_pdf"]
+        self.assertEqual(original["page_6_size_pt"], [700, 480])
         self.assertEqual(first["launch_environment"], {
             "DOCVERS_DB": str(self.database), "GITDOC_RENDER_TRACE": str(self.job / "evidence/render.jsonl"),
         })

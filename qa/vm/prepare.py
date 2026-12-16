@@ -59,13 +59,21 @@ PRINT_ACCEPTANCE_RETRY = (
     "Complete the actual behaviors still unverified in this candidate's acceptance plan. "
     "Use existing passing evidence and the recorded local error to determine the remaining scope."
 )
-HWP_PAGE_SIZE_PT = [595.28, 841.88]
-PRINT_PAPER_EXPECTATIONS = {
-    "system_print": "The system PDF uses the paper and orientation selected in Safari's print dialog. "
-                    "Check the page range, proportions and clipping at the selected scale.",
-    "original_size_pdf": "The downloaded PDF preserves the source print layout's page sizes, orientations, "
-                         "margins and body positions.",
-}
+SYSTEM_PRINT_PAPER = (
+    "Check the system PDF's page dimensions against the paper and orientation recorded in Safari's print dialog. "
+    "Allow rounding to whole points. Check the page range, body proportions and clipping at the selected scale. "
+    "The body may rotate or move to fit the selected paper."
+)
+ORIGINAL_SIZE_PAPER = (
+    "Compare each downloaded page's size, orientation, margins and body positions with the source print layout."
+)
+
+
+def print_paper_expectations(**original_geometry):
+    return {
+        "system_print": {"expected": SYSTEM_PRINT_PAPER},
+        "original_size_pdf": {"expected": ORIGINAL_SIZE_PAPER, **original_geometry},
+    }
 
 
 def job_path(job, path):
@@ -156,18 +164,17 @@ def prepare_hwp_page_count(job):
         "version_label": INITIAL_VERSION,
         "sha256": upload[3],
         "pages": 2,
-        "paper": "A4 portrait",
-        "page_size_pt": HWP_PAGE_SIZE_PT,
         "included_by_page": markers,
         "previous_safari_result": {"candidate": "3b6f08f9a00c52959411ddbc5cd9f141d5a00a5f",
                                    "pages": 4, "paper": "US Letter portrait", "scale_percent": 100},
-        "paper_expectations": PRINT_PAPER_EXPECTATIONS,
+        "paper_expectations": print_paper_expectations(paper="A4 portrait"),
         "steps": [
             "Run this case first in guest Safari. Confirm the selected main v1.0.0 renders two pages.",
-            "Use 더보기 → 원본 용지 크기로 PDF 저장 without opening print preview. Check the two original A4 portrait pages.",
+            "Use 더보기 → 원본 용지 크기로 PDF 저장 without opening print preview. "
+            f"{ORIGINAL_SIZE_PAPER} Check the two original A4 portrait pages.",
             "Click the toolbar Print button and capture the system preview at the previous Safari settings.",
-            "Save from the system preview. Check that the paper matches the dialog setting. Record its size, "
-            "orientation and scale and check both pages for unclipped Korean text and table values.",
+            f"Save from the system preview. {SYSTEM_PRINT_PAPER} Check both pages for unclipped Korean text "
+            "and table values. Record a result for each output.",
             "Check font embedding and extract the Korean text and table values from both saved files. Inspect "
             "both pages in Preview and PDFium, including the glyphs and table line breaks.",
         ],
@@ -187,14 +194,17 @@ def prepare_print(job, pending, previous):
         required.add(PRINT_HWP)
     specs = (
         (PRINT_PDF, "pdf", "Print QA PDF", lambda *args: make_pdf(*args, for_print=True),
-         {"pages": 8, "default_size_pt": [480, 700], "page_6_size_pt": [700, 480],
-          "frame_inset_pt": PRINT_FRAME_INSET_PT, "markers": "PDF {A|B} PAGE {1..8} {START|END}"}),
+         {"pages": 8, "markers": "PDF {A|B} PAGE {1..8} {START|END}",
+          "paper_expectations": print_paper_expectations(
+              default_size_pt=[480, 700], page_6_size_pt=[700, 480], frame_inset_pt=PRINT_FRAME_INSET_PT,
+          )}),
         (PRINT_HWP, "hwp", "Print QA HWP", make_hwp,
-         {"pages": 8, "markers": "HWP {A|B} PAGE {1..8} {START|END}"}),
+         {"pages": 8, "markers": "HWP {A|B} PAGE {1..8} {START|END}",
+          "paper_expectations": print_paper_expectations(paper="A4 portrait")}),
         (PRINT_XLSX, "xlsx", "Print QA workbook", make_print_sheet,
-         {"pages": 2, "range": "A1:H40", "paper": "A4 landscape", "margin_mm": 15,
-          "fit_to_width": 1, "break_after_row": 20, "included_by_page": [["B PRINT START"], ["B PRINT NEXT", "B END"]],
-          "excluded": "B EXCLUDED"}),
+         {"pages": 2, "range": "A1:H40", "fit_to_width": 1, "break_after_row": 20,
+          "included_by_page": [["B PRINT START"], ["B PRINT NEXT", "B END"]], "excluded": "B EXCLUDED",
+          "paper_expectations": print_paper_expectations(paper="A4 landscape", margin_mm=15)}),
         (PRINT_ERRORS, "pdf", "Print QA unsupported", lambda *args: make_pdf(*args, for_print=True), {}),
     )
     evidence = dict(previous)
@@ -227,7 +237,10 @@ def prepare_print(job, pending, previous):
                                  "files": [path.relative_to(job).as_posix() for path in paths], **expected}
 
     if PRINT_COMPARE in pending and PRINT_COMPARE not in evidence:
-        evidence[PRINT_COMPARE] = {"pdf": evidence[PRINT_PDF]["compare"], "hwp": evidence[PRINT_HWP]["compare"]}
+        evidence[PRINT_COMPARE] = {
+            "pdf": evidence[PRINT_PDF]["compare"], "hwp": evidence[PRINT_HWP]["compare"],
+            "paper_expectations": print_paper_expectations(),
+        }
     if PRINT_CONTROLS in pending and PRINT_CONTROLS not in evidence:
         evidence[PRINT_CONTROLS] = {"route": evidence[PRINT_PDF]["b"],
                                    "viewport_widths": [1280, 375, 390], "start_page": 4}
@@ -236,15 +249,15 @@ def prepare_print(job, pending, previous):
 
 SAVE_ORIGINAL = (
     "Use 원본 용지 크기로 PDF 저장. Confirm the action downloads only the chosen version without opening print preview. "
-    f"{PRINT_PAPER_EXPECTATIONS['original_size_pdf']} Check page order, bookmarks, "
+    f"{ORIGINAL_SIZE_PAPER} Check page order, bookmarks, "
     "embedded fonts, Unicode mapping and text extraction. Inspect each page in Preview and PDFium and verify that "
     "viewer UI is absent."
 )
 SYSTEM_PRINT = (
     "Capture Safari's paper, orientation, scale and page range before saving. "
-    f"{PRINT_PAPER_EXPECTATIONS['system_print']} Letter portrait is valid when selected, including as the default. "
+    f"{SYSTEM_PRINT_PAPER} Letter portrait is valid when selected, including as the default. "
     "Inspect every page in Preview and PDFium for clipped content, distorted proportions and viewer UI. "
-    "Safari may rotate content to fit the selected paper."
+    "Record a separate result for the system PDF and the original-size PDF."
 )
 PRINT_STEPS = {
     PRINT_PDF: [
@@ -269,8 +282,9 @@ PRINT_STEPS = {
         "Check the eight A or B pages against that same version's PDF or HWP original-size layout.",
     ],
     PRINT_XLSX: [
-        f"Open XLSX B and use 더보기. {SAVE_ORIGINAL} Measure A4 landscape and the 15 mm margins. Check the two "
-        "pages, the A1:H40 print area, the markers on each page and the break before row 21.",
+        f"Open XLSX B and use 더보기. {SAVE_ORIGINAL} Check A4 landscape and the 15 mm margins against the Calc "
+        "print layout. Record the A1 and A21 glyph positions, which include the cell text inset. Check both pages, "
+        "the A1:H40 print area, the markers on each page and the break before row 21.",
         f"Print at system defaults and again with A4 landscape at 100%. {SYSTEM_PRINT} "
         "Check both pages for clipped content, the listed markers, the row break and the absence of B EXCLUDED.",
         "For the A4 landscape system copy, measure the left edges of A1 and A21 and the width of the A1 marker. "
@@ -278,6 +292,7 @@ PRINT_STEPS = {
         "and that A1 is wider than the prior 37.76 pt. Then print page 2 only and verify the selection.",
     ],
     PRINT_CONTROLS: [
+        "Open PDF A and switch to B. Confirm the system preview stays closed until Print is activated. "
         "On PDF B, scroll to page 4. Open More and check that the help describes the system paper settings and "
         "the option to preserve source paper dimensions, orientation and margins. At 1280px use toolbar Print. "
         "At 375px and 390px measure document coverage and scroll ownership, then open More and activate Print by "
@@ -327,10 +342,6 @@ def prepare_print_cases(job, cases, selected):
     shared = {**evidence, **cases.get(PENDING_CONTROLS, {})}
     for key in sorted(outputs):
         action = dict(evidence[key], steps=PRINT_STEPS[key])
-        if key in {PRINT_PDF, PRINT_HWP, PRINT_XLSX, PRINT_COMPARE}:
-            action["paper_expectations"] = PRINT_PAPER_EXPECTATIONS
-        if key == PRINT_HWP:
-            action["page_size_pt"] = HWP_PAGE_SIZE_PT
         if key == PRINT_CONTROLS:
             action.update(minimum_document_viewport_ratio=0.9, scroll_owners=1)
         if key == PRINT_ERRORS:
