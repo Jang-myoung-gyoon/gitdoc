@@ -1,4 +1,4 @@
-"""Case inputs for the binary PowerPoint text editor."""
+"""Case inputs for binary PowerPoint viewing, comparison and text editing."""
 
 from hashlib import sha256
 from io import BytesIO
@@ -20,7 +20,7 @@ from gitdoc.adapters.documents.conversion import OFFICE_FORMATS, convert_format,
 from gitdoc.adapters.documents.external_tools import BUNDLED_BIN, PreviewError, executable
 import store
 
-from prepare import PPT_CASES, job_path
+from prepare import PPT_CASES, PPT_COMPARE, PPT_OUTPUT_GUARD, PPT_VM_CASES, job_path
 
 
 NATIVE, ROUNDTRIP, AMBIGUOUS = PPT_CASES
@@ -122,10 +122,13 @@ def fallback_seed(target_count):
         slide.shapes.add_textbox(Inches(1), Inches(3), Inches(8), Inches(1)).text_frame.text = BEFORE
     output = BytesIO()
     presentation.save(output)
+    return stable_pptx(output.getvalue())
 
-    # Fixed ZIP timestamps give the authoring seed a reproducible SHA-256.
+
+def stable_pptx(data):
+    """Give a synthetic PPTX a reproducible SHA-256 by fixing ZIP timestamps."""
     fixed = BytesIO()
-    with ZipFile(output) as source, ZipFile(fixed, "w") as package:
+    with ZipFile(BytesIO(data)) as source, ZipFile(fixed, "w") as package:
         for name in source.namelist():
             package.writestr(ZipInfo(name), source.read(name))
     return fixed.getvalue()
@@ -230,12 +233,119 @@ def restore_authoring_seed(job, authoring, target_count):
         artifact(job, path.parent, path.name, data)
 
 
+def prepare_comparison(job):
+    from gitdoc.application.use_cases import revisions
+    from test_legacy_slides import EXTRACTED_1, EXTRACTED_2, VERSION_1, VERSION_2, deck
+    from uploads import prepare_upload
+
+    folder = job_path(job, "inputs/legacy-slides")
+    title = "QA PPT slide order comparison"
+    uploads, fixtures = [], []
+    for name, slides, extracted in (("base.ppt", VERSION_1, EXTRACTED_1), ("target.ppt", VERSION_2, EXTRACTED_2)):
+        data = deck(slides)
+        upload = prepare_upload(name, data)
+        if upload[4:6] != ("", extracted):
+            raise ValueError(f"Unexpected direct slide extraction for {name}")
+        uploads.append(upload)
+        fixtures.append(artifact(job, folder, name, data))
+
+    with store.database(write=True) as db:
+        repo = store.SQLiteRevisions(db)
+        matches = db.execute("SELECT id FROM documents WHERE title = ?", (title,)).fetchall()
+        if len(matches) > 1:
+            raise ValueError(f"Duplicate synthetic document: {title}")
+        if matches:
+            doc = matches[0]["id"]
+        else:
+            doc, _ = revisions.register_initial(repo, title, uploads[0])
+            revisions.append(repo, repo.branch(doc, "main"), uploads[1], "Synthetic slide order comparison")
+        ids = [row[0] for row in db.execute("SELECT id FROM versions WHERE document_id = ? ORDER BY number", (doc,))]
+        if len(ids) != 2 or repo.branch(doc, "main")["head_id"] != ids[1]:
+            raise ValueError(f"Expected exactly two approved comparison versions for {title}")
+        for version, parent, upload, fixture in zip(ids, (None, ids[0]), uploads, fixtures, strict=True):
+            row = repo.version(doc, version, content=True)
+            fields = ("base_id", "branch_name", "status", "filename", "extension", "sha256", "content")
+            if tuple(row[key] for key in fields) != (parent, "main", "approved", *upload[:2], upload[3], upload[-1]):
+                raise ValueError(f"Unexpected stored PPT comparison version: {version}")
+            fixture.update(version_id=version, version_label=row["version_label"], branch="main")
+
+    base, target = fixtures
+    opening = {"number": 1, "id": 256, "hidden": False, "text": "합성 첫 장\nAgenda"}
+    return {
+        "case_id": PPT_COMPARE, "status": "prepared", "title": title, "document_id": doc, "branch": "main",
+        "versions": fixtures,
+        "version_requests": [{"op": "view", "params": {"doc": doc, "ids": [version]}} for version in ids],
+        "comparison_request": {"op": "view", "params": {"doc": doc, "ids": ids, "mode": "auto"}},
+        "expected_slides": [
+            [opening, {"number": 2, "id": 257, "hidden": True, "text": "Hidden appendix\nDraft note"},
+             {"number": 3, "id": 258, "hidden": False, "text": "Closing"}],
+            [opening, {"number": 2, "id": 258, "hidden": True, "text": "Closing"},
+             {"number": 3, "id": 257, "hidden": True, "text": "Hidden appendix\nFinal note"}],
+        ],
+        "expected_slide_pairs": [
+            {"left": 1, "right": 1, "changed": False},
+            {"left": 3, "right": 2, "changed": True},
+            {"left": 2, "right": 3, "changed": True},
+        ],
+        "expected_diff_changes": [
+            "-슬라이드 표시 순서: ID 256 → ID 257 → ID 258",
+            "+슬라이드 표시 순서: ID 256 → ID 258 → ID 257",
+            "-Draft note", "-[슬라이드 ID 258]", "+Final note", "+[슬라이드 ID 258 · 숨김]",
+        ],
+        "expected_converter_calls": 0,
+        "actions": [
+            f"Open {title} on main. Open {base['version_label']} and {target['version_label']} separately.",
+            "Confirm text, displayed ID order and hidden flags against expected_slides.",
+            f"Select {target['version_label']} in history and {base['version_label']} in 기준 버전. Click 두 버전 비교.",
+            "Capture ID 257 paired from position 2 to 3 and ID 258 from 3 to 2. Check the diff, "
+            "including that ID 256 is unchanged and the text Closing is retained.",
+            "Compare the two stored or exported originals against the hashes in versions.",
+        ],
+        "screenshot": "legacy-slides-comparison.png",
+    }
+
+
+def prepare_output_guard(job):
+    from test_legacy_ppt import deck, fallback_pptx, vba_info
+
+    folder = job_path(job, "inputs/fallback-output-guard")
+    intermediate = artifact(job, folder, "working.pptx", stable_pptx(fallback_pptx()))
+    original = deck()
+    outputs = {
+        "edit-missing": original,
+        "neighbor-changed": deck(body=LONGER, neighbor="Changed neighbor"),
+        "hidden-state-changed": deck(body=LONGER, hidden=False),
+        "slide-order-changed": deck(body=LONGER, order=(2, 1, 0)),
+        # The record has a nonzero project reference and zero macro flag. It contains no VBA code or storage.
+        "unsupported-vba-marker": deck(body=LONGER, project_record=vba_info(project_id=3)),
+    }
+    variants = {}
+    for name, data in outputs.items():
+        source = seed(job, artifact(job, folder, f"{name}-original.ppt", original), f"QA PPT output guard {name}")
+        variants[name] = {
+            "source": source,
+            "action": input_action(source, LONGER, 1),
+            "output": artifact(job, folder, f"{name}-output.ppt", data),
+        }
+    return {
+        "case_id": PPT_OUTPUT_GUARD, "status": "prepared", "working_pptx": intermediate, "variants": variants,
+        "expected_converter_calls": 2,
+        "runner": {"script": "qa/vm/ppt_output_guard.py", "case_id": PPT_OUTPUT_GUARD},
+        "actions": [
+            "In the guest, run python -B qa/vm/ppt_output_guard.py JOB_DIR PRODUCT_QA_REQUEST_JSON "
+            f"{PPT_OUTPUT_GUARD} and capture its JSON output.",
+            "Confirm that every supplied PPT was rejected by the output guard and that its original SHA-256, "
+            "branch HEAD and version list match before and after the edit attempt.",
+        ],
+    }
+
+
 def prepare_ppt(job, cases, requested=None):
-    supported = {NATIVE, ROUNDTRIP, AMBIGUOUS}
-    selected = supported if requested is None else supported & requested
+    selected = set(PPT_CASES) if requested is None else requested.intersection(PPT_VM_CASES)
     if not selected:
         raise ValueError("The QA request contains no supported PPT VM cases")
-    os.environ[legacy_ppt.ENV] = "1"
+    launch_env = {legacy_ppt.ENV: "1"} if selected.difference({PPT_COMPARE}) else {}
+    os.environ.update(launch_env)
     store.initialize()
     if NATIVE in selected:
         native = cases.get(NATIVE, {})
@@ -256,4 +366,7 @@ def prepare_ppt(job, cases, requested=None):
         else:
             cases[case] = prepare_fallback(job, folder, name, count, previous)
         cases[case].setdefault("state_probe", {"script": "qa/vm/ppt_state.py", "case_id": case})
-    return {legacy_ppt.ENV: "1"}
+    for case, prepare in ((PPT_COMPARE, prepare_comparison), (PPT_OUTPUT_GUARD, prepare_output_guard)):
+        if case in selected and cases.get(case, {}).get("status") not in ("prepared", "passed"):
+            cases[case] = prepare(job)
+    return launch_env

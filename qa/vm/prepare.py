@@ -4,7 +4,8 @@ Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
 without a case list selects the PPT and DOCX cases. DOC body comparison cases
 are selected by case ID or group.
-PPT fallback execution needs the guest's LibreOffice installation or DOCVERS_SOFFICE.
+The PPT comparison and fallback output guard are selected by case ID.
+PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
 """
 
@@ -34,6 +35,9 @@ PPT_CASES = (
     "editor.slides.binary-ppt-fallback-roundtrip",
     "editor.slides.binary-ppt-fallback-ambiguous",
 )
+PPT_COMPARE = "compare.legacy-slides"
+PPT_OUTPUT_GUARD = "editor.slides.binary-ppt-fallback-output-guard"
+PPT_VM_CASES = (*PPT_CASES, PPT_COMPARE, PPT_OUTPUT_GUARD)
 DOC_GROUPS = {"compare.doc-body", "compare.doc-body.native", "compare.doc-body.macos.native-display"}
 
 
@@ -76,7 +80,7 @@ def select_cases(requested):
     """Return the PPT case IDs, DOCX recipes by case ID, and DOC case IDs."""
     if requested is None:
         return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, []
-    ppt = requested.intersection(PPT_CASES)
+    ppt = requested.intersection(PPT_VM_CASES)
     docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
     doc = [case for case in DOC_CASES if case in requested]
     if not doc and DOC_GROUPS.intersection(requested):
