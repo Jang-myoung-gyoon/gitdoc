@@ -412,6 +412,13 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(set(receipt["cases"]), {PRINT_CASE, PENDING_CONTROLS, first, second})
         self.assertEqual(receipt["cases"][first], initial["cases"][first])
         self.assertEqual(receipt["cases"][second]["range"], "A1:H40")
+        for case in (first, second):
+            prepared = receipt["cases"][case]
+            expected = prepared["paper_expectations"]
+            self.assertIn("selected in Safari's print dialog", expected["system_print"])
+            self.assertIn("preserves the source print layout", expected["original_size_pdf"])
+            for criterion in expected.values():
+                self.assertTrue(any(criterion in step for step in prepared["steps"]))
         with store.database(readonly=True) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 4)

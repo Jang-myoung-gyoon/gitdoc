@@ -168,6 +168,7 @@ async function checkPrinting(context, config) {
   const more = page.locator('.reader-more > summary[aria-label="더보기"]');
   const saveLabel = '원본 용지 크기로 PDF 저장';
   const paperHelp = page.locator('#print-paper-help');
+  const paperHelpText = /시스템 인쇄창에서 출력하거나 PDF를 저장하면 선택한 용지, 방향과 배율.*크기, 방향과 여백/;
   const status = page.locator('[data-print-message]');
   const printing = config.printing;
 
@@ -233,6 +234,7 @@ async function checkPrinting(context, config) {
     writeFileSync(join(fixtures, 'expected.json'), JSON.stringify(expected.dimensions));
     expected.references.forEach((image, i) => writeFileSync(join(fixtures, `expected-${i + 1}.png`), Buffer.from(image)));
     try {
+      // This exercises the CSS layout at its requested page sizes. Native Safari QA uses the dialog's selected paper.
       await page.pdf({path: join(fixtures, 'printed.pdf'), preferCSSPageSize: true});
       execFileSync(process.env.PYTHON || 'python3',
         ['tests/browser_scroll_fixtures.py', fixtures, 'verify-print', type, markerVersion], {
@@ -280,7 +282,7 @@ async function checkPrinting(context, config) {
       assert.equal(before.scrollers.length, 1);
       await more.click();
       assert.ok(await paperHelp.isVisible());
-      assert.match(await paperHelp.textContent(), /시스템 인쇄창의 용지, 방향과 배율.*크기, 방향과 여백/);
+      assert.match(await paperHelp.textContent(), paperHelpText);
       assert.equal(await print.getAttribute('aria-describedby'), 'print-paper-help');
       await saveOriginalPDF(page.getByRole('button', {name: saveLabel, exact: true}), versionUrl);
       assert.deepEqual((await readPosition(page, false)).owner, before.owner);
@@ -316,7 +318,9 @@ async function checkPrinting(context, config) {
         await print.click();
       }
       const dialog = page.getByRole('dialog', {name: '인쇄할 버전 선택'});
-      assert.ok(await dialog.locator('#print-paper-help').isVisible());
+      const comparisonHelp = dialog.locator('#print-paper-help');
+      assert.ok(await comparisonHelp.isVisible());
+      assert.match(await comparisonHelp.textContent(), paperHelpText);
       const groups = [];
       for (const [side, role] of ['기준본', '수정본'].entries()) {
         const label = await versions.nth(side).getAttribute('data-version-label');

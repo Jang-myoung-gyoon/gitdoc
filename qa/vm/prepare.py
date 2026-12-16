@@ -60,6 +60,12 @@ PRINT_ACCEPTANCE_RETRY = (
     "Use existing passing evidence and the recorded local error to determine the remaining scope."
 )
 HWP_PAGE_SIZE_PT = [595.28, 841.88]
+PRINT_PAPER_EXPECTATIONS = {
+    "system_print": "The system PDF uses the paper and orientation selected in Safari's print dialog. "
+                    "Check the page range, proportions and clipping at the selected scale.",
+    "original_size_pdf": "The downloaded PDF preserves the source print layout's page sizes, orientations, "
+                         "margins and body positions.",
+}
 
 
 def job_path(job, path):
@@ -155,6 +161,7 @@ def prepare_hwp_page_count(job):
         "included_by_page": markers,
         "previous_safari_result": {"candidate": "3b6f08f9a00c52959411ddbc5cd9f141d5a00a5f",
                                    "pages": 4, "paper": "US Letter portrait", "scale_percent": 100},
+        "paper_expectations": PRINT_PAPER_EXPECTATIONS,
         "steps": [
             "Run this case first in guest Safari. Confirm the selected main v1.0.0 renders two pages.",
             "Use 더보기 → 원본 용지 크기로 PDF 저장 without opening print preview. Check the two original A4 portrait pages.",
@@ -229,19 +236,20 @@ def prepare_print(job, pending, previous):
 
 SAVE_ORIGINAL = (
     "Use 원본 용지 크기로 PDF 저장. Confirm the action downloads only the chosen version without opening print preview. "
-    "Match each page's size, orientation and body position to the original print layout. Check page order, bookmarks, "
+    f"{PRINT_PAPER_EXPECTATIONS['original_size_pdf']} Check page order, bookmarks, "
     "embedded fonts, Unicode mapping and text extraction. Inspect each page in Preview and PDFium and verify that "
     "viewer UI is absent."
 )
 SYSTEM_PRINT = (
-    "Capture Safari's paper, orientation, scale and page range before saving. Check the system PDF's dimensions "
-    "against the selected paper and orientation, including Letter portrait if it is the default. Inspect every page "
-    "in Preview and PDFium for clipped content, distorted proportions and viewer UI. Safari may rotate content to "
-    "fit the selected paper. Use the original-size PDF to check the source dimensions, margins and body positions."
+    "Capture Safari's paper, orientation, scale and page range before saving. "
+    f"{PRINT_PAPER_EXPECTATIONS['system_print']} Letter portrait is valid when selected, including as the default. "
+    "Inspect every page in Preview and PDFium for clipped content, distorted proportions and viewer UI. "
+    "Safari may rotate content to fit the selected paper."
 )
 PRINT_STEPS = {
     PRINT_PDF: [
-        f"Open PDF B and use 더보기. {SAVE_ORIGINAL}",
+        f"Open PDF B and use 더보기. {SAVE_ORIGINAL} Check 480 × 700 pt on pages 1–5 and 7–8 and 700 × 480 pt "
+        "on page 6. Measure the 12 pt inset of the frame on each original-size page.",
         f"From page 4, click toolbar Print. {SYSTEM_PRINT} Check all eight B pages and all four sides of each frame, "
         "including page 6 when Safari turns the landscape content for portrait paper. Repeat with A4 landscape.",
     ],
@@ -254,10 +262,11 @@ PRINT_STEPS = {
     PRINT_COMPARE: [
         "Open each PDF and HWP comparison, click toolbar 인쇄 and capture the two button groups. Use the 인쇄 button "
         "inside 기준본 · main · v1.0.0 for A and inside 수정본 · main · v1.1.0 for B. Save each output separately.",
-        "Verify all eight pages and both markers on each page, with the other version's markers and the comparison "
-        "UI absent. Record dialog paper, orientation and scale. Check for clipping on all four sides of the PDF frame, "
+        f"{SYSTEM_PRINT} Verify all eight pages and both markers on each page, with the other version's markers and "
+        "the comparison UI absent. Check for clipping on all four sides of the PDF frame, "
         "including on mixed-orientation page 6.",
-        f"Reopen the version chooser and use the save button inside each version's group. {SAVE_ORIGINAL}",
+        f"Reopen the version chooser and use the save button inside each version's group. {SAVE_ORIGINAL} "
+        "Check the eight A or B pages against that same version's PDF or HWP original-size layout.",
     ],
     PRINT_XLSX: [
         f"Open XLSX B and use 더보기. {SAVE_ORIGINAL} Measure A4 landscape and the 15 mm margins. Check the two "
@@ -318,6 +327,8 @@ def prepare_print_cases(job, cases, selected):
     shared = {**evidence, **cases.get(PENDING_CONTROLS, {})}
     for key in sorted(outputs):
         action = dict(evidence[key], steps=PRINT_STEPS[key])
+        if key in {PRINT_PDF, PRINT_HWP, PRINT_XLSX, PRINT_COMPARE}:
+            action["paper_expectations"] = PRINT_PAPER_EXPECTATIONS
         if key == PRINT_HWP:
             action["page_size_pt"] = HWP_PAGE_SIZE_PT
         if key == PRINT_CONTROLS:
