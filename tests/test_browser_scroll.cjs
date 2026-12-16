@@ -280,15 +280,24 @@ async function checkPrinting(context, config) {
       console.log(`${type.toUpperCase()} print checked at ${width}×${height}`);
     }
 
-    await page.setViewportSize({width: 1280, height: 720});
     for (const index of [0, 1]) {
+      const narrow = index === 1;
+      await page.setViewportSize(narrow ? {width: 375, height: 844} : {width: 1280, height: 720});
       await page.goto(config.origin + printing.pdf[1]);
       await readyPage(page);
       const before = await readPosition(page, true);
       const versions = page.locator('[data-version-label]');
       const versionUrl = config.origin + printing.pdf[index === 0 ? 0 : 2];
-      await print.click();
+      await more.press('Enter');
+      if (narrow) {
+        await page.keyboard.press('Tab');
+        assert.ok(await print.evaluate(node => node === document.activeElement));
+        await page.keyboard.press('Enter');
+      } else {
+        await print.click();
+      }
       const dialog = page.getByRole('dialog', {name: '인쇄할 버전 선택'});
+      assert.ok(await dialog.getByText(/시스템 인쇄창의 용지와 배율/).isVisible());
       const groups = [];
       for (const [side, role] of ['기준본', '수정본'].entries()) {
         const label = await versions.nth(side).getAttribute('data-version-label');
@@ -299,11 +308,15 @@ async function checkPrinting(context, config) {
       }
       assert.equal(await page.evaluate(() => window.printCalls), 0);
       await saveOriginalPDF(groups[index].getByRole('button', {name: new RegExp(saveLabel)}), versionUrl);
+      assert.equal(await more.evaluate(node => node.parentElement.open), !narrow);
+      if (narrow) await more.press('Enter');
       await print.click();
       await groups[index].getByRole('button', {name: /인쇄$/}).click();
       await capture('pdf', versionUrl, before, true, 8, index === 0 ? 'A' : 'B');
+      assert.equal(await more.evaluate(node => node.parentElement.open), !narrow);
     }
 
+    await page.setViewportSize({width: 1280, height: 720});
     await page.goto(config.origin + printing.unsupported);
     await print.click();
     await status.getByText(/지원하지 않습니다/).waitFor();

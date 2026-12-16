@@ -14,11 +14,12 @@
 {% macro print_button(document_id, before, after, overflow=false) %}
 <button class="secondary {{ 'print-mobile' if overflow else 'print-toolbar' }}" type="button" data-print
         {% if after %}data-open-document-dialog aria-haspopup="dialog" aria-controls="print-dialog"
-        {% else %}data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=before.id) }}"{% endif %}>인쇄</button>
+        {% else %}title="시스템 인쇄 미리보기" data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=before.id) }}"{% endif %}>인쇄</button>
 {% endmacro %}
 
 {% macro original_size_pdf_button(document_id, item, version_label='') %}
 <button class="secondary print-original-size" type="button"
+        title="각 쪽의 크기, 방향, 여백을 유지해 PDF로 저장"
         data-print-download="{{ url_for('preview_pdf', document_id=document_id, version_id=item.id, print='1', download='1') }}"
         data-print-filename="{{ pdf_filename(item.filename) }}">
   원본 용지 크기로 PDF 저장{% if version_label %}<span class="sr-only"> · {{ version_label }}</span>{% endif %}
@@ -27,6 +28,7 @@
 
 {% macro print_dialog(document_id, before, after) %}
 {% call dialog('print', '인쇄할 버전 선택') %}
+<p class="small subtle">인쇄는 시스템 인쇄창의 용지와 배율을 따릅니다. 쪽별 크기와 방향을 유지하려면 원본 용지 크기로 PDF를 저장하세요.</p>
 <div class="print-versions">
   {% for item in (before, after) %}
   {% set label = ('기준본' if loop.first else '수정본') ~ ' · ' ~ item.branch_name ~ ' · ' ~ item.version_label %}

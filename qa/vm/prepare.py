@@ -50,6 +50,7 @@ PRINT_XLSX = "xlsx-output"
 PRINT_COMPARE = "compare-version"
 PRINT_CONTROLS = "controls-and-cancel"
 PRINT_ERRORS = "errors"
+PRINT_DOWNLOAD_FAILURE_SCRIPT = "inputs/print-original-size-failure.js"
 PRINT_OUTPUTS = {PRINT_PDF, PRINT_HWP, PRINT_XLSX, PRINT_COMPARE, PRINT_CONTROLS, PRINT_ERRORS}
 ALL_PRINT_CASES = {HWP_PAGE_COUNT, *(f"{PRINT_CASE}.{key}" for key in PRINT_OUTPUTS)}
 PRINT_ACCEPTANCE_RETRY = (
@@ -226,13 +227,14 @@ def prepare_print(job, pending, previous):
 
 SAVE_ORIGINAL = (
     "Use 원본 용지 크기로 PDF 저장. Confirm the action downloads only the chosen version without opening print preview. "
-    "Check source page sizes, page order, bookmarks, embedded fonts and text extraction. Inspect each page in Preview "
-    "and PDFium and verify that viewer UI is absent."
+    "Match each page's size, orientation and body position to the original print layout. Check page order, bookmarks, "
+    "embedded fonts, Unicode mapping and text extraction. Inspect each page in Preview and PDFium and verify that "
+    "viewer UI is absent."
 )
 SYSTEM_PRINT = (
     "Capture the dialog's paper, orientation and scale before saving. Match the system PDF's paper and orientation "
-    "to the dialog. Judge content fit against the printable area at the recorded scale. "
-    "An original-size comparison belongs to the file saved by 원본 용지 크기로 PDF 저장."
+    "to those settings. Inspect every page in Preview and PDFium for clipped content, distorted proportions and viewer UI. "
+    "Use the original-size PDF to verify source sheet dimensions and absolute body positions."
 )
 PRINT_STEPS = {
     PRINT_PDF: [
@@ -265,12 +267,18 @@ PRINT_STEPS = {
         "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 375px and 390px measure document coverage "
         "and scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
         "and check the selected version, body marker position and trigger focus.",
+        "In PDF comparison, leave More open at 1280px and use the toolbar Print button. Cancel the system preview "
+        "and check focus returns to the toolbar. At 375px open the comparison print dialog from More by keyboard, "
+        "print either version and cancel. Check focus returns to the More summary.",
     ],
     PRINT_ERRORS: [
         "On the unsupported-format fixture, click Print and check the reason, enabled controls and absence of a system preview.",
         "On PDF B, run the generated Safari console action. Click Print and check the page-six error, enabled controls, "
         "unchanged reading position and absence of a system preview. Restore the action and retry from the same view. "
         "Check that all eight pages reach the system preview.",
+        f"On PDF B, run {PRINT_DOWNLOAD_FAILURE_SCRIPT} in the Safari console. Use 원본 용지 크기로 PDF 저장 and "
+        "check that the generation error is shown, there is no download or system preview, and reading position is "
+        "unchanged. Run restoreGitDocOriginalSizePDF() and retry the same download.",
     ],
 }
 
@@ -293,6 +301,10 @@ def prepare_print_cases(job, cases, selected):
         script.parent.mkdir(parents=True, exist_ok=True)
         template = Path(__file__).with_name("print-page-six-failure.js").read_text(encoding="utf-8")
         script.write_text(template.replace("PRINT_PAGE_REQUEST", json.dumps(failure["request"])), encoding="utf-8")
+        script = job_path(job, PRINT_DOWNLOAD_FAILURE_SCRIPT)
+        template = Path(__file__).with_name(script.name).read_text(encoding="utf-8")
+        export_request = failure["request"].removesuffix("/6.png?print=1") + "/export.pdf?print=1&download=1"
+        script.write_text(template.replace("PRINT_DOWNLOAD_REQUEST", json.dumps(export_request)), encoding="utf-8")
 
     shared = {**evidence, **cases.get(PENDING_CONTROLS, {})}
     for key in sorted(outputs):
@@ -436,7 +448,7 @@ def prepare(job, request, candidate):
     error_case = f"{PRINT_CASE}.{PRINT_ERRORS}"
     if error_case in printing and error_case not in pending_print:
         script = receipt["cases"][error_case]["safari_console_action"]
-        if not job_path(job, script).is_file():
+        if any(not job_path(job, path).is_file() for path in (script, PRINT_DOWNLOAD_FAILURE_SCRIPT)):
             pending_print.add(error_case)
     if not (ppt or pending or doc or pending_print):
         return

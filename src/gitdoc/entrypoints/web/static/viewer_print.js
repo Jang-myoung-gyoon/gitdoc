@@ -136,9 +136,10 @@
   for (const button of document.querySelectorAll('[data-print-preview], [data-print-download]')) {
     button.addEventListener('click', () => {
       const dialog = button.closest('dialog');
-      const drawer = button.closest('.reader-more') || (dialog && document.querySelector('.reader-more[open]'));
+      const opener = dialog ? actionPositions.get(dialog)?.opener : button;
+      const drawer = opener?.closest('.reader-more');
       dialog?.close();
-      let trigger = dialog ? document.querySelector('.print-toolbar') : button;
+      let trigger = opener || document.querySelector('.print-toolbar');
       if (drawer) {
         drawer.open = false;
         trigger = drawer.querySelector('summary');

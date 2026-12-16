@@ -375,6 +375,8 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("6쪽", pending["errors"]["expected_message"])
         script = self.job / pending["errors"]["safari_console_action"]
         self.assertIn('"/preview/6.png?print=1"', script.read_text(encoding="utf-8"))
+        download_script = self.job / "inputs/print-original-size-failure.js"
+        self.assertIn('"/preview/export.pdf?print=1&download=1"', download_script.read_text(encoding="utf-8"))
 
         published = manifest.stat().st_mtime_ns
         result = self.run_hook()
@@ -382,11 +384,12 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(self.read_receipt(), receipt)
         self.assertEqual(manifest.stat().st_mtime_ns, published)
 
-        script.unlink()
-        result = self.run_hook()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(script.is_file())
-        self.assertEqual(self.read_receipt(), receipt)
+        for action in (script, download_script):
+            action.unlink()
+            result = self.run_hook()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(action.is_file())
+            self.assertEqual(self.read_receipt(), receipt)
 
     def test_guest_hook_prepares_only_the_requested_print_fixtures(self):
         first, second = (f"{PRINT_CASE}.{name}" for name in ("pdf-output", "xlsx-output"))
