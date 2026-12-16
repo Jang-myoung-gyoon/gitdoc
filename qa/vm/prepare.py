@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx
-from hangul_paragraph_break import CASE_IDS as HANGUL_CASE_IDS, prepare_cases as prepare_hangul
+from hangul_paragraph_break import (
+    CASE_IDS as HANGUL_CASE_IDS, add_resume_actions, prepare_cases as prepare_hangul,
+)
 
 CASE_IDS = {
     NATIVE: NATIVE,
@@ -86,8 +88,11 @@ def prepare(job, request):
                      or not database.is_file()):
         raise ValueError("The QA job already has a mismatched fixture receipt")
     cases = previous.get("cases", {})
+    selected_hangul = set(selected) & HANGUL_CASE_IDS
     pending = {case: recipe for case, recipe in selected.items() if case not in cases}
     if not pending:
+        if add_resume_actions(job, cases, selected_hangul):
+            write_receipt(manifest, previous)
         return
 
     recipes = set(pending.values())
@@ -135,6 +140,7 @@ def prepare(job, request):
         fixtures.mkdir(parents=True, exist_ok=True)
         prepared.update(prepare_hangul(job, fixtures, hangul))
     cases.update({case: prepared[recipe] for case, recipe in pending.items()})
+    add_resume_actions(job, cases, selected_hangul)
     workspace = dict(previous.get("workspace", {}), **workspace_info())
     workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
     write_receipt(manifest, dict(previous, **identity, launch_environment=launch_environment,

@@ -3,6 +3,8 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+from shlex import join
+import sys
 from tempfile import TemporaryDirectory
 
 PREFIX = "editor.hangul.paragraph-break.vm-"
@@ -12,6 +14,7 @@ NEIGHBORS = PREFIX + "neighbors"
 FRAMES = PREFIX + "frame-fidelity"
 CONVERTER = PREFIX + "cold-warm-converter-save"
 CASE_IDS = {INPUT, SOFT_BREAK, NEIGHBORS, FRAMES, CONVERTER}
+RESUME_CASES = {SOFT_BREAK, FRAMES, CONVERTER}
 SECTION = "Contents/section0.xml"
 GUARD = "보호 R78"
 TAIL = "후속 S90"
@@ -324,3 +327,46 @@ def prepare_cases(job, fixtures, selected):
         cases[case] = {"fixtures": sources, "expected": details["expected"],
                        "actions": [OPEN, *details["actions"], SAVE]}
     return cases
+
+
+def add_resume_actions(job, cases, selected):
+    tool = Path(__file__).with_name("hangul_evidence.py")
+    command = [sys.executable, "-B", str(tool), str(job)]
+    changed = False
+    for case in sorted(selected & RESUME_CASES):
+        entry = cases[case]
+        if entry.get("status") == "passed" or not entry.get("fixtures") or "resume_actions" in entry:
+            continue
+        inspect = join([*command, "saved", case])
+        if case == FRAMES:
+            pages = join([*command, "protected-pages"])
+            trace = join([*command, "frame-trace"])
+            actions = [
+                f"Run {pages} against the seeded six-page pair. It reads real before/after page "
+                "counters from the unchanged candidate's canvas in a separate unsaved session. Keep "
+                "existing VNC captures and label this evidence as a canvas probe.",
+                f"Run {trace} with the same-candidate capture timing JSON path relative to the job. "
+                "For archived evidence, preserve both basenames, pass the copied render JSONL as "
+                "the next argument and supply --prior-manifest JOB_RELATIVE_PATH. Preserve "
+                "each recorded event and its revision in the interval. Record any framebuffer "
+                "revisions between VNC samples that the existing trace cannot establish as unavailable.",
+            ]
+        else:
+            actions = [
+                f"Run {inspect} FORMAT VERSION_ID for each saved HWP and HWPX revision in this "
+                "lease. If the previous same-candidate saved bytes were retained, run with FORMAT "
+                "--file JOB_RELATIVE_PATH --sha256 RECORDED_SHA256 instead. Preserve previous UI "
+                "evidence and repeat only the minimum save needed if neither source is available.",
+            ]
+            if case == CONVERTER:
+                actions.insert(0, (
+                    "Close the leased QA window normally to end any earlier worker session. "
+                    f"Run {join([*command, 'converter-restart'])}. This fixed guest action relaunches "
+                    "the leased candidate desktop in its packaged headless bridge mode with the "
+                    "same DB and trace. It takes the first saved preview while the native worker is "
+                    "unavailable, then reconnects to the staged worker and observes the same saved "
+                    "preview. Keep the earlier Enter, undo/redo and round-trip UI evidence."
+                ))
+        entry["resume_actions"] = actions
+        changed = True
+    return changed
