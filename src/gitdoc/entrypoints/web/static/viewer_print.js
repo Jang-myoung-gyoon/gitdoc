@@ -1,10 +1,66 @@
 (() => {
   const controls = document.querySelectorAll('[data-print], [data-print-preview], [data-print-download]');
   const message = document.querySelector('[data-print-message]');
+  const scroller = document.querySelector('[data-paper-scroll], [data-sheet-scroll]');
+  const pageNumber = document.querySelector('[data-page]');
   const usesNativePDFPrint = /Macintosh.*Version\/[\d.]+.*Safari\//.test(navigator.userAgent)
     && navigator.pdfViewerEnabled;
   // Safari's PDF plugin needs the frame through preview and saving.
   let pdfFrame;
+  let comparisonPosition;
+  let positionEvents;
+
+  function captureReadingPosition() {
+    const { scrollTop, scrollLeft } = scroller;
+    const sheet = scroller.querySelector(`[data-page-number="${pageNumber?.valueAsNumber}"] .viewer-sheet`);
+    const bounds = sheet?.getBoundingClientRect();
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    // Keep a point on the visible page in place if the print UI changes the reader width.
+    const fraction = bounds?.height ? Math.min(1, Math.max(0, (scrollerTop - bounds.top) / bounds.height)) : 0;
+    const offset = bounds?.height ? bounds.top + bounds.height * fraction - scrollerTop : 0;
+
+    return () => {
+      if (!scroller.clientHeight) return;
+      const current = sheet?.getBoundingClientRect();
+      const top = bounds?.height && current?.height
+        ? scroller.scrollTop + current.top + current.height * fraction - scroller.getBoundingClientRect().top - offset
+        : scrollTop;
+      // Subpixel layout and scroll rounding can produce a fractional remainder.
+      if (Math.abs(scroller.scrollTop - top) >= 0.5 || scroller.scrollLeft !== scrollLeft) {
+        scroller.scrollTo({ top, left: scrollLeft, behavior: 'instant' });
+      }
+    };
+  }
+
+  function keepReadingPosition(restore, trigger) {
+    positionEvents?.abort();
+    const controller = positionEvents = new AbortController();
+    const { signal } = controller;
+    const observer = new ResizeObserver(restore);
+    observer.observe(scroller);
+    signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+
+    // Safari's PDF print dialog can close without an afterprint event on the reader.
+    // Keep restoring through its focus and layout changes until the reader receives input again.
+    scroller.addEventListener('scroll', restore, { passive: true, signal });
+    let finished = false;
+    window.addEventListener('focus', () => {
+      if (finished && [document.body, pdfFrame].includes(document.activeElement)) {
+        trigger.focus({ preventScroll: true });
+      }
+      restore();
+    }, { signal });
+    for (const type of ['pointerdown', 'keydown', 'wheel', 'click']) {
+      window.addEventListener(type, () => controller.abort(), { capture: true, passive: true, signal });
+    }
+    restore();
+    return () => {
+      finished = true;
+      if (signal.aborted) return;
+      trigger.focus({ preventScroll: true });
+      restore();
+    };
+  }
 
   async function openPDFPrintDialog(url) {
     const frame = document.createElement('iframe');
@@ -46,10 +102,11 @@
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
-  async function outputDocument(button, trigger) {
+  async function outputDocument(button, trigger, restorePosition) {
     const download = button.dataset.printDownload;
     controls.forEach(button => { button.disabled = true; });
     message.textContent = download ? 'PDF를 준비하는 중입니다.' : '인쇄할 페이지를 준비하는 중입니다.';
+    const restoreReader = keepReadingPosition(restorePosition, trigger);
 
     const output = document.createElement('div');
     output.className = 'print-document';
@@ -61,7 +118,7 @@
       rules?.remove();
       message.textContent = '';
       controls.forEach(button => { button.disabled = false; });
-      if (document.activeElement === document.body) trigger.focus({ preventScroll: true });
+      restoreReader();
     };
 
     try {
@@ -133,9 +190,14 @@
     }
   }
 
+  for (const button of document.querySelectorAll('[aria-controls="print-dialog"]')) {
+    button.addEventListener('click', () => { comparisonPosition = captureReadingPosition(); }, { capture: true });
+  }
+
   for (const button of document.querySelectorAll('[data-print-preview], [data-print-download]')) {
     button.addEventListener('click', () => {
       const dialog = button.closest('dialog');
+      const restorePosition = (dialog && comparisonPosition) || captureReadingPosition();
       const opener = dialog ? actionPositions.get(dialog)?.opener : button;
       const drawer = opener?.closest('.reader-more');
       dialog?.close();
@@ -145,7 +207,7 @@
         trigger = drawer.querySelector('summary');
         trigger.focus({ preventScroll: true });
       }
-      outputDocument(button, trigger);
+      outputDocument(button, trigger, restorePosition);
     });
   }
 })();

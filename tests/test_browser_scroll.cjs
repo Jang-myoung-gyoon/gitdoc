@@ -48,10 +48,13 @@ async function readPosition(page, comparison) {
       const bounds = node.getBoundingClientRect();
       return [bounds.width, bounds.top, bounds.bottom, node.scrollWidth, node.textContent.trim()];
     });
+    const pageNumber = document.querySelector('[data-page]')?.valueAsNumber;
+    const paper = Array.from(owner.querySelectorAll(`[data-page-number="${pageNumber}"] .viewer-sheet`), node =>
+      node.getBoundingClientRect().top - owner.getBoundingClientRect().top);
     return {owner: [owner.scrollLeft, owner.scrollTop], window: [scrollX, scrollY],
       body: [document.body.scrollLeft, document.body.scrollTop],
       outer: [outer.scrollWidth - outer.clientWidth, outer.scrollHeight - outer.clientHeight],
-      toolbar: [rect.x, rect.y, rect.width, rect.height], scrollers, cells, identity,
+      toolbar: [rect.x, rect.y, rect.width, rect.height], scrollers, cells, identity, pageNumber, paper,
       ratio: visibleWidth * visibleHeight / (viewport.width * viewport.height)};
   }, {scope, comparison});
 }
@@ -170,7 +173,7 @@ async function checkPrinting(context, config) {
   async function scrollToPageFour() {
     await page.locator('[data-page]').fill('4');
     await page.locator('[data-page]').press('Enter');
-    await page.locator('.paper-row[data-page-number="4"] img').waitFor();
+    await page.locator('.paper-row[data-page-number="4"] img').first().waitFor();
     await page.locator('[data-paper-scroll]').evaluate(node => { node.scrollTop += 100; });
     assert.equal(await page.locator('.paper-row[data-page-number="8"] img').count(), 0);
   }
@@ -238,7 +241,15 @@ async function checkPrinting(context, config) {
       unlinkSync(join(fixtures, 'original-size.pdf'));
     }
     // Finish the intercepted dialog the same way the browser does on cancellation.
-    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+    await page.evaluate(selector => {
+      const scroller = document.querySelector(selector);
+      if (scroller.matches('[data-paper-scroll]')) scroller.scrollTop += 16;
+      window.dispatchEvent(new Event('afterprint'));
+      // The browser can adjust the scroll offset after the print event as well.
+      if (scroller.matches('[data-paper-scroll]')) scroller.scrollTop -= 3;
+    }, scope);
+    await page.waitForFunction(({selector, offset}) => document.querySelector(selector).scrollTop === offset,
+      {selector: scope, offset: before.owner[1]});
     assert.equal(await page.locator('.print-document').count(), 0);
     assert.equal(await page.locator('[data-print-rules]').count(), 0);
     assert.equal(await page.evaluate(() => window.printCalls), 1);
@@ -248,6 +259,8 @@ async function checkPrinting(context, config) {
     const after = await readPosition(page, comparison);
     stable(before, after);
     assert.deepEqual(after.owner, before.owner);
+    assert.equal(after.pageNumber, before.pageNumber);
+    assert.deepEqual(after.paper, before.paper);
   }
 
   try {
@@ -285,7 +298,9 @@ async function checkPrinting(context, config) {
       await page.setViewportSize(narrow ? {width: 375, height: 844} : {width: 1280, height: 720});
       await page.goto(config.origin + printing.pdf[1]);
       await readyPage(page);
+      await scrollToPageFour();
       const before = await readPosition(page, true);
+      assert.equal(before.pageNumber, 4);
       const versions = page.locator('[data-version-label]');
       const versionUrl = config.origin + printing.pdf[index === 0 ? 0 : 2];
       await more.press('Enter');
@@ -314,6 +329,9 @@ async function checkPrinting(context, config) {
       await groups[index].getByRole('button', {name: /인쇄$/}).click();
       await capture('pdf', versionUrl, before, true, 8, index === 0 ? 'A' : 'B');
       assert.equal(await more.evaluate(node => node.parentElement.open), !narrow);
+      await page.mouse.move(page.viewportSize().width / 2, page.viewportSize().height * .6);
+      await page.mouse.wheel(0, 120);
+      await page.waitForFunction(top => document.querySelector('[data-paper-scroll]').scrollTop > top, before.owner[1]);
     }
 
     await page.setViewportSize({width: 1280, height: 720});

@@ -269,9 +269,12 @@ PRINT_STEPS = {
         "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 375px and 390px measure document coverage "
         "and scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
         "and check the selected version, body marker position and trigger focus.",
-        "In PDF comparison, leave More open at 1280px and use the toolbar Print button. Cancel the system preview "
-        "and check focus returns to the toolbar. At 375px open the comparison print dialog from More by keyboard, "
-        "print either version and cancel. Check focus returns to the More summary.",
+        "On comparison page 4, leave More open at 1280px and use toolbar Print to choose the base version. At "
+        "375px and 390px, open the print dialog from More by keyboard and choose the revised version. In each "
+        "case measure the same body marker relative to the document viewport immediately before opening Print "
+        "and after cancelling the system preview. Record the marker and viewport coordinates and active page. "
+        "Check focus returns to toolbar Print at 1280px and to More at 375px and 390px. Then scroll manually "
+        "and confirm the document moves normally.",
     ],
     PRINT_ERRORS: [
         "On the unsupported-format fixture, click Print and check the reason, enabled controls and absence of a system preview.",
