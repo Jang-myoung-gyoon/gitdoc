@@ -1,4 +1,4 @@
-"""Prepare synthetic PPT, DOCX, DOC and browser print inputs for a disposable VM job.
+"""Prepare synthetic PPT, DOCX, DOC, ODT and web print inputs for a disposable VM job.
 
 Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
@@ -6,6 +6,7 @@ without a case list selects the PPT, DOCX and browser print fixture groups.
 DOC body comparison cases are selected by case ID or group.
 Browser print subcases prepare their required inputs. Use web.viewer.print for the full set.
 The PPT comparison and fallback output guard are selected by case ID.
+ODT body preview cases are selected by case ID.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
 """
@@ -24,6 +25,7 @@ sys.dont_write_bytecode = True
 
 from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
+from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
 
 DOCX_CASES = {
     NATIVE: NATIVE,
@@ -342,21 +344,22 @@ def requested_cases(request):
 
 
 def select_cases(requested):
-    """Return the PPT, DOCX, DOC and browser print fixture selections."""
+    """Return the selected PPT, DOCX, DOC, ODT and web print recipes in that order."""
     if requested is None:
-        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], ALL_PRINT_CASES
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], [], ALL_PRINT_CASES
     ppt = requested.intersection(PPT_VM_CASES)
     docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
     doc = [case for case in DOC_CASES if case in requested]
     if not doc and DOC_GROUPS.intersection(requested):
         doc = list(DOC_CASES)
+    odt = [case for case in ODT_CASES if case in requested]
     printing = ALL_PRINT_CASES if {PRINT_CASE, PENDING_CONTROLS} & requested else ALL_PRINT_CASES & requested
     # The print card's VM retry can carry the acceptance handoff in place of case IDs.
     if requested == {PRINT_ACCEPTANCE_RETRY}:
         printing = ALL_PRINT_CASES
-    if not (ppt or docx or doc or printing):
-        raise ValueError("The QA request contains no supported PPT, DOCX, DOC or web print VM cases")
-    return ppt, docx, doc, printing
+    if not (ppt or docx or doc or odt or printing):
+        raise ValueError("The QA request contains no supported PPT, DOCX, DOC, ODT or web print VM cases")
+    return ppt, docx, doc, odt, printing
 
 
 def read_request(path):
@@ -429,7 +432,7 @@ def update_workspace(receipt, database):
 
 
 def prepare(job, request, candidate):
-    ppt, docx, doc, printing = select_cases(requested_cases(request))
+    ppt, docx, doc, odt, printing = select_cases(requested_cases(request))
     manifest = job_path(job, "evidence/prepared-fixtures.json")
     database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
     identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
@@ -444,13 +447,14 @@ def prepare(job, request, candidate):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
+    pending_odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
     pending_print = printing.difference(receipt["cases"])
     error_case = f"{PRINT_CASE}.{PRINT_ERRORS}"
     if error_case in printing and error_case not in pending_print:
         script = receipt["cases"][error_case]["safari_console_action"]
         if any(not job_path(job, path).is_file() for path in (script, PRINT_DOWNLOAD_FAILURE_SCRIPT)):
             pending_print.add(error_case)
-    if not (ppt or pending or doc or pending_print):
+    if not (ppt or pending or doc or pending_odt or pending_print):
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -473,6 +477,12 @@ def prepare(job, request, candidate):
     if doc:
         receipt["cases"].update(prepare_doc_cases(store, job, job_path, doc))
         update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
+    if pending_odt:
+        store.initialize()
+        receipt["cases"].update(prepare_odt_cases(job, job_path, pending_odt))
+        update_workspace(receipt, database)
+        receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
         write_receipt(manifest, receipt)
     if pending:
         prepare_docx(job, receipt, pending)
