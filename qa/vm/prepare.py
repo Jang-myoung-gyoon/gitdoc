@@ -234,9 +234,10 @@ SAVE_ORIGINAL = (
     "viewer UI is absent."
 )
 SYSTEM_PRINT = (
-    "Capture the dialog's paper, orientation and scale before saving. Match the system PDF's paper and orientation "
-    "to those settings. Inspect every page in Preview and PDFium for clipped content, distorted proportions and viewer UI. "
-    "Use the original-size PDF to verify source sheet dimensions and absolute body positions."
+    "Capture Safari's paper, orientation, scale and page range before saving. Check the system PDF's dimensions "
+    "against the selected paper and orientation, including Letter portrait if it is the default. Inspect every page "
+    "in Preview and PDFium for clipped content, distorted proportions and viewer UI. Safari may rotate content to "
+    "fit the selected paper. Use the original-size PDF to check the source dimensions, margins and body positions."
 )
 PRINT_STEPS = {
     PRINT_PDF: [
@@ -245,9 +246,10 @@ PRINT_STEPS = {
         "including page 6 when Safari turns the landscape content for portrait paper. Repeat with A4 landscape.",
     ],
     PRINT_HWP: [
-        f"Open HWP B and use 더보기. {SAVE_ORIGINAL}",
-        f"Print HWP B. {SYSTEM_PRINT} Verify the eight pages and the unclipped Korean body and B markers on each. "
-        "Inspect the system output in Preview and PDFium and check the embedded fonts and Korean text extraction.",
+        f"Open HWP B and use 더보기. {SAVE_ORIGINAL} Verify eight A4 portrait pages.",
+        f"From page 4, print HWP B at the system defaults. {SYSTEM_PRINT} Verify all eight pages, the unclipped "
+        "Korean body and the B start and end markers in order, including pages 1 and 8. Check font embedding and "
+        "Korean text extraction from the system output.",
     ],
     PRINT_COMPARE: [
         "Open each PDF and HWP comparison, click toolbar 인쇄 and capture the two button groups. Use the 인쇄 button "
@@ -258,7 +260,8 @@ PRINT_STEPS = {
         f"Reopen the version chooser and use the save button inside each version's group. {SAVE_ORIGINAL}",
     ],
     PRINT_XLSX: [
-        f"Open XLSX B and use 더보기. {SAVE_ORIGINAL} Measure A4 landscape and the 15 mm margins.",
+        f"Open XLSX B and use 더보기. {SAVE_ORIGINAL} Measure A4 landscape and the 15 mm margins. Check the two "
+        "pages, the A1:H40 print area, the markers on each page and the break before row 21.",
         f"Print at system defaults and again with A4 landscape at 100%. {SYSTEM_PRINT} "
         "Check both pages for clipped content, the listed markers, the row break and the absence of B EXCLUDED.",
         "For the A4 landscape system copy, measure the left edges of A1 and A21 and the width of the A1 marker. "
@@ -266,9 +269,10 @@ PRINT_STEPS = {
         "and that A1 is wider than the prior 37.76 pt. Then print page 2 only and verify the selection.",
     ],
     PRINT_CONTROLS: [
-        "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 375px and 390px measure document coverage "
-        "and scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
-        "and check the selected version, body marker position and trigger focus.",
+        "On PDF B, scroll to page 4. Open More and check that the help describes the system paper settings and "
+        "the option to preserve source paper dimensions, orientation and margins. At 1280px use toolbar Print. "
+        "At 375px and 390px measure document coverage and scroll ownership, then open More and activate Print by "
+        "keyboard. Cancel each system preview and check the selected version, body marker position and trigger focus.",
         "On comparison page 4, leave More open at 1280px and use toolbar Print to choose the base version. At "
         "375px and 390px, open the print dialog from More by keyboard and choose the revised version. In each "
         "case measure the same body marker relative to the document viewport immediately before opening Print "

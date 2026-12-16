@@ -14,7 +14,13 @@
 {% macro print_button(document_id, before, after, overflow=false) %}
 <button class="secondary {{ 'print-mobile' if overflow else 'print-toolbar' }}" type="button" data-print
         {% if after %}data-open-document-dialog aria-haspopup="dialog" aria-controls="print-dialog"
-        {% else %}title="시스템 인쇄 미리보기" data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=before.id) }}"{% endif %}>인쇄</button>
+        {% else %}title="시스템 인쇄 미리보기. 원본 용지 크기 PDF는 더보기에서 저장할 수 있습니다."
+        aria-describedby="print-paper-help"
+        data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=before.id) }}"{% endif %}>인쇄</button>
+{% endmacro %}
+
+{% macro print_paper_help() %}
+<p class="small subtle" id="print-paper-help">인쇄는 시스템 인쇄창의 용지, 방향과 배율을 따릅니다. 쪽별 크기, 방향과 여백을 유지하려면 원본 용지 크기로 PDF를 저장하세요.</p>
 {% endmacro %}
 
 {% macro original_size_pdf_button(document_id, item, version_label='') %}
@@ -26,16 +32,22 @@
 </button>
 {% endmacro %}
 
+{% macro print_menu(document_id, before, after) %}
+{% if not after %}{{ print_paper_help() }}{% endif %}
+{{ print_button(document_id, before, after, overflow=true) }}
+{% if not after %}{{ original_size_pdf_button(document_id, before) }}{% endif %}
+{% endmacro %}
+
 {% macro print_dialog(document_id, before, after) %}
 {% call dialog('print', '인쇄할 버전 선택') %}
-<p class="small subtle">인쇄는 시스템 인쇄창의 용지와 배율을 따릅니다. 쪽별 크기와 방향을 유지하려면 원본 용지 크기로 PDF를 저장하세요.</p>
+{{ print_paper_help() }}
 <div class="print-versions">
   {% for item in (before, after) %}
   {% set label = ('기준본' if loop.first else '수정본') ~ ' · ' ~ item.branch_name ~ ' · ' ~ item.version_label %}
   <fieldset class="print-version">
     <legend>{{ label }}</legend>
     <div class="print-version-actions">
-      <button class="secondary" type="button" aria-label="{{ label }} 인쇄"
+      <button class="secondary" type="button" aria-label="{{ label }} 인쇄" aria-describedby="print-paper-help"
               data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=item.id) }}">인쇄</button>
       {{ original_size_pdf_button(document_id, item, label) }}
     </div>
@@ -108,8 +120,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
       <summary aria-label="더보기" title="더보기">⋯</summary>
       <div class="reader-popover">
         {{ reader_details(title, (after or before).filename) }}
-        {{ print_button(document_id, before, after, overflow=true) }}
-        {% if not comparing %}{{ original_size_pdf_button(document_id, before) }}{% endif %}
+        {{ print_menu(document_id, before, after) }}
         {{ fullscreen_button(overflow=true) }}
         {{ actions }}
         <p class="viewer-message small" data-status role="status">문서를 불러오는 중입니다.</p>
@@ -202,8 +213,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
       <summary aria-label="더보기" title="더보기">⋯</summary>
       <div class="reader-popover">
         {{ reader_details(title, (after or before).filename) }}
-        {{ print_button(document_id, before, after, overflow=true) }}
-        {% if not comparing %}{{ original_size_pdf_button(document_id, before) }}{% endif %}
+        {{ print_menu(document_id, before, after) }}
         {{ fullscreen_button(overflow=true) }}
         {{ actions }}
         <p class="viewer-message small" data-status role="status">시트를 불러오는 중입니다.</p>

@@ -167,6 +167,7 @@ async function checkPrinting(context, config) {
   const print = page.getByRole('button', {name: '인쇄', exact: true});
   const more = page.locator('.reader-more > summary[aria-label="더보기"]');
   const saveLabel = '원본 용지 크기로 PDF 저장';
+  const paperHelp = page.locator('#print-paper-help');
   const status = page.locator('[data-print-message]');
   const printing = config.printing;
 
@@ -278,6 +279,9 @@ async function checkPrinting(context, config) {
       assert.ok(before.ratio >= .9);
       assert.equal(before.scrollers.length, 1);
       await more.click();
+      assert.ok(await paperHelp.isVisible());
+      assert.match(await paperHelp.textContent(), /시스템 인쇄창의 용지, 방향과 배율.*크기, 방향과 여백/);
+      assert.equal(await print.getAttribute('aria-describedby'), 'print-paper-help');
       await saveOriginalPDF(page.getByRole('button', {name: saveLabel, exact: true}), versionUrl);
       assert.deepEqual((await readPosition(page, false)).owner, before.owner);
       if (width < 570) {
@@ -312,12 +316,14 @@ async function checkPrinting(context, config) {
         await print.click();
       }
       const dialog = page.getByRole('dialog', {name: '인쇄할 버전 선택'});
-      assert.ok(await dialog.getByText(/시스템 인쇄창의 용지와 배율/).isVisible());
+      assert.ok(await dialog.locator('#print-paper-help').isVisible());
       const groups = [];
       for (const [side, role] of ['기준본', '수정본'].entries()) {
         const label = await versions.nth(side).getAttribute('data-version-label');
         const group = dialog.getByRole('group', {name: `${role} · main · ${label}`, exact: true});
-        assert.ok(await group.getByRole('button', {name: `${role} · main · ${label} 인쇄`, exact: true}).isVisible());
+        const versionPrint = group.getByRole('button', {name: `${role} · main · ${label} 인쇄`, exact: true});
+        assert.ok(await versionPrint.isVisible());
+        assert.equal(await versionPrint.getAttribute('aria-describedby'), 'print-paper-help');
         assert.ok(await group.getByRole('button', {name: `${saveLabel} · ${role} · main · ${label}`, exact: true}).isVisible());
         groups.push(group);
       }
