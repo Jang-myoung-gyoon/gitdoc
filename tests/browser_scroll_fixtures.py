@@ -19,7 +19,7 @@ from werkzeug.serving import WSGIRequestHandler, make_server
 
 from app import app
 from extract import matches_format
-from preview import rhwp_command, run_converter
+from preview import rhwp_command, run_converter, unembedded_fonts
 from store import create_document, database, find_document, initialize
 from uploads import load_local_file
 from workflow import save_proposal
@@ -211,10 +211,27 @@ def fixtures(folder):
         "pdf": pdf, "hwp": print_hwp, "xlsx": sheet, "unsupported": unsupported[0]}}
 
 
-def verify_print_output(folder):
+def verify_print_output(folder, kind, version):
     expected = json.loads((folder / "expected.json").read_text())
-    if (sheet := folder / "sheet-layout.pdf").exists():
-        pages = PdfReader(sheet).pages
+    original = folder / "original-size.pdf"
+    pages = PdfReader(original).pages
+    assert len(pages) == len(expected)
+    with PdfDocument(original) as saved:
+        for index, dimensions in enumerate(expected):
+            with closing(saved[index]) as page:
+                assert all(abs(a - b) < 0.01 for a, b in zip(page.get_size(), dimensions)), page.get_size()
+    if kind in {"pdf", "hwp"}:
+        for index, page in enumerate(pages, 1):
+            text = "".join(page.extract_text().split())
+            marker = f"{kind.upper()}{version}PAGE{index}"
+            assert marker + "START" in text and marker + "END" in text, text
+        if kind == "pdf":
+            source = folder / f"PDF print {'원본' if version == 'A' else '수정본'}.pdf"
+            assert original.read_bytes() == source.read_bytes()
+        else:
+            assert "한글페이지의스크롤을검증합니다." in "".join(pages[-1].extract_text().split())
+            assert not unembedded_fonts(original), unembedded_fonts(original)
+    if kind == "xlsx":
         assert len(pages) == 2
         margin_positions = []
 
@@ -255,6 +272,6 @@ def main():
 
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[2] == "verify-print":
-        verify_print_output(Path(sys.argv[1]))
+        verify_print_output(Path(sys.argv[1]), sys.argv[3], sys.argv[4])
     else:
         main()

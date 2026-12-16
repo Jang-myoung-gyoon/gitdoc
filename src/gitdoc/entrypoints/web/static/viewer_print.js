@@ -1,5 +1,5 @@
 (() => {
-  const controls = document.querySelectorAll('[data-print], [data-print-preview]');
+  const controls = document.querySelectorAll('[data-print], [data-print-preview], [data-print-download]');
   const message = document.querySelector('[data-print-message]');
   const usesNativePDFPrint = /Macintosh.*Version\/[\d.]+.*Safari\//.test(navigator.userAgent)
     && navigator.pdfViewerEnabled;
@@ -24,20 +24,22 @@
     }
   }
 
-  function offerOriginalSizePDF(url) {
+  function downloadOriginalSizePDF(url) {
     const originalPDF = new URL(url, location.href);
     originalPDF.searchParams.set('download', '1');
     const download = document.createElement('a');
     download.href = originalPDF.href;
-    download.textContent = '원본 용지 크기로 PDF 저장';
-    message.replaceChildren(download);
+    download.download = '';
+    download.hidden = true;
+    document.body.append(download);
+    download.click();
+    download.remove();
   }
 
-  async function printPages(url, trigger) {
+  async function outputDocument(button, trigger) {
+    const download = button.dataset.printDownload;
     controls.forEach(button => { button.disabled = true; });
-    message.textContent = '인쇄할 페이지를 준비하는 중입니다.';
-    pdfFrame?.remove();
-    pdfFrame = undefined;
+    message.textContent = download ? 'PDF를 준비하는 중입니다.' : '인쇄할 페이지를 준비하는 중입니다.';
 
     const output = document.createElement('div');
     output.className = 'print-document';
@@ -47,18 +49,27 @@
       window.removeEventListener('afterprint', cleanup);
       output.remove();
       rules?.remove();
+      message.textContent = '';
       controls.forEach(button => { button.disabled = false; });
       if (document.activeElement === document.body) trigger.focus({ preventScroll: true });
     };
 
     try {
-      const preview = new URL(url, location.href);
+      const preview = new URL(download || button.dataset.printPreview, location.href);
       preview.searchParams.set('print', '1');
       const response = await fetch(preview);
       const info = await response.json().catch(() => null);
       if (!response.ok || !info?.pages || info.dimensions?.length !== info.pages) {
         throw new Error(info?.error || '문서의 인쇄 레이아웃을 불러올 수 없습니다.');
       }
+      if (download) {
+        downloadOriginalSizePDF(info.pdf);
+        cleanup();
+        return;
+      }
+
+      pdfFrame?.remove();
+      pdfFrame = undefined;
 
       // Render every physical page of the chosen version outside the virtual reader.
       for (const [index, [width, height]] of info.dimensions.entries()) {
@@ -82,7 +93,6 @@
 
       if (usesNativePDFPrint) {
         await openPDFPrintDialog(info.print_dialog_pdf);
-        offerOriginalSizePDF(info.pdf);
         cleanup();
         return;
       }
@@ -101,18 +111,19 @@
         document.head.append(rules);
       });
       document.body.append(output);
-      offerOriginalSizePDF(info.pdf);
       window.addEventListener('afterprint', cleanup);
       window.print();
     } catch (error) {
-      pdfFrame?.remove();
-      pdfFrame = undefined;
+      if (!download) {
+        pdfFrame?.remove();
+        pdfFrame = undefined;
+      }
       cleanup();
-      message.textContent = `인쇄할 수 없습니다. ${error.message}`;
+      message.textContent = `${download ? 'PDF를 저장할 수 없습니다.' : '인쇄할 수 없습니다.'} ${error.message}`;
     }
   }
 
-  for (const button of document.querySelectorAll('[data-print-preview]')) {
+  for (const button of document.querySelectorAll('[data-print-preview], [data-print-download]')) {
     button.addEventListener('click', () => {
       const dialog = button.closest('dialog');
       const drawer = button.closest('.reader-more') || (dialog && document.querySelector('.reader-more[open]'));
@@ -123,7 +134,7 @@
         trigger = drawer.querySelector('summary');
         trigger.focus({ preventScroll: true });
       }
-      printPages(button.dataset.printPreview, trigger);
+      outputDocument(button, trigger);
     });
   }
 })();

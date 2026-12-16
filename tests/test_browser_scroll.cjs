@@ -162,6 +162,8 @@ async function checkPrinting(context, config) {
     window.print = () => { window.printCalls++; };
   });
   const print = page.getByRole('button', {name: '인쇄', exact: true});
+  const more = page.locator('.reader-more > summary[aria-label="더보기"]');
+  const saveLabel = '원본 용지 크기로 PDF 저장';
   const status = page.locator('[data-print-message]');
   const printing = config.printing;
 
@@ -173,7 +175,16 @@ async function checkPrinting(context, config) {
     assert.equal(await page.locator('.paper-row[data-page-number="8"] img').count(), 0);
   }
 
-  async function capture(type, versionUrl, before, comparison, pages) {
+  async function saveOriginalPDF(button, versionUrl) {
+    const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+    const opened = new URL(versionUrl);
+    const version = opened.searchParams.get('version');
+    assert.equal(download.url(), new URL(`${opened.pathname}/versions/${version}/preview/export.pdf?print=1&download=1`, opened).href);
+    await download.saveAs(join(fixtures, 'original-size.pdf'));
+    assert.equal(await page.evaluate(() => window.printCalls), 0);
+  }
+
+  async function capture(type, versionUrl, before, comparison, pages, markerVersion = 'B') {
     await page.waitForFunction(() => window.printCalls === 1, null, {timeout: 90000});
     const opened = new URL(versionUrl);
     const preview = opened.pathname + '/versions/' + opened.searchParams.get('version') + '/preview';
@@ -182,7 +193,7 @@ async function checkPrinting(context, config) {
       url.searchParams.set('print', '1');
       const response = await fetch(url);
       if (!response.ok) throw Error(await response.text());
-      const { dimensions, pdf, requires_poppler } = await response.json();
+      const { dimensions, requires_poppler } = await response.json();
       if (type === 'pdf' && requires_poppler) {
         throw Error('The synthetic PDF should render without Poppler.');
       }
@@ -195,8 +206,7 @@ async function checkPrinting(context, config) {
         }
         return Array.from(new Uint8Array(await (await fetch(source)).arrayBuffer()));
       }));
-      const layout = type === 'xlsx' ? Array.from(new Uint8Array(await (await fetch(pdf)).arrayBuffer())) : null;
-      return {dimensions, references, layout};
+      return {dimensions, references};
     }, {preview, type});
     assert.equal(expected.dimensions.length, pages);
     assert.equal(expected.references.length, pages);
@@ -212,24 +222,23 @@ async function checkPrinting(context, config) {
       `Default @page size ${sheetSize} differs from ${expected.dimensions[0]}`));
     writeFileSync(join(fixtures, 'expected.json'), JSON.stringify(expected.dimensions));
     expected.references.forEach((image, i) => writeFileSync(join(fixtures, `expected-${i + 1}.png`), Buffer.from(image)));
-    if (expected.layout) writeFileSync(join(fixtures, 'sheet-layout.pdf'), Buffer.from(expected.layout));
     try {
       await page.pdf({path: join(fixtures, 'printed.pdf'), preferCSSPageSize: true});
-      execFileSync(process.env.PYTHON || 'python3', ['tests/browser_scroll_fixtures.py', fixtures, 'verify-print'], {
+      execFileSync(process.env.PYTHON || 'python3',
+        ['tests/browser_scroll_fixtures.py', fixtures, 'verify-print', type, markerVersion], {
         stdio: 'inherit', env: {...process.env, PYTHONPATH: process.cwd(), DOCVERS_DB: join(fixtures, 'documents.sqlite3')},
       });
     } finally {
-      if (expected.layout) unlinkSync(join(fixtures, 'sheet-layout.pdf'));
+      unlinkSync(join(fixtures, 'original-size.pdf'));
     }
     // Finish the intercepted dialog the same way the browser does on cancellation.
     await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
     assert.equal(await page.locator('.print-document').count(), 0);
     assert.equal(await page.locator('[data-print-rules]').count(), 0);
     assert.equal(await page.evaluate(() => window.printCalls), 1);
-    const originalSizePDF = status.getByRole('link', {name: '원본 용지 크기로 PDF 저장'});
-    assert.ok(await originalSizePDF.isVisible());
-    assert.equal(await originalSizePDF.getAttribute('href'),
-      new URL(`${preview}/export.pdf?print=1&download=1`, opened).href);
+    assert.equal(await status.textContent(), '');
+    const trigger = page.viewportSize().width <= 700 ? more : print;
+    assert.ok(await trigger.evaluate(node => node === document.activeElement));
     const after = await readPosition(page, comparison);
     stable(before, after);
     assert.deepEqual(after.owner, before.owner);
@@ -249,8 +258,10 @@ async function checkPrinting(context, config) {
       const before = await readPosition(page, false);
       assert.ok(before.ratio >= .9);
       assert.equal(before.scrollers.length, 1);
+      await more.click();
+      await saveOriginalPDF(page.getByRole('button', {name: saveLabel, exact: true}), versionUrl);
+      assert.deepEqual((await readPosition(page, false)).owner, before.owner);
       if (width < 570) {
-        const more = page.locator('.reader-more > summary[aria-label="더보기"]');
         await more.focus();
         await page.keyboard.press('Enter');
         await page.keyboard.press('Tab');
@@ -269,15 +280,18 @@ async function checkPrinting(context, config) {
       await readyPage(page);
       const before = await readPosition(page, true);
       const versions = page.locator('[data-version-label]');
+      const versionUrl = config.origin + printing.pdf[index === 0 ? 0 : 2];
       await print.click();
       const dialog = page.getByRole('dialog', {name: '인쇄할 버전 선택'});
       for (const [side, role] of ['기준본', '수정본'].entries()) {
         const label = await versions.nth(side).getAttribute('data-version-label');
-        assert.ok(await dialog.getByRole('button', {name: new RegExp(role + '.*' + label)}).isVisible());
+        assert.ok(await dialog.getByRole('button', {name: new RegExp('^' + role + '.*' + label)}).isVisible());
       }
       assert.equal(await page.evaluate(() => window.printCalls), 0);
+      await saveOriginalPDF(dialog.getByRole('button', {name: new RegExp(saveLabel)}).nth(index), versionUrl);
+      await print.click();
       await dialog.locator('[data-print-preview]').nth(index).click();
-      await capture('pdf', config.origin + printing.pdf[index === 0 ? 0 : 2], before, true, 8);
+      await capture('pdf', versionUrl, before, true, 8, index === 0 ? 'A' : 'B');
     }
 
     await page.goto(config.origin + printing.unsupported);
@@ -285,6 +299,10 @@ async function checkPrinting(context, config) {
     await status.getByText(/지원하지 않습니다/).waitFor();
     assert.equal(await page.evaluate(() => window.printCalls), 0);
     assert.equal(await print.isEnabled(), true);
+    await more.click();
+    await page.getByRole('button', {name: saveLabel, exact: true}).click();
+    await status.getByText(/PDF를 저장할 수 없습니다.*지원하지 않습니다/).waitFor();
+    assert.equal(await page.evaluate(() => window.printCalls), 0);
 
     const failsOnPageSix = url => url.pathname.endsWith('/preview/6.png') && url.searchParams.get('print') === '1';
     await page.route(failsOnPageSix, route => route.fulfill({status: 422}));
@@ -307,6 +325,8 @@ async function checkPrinting(context, config) {
     assert.equal(await page.evaluate(() => window.printCalls), 0);
     assert.equal(await page.locator('.print-document, [data-print-rules]').count(), 0);
     await page.unroute(printStyles);
+    await more.click();
+    await saveOriginalPDF(page.getByRole('button', {name: saveLabel, exact: true}), config.origin + printing.pdf[2]);
     await print.click();
     await capture('pdf', config.origin + printing.pdf[2], beforeFailure, false, 8);
     console.log('Print pagination, version selection, mobile keyboard, browser PDF output, and recovery passed.');

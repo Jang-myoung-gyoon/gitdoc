@@ -142,9 +142,9 @@ def prepare_hwp_page_count(job):
                                    "pages": 4, "paper": "US Letter portrait", "scale_percent": 100},
         "steps": [
             "Run this case first in guest Safari. Confirm the selected main v1.0.0 renders two pages.",
+            "Use 더보기 → 원본 용지 크기로 PDF 저장 without opening print preview. Check the two original A4 portrait pages.",
             "Click the toolbar Print button and capture the system preview at the previous Safari settings.",
             "Save from the system preview. Record paper and scale and check both pages for unclipped Korean text and table values.",
-            "Use the viewer's 원본 용지 크기로 PDF 저장 link to check the two original A4 portrait pages. "
             "Check embedded fonts, text extraction and both saved PDFs in Preview and PDFium.",
         ],
     }
@@ -194,7 +194,7 @@ def prepare_print(job):
                         "included_by_page": [["B PRINT START"], ["B PRINT NEXT", "B END"]],
                         "excluded": "B EXCLUDED"},
         "compare-version": {"pdf": pdf["compare"], "hwp": hwp["compare"]},
-        "controls-and-cancel": {"route": pdf["b"], "viewport_widths": [1280, 390], "start_page": 4},
+        "controls-and-cancel": {"route": pdf["b"], "viewport_widths": [1280, 375, 390], "start_page": 4},
         "errors": {"unsupported": unsupported, "render_failure": pdf["b"], "request": failure_request,
                    "http_status": 422, "safari_console_action": "inputs/print-page-six-failure.js",
                    "safari_restore_action": "restoreGitDocPrintPageSix()"},
@@ -206,22 +206,26 @@ def pending_controls(evidence):
     return {
         **evidence,
         "hwp-output": {**evidence["hwp-output"], "page_size_pt": HWP_PAGE_SIZE_PT},
-        "controls-and-cancel": {**controls, "viewport_widths": [1280, 390],
+        "controls-and-cancel": {**controls, "viewport_widths": [1280, 375, 390],
                                 "minimum_document_viewport_ratio": 0.9, "scroll_owners": 1},
         "errors": {**evidence["errors"], "safari_failure": "image decode",
                    "expected_message": "인쇄할 수 없습니다. 6쪽을 렌더링할 수 없습니다."},
         "steps": [
+            "Before printing, use 더보기 → 원본 용지 크기로 PDF 저장 in the single viewer and the matching "
+            "원본 용지 크기로 PDF 저장 button for each version in the comparison's 인쇄 dialog. Confirm each "
+            "download contains only the chosen version and that the save action never opens print preview. "
+            "Measure the mixed PDF page boxes, HWP A4 portrait and XLSX A4 landscape with 15 mm margins. "
+            "Check page order, bookmarks, font embedding and Korean text extraction, render the saved PDFs "
+            "in Preview and PDFium, and check that viewer UI is absent.",
             "Open the PDF and HWP comparisons in Safari and print the 기준본 and 수정본 separately at system defaults. "
-            "Record the selected paper and check all pages, version markers, and body margins for clipping.",
+            "Record the selected paper, scale and orientation and check all pages, version markers, and body margins "
+            "for clipping. Judge the system output using the chosen paper and the PDF download using the source page boxes.",
             "Print XLSX B at system defaults and again with A4 landscape selected in the system dialog. Verify two "
             "unclipped pages, the listed markers and row break, and the absence of B EXCLUDED. Then select "
             "page 2 only and check that only that page prints.",
-            "After opening each print preview, use 원본 용지 크기로 PDF 저장 and measure the mixed PDF page boxes, "
-            "HWP A4 portrait and XLSX A4 landscape with 15 mm margins. Check font embedding and Korean text "
-            "extraction, render the saved PDFs in Preview and PDFium, and check that viewer UI is absent.",
-            "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 390px measure document coverage and "
-            "scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
-            "and check the chosen version, scroll position and trigger focus.",
+            "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 375px and 390px measure document coverage "
+            "and scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
+            "and check the chosen version, body marker position and trigger focus.",
             "On PDF B, run the generated Safari console action. Click Print and check the page-six error, "
             "enabled controls, unchanged reading position and absence of a system preview. Restore the action "
             "and retry from the same view. Check that all eight pages reach the system preview.",

@@ -11,7 +11,7 @@ from pathlib import Path
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, url_for
 from pypdf import PdfWriter
 from pypdf.errors import PyPdfError
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, RectangleObject, TextStringObject
 from werkzeug.exceptions import SecurityError
 
 from browser_viewer import HOST, STORE_ID, WORKSPACE_PREFIX, browser_port, workspace_info
@@ -478,10 +478,15 @@ def print_dialog_pdf(document_id, version_id):
             scale = min(unit, 504 / short_side, 684 / long_side)
             if scale != 1:
                 page.scale_by(scale)
+            # Give the print renderer the same bounds as the viewer even if it
+            # lays out the sheet using the media box instead of the crop box.
+            page.mediabox = RectangleObject(page.cropbox)
             # Express the fitted page in PDF points, keeping its rotation, text
             # and fonts. The native dialog still controls the final scale.
             page.pop("/UserUnit", None)
         root = writer.root_object
+        # The system dialog chooses the page range, paper and scaling for this copy.
+        root.pop("/ViewerPreferences", None)
         # Keep the laid-out pages, fonts and destinations, and replace the
         # document-level actions that could run on opening the print copy.
         root.pop("/AA", None)

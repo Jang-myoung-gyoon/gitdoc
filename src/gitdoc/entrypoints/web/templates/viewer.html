@@ -17,14 +17,25 @@
         {% else %}data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=before.id) }}"{% endif %}>인쇄</button>
 {% endmacro %}
 
+{% macro original_size_pdf_button(document_id, item, version_label='') %}
+<button class="secondary print-original-size" type="button"
+        data-print-download="{{ url_for('visual_preview', document_id=document_id, version_id=item.id) }}">
+  원본 용지 크기로 PDF 저장{% if version_label %}<span class="sr-only"> · {{ version_label }}</span>{% endif %}
+</button>
+{% endmacro %}
+
 {% macro print_dialog(document_id, before, after) %}
 {% call dialog('print', '인쇄할 버전 선택') %}
 <div class="print-versions">
   {% for item in (before, after) %}
-  <button class="secondary" type="button"
-          data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=item.id) }}">
-    {{ '기준본' if loop.first else '수정본' }} · {{ item.branch_name }} · {{ item.version_label }}
-  </button>
+  {% set label = ('기준본' if loop.first else '수정본') ~ ' · ' ~ item.branch_name ~ ' · ' ~ item.version_label %}
+  <div class="print-version">
+    <button class="secondary" type="button"
+            data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=item.id) }}">
+      {{ label }} 인쇄
+    </button>
+    {{ original_size_pdf_button(document_id, item, label) }}
+  </div>
   {% endfor %}
 </div>
 {% endcall %}
@@ -94,6 +105,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
       <div class="reader-popover">
         {{ reader_details(title, (after or before).filename) }}
         {{ print_button(document_id, before, after, overflow=true) }}
+        {% if not comparing %}{{ original_size_pdf_button(document_id, before) }}{% endif %}
         {{ fullscreen_button(overflow=true) }}
         {{ actions }}
         <p class="viewer-message small" data-status role="status">문서를 불러오는 중입니다.</p>
@@ -187,6 +199,7 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
       <div class="reader-popover">
         {{ reader_details(title, (after or before).filename) }}
         {{ print_button(document_id, before, after, overflow=true) }}
+        {% if not comparing %}{{ original_size_pdf_button(document_id, before) }}{% endif %}
         {{ fullscreen_button(overflow=true) }}
         {{ actions }}
         <p class="viewer-message small" data-status role="status">시트를 불러오는 중입니다.</p>
