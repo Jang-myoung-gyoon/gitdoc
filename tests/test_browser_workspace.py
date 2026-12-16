@@ -4,6 +4,8 @@ import re
 import runpy
 import tempfile
 import unittest
+from contextlib import closing
+from ctypes import c_ubyte, c_ushort
 from pathlib import Path
 from unicodedata import normalize
 from unittest.mock import patch
@@ -11,11 +13,13 @@ from unittest.mock import patch
 from pypdf import PdfReader, PdfWriter
 from pypdf.actions import JavaScript
 from pypdf.generic import ArrayObject, NameObject, NumberObject, RectangleObject
+from pypdfium2 import PdfDocument, raw
 
 from app import aligned_tables, app, approval_token, workbook_token
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
 from delimited import TABLE_NAME, table_rows
 from desktop.bridge import desktop_workspace, open_browser_view
+from gitdoc.domain.layout import NATIVE_ENGINE, LayoutOutcome
 import store
 import preview
 from uploads import prepare_upload
@@ -107,7 +111,8 @@ class BrowserWorkspaceTests(unittest.TestCase):
             writer.add_blank_page(320, 240)
             writer.write(path)
             url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview/print-dialog.pdf"
-            with app.test_client() as client, patch("app.document_preview", return_value=({"filename": path.name}, path)):
+            with app.test_client() as client, patch("app.document_preview",
+                                                    return_value=({"filename": path.name}, path, None)):
                 with client.get(url) as response:
                     self.assertEqual(response.status_code, 200)
                     pages = list(PdfReader(io.BytesIO(response.data)).pages)
@@ -122,6 +127,61 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertAlmostEqual(float(page.cropbox.height), height, places=3)
             self.assertAlmostEqual(float(pages[1].cropbox.left), 50 * landscape_scale, places=3)
             self.assertAlmostEqual(float(pages[1].cropbox.bottom), 60 * landscape_scale, places=3)
+
+    def test_native_hangul_print_pdfs_keep_sparse_table_values_searchable(self):
+        font_path = store.ROOT / "assets/fonts/nanummyeongjo/NanumMyeongjo-Regular.ttf"
+        font_bytes = font_path.read_bytes()
+        data = (c_ubyte * len(font_bytes)).from_buffer_copy(font_bytes)
+        markers = ("123", "246")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "hangul-layout.pdf"
+            with PdfDocument.new() as pdf:
+                font = raw.FPDFText_LoadFont(pdf, data, len(data), raw.FPDF_FONT_TRUETYPE, 1)
+                self.assertTrue(font)
+                try:
+                    for marker in markers:
+                        with closing(pdf.new_page(595.28, 841.89)) as page:
+                            # Skia's laid-out pages can paint a separate object for each glyph.
+                            for text, x, y, advance in (("인쇄 검수", 85, 735, 12), (marker, 365, 716, 7.44),
+                                                        ("인쇄 끝", 85, 689, 12)):
+                                for index, char in enumerate(text):
+                                    if char == " ":
+                                        continue
+                                    glyph = raw.FPDFPageObj_CreateTextObj(pdf, font, 12)
+                                    self.assertTrue(glyph)
+                                    raw.FPDFPage_InsertObject(page, glyph)
+                                    self.assertTrue(raw.FPDFText_SetText(glyph, (c_ushort * 2)(ord(char), 0)))
+                                    raw.FPDFPageObj_Transform(glyph, 1, 0, 0, 1, x + index * advance, y)
+                            page.gen_content()
+                    pdf.save(path)
+                finally:
+                    raw.FPDFFont_Close(font)
+
+            item = {"filename": "print.hwp", "extension": "hwp"}
+            url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview"
+            with app.test_client() as client, patch(
+                "app.document_preview", return_value=(item, path, LayoutOutcome(NATIVE_ENGINE)),
+            ):
+                with client.get(url + "/export.pdf") as response:
+                    self.assertEqual(response.data, path.read_bytes())
+                outputs = (("/export.pdf?print=1&download=1", "original-size.pdf", 841.89),
+                           ("/print-dialog.pdf", "system-print.pdf", 684))
+                for route, filename, height in outputs:
+                    with self.subTest(route=route), client.get(url + route) as response:
+                        self.assertEqual(response.status_code, 200)
+                        written = Path(folder) / filename
+                        written.write_bytes(response.data)
+                        self.assertEqual(preview.unembedded_fonts(written), {})
+                        pages = PdfReader(io.BytesIO(response.data)).pages
+                        self.assertEqual(len(pages), 2)
+                        with PdfDocument(response.data) as pdf:
+                            for index, marker in enumerate(markers):
+                                self.assertAlmostEqual(float(pages[index].mediabox.height), height, places=2)
+                                with closing(pdf[index]) as page, closing(page.get_textpage()) as text:
+                                    self.assertIn("인쇄 검수", text.get_text_range())
+                                    with closing(text.search(marker)) as match:
+                                        self.assertIsNotNone(match.get_next())
+                                        self.assertIsNone(match.get_next())
 
     def test_calc_print_export_keeps_saved_page_settings(self):
         with tempfile.TemporaryDirectory() as folder, patch("preview.executable", return_value="soffice"), \

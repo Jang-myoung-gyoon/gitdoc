@@ -11,7 +11,9 @@ from pathlib import Path
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, url_for
 from pypdf import PdfWriter
 from pypdf.errors import PyPdfError
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject, RectangleObject, TextStringObject
+from pypdf.generic import (
+    ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NameObject, RectangleObject, TextStringObject,
+)
 from werkzeug.exceptions import SecurityError
 
 from browser_viewer import HOST, STORE_ID, WORKSPACE_PREFIX, browser_port, workspace_info
@@ -33,7 +35,7 @@ from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, comparison_history, read_comparison_version, read_full_history,
     read_original, render_saved_hangul_page, resolve_view_branch, review_revision, save_document_edit,
 )
-from gitdoc.domain.layout import LayoutFallback, fallback, uses_hangul_layout
+from gitdoc.domain.layout import NATIVE_ENGINE, LayoutFallback, fallback, uses_hangul_layout
 from gitdoc.domain.revisions import MissingEntity
 from gitdoc.entrypoints.formats import preview_version, preview_version_with_layout
 from version_objects import CorruptVersion
@@ -410,6 +412,44 @@ def pdf_page_changes(document_id):
     return jsonify(regions=regions)
 
 
+def preserve_hangul_print_text(writer):
+    # The Hangul renderer may paint each glyph separately. On sparse pages,
+    # PDFium's page-level orientation heuristic can split horizontal words
+    # and numbers into separate lines. Keep the existing vector page together
+    # as an isolated form so Quartz also keeps it grouped when saving a PDF.
+    group = DictionaryObject({
+        NameObject("/S"): NameObject("/Transparency"),
+        NameObject("/I"): BooleanObject(True),
+    })
+    for page in writer.pages:
+        contents = page.get_contents()
+        if contents is None:
+            continue
+        form = DecodedStreamObject()
+        form.set_data(contents.get_data())
+        form.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): page.mediabox,
+            NameObject("/Resources"): page.get("/Resources", DictionaryObject()),
+            NameObject("/Group"): group,
+        })
+        form_name = NameObject("/HangulPrintPage")
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/XObject"): DictionaryObject({form_name: writer._add_object(form.flate_encode())}),
+        })
+        invocation = DecodedStreamObject()
+        invocation.set_data(b"/HangulPrintPage Do\n")
+        page.replace_contents(invocation)
+
+
+def pdf_response_file(writer):
+    output = io.BytesIO()
+    writer.write(output)
+    output.seek(0)
+    return output
+
+
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview")
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>.png", endpoint="preview_page")
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf", endpoint="preview_pdf", defaults={"export_pdf": True})
@@ -422,7 +462,15 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
         if export_pdf:
             filename = f"{Path(item['filename']).stem}.pdf"
             download = print_pages and request.args.get("download") == "1"
-            response = send_file(path, mimetype="application/pdf", download_name=filename, as_attachment=download)
+            source = path
+            if print_pages and pdf_layout is not None and pdf_layout.engine == NATIVE_ENGINE:
+                try:
+                    writer = PdfWriter(clone_from=path)
+                    preserve_hangul_print_text(writer)
+                    source = pdf_response_file(writer)
+                except (PyPdfError, OSError, TypeError, ValueError, RecursionError) as error:
+                    raise PreviewError("인쇄용 PDF를 준비할 수 없습니다.") from error
+            response = send_file(source, mimetype="application/pdf", download_name=filename, as_attachment=download)
             if pdf_layout is not None:
                 response.headers["X-GitDoc-Layout"] = layout_header(pdf_layout)
             return response
@@ -464,9 +512,11 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
 def print_dialog_pdf(document_id, version_id):
     """Prepare pages for Safari's system preview without changing the original-size export."""
     try:
-        item, path = document_preview(document_id, version_id, print_pages=True)
+        item, path, layout = document_preview(document_id, version_id, with_layout=True, print_pages=True)
         page_dimensions(path)
         writer = PdfWriter(clone_from=path)
+        if layout is not None and layout.engine == NATIVE_ENGINE:
+            preserve_hangul_print_text(writer)
         # Safari centers and rotates PDF pages for the selected paper, but does
         # not shrink them. Fit either orientation inside a 7 × 9.5 inch area,
         # leaving room for typical A4 and Letter printer margins at 100%.
@@ -510,9 +560,7 @@ def print_dialog_pdf(document_id, version_id):
                 }),
             ]),
         })
-        output = io.BytesIO()
-        writer.write(output)
-        output.seek(0)
+        output = pdf_response_file(writer)
     except (PreviewError, PyPdfError, OSError, TypeError, ValueError, RecursionError) as error:
         message = str(error) if isinstance(error, PreviewError) else "인쇄용 PDF를 준비할 수 없습니다."
         return render_template("error.html", message=message), 422
