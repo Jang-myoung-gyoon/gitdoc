@@ -808,7 +808,7 @@
       "entry_point": "문서함 → 문서 등록 → ODT 단일 버전 본문 보기",
       "fixture": "제목과 빈 문단이 있는 합성 ODT, 바이너리 DOC, 일반 ZIP과 임의 바이트, 본문 XML이 손상된 ODT",
       "steps": [
-        "합성 DOC와 ODT의 형식 판별과 등록 경로를 대조한다. DOC 본문 열기 변경과 통합한 뒤 각각 해당 형식 판독기로 전달되는지 다시 확인한다.",
+        "합성 DOC와 ODT의 형식 판별과 등록 경로를 대조하고 각각 해당 형식 판독기로 전달되는지 확인한다.",
         "합성 ODT를 등록하고 다시 열어 본문 순서, 공백, 읽기 전용 표시를 확인한다.",
         "외부 변환기 호출을 감시하고 디스크와 SQLite의 원본 바이트를 대조한다.",
         "일반 ZIP과 임의 바이트는 등록 오류를, 손상된 ODT 본문은 읽기 오류 안내를 표시하는지 확인한다."
@@ -825,6 +825,33 @@
       "backlog": {
         "owner": "logic",
         "automation_task": "macOS와 Windows 설치본에서 합성 ODT의 읽기 전용 화면, 재열기, 원본 보존을 확인한다."
+      }
+    },
+    {
+      "id": "reader.doc.native-body",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["doc"],
+      "entry_point": "문서함 → 문서 등록 → DOC 단일 버전 본문 보기",
+      "fixture": "한글 문단 세 개가 든 합성 Word 97 DOC, 일반 바이트 및 손상된 piece table이 든 DOC",
+      "steps": [
+        "합성 DOC를 등록하고 DOC 본문 · 읽기 전용 표시와 세 문단의 순서를 확인한다.",
+        "같은 버전을 다시 열어 초기 화면과 비교하고 디스크와 SQLite의 원본 바이트를 대조한다.",
+        "등록과 기본 본문 보기에서 외부 변환기 호출을 확인한다.",
+        "임의 바이트는 등록 오류를, 손상된 DOC 본문은 읽기 오류 안내를 표시하는지 확인한다."
+      ],
+      "expected_target": "Word 97–2003 본문을 외부 변환기 호출 없이 문서 순서대로 표시한다.",
+      "expected_unchanged_neighbor": "디스크 파일과 저장소의 원본 바이트가 재열기 뒤에도 같다.",
+      "evidence": ["DOC 판별 및 등록 결과", "읽기 전용 화면의 문단과 안내", "변환 호출 기록과 원본 바이트 대조"],
+      "source_evidence": ["src/gitdoc/adapters/documents/oxide.py#doc_body_lines", "extract.py#extract", "src/gitdoc/entrypoints/desktop_bridge/server.py#view"],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_odt_body_reader.py", "apps/desktop/native/src/screen.rs"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "macOS와 Windows 설치본에서 합성 DOC의 읽기 전용 화면, 재열기, 원본 보존을 확인한다."
       }
     },
     {
@@ -960,6 +987,50 @@
       "backlog": {
         "owner": "ui",
         "automation_task": "격리 합성 픽스처에서 시트 → 변경 셀 / 공통 행 키 경로를 구동하고 대상과 인접값을 단언한 뒤 결과 증거를 보관한다."
+      }
+    },
+    {
+      "id": "compare.doc-body",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "doc"
+      ],
+      "entry_point": "두 버전 비교 → 본문 비교",
+      "fixture": "한글 문단 하나만 수정한 합성 Word 97 DOC 두 버전, 같은 문단이 201개 반복되는 대조본, 빈 본문 및 손상된 piece table 대조본",
+      "steps": [
+        "저장 버전 두 개를 선택하여 본문 비교",
+        "반복 문단 중 하나만 바꾼 버전을 비교하여 해당 위치에만 삭제·추가 표시 확인",
+        "기준본, 비교본, 양쪽 본문 추출 실패를 각각 비교",
+        "각 비교 후 저장 원본을 다시 읽고 외부 변환기 호출 기록 확인"
+      ],
+      "expected_target": "수정 문단만 삭제·추가로 표시. 추출 실패 시 실패한 버전 라벨을 표시하고 차이 계산 중단",
+      "expected_unchanged_neighbor": "변경하지 않은 앞뒤 문단과 양쪽 저장 원본 바이트",
+      "evidence": [
+        "데스크톱 JSON-lines 비교 응답 및 외부 변환기 호출 0건",
+        "비교 전후 원본 바이트 대조"
+      ],
+      "source_evidence": [
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#view",
+        "src/gitdoc/adapters/documents/oxide.py#doc_body_lines",
+        "apps/desktop/native/src/screen.rs"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_revision_doc_body_comparison.py",
+        "apps/desktop/native/src/screen.rs"
+      ],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "설치본에서 합성 DOC의 문단 차이와 읽을 수 없는 버전 라벨의 화면 표시를 대조한다."
       }
     },
     {

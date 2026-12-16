@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 
 import office_readers
+from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_reflow_cases
 
 CASE_IDS = {
@@ -19,7 +20,10 @@ CASE_IDS = {
     BROWSER: BROWSER,
     "docx.compare.insert-reflow.native-gui": NATIVE,
     "docx.compare.insert-reflow.browser-gui": BROWSER,
-} | {case: case for case in office_readers.CASE_IDS}
+    **{case: case for case in office_readers.CASE_IDS},
+    **{case: case for case in DOC_CASES},
+}
+DOC_GROUPS = {"compare.doc-body", "compare.doc-body.native", "compare.doc-body.macos.native-display"}
 
 
 def job_path(job, path):
@@ -34,11 +38,12 @@ def requested_cases(request):
     if not isinstance(entries, list):
         raise ValueError("The product QA request must list its case IDs")
     ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
-    if any(not isinstance(case, str) or not case for case in ids):
+    if any(not isinstance(case, str) or not case.strip() for case in ids):
         raise ValueError("Expected a case ID for each requested case")
-    # Verification can include instructions after a colon or middle dot.
-    case_ids = (re.split(r"[:·]", case, maxsplit=1)[0].strip() for case in ids)
+    case_ids = [re.split(r"[:·]|\s+—\s+", case, maxsplit=1)[0].strip() for case in ids]
     selected = {case: CASE_IDS[case] for case in case_ids if case in CASE_IDS}
+    if DOC_GROUPS.intersection(case_ids) and not DOC_CASES.keys() & selected.keys():
+        selected.update({case: case for case in DOC_CASES})
     if not selected:
         raise ValueError("The product QA request contains no supported VM fixture cases")
     return selected
@@ -70,7 +75,7 @@ def guest_executable(job, name, *overrides):
     return None
 
 
-def prepare_docx_cases(job, selected, launch_environment):
+def configure_docx_preparation(job, selected, launch_environment):
     helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
     if not helper:
         raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
@@ -84,7 +89,7 @@ def prepare_docx_cases(job, selected, launch_environment):
     fixtures.mkdir(parents=True, exist_ok=True)
     trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
     os.environ.update(DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
-    return prepare_reflow_cases(job, fixtures, selected)
+    return fixtures
 
 
 def prepare(job, request):
@@ -98,12 +103,17 @@ def prepare(job, request):
         job_path(job, str(database) + suffix)
     identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
     previous = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
-    if previous and (any(previous.get(key) != value for key, value in identity.items())
-                     or not database.is_file()):
-        raise ValueError("The QA job already has a mismatched fixture receipt")
+    if previous:
+        previous.setdefault("database", identity["database"])
+        if any(previous.get(key) != value for key, value in identity.items()) or not database.is_file():
+            raise ValueError("The QA job already has a mismatched fixture receipt")
     cases = previous.get("cases", {})
-    pending = {case: recipe for case, recipe in selected.items() if case not in cases}
-    if not pending:
+    if isinstance(cases, list):
+        # Older guest receipts listed completed fixtures by title.
+        cases = {case.get("case_id") or case["title"]: case for case in cases}
+    doc_selected = [case for case in DOC_CASES if case in selected]
+    pending = {case: recipe for case, recipe in selected.items() if case not in DOC_CASES and case not in cases}
+    if not doc_selected and not pending:
         return
 
     launch_environment = dict(previous.get("launch_environment", {}), DOCVERS_DB=str(database))
@@ -111,7 +121,12 @@ def prepare(job, request):
     manifest.parent.mkdir(parents=True, exist_ok=True)
     database.parent.mkdir(parents=True, exist_ok=True)
 
-    # The product store selects its database at import time.
+    recipes = set(pending.values())
+    docx_cases = recipes.intersection((NATIVE, BROWSER))
+    if docx_cases:
+        docx_fixtures = configure_docx_preparation(job, docx_cases, launch_environment)
+
+    # Set the disposable database before importing the product store.
     os.environ["DOCVERS_DB"] = str(database)
     sys.path.insert(0, str(ROOT))
     import store
@@ -119,15 +134,17 @@ def prepare(job, request):
 
     if store.DATABASE != database:
         raise ValueError("The product store must use the disposable QA database")
-    store.initialize()
-    recipes = set(pending.values())
+    if doc_selected:
+        cases.update(prepare_doc_cases(store, job, job_path, doc_selected))
+    else:
+        store.initialize()
     prepared = {}
     if reader_cases := recipes.intersection(office_readers.CASE_IDS):
         fixtures = job_path(job, "inputs/office-readers")
         fixtures.mkdir(parents=True, exist_ok=True)
         prepared.update(office_readers.prepare_cases(job, fixtures, reader_cases))
-    if docx_cases := recipes.intersection((NATIVE, BROWSER)):
-        prepared.update(prepare_docx_cases(job, docx_cases, launch_environment))
+    if docx_cases:
+        prepared.update(prepare_reflow_cases(job, docx_fixtures, docx_cases))
     cases.update({case: prepared[recipe] for case, recipe in pending.items()})
     workspace = dict(previous.get("workspace", {}), **workspace_info())
     workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"

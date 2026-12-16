@@ -159,58 +159,81 @@ def prepare_cases(job, fixtures, selected):
                          for fmt in ("doc", "odt")],
             "expected": {"doc": {"body": DOC_BODY, "label": "DOC 본문 · 읽기 전용"},
                          "odt": {"body": ODT_BODY, "label": ODT_LABEL}, "external_converter_calls": 0},
+            "original_check_argv": [sys.executable, "-B", str(Path(__file__).resolve()), str(job), "--combined"],
             "actions": [
                 "Use the combined candidate that includes both independent readers. Keep this case pending if the staged SHA lacks either reader change.",
                 launch, monitor, register,
-                "Register synthetic.doc and synthetic.odt in order. Capture each initial version and its auto-selected single-version body, including its format-specific label and text. Record the native reader route for each format and verify zero Office converter attempts during both registrations and views.",
+                "Register synthetic.doc and synthetic.odt in order. Capture each initial version and its auto-selected single-version body, including its format-specific label and text.",
+                "Run original_check_argv and save its JSON as evidence/reader-originals-before.json. Quit the test app and confirm its bridge exited. Relaunch in the same workspace and continue tracing the new app and bridge.",
+                "Open both registered versions again from 문서함 and capture their bodies. Run original_check_argv again and save its JSON as evidence/reader-originals-after.json.",
+                "Verify the labels and paragraph order, matching snapshots with original_matches true for both formats, and zero Office converter attempts during registration, initial view, and reopen.",
                 stop,
             ],
         }
     return cases
 
 
-def original_snapshot(job):
-    """Read the actual GUI-created version from the scratch SQLite store."""
+def original_snapshots(job, case_id):
+    """Read the GUI-created versions from the scratch SQLite store."""
     import json
     import os
 
     from prepare import ROOT, job_path
 
     receipt = json.loads(job_path(job, "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))
-    fixture, = receipt["cases"][REOPEN]["fixtures"]
     database = job_path(job, receipt["database"])
-    source = job_path(job, fixture["path"]).read_bytes()
     os.environ["DOCVERS_DB"] = str(database)
     sys.path.insert(0, str(ROOT))
     import store
 
     if store.DATABASE != database:
         raise ValueError("The reader check requires the disposable QA database")
+    snapshots = []
     with store.database(readonly=True) as db:
-        matches = [row for row in store.search_documents(db, REOPEN_TITLE) if row["title"] == REOPEN_TITLE]
-        if len(matches) != 1:
-            raise ValueError(f"Expected one GUI registration titled {REOPEN_TITLE}")
-        document = matches[0]
-        version = store.find_version(db, document["id"], document["current_id"],
-                                     "number, filename, extension, content")
-    stored = version["content"]
-    source_hash = sha256(source).hexdigest()
-    return {
-        "candidate": receipt["candidate"], "case_id": REOPEN,
-        "document_id": document["id"], "version_id": document["current_id"],
-        "version_number": version["number"], "extension": version["extension"],
-        "prepared_sha256": fixture["sha256"], "disk_sha256": source_hash, "sqlite_sha256": sha256(stored).hexdigest(),
-        "original_matches": (source_hash == fixture["sha256"] and source == stored
-                             and (version["number"], version["extension"], version["filename"]) == (1, "odt", "synthetic.odt")),
-    }
+        for fixture in receipt["cases"][case_id]["fixtures"]:
+            path = job_path(job, fixture["path"])
+            source = path.read_bytes()
+            title = fixture["title"]
+            matches = [row for row in store.search_documents(db, title) if row["title"] == title]
+            if len(matches) != 1:
+                raise ValueError(f"Expected one GUI registration titled {title}")
+            document = matches[0]
+            version = store.find_version(db, document["id"], document["current_id"],
+                                         "number, filename, extension, content")
+            stored = version["content"]
+            source_hash = sha256(source).hexdigest()
+            snapshots.append({
+                "candidate": receipt["candidate"], "case_id": case_id,
+                "document_id": document["id"], "version_id": document["current_id"],
+                "version_number": version["number"], "extension": version["extension"],
+                "prepared_sha256": fixture["sha256"], "disk_sha256": source_hash,
+                "sqlite_sha256": sha256(stored).hexdigest(),
+                "original_matches": (source_hash == fixture["sha256"] and source == stored
+                                     and (version["number"], version["extension"], version["filename"])
+                                     == (1, path.suffix[1:], path.name)),
+            })
+    return snapshots
+
+
+def original_snapshot(job):
+    snapshot, = original_snapshots(job, REOPEN)
+    return snapshot
 
 
 if __name__ == "__main__":
     import argparse
     import json
 
-    parser = argparse.ArgumentParser(description="Capture the ODT reopen case's original bytes check.")
+    parser = argparse.ArgumentParser(description="Capture the reader fixtures' original bytes checks.")
     parser.add_argument("job_dir", type=Path)
-    result = original_snapshot(parser.parse_args().job_dir.resolve(strict=True))
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    sys.exit(0 if result["original_matches"] else 1)
+    parser.add_argument("--combined", action="store_true")
+    args = parser.parse_args()
+    job = args.job_dir.resolve(strict=True)
+    if args.combined:
+        snapshots = original_snapshots(job, ROUTES)
+        print(json.dumps(snapshots, ensure_ascii=False, indent=2))
+    else:
+        snapshot = original_snapshot(job)
+        snapshots = [snapshot]
+        print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+    sys.exit(0 if all(snapshot["original_matches"] for snapshot in snapshots) else 1)

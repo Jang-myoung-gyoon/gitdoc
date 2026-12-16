@@ -2592,9 +2592,12 @@ impl GitDoc {
             self.right_header(ui);
             let text_only = self.pane.data["text_only"] == true;
             let odt_comparison = self.pane.data["odt_comparison"] == true;
+            let doc_comparison = self.pane.data["doc_comparison"] == true;
+            // ODT and binary DOC pairs open as a body comparison with a print-layout toggle.
+            let body_comparison = odt_comparison || doc_comparison;
             ui.horizontal(|ui| {
                 if let [version] = self.ids.as_slice()
-                    && self.record(*version).is_some_and(|row| row["extension"] == "odt")
+                    && self.record(*version).is_some_and(|row| matches!(text(&row["extension"]), "doc" | "odt"))
                 {
                     let show_pages = !self.selection.pages;
                     let label = if show_pages { "인쇄 레이아웃" } else { "본문 보기" };
@@ -2608,11 +2611,13 @@ impl GitDoc {
                         );
                     }
                 }
-                if self.pane.data["workbook"] == true || odt_comparison {
+                if self.pane.data["workbook"] == true || body_comparison {
                     let pages = !self.selection.pages;
                     if ui
                         .button(if pages {
                             "인쇄 레이아웃"
+                        } else if doc_comparison {
+                            "본문 비교"
                         } else if odt_comparison {
                             "추출 텍스트 차이"
                         } else {
@@ -2630,11 +2635,11 @@ impl GitDoc {
                         );
                     }
                 }
-                if self.ids.len() == 2 && !odt_comparison {
+                if self.ids.len() == 2 && !body_comparison {
                     ui.checkbox(&mut self.show_diff, "추출 텍스트 차이");
                 }
             });
-            if self.ids.len() == 2 && (text_only || (!odt_comparison && self.show_diff)) {
+            if self.ids.len() == 2 && (text_only || (!body_comparison && self.show_diff)) {
                 let report = text(&self.pane.data["diff"]);
                 let faults = rows(&self.pane.data["diff_faults"]);
                 ScrollArea::vertical()
@@ -3366,26 +3371,12 @@ mod tests {
 
     #[test]
     #[ignore = "requires the Python desktop engine and a new DOCVERS_DB"]
-    fn odt_body_reader_opens_and_reopens_in_the_app() {
+    fn doc_and_odt_body_readers_open_and_reopen_in_the_app() {
         let database = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
         assert!(database.is_absolute() && !database.exists());
-        let fixture = database.with_extension("odt");
-        assert!(!fixture.exists());
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
         let shared = crate::shared_checkout(&root);
         let python = crate::python(&root, shared.as_deref());
-        let created = std::process::Command::new(&python)
-            .current_dir(&root)
-            .args(["-B", "-c", concat!(
-                "import runpy, sys; from pathlib import Path; ",
-                "fixture = runpy.run_path('tests/test_odt_body_reader.py'); ",
-                "Path(sys.argv[1]).write_bytes(fixture['synthetic_odt']())",
-            )])
-            .arg(&fixture)
-            .status()
-            .unwrap();
-        assert!(created.success());
-        let original = std::fs::read(&fixture).unwrap();
         let ctx = Context::default();
         crate::configure(&ctx);
         let bridge = Bridge::start(root.clone(), python.clone(), shared, ctx.clone());
@@ -3393,26 +3384,48 @@ mod tests {
         let icon = ctx.load_texture("QA icon", ColorImage::filled([1, 1], Color32::WHITE),
                                     TextureOptions::LINEAR);
         let mut app = GitDoc::new(bridge, Ok(Destination::default()), updates, icon);
-        app.request("register", 0, json!({"file": fixture, "title": "Synthetic ODT"}));
-        for reopened in [false, true] {
-            if reopened {
-                app.open_doc(app.doc, Destination::default());
+        for (extension, label, body) in [
+            ("doc", "DOC 본문 · 읽기 전용", "첫 문단\n둘째 문단\n마지막 문단"),
+            ("odt", "ODT 본문 · 읽기 전용", "첫 문단\n둘째  문단\n\n마지막 문단"),
+        ] {
+            let fixture = database.with_extension(extension);
+            assert!(!fixture.exists());
+            let created = std::process::Command::new(&python)
+                .current_dir(&root)
+                .args(["-B", "-c", concat!(
+                    "import runpy, sys; from pathlib import Path; ",
+                    "fixture = runpy.run_path('tests/test_odt_body_reader.py'); ",
+                    "target = Path(sys.argv[1]); ",
+                    "data = fixture['synthetic_doc'](fixture['DOC_BODY'].splitlines()) ",
+                    "if target.suffix == '.doc' else fixture['synthetic_odt'](); ",
+                    "target.write_bytes(data)",
+                )])
+                .arg(&fixture)
+                .status()
+                .unwrap();
+            assert!(created.success());
+            let original = std::fs::read(&fixture).unwrap();
+            app.request("register", 0, json!({"file": fixture, "title": format!("Synthetic {extension}")}));
+            for reopened in [false, true] {
+                if reopened {
+                    app.open_doc(app.doc, Destination::default());
+                }
+                while app.busy > 0 {
+                    let reply = app.bridge.read.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+                    assert!(reply.result.is_ok(), "{}: {:?}", reply.op, reply.result);
+                    app.receive(&ctx, None, reply);
+                }
+                let output = ctx.run(RawInput::default(), |ctx| app.central(ctx));
+                for expected in [label, body, "인쇄 레이아웃"] {
+                    assert!(output.shapes.iter().any(|entry| {
+                        matches!(&entry.shape, Shape::Text(label) if label.galley.text() == expected)
+                    }), "{extension} reader did not show {expected:?} (reopened: {reopened})");
+                }
+                assert_eq!(std::fs::read(&fixture).unwrap(), original);
             }
-            while app.busy > 0 {
-                let reply = app.bridge.read.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
-                assert!(reply.result.is_ok(), "{}: {:?}", reply.op, reply.result);
-                app.receive(&ctx, None, reply);
-            }
-            let output = ctx.run(RawInput::default(), |ctx| app.central(ctx));
-            for expected in ["ODT 본문 · 읽기 전용", "첫 문단\n둘째  문단\n\n마지막 문단"] {
-                assert!(output.shapes.iter().any(|entry| {
-                    matches!(&entry.shape, Shape::Text(label) if label.galley.text() == expected)
-                }), "ODT reader did not show {expected:?} (reopened: {reopened})");
-            }
-            assert_eq!(std::fs::read(&fixture).unwrap(), original);
+            std::fs::remove_file(fixture).unwrap();
         }
         app.bridge.shutdown();
-        std::fs::remove_file(fixture).unwrap();
     }
 
     #[test]
@@ -3488,6 +3501,54 @@ mod tests {
             assert_eq!(output.shapes.iter().filter(|entry| {
                 matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == expected)
             }).count(), shown, "{expected:?}");
+        }
+    }
+
+    #[test]
+    fn doc_comparison_shows_body_diff_or_failed_version_with_print_layout_toggle() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 6;
+        app.detail = json!({"title":"Synthetic DOC","branch":{"head_id":92},"versions":[
+            {"id":91,"extension":"doc"}, {"id":92,"base_id":91,"extension":"doc"}
+        ]});
+        app.display(92, Some(91));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "view");
+        assert_eq!(request.params["ids"], json!([91, 92]));
+        assert_eq!(request.params["mode"], "auto");
+
+        let diff = "@@ -1,3 +1,3 @@\n 시작\n-검토 중\n+검토 완료\n 끝";
+        let failure = "비교본 · v1.0.1 · 이 바이너리 DOC의 본문을 읽을 수 없습니다.";
+        for (report, faults, expected) in [(diff, json!([]), diff), ("", json!([failure]), failure)] {
+            app.receive(&ctx, None, Reply {
+                op: "view",
+                scope: request.scope,
+                result: Ok(json!({"doc_comparison":true,"text_only":true,"pages":0,
+                    "diff":report,"diff_faults":faults})),
+                images: vec![],
+                page: None,
+                preview_font: None,
+            });
+            let output = ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                ..Default::default()
+            }, |ctx| app.central(ctx));
+            let shown = |wanted: &str| output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == wanted)
+            });
+            assert!(shown(expected), "missing {expected:?}");
+            assert!(shown("인쇄 레이아웃"), "missing print layout toggle");
+            assert!(!shown("추출 텍스트 차이"), "DOC body comparison has no converter text checkbox");
         }
     }
 

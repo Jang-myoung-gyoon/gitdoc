@@ -16,6 +16,7 @@ from pypdf import PdfReader
 from delimited import lines as table_lines, records
 from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, ODF_MIMETYPES
 import gitdoc_src  # noqa: F401
+from gitdoc.adapters.documents.oxide import doc_body_lines
 from gitdoc.domain.comparison import comparison_text
 from legacy_slides import read_slides, slide_lines
 
@@ -358,6 +359,8 @@ def extract(extension, data):
             yield from odp_lines(slides)
     elif extension in ODF_MIMETYPES:
         yield from odf_lines(data, native_text=extension == "odt")
+    elif extension == "doc":
+        yield from doc_body_lines(data)
     elif extension == "pdf":
         for number, text in enumerate(pdf_page_texts(PdfReader(io.BytesIO(data))), 1):
             lines = text.splitlines()
@@ -378,7 +381,7 @@ def extract(extension, data):
                             yield f"{sheet.name}!{address}  {cell.value!r}"
         finally:
             workbook.release_resources()
-    else:
+    elif extension in ("hwp", "ppt"):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             source = folder / f"document.{extension}"
@@ -405,10 +408,11 @@ def extract(extension, data):
 
                 command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
                 profile = office_profile(folder)
-                target = {"doc": "docx", "ppt": "pptx"}[extension]
-                run_office_converter(command, ["--headless", "--convert-to", target, "--outdir", directory,
+                run_office_converter(command, ["--headless", "--convert-to", "pptx", "--outdir", directory,
                                                str(source)], profile, folder)
-                yield from office_lines(target, (folder / f"document.{target}").read_bytes())
+                yield from office_lines("pptx", (folder / "document.pptx").read_bytes())
+    else:
+        raise ValueError(f"Unsupported extraction format: {extension}")
 
 
 def bounded_version_lines(paragraphs, *, preserve_spacing=False, keep_empty_paragraphs=False):

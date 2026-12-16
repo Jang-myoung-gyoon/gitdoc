@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
+from doc_compare_cases import CASES as DOC_CASES
 from office_readers import CASE_IDS as READER_CASES, REOPEN, ROUTES
 from prepare import BROWSER, NATIVE, ROOT, requested_cases
 
@@ -21,14 +22,17 @@ class OfficeReaderPreparationTest(unittest.TestCase):
             job = Path(temporary).resolve()
             request = job / "product-qa-request.json"
             candidate = "b" * 40
-            request.write_text(json.dumps({"candidate": candidate, "cases": [
-                f"{case} · 문서함 → 문서 등록" for case in READER_CASES
-            ]}), encoding="utf-8")
-            subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("prepare.py")), job, request],
-                           cwd=job, env=dict(os.environ, DOCVERS_DB=str(job / "workspace.sqlite"),
-                                             DOCVERS_DOCX_LAYOUT=str(job / "missing-gitdoc-pdf")),
-                           check=True, timeout=30)
-            receipt = json.loads((job / "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))
+
+            def prepare(cases):
+                request.write_text(json.dumps({"candidate": candidate, "cases": cases}), encoding="utf-8")
+                subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("prepare.py")), job, request],
+                               cwd=job, env=dict(os.environ, DOCVERS_DB=str(job / "workspace.sqlite"),
+                                                 DOCVERS_DOCX_LAYOUT=str(job / "missing-gitdoc-pdf")),
+                               check=True, timeout=30)
+                return json.loads((job / "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))
+
+            reader_request = [f"{case} · 문서함 → 문서 등록" for case in READER_CASES]
+            receipt = prepare(reader_request)
             self.assertEqual((receipt["candidate"], receipt["status"]), (candidate, "prepared"))
             self.assertEqual(set(receipt["cases"]), set(READER_CASES))
             self.assertEqual(receipt["launch_env"], {})
@@ -37,11 +41,24 @@ class OfficeReaderPreparationTest(unittest.TestCase):
             self.assertEqual([Path(fixture["path"]).name for fixture in cases[ROUTES]["fixtures"]],
                              ["synthetic.doc", "synthetic.odt"])
             self.assertTrue(cases[REOPEN]["original_check_argv"])
+            self.assertIn("--combined", cases[ROUTES]["original_check_argv"])
             for case in cases.values():
                 for fixture in case["fixtures"]:
                     self.assertEqual(sha256((job / fixture["path"]).read_bytes()).hexdigest(), fixture["sha256"])
             with sqlite3.connect((job / receipt["database"]).as_uri() + "?mode=ro", uri=True) as connection:
                 self.assertEqual(connection.execute("SELECT count(*) FROM versions").fetchone(), (0,))
+
+            mixed = prepare([*reader_request, "compare.doc-body.native — Prepare the comparison pairs."])
+            self.assertEqual(set(mixed["cases"]), set(READER_CASES) | DOC_CASES.keys())
+            self.assertEqual({case: mixed["cases"][case] for case in READER_CASES}, cases)
+            self.assertNotIn("DOCVERS_DOCX_LAYOUT", mixed["launch_environment"])
+            with sqlite3.connect((job / mixed["database"]).as_uri() + "?mode=ro", uri=True) as connection:
+                for case in DOC_CASES:
+                    for fixture in mixed["cases"][case]["versions"]:
+                        stored, = connection.execute("SELECT content FROM versions WHERE id = ?",
+                                                     (fixture["version_id"],)).fetchone()
+                        self.assertEqual((job / fixture["path"]).read_bytes(), stored)
+                self.assertEqual(connection.execute("SELECT count(*) FROM versions").fetchone(), (4,))
 
 
 class DocxPreparationTest(unittest.TestCase):
@@ -58,6 +75,16 @@ class DocxPreparationTest(unittest.TestCase):
             f"{BROWSER}: Verify the browser comparison.",
             f"other-case: See also {NATIVE}.",
         ]}), {NATIVE: NATIVE, BROWSER: BROWSER})
+
+    def test_mixed_request_expands_doc_group_alongside_docx_alias(self):
+        repeated = "compare.doc-body.native.repeated-paragraph"
+        damaged = "compare.doc-body.native.damaged-target"
+        alias = "docx.compare.insert-reflow.browser-gui"
+        group_request = "compare.doc-body.macos.native-display — Show the binary DOC comparison."
+        self.assertEqual(requested_cases({"cases": [alias, group_request]}),
+                         {alias: BROWSER, repeated: repeated, damaged: damaged})
+        self.assertEqual(requested_cases({"cases": [alias, group_request, {"id": damaged}]}),
+                         {alias: BROWSER, damaged: damaged})
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):
