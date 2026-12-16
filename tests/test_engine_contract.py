@@ -31,6 +31,7 @@ CLI_FLAGS = ISOLATED + (["-X", "utf8"] if os.name == "nt" else [])
 
 READ_ONLY_TOOLS = {
     "prepare_bug_report", "search_documents", "list_branches", "list_versions", "read_version",
+    "read_document", "read_document_delta", "read_document_image",
     "get_document_capabilities", "get_preview_info", "render_document_page", "list_visual_changes",
     "get_pdf_notes", "inspect_workbook", "compare_versions", "compare_branches", "list_editable_blocks",
     "list_docx_tracked_changes", "list_pdf_text_targets",
@@ -141,7 +142,7 @@ class EngineContractTests(unittest.IsolatedAsyncioTestCase):
         for tool in tools.values():
             self.assertTrue(tool.annotations.readOnlyHint, tool.name)
             self.assertFalse(tool.annotations.destructiveHint, tool.name)
-            if tool.name == "render_document_page":
+            if tool.name in ("render_document_page", "read_document_image"):
                 self.assertIsNone(tool.outputSchema)
             else:
                 self.assertIsNotNone(tool.outputSchema, tool.name)
