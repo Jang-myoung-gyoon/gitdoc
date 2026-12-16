@@ -120,8 +120,9 @@ def prepare_hwp_page_count(job):
         "steps": [
             "Run this case first in guest Safari. Confirm the selected main v1.0.0 renders two pages.",
             "Click the toolbar Print button and capture the system preview at the previous Safari settings.",
-            "Check the preview page count and both pages for the expected text and table. Record paper and scale.",
-            "Report a pagination failure for this candidate only if the system preview reproduces it.",
+            "Save from the system preview. Record paper and scale and check both pages for unclipped Korean text and table values.",
+            "Use the viewer's 원본 용지 크기로 PDF 저장 link to check the two original A4 portrait pages. "
+            "Check embedded fonts, text extraction and both saved PDFs in Preview and PDFium.",
         ],
     }
 
@@ -187,10 +188,14 @@ def pending_controls(evidence):
         "errors": {**evidence["errors"], "safari_failure": "image decode",
                    "expected_message": "인쇄할 수 없습니다. 6쪽을 렌더링할 수 없습니다."},
         "steps": [
-            "Reuse the recorded HTTP protocol checks. Open the PDF and HWP comparisons and print the 기준본 "
-            "and 수정본 separately. Compare printed page order, markers and dimensions with the chosen version.",
-            "Print XLSX B and check its saved print area, paper, margins and row break. Check that print output "
-            "excludes the toolbar, menu, version badges, comparison marks and scrollbars.",
+            "Open the PDF and HWP comparisons in Safari and print the 기준본 and 수정본 separately at system defaults. "
+            "Record the selected paper and check all pages, version markers, and body margins for clipping.",
+            "Print XLSX B at system defaults and again with A4 landscape selected in the system dialog. Verify two "
+            "unclipped pages, the listed markers and row break, and the absence of B EXCLUDED. Then select "
+            "page 2 only and check that only that page prints.",
+            "After opening each print preview, use 원본 용지 크기로 PDF 저장 and measure the mixed PDF page boxes, "
+            "HWP A4 portrait and XLSX A4 landscape with 15 mm margins. Check font embedding and Korean text "
+            "extraction, render the saved PDFs in Preview and PDFium, and check that viewer UI is absent.",
             "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 390px measure document coverage and "
             "scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
             "and check the chosen version, scroll position and trigger focus.",

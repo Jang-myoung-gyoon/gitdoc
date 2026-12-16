@@ -226,6 +226,10 @@ async function checkPrinting(context, config) {
     assert.equal(await page.locator('.print-document').count(), 0);
     assert.equal(await page.locator('[data-print-rules]').count(), 0);
     assert.equal(await page.evaluate(() => window.printCalls), 1);
+    const originalSizePDF = status.getByRole('link', {name: '원본 용지 크기로 PDF 저장'});
+    assert.ok(await originalSizePDF.isVisible());
+    assert.equal(await originalSizePDF.getAttribute('href'),
+      new URL(`${preview}/export.pdf?print=1&download=1`, opened).href);
     const after = await readPosition(page, comparison);
     stable(before, after);
     assert.deepEqual(after.owner, before.owner);

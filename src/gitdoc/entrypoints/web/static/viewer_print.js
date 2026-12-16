@@ -3,16 +3,17 @@
   const message = document.querySelector('[data-print-message]');
   const usesNativePDFPrint = /Macintosh.*Version\/[\d.]+.*Safari\//.test(navigator.userAgent)
     && navigator.pdfViewerEnabled;
+  // Safari's PDF plugin needs the frame through preview and saving.
   let pdfFrame;
 
-  async function openPDFPrintDialog(info) {
+  async function openPDFPrintDialog(url) {
     const frame = document.createElement('iframe');
     frame.className = 'print-pdf-frame';
     frame.title = '인쇄용 PDF';
     frame.tabIndex = -1;
     frame.setAttribute('aria-hidden', 'true');
     frame.inert = true;
-    frame.src = info.print_dialog_pdf;
+    frame.src = url;
     pdfFrame = frame;
     await new Promise(resolve => {
       frame.addEventListener('load', resolve, { once: true });
@@ -21,12 +22,13 @@
     if (frame.contentDocument?.contentType !== 'application/pdf') {
       throw new Error('인쇄용 PDF를 불러올 수 없습니다.');
     }
-    // The PDF asks Safari to print when the plugin is ready. Keep its frame
-    // alive through the preview and save operation, until the next request.
-    const exactPDF = new URL(info.pdf, location.href);
-    exactPDF.searchParams.set('download', '1');
+  }
+
+  function offerOriginalSizePDF(url) {
+    const originalPDF = new URL(url, location.href);
+    originalPDF.searchParams.set('download', '1');
     const download = document.createElement('a');
-    download.href = exactPDF.href;
+    download.href = originalPDF.href;
     download.textContent = '원본 용지 크기로 PDF 저장';
     message.replaceChildren(download);
   }
@@ -79,7 +81,8 @@
       }
 
       if (usesNativePDFPrint) {
-        await openPDFPrintDialog(info);
+        await openPDFPrintDialog(info.print_dialog_pdf);
+        offerOriginalSizePDF(info.pdf);
         cleanup();
         return;
       }
@@ -98,7 +101,7 @@
         document.head.append(rules);
       });
       document.body.append(output);
-      message.textContent = '';
+      offerOriginalSizePDF(info.pdf);
       window.addEventListener('afterprint', cleanup);
       window.print();
     } catch (error) {

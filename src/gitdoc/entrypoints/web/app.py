@@ -5,6 +5,7 @@ import io
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, url_for
@@ -461,11 +462,25 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
 
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/print-dialog.pdf")
 def print_dialog_pdf(document_id, version_id):
-    """Let Safari's PDF viewer request printing after it has installed the PDF."""
+    """Prepare pages for Safari's system preview without changing the original-size export."""
     try:
         item, path = document_preview(document_id, version_id, print_pages=True)
         page_dimensions(path)
         writer = PdfWriter(clone_from=path)
+        # Safari centers and rotates PDF pages for the selected paper, but does
+        # not shrink them. Fit either orientation inside a 7 × 9.5 inch area,
+        # leaving room for typical A4 and Letter printer margins at 100%.
+        for number, page in enumerate(writer.pages, 1):
+            short_side, long_side = sorted((float(page.cropbox.width), float(page.cropbox.height)))
+            unit = float(page["/UserUnit"]) if "/UserUnit" in page else 1
+            if not all(isfinite(value) and value > 0 for value in (short_side, long_side, unit)):
+                raise PreviewError(f"{number}쪽의 용지 크기를 읽을 수 없습니다.")
+            scale = min(unit, 504 / short_side, 684 / long_side)
+            if scale != 1:
+                page.scale_by(scale)
+            # Express the fitted page in PDF points, keeping its rotation, text
+            # and fonts. The native dialog still controls the final scale.
+            page.pop("/UserUnit", None)
         root = writer.root_object
         # Keep the laid-out pages, fonts and destinations, and replace the
         # document-level actions that could run on opening the print copy.
@@ -488,7 +503,7 @@ def print_dialog_pdf(document_id, version_id):
         output = io.BytesIO()
         writer.write(output)
         output.seek(0)
-    except (PreviewError, PyPdfError, OSError, ValueError, RecursionError) as error:
+    except (PreviewError, PyPdfError, OSError, TypeError, ValueError, RecursionError) as error:
         message = str(error) if isinstance(error, PreviewError) else "인쇄용 PDF를 준비할 수 없습니다."
         return render_template("error.html", message=message), 422
     filename = f"{Path(item['filename']).stem}.pdf"

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.actions import JavaScript
+from pypdf.generic import NameObject, NumberObject, RectangleObject
 
 from app import aligned_tables, app, approval_token, workbook_token
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
@@ -73,8 +74,10 @@ class BrowserWorkspaceTests(unittest.TestCase):
                                      "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; "
                                      "frame-ancestors 'self'; form-action 'none'; base-uri 'none'")
                     pdf = PdfReader(io.BytesIO(native_print.data))
-                    self.assertEqual([(page.cropbox.width, page.cropbox.height) for page in pdf.pages],
-                                     [(840, 594), (840, 594)])
+                    self.assertEqual(len(pdf.pages), 2)
+                    for page in pdf.pages:
+                        self.assertAlmostEqual(float(page.cropbox.width), 684, places=3)
+                        self.assertAlmostEqual(float(page.cropbox.height), 594 * 684 / 840, places=3)
                     self.assertNotIn("/OpenAction", pdf.root_object)
                     scripts = pdf.root_object["/Names"]["/JavaScript"]["/Names"]
                     self.assertEqual(len(scripts), 2)
@@ -88,6 +91,30 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertRegex(styles.text, r"^@page \{ size: 840(\.0)?pt 594(\.0)?pt; margin: 0; \}")
                 self.assertEqual(styles.text.count("@page gitdoc-print-"), 1)
                 self.assertEqual(styles.text.count(".print-page:nth-child("), 2)
+
+    def test_safari_print_fits_mixed_pages_using_visible_bounds_and_keeps_rotation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "mixed.pdf"
+            writer = PdfWriter()
+            writer.add_blank_page(480, 700)
+            landscape = writer.add_blank_page(600, 820).rotate(90)
+            landscape.cropbox = RectangleObject((50, 60, 550, 760))
+            landscape[NameObject("/UserUnit")] = NumberObject(2)
+            writer.add_blank_page(320, 240)
+            writer.write(path)
+            url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview/print-dialog.pdf"
+            with app.test_client() as client, patch("app.document_preview", return_value=({"filename": path.name}, path)):
+                with client.get(url) as response:
+                    self.assertEqual(response.status_code, 200)
+                    pages = list(PdfReader(io.BytesIO(response.data)).pages)
+
+            self.assertEqual([page.rotation for page in pages], [0, 90, 0])
+            self.assertTrue(all(page.user_unit == 1 for page in pages))
+            for page, (width, height) in zip(pages, ((480 * 684 / 700, 684), (500 * 684 / 700, 684), (320, 240))):
+                self.assertAlmostEqual(float(page.cropbox.width), width, places=3)
+                self.assertAlmostEqual(float(page.cropbox.height), height, places=3)
+            self.assertAlmostEqual(float(pages[1].cropbox.left), 50 * 684 / 700, places=3)
+            self.assertAlmostEqual(float(pages[1].cropbox.bottom), 60 * 684 / 700, places=3)
 
     def test_calc_print_export_keeps_saved_page_settings(self):
         with tempfile.TemporaryDirectory() as folder, patch("preview.executable", return_value="soffice"), \
