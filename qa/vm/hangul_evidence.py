@@ -1,20 +1,23 @@
 """Fixed evidence actions for the leased GitDoc guest. Print one JSON receipt per action."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, suppress
+import ctypes
 from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp, TemporaryDirectory
+from time import monotonic, sleep
 
 from hangul_paragraph_break import (
-    BODY, CONVERTER, FALLBACK, FRAMES, SOFT, SOFT_BREAK, SPLIT, WRAP, require,
+    BODY, CONVERTER, FALLBACK, FRAMES, PRESENTATION_TRACE, SOFT, SOFT_BREAK, SPLIT, WRAP, require,
 )
-from prepare import ROOT, job_path
+from prepare import ROOT, job_path, write_receipt
 
 APP = Path("GitDoc VM QA.app/Contents")
 DESKTOP = APP / "MacOS/gitdoc-desktop"
@@ -120,71 +123,208 @@ def guest_runtime(job, receipt):
     return desktop, worker, converter, runtime
 
 
-def restart_previews(job, receipt, fixtures):
-    desktop, worker, converter, runtime = guest_runtime(job, receipt)
-    require((ROOT / "PACKAGED").is_file(), "The leased desktop lacks packaged headless bridge support")
-    binaries = (desktop, worker, converter)
-    hashes = {p.name: digest(p) for p in binaries}
-    unavailable = job_path(job, "evidence/absent-hangul-worker")
-    require(not unavailable.exists(), "The cold phase requires an absent worker path")
-    original = [sha256(fixture_bytes(fixture)).hexdigest() for fixture in fixtures]
+def staged_hashes(job, receipt, manifest, binaries):
+    path = job_path(job, manifest)
+    candidate, *entries = path.read_text(encoding="ascii").splitlines()
+    require(candidate == receipt["candidate"], "The staged artifact manifest names a different candidate")
+    expected = {}
+    for entry in entries:
+        checksum, name = entry.split(maxsplit=1)
+        require(re.fullmatch(r"[0-9a-f]{64}", checksum) and name not in expected,
+                "Invalid or duplicate staged artifact checksum")
+        expected[name] = checksum
+    actual = {binary.name: digest(binary) for binary in binaries}
+    require(all(expected.get(name) == actual[name] for name in (DESKTOP.name, WORKER.name)),
+            "The staged desktop or worker SHA-256 does not match the candidate artifact manifest")
+    require("rhwp" not in expected or expected["rhwp"] == actual["rhwp"],
+            "The staged converter SHA-256 does not match the candidate artifact manifest")
+    return actual
 
-    def phase(name, executable):
-        require({p.name: digest(p) for p in binaries} == hashes,
-                "The leased desktop, worker or converter changed between phases")
-        requests = [{"op": "view", "params": {"doc": f["document_id"], "ids": [f["base_version_id"]]}}
-                    for f in fixtures]
-        completed = subprocess.run(
-            [str(desktop), "--headless-bridge"], cwd=job,
-            env=dict(runtime, DOCVERS_NATIVE_HANGUL_WORKER=str(executable)),
-            input="".join(json.dumps(request) + "\n" for request in requests), text=True,
-            stdout=subprocess.PIPE, check=True, timeout=180,
-        )
-        replies = [json.loads(line) for line in completed.stdout.splitlines()]
-        require(len(replies) == len(requests) and all("result" in reply for reply in replies),
-                f"The candidate bridge did not complete the {name} preview requests: "
-                f"{[reply.get('error') for reply in replies if 'result' not in reply]}")
-        records = []
-        views = [reply["result"] for reply in replies]
-        for fixture, view in zip(fixtures, views, strict=True):
-            require(view["pages"] == fixture["page_count"] and not any(view["faults"]),
-                    f"The {name} preview failed for {fixture['format']}: {view['faults']}")
-            path, = view["paths"]
-            layout, = view["layouts"]
-            require(Path(path).name.startswith(f"{fixture['format']}-{fixture['sha256']}"),
-                    "The saved preview path does not match the full fixture SHA-256")
-            records.append({"format": fixture["format"], "version_id": fixture["base_version_id"],
-                            "source_sha256": fixture["sha256"], "preview_sha256": digest(job_path(job, path)),
-                            "layout": layout})
-        return records
 
-    cold = phase("cold", unavailable)
-    require(all(row["layout"].get("fallback_reason") == "engine_unavailable" for row in cold),
-            "The cold saved previews did not take the worker-unavailable path")
-    # A cached native preview PDF alone does not prove a live connection. Render the same
-    # saved bytes using the product's saved-page entry point before reading the warm PDFs.
-    from gitdoc.bootstrap import close_saved_hangul_layouts, render_saved_hangul_page
+def verify_desktop_runtime(desktop, runtime, converter, job):
+    marker = ROOT / "PACKAGED"
+    engine_files = ("desktop/bridge.py", "gitdoc_src.py", "src/gitdoc/entrypoints/desktop_bridge/server.py")
+    require((not marker.exists() or marker.is_file()) and converter == job_path(job, APP / "MacOS/rhwp")
+            and all((ROOT / entry).is_file() for entry in engine_files),
+            "Unsupported staged desktop bundle layout")
+    completed = subprocess.run([str(desktop), "--print-paths"], cwd=job, env=runtime,
+                               capture_output=True, text=True, check=True, timeout=15)
+    paths = json.loads(completed.stdout)
+    require(paths == {"root": str(ROOT), "python": sys.executable, "shared_checkout": None},
+            "The candidate desktop would use a different product runtime")
+    return "packaged" if marker.is_file() else "staged-source"
 
-    connection = []
+
+def process_rows():
+    result = subprocess.run(["/bin/ps", "-ax", "-o", "pid=,ppid=,pgid="],
+                            capture_output=True, text=True, check=True, timeout=5)
+    return [tuple(map(int, line.split())) for line in result.stdout.splitlines() if line.strip()]
+
+
+def worker_processes(rows, groups, worker):
+    pidpath = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath
+    path = ctypes.create_string_buffer(4096)
+    return [pid for pid, parent, group in rows if parent in groups and group == parent
+            and pidpath(pid, path, len(path)) > 0 and Path(os.fsdecode(path.value)).resolve() == worker]
+
+
+def read_trace(data):
+    # A live writer may not have finished its latest line.
+    return [json.loads(line) for line in data.split(b"\n")[:-1] if line.strip()]
+
+
+def desktop_preview(job, desktop, worker, runtime, folder, fixture, phase, preview, progress):
+    from desktop_link import desktop_url, document_path
+    from preview import page_dimensions
+
+    extension = fixture["format"]
+    version, document = fixture["base_version_id"], fixture["document_id"]
+    url = desktop_url(document_path(document, version=version, branch=fixture["branch"], page=1))
+    trace = folder / f"{phase}-{extension}.jsonl"
+    groups = set()
+    progress["stage"] = "desktop-startup"
+    with (folder / f"{phase}-{extension}.log").open("wb") as log:
+        with subprocess.Popen([str(desktop), url], cwd=job, stdin=subprocess.DEVNULL, stdout=log,
+                              stderr=subprocess.STDOUT, env=dict(runtime, GITDOC_RENDER_TRACE=str(trace)),
+                              start_new_session=True) as app:
+            stopped = False
+            try:
+                deadline = monotonic() + 60
+                connection = None
+                while monotonic() < deadline:
+                    require(app.poll() is None, f"Desktop exited before the {phase} {extension} preview ({app.returncode})")
+                    rows = process_rows()
+                    groups.update(pid for pid, parent, group in rows if parent == app.pid and pid == group)
+                    if groups:
+                        progress["stage"] = "native-worker-connection" if phase == "warm" else "cold-preview"
+                    matching = worker_processes(rows, groups, worker)
+                    require(phase == "warm" or not matching, "The native worker connected during the cold preview")
+                    if preview.is_file():
+                        if matching:
+                            # A newly published native PDF required successful open and savedPdf
+                            # responses from this candidate's worker. A cache hit cannot prove it.
+                            connection, = matching
+                            break
+                        if phase == "cold" and trace.is_file() and any(
+                            event.get("name") == "pdf_ready" and event.get("ok")
+                            and event.get("extension") == extension and event.get("version") == fixture["sha256"][:12]
+                            for event in read_trace(trace.read_bytes())
+                        ):
+                            break
+                    sleep(0.2)
+                else:
+                    raise ValueError(f"Timed out at {progress['stage']} for the {phase} {extension} launch")
+                progress["stage"] = "preview-validation"
+                require(len(page_dimensions(preview)) == fixture["page_count"],
+                        f"Unexpected page count for the {phase} {extension} preview")
+                record = {"format": extension, "document_id": document, "version_id": version,
+                          "source_sha256": fixture["sha256"], "preview_sha256": digest(preview),
+                          "desktop_pid": app.pid, "native_worker_pid": connection,
+                          "backend": "hangul-native" if connection is not None else "converter",
+                          "preview_cache_path": preview.relative_to(job).as_posix(),
+                          "trace": trace.relative_to(job).as_posix(), "preview_url": url}
+                write_receipt(folder / f"{phase}-{extension}.json", record)
+                print(f"{phase} {extension}: capture the visible saved preview in the guest, then quit "
+                      f"GitDoc PID {app.pid} normally (Command-Q).", file=sys.stderr, flush=True)
+                progress["stage"] = "guest-preview-capture-and-quit"
+                require(app.wait(timeout=45) == 0, f"The {phase} {extension} desktop did not exit cleanly")
+                require(not any(group in groups for _, _, group in process_rows()),
+                        f"The {phase} {extension} desktop left a bridge or worker running")
+                stopped = True
+            finally:
+                if not stopped:
+                    stop_preview(app, groups)
+    return record
+
+
+def stop_preview(app, groups):
     try:
-        for fixture in fixtures:
-            page = render_saved_hangul_page({"extension": fixture["format"], "sha256": fixture["sha256"],
-                                             "document_id": fixture["document_id"],
-                                             "id": fixture["base_version_id"]}, 1)
-            connection.append({"format": fixture["format"], "layout": page.describe(),
-                               "native_png_sha256": sha256(page.page.png).hexdigest() if page.page else None})
+        rows = process_rows()
+        groups.update(pid for pid, parent, group in rows if parent == app.pid and pid == group)
     finally:
-        close_saved_hangul_layouts()
-    warm = phase("warm", worker)
-    require(original == [sha256(fixture_bytes(fixture)).hexdigest() for fixture in fixtures]
-            and {p.name: digest(p) for p in binaries} == hashes,
-            "The restart changed the synthetic versions or staged binaries")
-    return {"binary_sha256": hashes, "database": receipt["database"], "trace": runtime["GITDOC_RENDER_TRACE"],
-            "cold": cold, "warm": warm, "warm_worker_connection": connection,
-            "passed": all(row["layout"]["engine"] == "hangul-native" for row in warm)
-                      and all(row["native_png_sha256"] for row in connection),
-            "same_preview_sha256": {a["format"]: a["preview_sha256"] == b["preview_sha256"]
-                                    for a, b in zip(cold, warm, strict=True)}}
+        if app.poll() is None:
+            app.kill()
+            app.wait(timeout=5)
+        for group in groups:
+            with suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGKILL)
+    for _ in range(15):
+        if not any(group in groups for _, _, group in process_rows()):
+            return
+        sleep(0.2)
+    raise ValueError("The restart action could not verify that its bridge and worker stopped")
+
+
+def restart_previews(job, receipt, fixtures, manifest):
+    desktop, worker, converter, runtime = guest_runtime(job, receipt)
+    binaries = (desktop, worker, converter)
+    hashes = staged_hashes(job, receipt, manifest, binaries)
+    require(os.getuid() != 0 and os.stat("/dev/console").st_uid == os.getuid(),
+            "Run the restart action in the leased guest desktop login session")
+    runtime.pop("DOCVERS_SHARED_CHECKOUT", None)
+    runtime["PYTHONDONTWRITEBYTECODE"] = "1"
+    layout = verify_desktop_runtime(desktop, runtime, converter, job)
+    require(sorted(f["format"] for f in fixtures) == ["hwp", "hwpx"]
+            and all(f["variant"] == "converter" for f in fixtures), "Expected both converter fixtures")
+    for fixture in fixtures:
+        fixture_bytes(fixture)
+
+    from gitdoc.adapters.documents.hangul_layout import NativeLayoutEngine
+    from preview import native_hangul_pdf_path, preview_cache_path
+
+    output = Path(mkdtemp(prefix="converter-restart-", dir=job_path(job, "evidence")))
+    unavailable = output / "absent-hangul-worker"
+    policy = NativeLayoutEngine(worker).policy()
+    previews = {"cold": [], "warm": []}
+    summary = {"candidate": receipt["candidate"], "case_id": CONVERTER, "action": "converter-restart",
+               "database": receipt["database"], "binary_sha256": hashes,
+               "stage_manifest": job_path(job, manifest).relative_to(job).as_posix(),
+               "bundle_layout": layout, **previews}
+    print(f"Restart evidence directory {output}", file=sys.stderr, flush=True)
+    progress = {}
+    try:
+        for phase, executable in (("cold", unavailable), ("warm", worker)):
+            for fixture in fixtures:
+                extension, source = fixture["format"], fixture["sha256"]
+                progress.update(phase=phase, format=extension, stage="staged-artifact-validation")
+                require(staged_hashes(job, receipt, manifest, binaries) == hashes,
+                        "The staged candidate binaries changed between launches")
+                progress["stage"] = "preview-cache-preparation"
+                path = (preview_cache_path(extension, source) if phase == "cold"
+                        else native_hangul_pdf_path(extension, source, policy))
+                require(path == job_path(job, path), "Unexpected alias in the job-local preview cache")
+                # Existing synthetic cache entries may belong to earlier UI evidence. Preserve
+                # their bytes and require a fresh native publication by the restarted process.
+                prior = output / f"{extension}-prior-native-preview.pdf"
+                if phase == "warm" and path.exists():
+                    path.replace(prior)
+                try:
+                    record = desktop_preview(job, desktop, worker,
+                        dict(runtime, DOCVERS_NATIVE_HANGUL_WORKER=str(executable)),
+                        output, fixture, phase, path, progress)
+                    previews[phase].append(record)
+                finally:
+                    if prior.exists():
+                        if path.exists():
+                            retained = output / f"{extension}-restart-preview.pdf"
+                            path.replace(retained)
+                            if previews[phase] and previews[phase][-1]["format"] == extension:
+                                previews[phase][-1]["retained_preview"] = retained.relative_to(job).as_posix()
+                        prior.replace(path)
+        progress = {"stage": "post-restart-integrity"}
+        for fixture in fixtures:
+            fixture_bytes(fixture)
+        require(staged_hashes(job, receipt, manifest, binaries) == hashes,
+                "The staged candidate binaries changed during the last launch")
+        summary["same_preview_sha256"] = {a["format"]: a["preview_sha256"] == b["preview_sha256"]
+                                          for a, b in zip(previews["cold"], previews["warm"], strict=True)}
+        summary["passed"] = True
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        summary.update(passed=False, failure=str(error), **progress)
+        raise
+    finally:
+        write_receipt(output / "summary.json", summary)
+    return summary
 
 
 def protected_frame(editor, number, revision):
@@ -263,21 +403,17 @@ def frame_trace(job, samples_path, trace_path, *, manifest=None, candidate=None)
     for sample in samples:
         timestamps = sample["mtime_epoch_ms"]
         require(len(timestamps) >= 2 and timestamps == sorted(timestamps), "Expected ordered capture timestamps")
-        start, *_, end = timestamps
         related = [frame for frame in frames if frame.get("request") == sample["request"]]
-        intervals = [{"start_epoch_ms": first, "end_epoch_ms": last,
-                      "reported_events": [frame for frame in frames if first <= frame["end_wall_ms"] < last]}
-                     for first, last in zip(timestamps, timestamps[1:])]
         confirmed = [frame for frame in related if frame["name"] == "hangul_enter_next_frame"]
         decoded = [frame for frame in related if frame["name"] == "shell_decode"]
-        trials.append({"sample": sample, "intervals": intervals,
+        trials.append({"sample": sample, "related_guest_events": related,
                        "confirmed_revision_matches": len(confirmed) == len(decoded) == 1
-                           and confirmed[0]["version"] == decoded[0]["version"] == sample["revision"]
-                           and start <= confirmed[0]["end_wall_ms"] <= end})
-    return {"trace_sha256": trace_hash, "samples_sha256": samples_hash,
+                           and confirmed[0]["version"] == decoded[0]["version"] == sample["revision"]})
+    return {"passed": False, "trace_sha256": trace_hash, "samples_sha256": samples_hash,
             "trials": trials, "inter_sample_framebuffer_revisions": "unavailable",
-            "limitation": "The trace reports selected editor events, without a caret/body revision for each "
-                          "presented framebuffer. VNC file timestamps delimit saved samples only."}
+            "presentation_trace": PRESENTATION_TRACE,
+            "clock_limit": "Guest event times and VNC sample file times were not synchronized. "
+                           "The revision comparison is keyed by request ID."}
 
 
 def main():
@@ -290,7 +426,8 @@ def main():
     saved.add_argument("version_id", type=int, nargs="?")
     saved.add_argument("--file", type=Path)
     saved.add_argument("--sha256")
-    actions.add_parser("converter-restart")
+    restart = actions.add_parser("converter-restart")
+    restart.add_argument("--candidate-manifest", type=Path, default=Path("evidence/candidate.txt"))
     actions.add_parser("protected-pages")
     trace = actions.add_parser("frame-trace")
     trace.add_argument("samples", type=Path)
@@ -319,7 +456,7 @@ def main():
         fixture, = (item for item in fixtures if item["format"] == args.format)
         evidence = inspect_saved(job, case, fixture, args)
     elif args.action == "converter-restart":
-        evidence = restart_previews(job, receipt, fixtures)
+        evidence = restart_previews(job, receipt, fixtures, args.candidate_manifest)
     elif args.action == "protected-pages":
         evidence = protected_pages(fixtures)
     else:
