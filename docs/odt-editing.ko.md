@@ -1,5 +1,29 @@
 # ODT 편집과 원래 형식 저장
 
+## 단일 버전 본문 보기
+
+선택 형식은 ODT다. 기존 Python 엔진이 합성 `simple-body.odt`의 일반 문단 세 개(`첫 문단`, `Second paragraph 02`, `마지막 문단.`)를 순서대로 읽으므로 DOC 대체 경로는 쓰지 않는다.
+
+데스크톱에서 파일을 등록한 뒤 ODT 한 버전을 열면 다음 경로로 표시된다.
+
+| 단계 | 파일과 심볼 |
+| --- | --- |
+| 열기 요청 | `apps/desktop/native/src/screen.rs`의 `GitDoc::open_view` → 브리지 `view` 요청 |
+| 열기 처리 | `src/gitdoc/entrypoints/desktop_bridge/server.py`의 `view`. 단일 ODT 버전의 `auto` 모드에서 `odt_body_open` 추적 이벤트 안에 본문을 읽는다. |
+| 엔진 판독 | `extract.py`의 `odt_body_paragraphs`. 저장된 원본 패키지의 `content.xml`에서 본문 문단을 순서대로 읽는다. 표 등 일반 문단이 아닌 구조가 있으면 `None`을 반환해 페이지 미리보기로 넘긴다. |
+| 화면 | `apps/desktop/native/src/screen.rs`의 `odt_body_view`. `ODT 본문 · 읽기 전용` 아래에 문단을 선택 가능한 레이블로 표시하며 입력란이 없다. **인쇄 레이아웃**을 누르면 LibreOffice 페이지 미리보기로 전환한다. |
+
+본문 경로는 `pages: 0`을 반환하고 `inspect_preview`를 부르지 않으므로 외부 변환기를 찾거나 실행하지 않는다. `GITDOC_RENDER_TRACE`를 격리된 JSONL 경로로 지정하면 열기마다 `odt_body_open` 이벤트와 판독 지원 여부(`supported`)가 남는다. 이벤트에는 본문과 경로가 들어가지 않는다.
+
+`tests/test_office_odt.py`의 `test_single_version_body_read_uses_original_without_page_preview`가 격리 DB에 합성 문서를 등록하고 두 번 연다. 각 열기에서 세 문단의 순서와 텍스트, `pages: 0`, 등록본 바이트를 확인하고 마지막에 원본 파일 바이트를 대조한다. 이 검사는 `inspect_preview`가 호출되면 실패한다.
+
+| 확인 항목 | 상태 |
+| --- | --- |
+| 엔진 판독과 브리지 열기·재열기 | 소스 회귀 검사로 확인 |
+| 설치 앱 창의 문단 표시, 입력 무시, 닫은 뒤 재열기 | 미검증. 출시 QA 항목 `desktop.odt.body-preview`에서 확인한다. |
+| 읽기 전용 결과의 저장 | 미검증 |
+| 새 버전 재열기 | 미검증 |
+
 ## 편집과 저장
 
 데스크톱의 **본문 편집**에서 문단을 선택하여 텍스트와 줄바꿈, 굵게·기울임·밑줄, 정렬, 개요 수준, 페이지 나누기를 바꿀 수 있다. 최상위 문단 뒤에 표를 삽입하거나 선택한 문단의 끝에 사각형·타원을 넣을 수 있다. **찾기·바꾸기**는 문자 그대로 검색하여 일치 항목 전체를 바꾼다. 글자 서식은 선택한 글자에 적용한다. 선택이 비어 있으면 현재 문단 조각 전체에 적용한다. 한 문단 조각에서 글자 서식의 대상은 저장할 때까지 하나다. 글자 서식을 적용한 뒤 그 조각의 텍스트를 바꾸면 적용할 서식을 다시 지정한다.

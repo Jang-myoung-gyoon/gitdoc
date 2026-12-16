@@ -1,10 +1,11 @@
-"""Prepare synthetic PPT, DOCX and DOC inputs for a disposable VM job.
+"""Prepare synthetic PPT, DOCX, DOC and ODT inputs for a disposable VM job.
 
 Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
 without a case list selects the PPT and DOCX cases. DOC body comparison cases
 are selected by case ID or group.
 The PPT comparison and fallback output guard are selected by case ID.
+ODT body preview cases are selected by case ID.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
 """
@@ -22,6 +23,7 @@ sys.dont_write_bytecode = True
 
 from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
+from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
 
 DOCX_CASES = {
     NATIVE: NATIVE,
@@ -77,17 +79,18 @@ def requested_cases(request):
 
 
 def select_cases(requested):
-    """Return the PPT case IDs, DOCX recipes by case ID, and DOC case IDs."""
+    """Return the selected PPT, DOCX, DOC and ODT recipes in that order."""
     if requested is None:
-        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, []
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], []
     ppt = requested.intersection(PPT_VM_CASES)
     docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
     doc = [case for case in DOC_CASES if case in requested]
     if not doc and DOC_GROUPS.intersection(requested):
         doc = list(DOC_CASES)
-    if not (ppt or docx or doc):
-        raise ValueError("The QA request contains no supported PPT, DOCX or DOC VM cases")
-    return ppt, docx, doc
+    odt = [case for case in ODT_CASES if case in requested]
+    if not (ppt or docx or doc or odt):
+        raise ValueError("The QA request contains no supported PPT, DOCX, DOC or ODT VM cases")
+    return ppt, docx, doc, odt
 
 
 def read_request(path):
@@ -160,7 +163,7 @@ def update_workspace(receipt, database):
 
 
 def prepare(job, request, candidate):
-    ppt, docx, doc = select_cases(requested_cases(request))
+    ppt, docx, doc, odt = select_cases(requested_cases(request))
     manifest = job_path(job, "evidence/prepared-fixtures.json")
     database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
     identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
@@ -175,7 +178,8 @@ def prepare(job, request, candidate):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
-    if not (ppt or pending or doc):
+    odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
+    if not (ppt or pending or doc or odt):
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -198,6 +202,12 @@ def prepare(job, request, candidate):
     if doc:
         receipt["cases"].update(prepare_doc_cases(store, job, job_path, doc))
         update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
+    if odt:
+        store.initialize()
+        receipt["cases"].update(prepare_odt_cases(job, job_path, odt))
+        update_workspace(receipt, database)
+        receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
         write_receipt(manifest, receipt)
     if pending:
         prepare_docx(job, receipt, pending)
