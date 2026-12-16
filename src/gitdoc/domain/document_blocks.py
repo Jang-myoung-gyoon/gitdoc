@@ -1,22 +1,22 @@
 """Canonical blocks and a replayable comparison of two immutable snapshots."""
 
-import hashlib
-import json
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from hashlib import sha256
 from itertools import chain
+from json import dumps
 
 SCHEMA_VERSION = 1
 
 
 def encoded(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-                      allow_nan=False).encode("utf-8")
+    return dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                 allow_nan=False).encode("utf-8")
 
 
 def digest(value):
-    return hashlib.sha256(encoded(value)).hexdigest()
+    return sha256(encoded(value)).hexdigest()
 
 
 @dataclass
