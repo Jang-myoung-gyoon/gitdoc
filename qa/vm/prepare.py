@@ -144,14 +144,16 @@ def prepare_hwp_page_count(job):
             "Run this case first in guest Safari. Confirm the selected main v1.0.0 renders two pages.",
             "Use 더보기 → 원본 용지 크기로 PDF 저장 without opening print preview. Check the two original A4 portrait pages.",
             "Click the toolbar Print button and capture the system preview at the previous Safari settings.",
-            "Save from the system preview. Record paper and scale and check both pages for unclipped Korean text and table values.",
-            "Check embedded fonts, text extraction and both saved PDFs in Preview and PDFium.",
+            "Save from the system preview. Check that the paper matches the dialog setting. Record its size, "
+            "orientation and scale and check both pages for unclipped Korean text and table values.",
+            "Check font embedding and extract the Korean text and table values from both saved files. Inspect "
+            "both pages in Preview and PDFium, including the glyphs and table line breaks.",
         ],
     }
 
 
 def prepare_print(job):
-    from browser_scroll_fixtures import generate_pair, make_hwp, make_pdf, make_print_sheet, seed_pair
+    from browser_scroll_fixtures import PRINT_FRAME_INSET_PT, generate_pair, make_hwp, make_pdf, make_print_sheet, seed_pair
     from store import database, initialize
 
     inputs = job_path(job, "inputs/web-viewer-print")
@@ -187,7 +189,7 @@ def prepare_print(job):
     failure_request = f"{page}/versions/{version}/preview/6.png?print=1"
     return {
         "pdf-output": {**pdf, "pages": 8, "default_size_pt": [480, 700], "page_6_size_pt": [700, 480],
-                       "markers": "PDF {A|B} PAGE {1..8} {START|END}"},
+                       "frame_inset_pt": PRINT_FRAME_INSET_PT, "markers": "PDF {A|B} PAGE {1..8} {START|END}"},
         "hwp-output": {**hwp, "pages": 8, "markers": "HWP {A|B} PAGE {1..8} {START|END}"},
         "xlsx-output": {**sheet, "pages": 2, "range": "A1:H40", "paper": "A4 landscape", "margin_mm": 15,
                         "fit_to_width": 1, "break_after_row": 20,
@@ -218,14 +220,18 @@ def pending_controls(evidence):
             "Check page order, bookmarks, font embedding and Korean text extraction, render the saved PDFs "
             "in Preview and PDFium, and check that viewer UI is absent.",
             "Open the PDF and HWP comparisons in Safari and print the 기준본 and 수정본 separately at system defaults. "
-            "Record the selected paper, scale and orientation and check all pages, version markers, and body margins "
-            "for clipping. Judge the system output using the chosen paper and the PDF download using the source page boxes.",
+            "Check that each system output has eight pages on the paper and orientation shown in the dialog. "
+            "Record the scale, verify the version markers on every page, and check margins and all four sides of "
+            "the PDF fixture's frame for clipping, including mixed-orientation page 6. Safari may rotate content "
+            "on the chosen paper. Measure the original page sizes and mixed orientation in the separate PDF download.",
             "Print XLSX B at system defaults and again with A4 landscape selected in the system dialog. Verify two "
-            "unclipped pages, the listed markers and row break, and the absence of B EXCLUDED. Then select "
+            "unclipped pages on the chosen paper, the listed markers and row break, and the absence of B EXCLUDED. Then select "
             "page 2 only and check that only that page prints.",
             "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 375px and 390px measure document coverage "
             "and scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
             "and check the chosen version, body marker position and trigger focus.",
+            "On the unsupported-format fixture, click Print and check the reason, enabled controls and absence "
+            "of a system preview.",
             "On PDF B, run the generated Safari console action. Click Print and check the page-six error, "
             "enabled controls, unchanged reading position and absence of a system preview. Restore the action "
             "and retry from the same view. Check that all eight pages reach the system preview.",

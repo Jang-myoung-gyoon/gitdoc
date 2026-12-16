@@ -395,6 +395,7 @@ class PrepareTests(unittest.TestCase):
         printing = receipt["cases"][PRINT_CASE]
         self.assertEqual(printing["pdf-output"]["page_6_size_pt"], [700, 480])
         self.assertEqual(printing["pdf-output"]["pages"], 8)
+        self.assertEqual(printing["pdf-output"]["frame_inset_pt"], 12)
         self.assertEqual(printing["hwp-output"]["pages"], 8)
         self.assertEqual(printing["xlsx-output"]["range"], "A1:H40")
         self.assertEqual(printing["xlsx-output"]["paper"], "A4 landscape")

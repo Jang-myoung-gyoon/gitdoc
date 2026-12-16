@@ -471,16 +471,21 @@ def print_dialog_pdf(document_id, version_id):
         # not shrink them. Fit either orientation inside a 7 × 9.5 inch area,
         # leaving room for typical A4 and Letter printer margins at 100%.
         for number, page in enumerate(writer.pages, 1):
-            short_side, long_side = sorted((float(page.cropbox.width), float(page.cropbox.height)))
+            media, crop = page.mediabox, page.cropbox
+            # The visible bounds are limited by both boxes, even if the crop box
+            # extends outside the media box. Fit only that visible area.
+            visible = RectangleObject((max(media.left, crop.left), max(media.bottom, crop.bottom),
+                                       min(media.right, crop.right), min(media.top, crop.top)))
+            short_side, long_side = sorted((float(visible.width), float(visible.height)))
             unit = float(page["/UserUnit"]) if "/UserUnit" in page else 1
             if not all(isfinite(value) and value > 0 for value in (short_side, long_side, unit)):
                 raise PreviewError(f"{number}쪽의 용지 크기를 읽을 수 없습니다.")
             scale = min(unit, 504 / short_side, 684 / long_side)
+            # Safari may use either box when laying out the sheet.
+            page.mediabox = visible
+            page.cropbox = RectangleObject(visible)
             if scale != 1:
                 page.scale_by(scale)
-            # Give the print renderer the same bounds as the viewer even if it
-            # lays out the sheet using the media box instead of the crop box.
-            page.mediabox = RectangleObject(page.cropbox)
             # Express the fitted page in PDF points, keeping its rotation, text
             # and fonts. The native dialog still controls the final scale.
             page.pop("/UserUnit", None)

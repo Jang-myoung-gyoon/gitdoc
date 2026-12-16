@@ -100,7 +100,9 @@ class BrowserWorkspaceTests(unittest.TestCase):
             writer = PdfWriter()
             writer.add_blank_page(480, 700)
             landscape = writer.add_blank_page(600, 820).rotate(90)
-            landscape.cropbox = RectangleObject((50, 60, 550, 760))
+            # A crop box can extend beyond the visible page on either axis.
+            landscape.mediabox = RectangleObject((0, 60, 600, 880))
+            landscape.cropbox = RectangleObject((50, 20, 650, 760))
             landscape[NameObject("/UserUnit")] = NumberObject(2)
             writer.add_blank_page(320, 240)
             writer.write(path)
@@ -112,12 +114,14 @@ class BrowserWorkspaceTests(unittest.TestCase):
 
             self.assertEqual([page.rotation for page in pages], [0, 90, 0])
             self.assertTrue(all(page.user_unit == 1 for page in pages))
-            for page, (width, height) in zip(pages, ((480 * 684 / 700, 684), (500 * 684 / 700, 684), (320, 240))):
+            landscape_scale = 504 / 550
+            expected_boxes = ((480 * 684 / 700, 684), (504, 700 * landscape_scale), (320, 240))
+            for page, (width, height) in zip(pages, expected_boxes, strict=True):
                 self.assertEqual(page.mediabox, page.cropbox)
                 self.assertAlmostEqual(float(page.cropbox.width), width, places=3)
                 self.assertAlmostEqual(float(page.cropbox.height), height, places=3)
-            self.assertAlmostEqual(float(pages[1].cropbox.left), 50 * 684 / 700, places=3)
-            self.assertAlmostEqual(float(pages[1].cropbox.bottom), 60 * 684 / 700, places=3)
+            self.assertAlmostEqual(float(pages[1].cropbox.left), 50 * landscape_scale, places=3)
+            self.assertAlmostEqual(float(pages[1].cropbox.bottom), 60 * landscape_scale, places=3)
 
     def test_calc_print_export_keeps_saved_page_settings(self):
         with tempfile.TemporaryDirectory() as folder, patch("preview.executable", return_value="soffice"), \

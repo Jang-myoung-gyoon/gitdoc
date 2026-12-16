@@ -283,14 +283,18 @@ async function checkPrinting(context, config) {
       const versionUrl = config.origin + printing.pdf[index === 0 ? 0 : 2];
       await print.click();
       const dialog = page.getByRole('dialog', {name: '인쇄할 버전 선택'});
+      const groups = [];
       for (const [side, role] of ['기준본', '수정본'].entries()) {
         const label = await versions.nth(side).getAttribute('data-version-label');
-        assert.ok(await dialog.getByRole('button', {name: new RegExp('^' + role + '.*' + label)}).isVisible());
+        const group = dialog.getByRole('group', {name: `${role} · main · ${label}`, exact: true});
+        assert.ok(await group.getByRole('button', {name: `${role} · main · ${label} 인쇄`, exact: true}).isVisible());
+        assert.ok(await group.getByRole('button', {name: `${saveLabel} · ${role} · main · ${label}`, exact: true}).isVisible());
+        groups.push(group);
       }
       assert.equal(await page.evaluate(() => window.printCalls), 0);
-      await saveOriginalPDF(dialog.getByRole('button', {name: new RegExp(saveLabel)}).nth(index), versionUrl);
+      await saveOriginalPDF(groups[index].getByRole('button', {name: new RegExp(saveLabel)}), versionUrl);
       await print.click();
-      await dialog.locator('[data-print-preview]').nth(index).click();
+      await groups[index].getByRole('button', {name: /인쇄$/}).click();
       await capture('pdf', versionUrl, before, true, 8, index === 0 ? 'A' : 'B');
     }
 

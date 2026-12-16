@@ -27,6 +27,9 @@ from browser_viewer import WORKSPACE_PREFIX
 from test_pdf_visual_changes import make_pdf as make_reflow_pdf
 
 
+PRINT_FRAME_INSET_PT = 12
+
+
 def make_pdf(path, changed, *, for_print=False):
     # Embed the fixture font so page and comparison checks also run without Poppler.
     font_path = Path(__file__).resolve().parents[1] / "assets/fonts/nanummyeongjo/NanumMyeongjo-Regular.ttf"
@@ -46,6 +49,15 @@ def make_pdf(path, changed, *, for_print=False):
                     marker = "changed" if changed and index == 4 else "fixture"
                     markers = ((f"Page {index + 1} {marker}", 610),)
                 with closing(pdf.new_page(width, height)) as page:
+                    if for_print:
+                        inset = PRINT_FRAME_INSET_PT
+                        frame = raw.FPDFPageObj_CreateNewRect(inset, inset, width - 2 * inset, height - 2 * inset)
+                        if not frame:
+                            raise ValueError("Could not create the print fixture's clipping frame")
+                        raw.FPDFPage_InsertObject(page, frame)
+                        if not (raw.FPDFPageObj_SetStrokeColor(frame, 150, 150, 150, 255)
+                                and raw.FPDFPath_SetDrawMode(frame, raw.FPDF_FILLMODE_NONE, 1)):
+                            raise ValueError("Could not draw the print fixture's clipping frame")
                     for text, y in markers:
                         encoded = text.encode("utf-16-le") + b"\0\0"
                         chars = (ctypes.c_ushort * (len(encoded) // 2)).from_buffer_copy(encoded)

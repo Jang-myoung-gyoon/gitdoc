@@ -213,7 +213,9 @@ body.document-reader { height: 100dvh; overflow: clip; }
 .reader-popover :is(.fullscreen-mobile, .print-mobile) { display: none; }
 .reader-popover :is(.fullscreen-mobile, .print-mobile, .print-original-size) { margin-block-end: 8px; }
 .print-versions { display: grid; gap: 8px; }
-.print-version { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.print-version { min-inline-size: 0; margin: 0; padding: 6px 8px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.print-version legend { max-inline-size: 100%; overflow-wrap: anywhere; }
+.print-version-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .print-versions button { text-align: start; overflow-wrap: anywhere; }
 .print-document { display: none; }
 .print-pdf-frame {

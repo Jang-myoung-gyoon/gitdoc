@@ -29,13 +29,14 @@
 <div class="print-versions">
   {% for item in (before, after) %}
   {% set label = ('기준본' if loop.first else '수정본') ~ ' · ' ~ item.branch_name ~ ' · ' ~ item.version_label %}
-  <div class="print-version">
-    <button class="secondary" type="button"
-            data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=item.id) }}">
-      {{ label }} 인쇄
-    </button>
-    {{ original_size_pdf_button(document_id, item, label) }}
-  </div>
+  <fieldset class="print-version">
+    <legend>{{ label }}</legend>
+    <div class="print-version-actions">
+      <button class="secondary" type="button" aria-label="{{ label }} 인쇄"
+              data-print-preview="{{ url_for('visual_preview', document_id=document_id, version_id=item.id) }}">인쇄</button>
+      {{ original_size_pdf_button(document_id, item, label) }}
+    </div>
+  </fieldset>
   {% endfor %}
 </div>
 {% endcall %}
