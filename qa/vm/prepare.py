@@ -4,6 +4,7 @@ Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
 without a case list selects the PPT, DOCX and browser print fixture groups.
 DOC body comparison cases are selected by case ID or group.
+Browser print subcases prepare their required inputs. Use web.viewer.print for the full set.
 The PPT comparison and fallback output guard are selected by case ID.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
@@ -43,7 +44,14 @@ DOC_GROUPS = {"compare.doc-body", "compare.doc-body.native", "compare.doc-body.m
 PRINT_CASE = "web.viewer.print"
 HWP_PAGE_COUNT = f"{PRINT_CASE}.hwp-page-count"
 PENDING_CONTROLS = f"{PRINT_CASE}.pending-controls"
-PRINT_RECEIPT_CASES = {PRINT_CASE, HWP_PAGE_COUNT, PENDING_CONTROLS}
+PRINT_PDF = "pdf-output"
+PRINT_HWP = "hwp-output"
+PRINT_XLSX = "xlsx-output"
+PRINT_COMPARE = "compare-version"
+PRINT_CONTROLS = "controls-and-cancel"
+PRINT_ERRORS = "errors"
+PRINT_OUTPUTS = {PRINT_PDF, PRINT_HWP, PRINT_XLSX, PRINT_COMPARE, PRINT_CONTROLS, PRINT_ERRORS}
+ALL_PRINT_CASES = {HWP_PAGE_COUNT, *(f"{PRINT_CASE}.{key}" for key in PRINT_OUTPUTS)}
 HWP_PAGE_SIZE_PT = [595.28, 841.88]
 
 
@@ -152,102 +160,139 @@ def prepare_hwp_page_count(job):
     }
 
 
-def prepare_print(job):
+def prepare_print(job, pending, previous):
     from browser_scroll_fixtures import PRINT_FRAME_INSET_PT, generate_pair, make_hwp, make_pdf, make_print_sheet, seed_pair
     from store import database, initialize
 
     inputs = job_path(job, "inputs/web-viewer-print")
     inputs.mkdir(parents=True, exist_ok=True)
+    required = set(pending)
+    if pending & {PRINT_COMPARE, PRINT_CONTROLS, PRINT_ERRORS}:
+        required.add(PRINT_PDF)
+    if PRINT_COMPARE in pending:
+        required.add(PRINT_HWP)
     specs = (
-        ("pdf", "Print QA PDF", lambda *args: make_pdf(*args, for_print=True)),
-        ("hwp", "Print QA HWP", make_hwp),
-        ("xlsx", "Print QA workbook", make_print_sheet),
-        ("pdf", "Print QA unsupported", lambda *args: make_pdf(*args, for_print=True)),
+        (PRINT_PDF, "pdf", "Print QA PDF", lambda *args: make_pdf(*args, for_print=True),
+         {"pages": 8, "default_size_pt": [480, 700], "page_6_size_pt": [700, 480],
+          "frame_inset_pt": PRINT_FRAME_INSET_PT, "markers": "PDF {A|B} PAGE {1..8} {START|END}"}),
+        (PRINT_HWP, "hwp", "Print QA HWP", make_hwp,
+         {"pages": 8, "markers": "HWP {A|B} PAGE {1..8} {START|END}"}),
+        (PRINT_XLSX, "xlsx", "Print QA workbook", make_print_sheet,
+         {"pages": 2, "range": "A1:H40", "paper": "A4 landscape", "margin_mm": 15,
+          "fit_to_width": 1, "break_after_row": 20, "included_by_page": [["B PRINT START"], ["B PRINT NEXT", "B END"]],
+          "excluded": "B EXCLUDED"}),
+        (PRINT_ERRORS, "pdf", "Print QA unsupported", lambda *args: make_pdf(*args, for_print=True), {}),
     )
-    documents = {}
+    evidence = dict(previous)
     with TemporaryDirectory(dir=inputs) as staging:
         # Finish all external conversions before changing the guest's workspace.
-        generated = [generate_pair(Path(staging), suffix, make, title) for suffix, title, make in specs]
+        generated = []
+        for key, suffix, title, make, expected in specs:
+            if key in required and key not in evidence:
+                try:
+                    a, b, _ = generate_pair(Path(staging), suffix, make, title)
+                except Exception as error:
+                    raise RuntimeError(f"Could not generate {title}: {error}") from error
+                generated.append((key, title, a, b, expected))
         initialize()
-        for (_, title, _), (a, b, _) in zip(specs, generated, strict=True):
-            paths = a, b
-            for source in paths:
-                source.replace(inputs / source.name)
-            base, compare, target = seed_pair(*(inputs / source.name for source in paths), title)
-            documents[title] = {"a": base, "compare": compare, "b": target,
-                                "files": [str((inputs / source.name).relative_to(job)) for source in paths]}
+        for key, title, a, b, expected in generated:
+            paths = [source.replace(inputs / source.name) for source in (a, b)]
+            base, compare, target = seed_pair(*paths, title)
+            if key == PRINT_ERRORS:
+                version = int(base.rsplit("=", 1)[1])
+                with database(write=True) as db:
+                    db.execute("UPDATE versions SET extension = 'unsupported' WHERE id = ?", (version,))
+                pdf_b = evidence[PRINT_PDF]["b"]
+                page, version = pdf_b.split("?version=")
+                evidence[key] = {"unsupported": base, "render_failure": pdf_b,
+                                 "request": f"{page}/versions/{version}/preview/6.png?print=1",
+                                 "http_status": 422, "safari_console_action": "inputs/print-page-six-failure.js",
+                                 "safari_restore_action": "restoreGitDocPrintPageSix()"}
+            else:
+                evidence[key] = {"a": base, "compare": compare, "b": target,
+                                 "files": [path.relative_to(job).as_posix() for path in paths], **expected}
 
-    unsupported = documents.pop("Print QA unsupported")["a"]
-    version = int(unsupported.rsplit("=", 1)[1])
-    with database(write=True) as db:
-        db.execute("UPDATE versions SET extension = 'unsupported' WHERE id = ?", (version,))
-
-    pdf = documents["Print QA PDF"]
-    hwp = documents["Print QA HWP"]
-    sheet = documents["Print QA workbook"]
-    page, version = pdf["b"].split("?version=")
-    failure_request = f"{page}/versions/{version}/preview/6.png?print=1"
-    return {
-        "pdf-output": {**pdf, "pages": 8, "default_size_pt": [480, 700], "page_6_size_pt": [700, 480],
-                       "frame_inset_pt": PRINT_FRAME_INSET_PT, "markers": "PDF {A|B} PAGE {1..8} {START|END}"},
-        "hwp-output": {**hwp, "pages": 8, "markers": "HWP {A|B} PAGE {1..8} {START|END}"},
-        "xlsx-output": {**sheet, "pages": 2, "range": "A1:H40", "paper": "A4 landscape", "margin_mm": 15,
-                        "fit_to_width": 1, "break_after_row": 20,
-                        "included_by_page": [["B PRINT START"], ["B PRINT NEXT", "B END"]],
-                        "excluded": "B EXCLUDED"},
-        "compare-version": {"pdf": pdf["compare"], "hwp": hwp["compare"]},
-        "controls-and-cancel": {"route": pdf["b"], "viewport_widths": [1280, 375, 390], "start_page": 4},
-        "errors": {"unsupported": unsupported, "render_failure": pdf["b"], "request": failure_request,
-                   "http_status": 422, "safari_console_action": "inputs/print-page-six-failure.js",
-                   "safari_restore_action": "restoreGitDocPrintPageSix()"},
-    }
+    if PRINT_COMPARE in pending and PRINT_COMPARE not in evidence:
+        evidence[PRINT_COMPARE] = {"pdf": evidence[PRINT_PDF]["compare"], "hwp": evidence[PRINT_HWP]["compare"]}
+    if PRINT_CONTROLS in pending and PRINT_CONTROLS not in evidence:
+        evidence[PRINT_CONTROLS] = {"route": evidence[PRINT_PDF]["b"],
+                                   "viewport_widths": [1280, 375, 390], "start_page": 4}
+    return evidence
 
 
-def pending_controls(evidence):
-    controls = evidence["controls-and-cancel"]
-    return {
-        **evidence,
-        "hwp-output": {**evidence["hwp-output"], "page_size_pt": HWP_PAGE_SIZE_PT},
-        "controls-and-cancel": {**controls, "viewport_widths": [1280, 375, 390],
-                                "minimum_document_viewport_ratio": 0.9, "scroll_owners": 1},
-        "errors": {**evidence["errors"], "safari_failure": "image decode",
-                   "expected_message": "인쇄할 수 없습니다. 6쪽을 렌더링할 수 없습니다."},
-        "steps": [
-            "Before printing, use 더보기 → 원본 용지 크기로 PDF 저장 in the single viewer and the matching "
-            "원본 용지 크기로 PDF 저장 button for each version in the comparison's 인쇄 dialog. Confirm each "
-            "download contains only the chosen version and that the save action never opens print preview. "
-            "Measure the mixed PDF page boxes, HWP A4 portrait and XLSX A4 landscape with 15 mm margins. "
-            "Check page order, bookmarks, font embedding and Korean text extraction, render the saved PDFs "
-            "in Preview and PDFium, and check that viewer UI is absent.",
-            "Open the PDF and HWP comparisons in Safari and print the 기준본 and 수정본 separately at system defaults. "
-            "Check that each system output has eight pages on the paper and orientation shown in the dialog. "
-            "Record the scale, verify the version markers on every page, and check margins and all four sides of "
-            "the PDF fixture's frame for clipping, including mixed-orientation page 6. Safari may rotate content "
-            "on the chosen paper. Measure the original page sizes and mixed orientation in the separate PDF download.",
-            "Print XLSX B at system defaults and again with A4 landscape selected in the system dialog. Verify two "
-            "unclipped pages on the chosen paper, the listed markers and row break, and the absence of B EXCLUDED. Then select "
-            "page 2 only and check that only that page prints.",
-            "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 375px and 390px measure document coverage "
-            "and scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
-            "and check the chosen version, body marker position and trigger focus.",
-            "On the unsupported-format fixture, click Print and check the reason, enabled controls and absence "
-            "of a system preview.",
-            "On PDF B, run the generated Safari console action. Click Print and check the page-six error, "
-            "enabled controls, unchanged reading position and absence of a system preview. Restore the action "
-            "and retry from the same view. Check that all eight pages reach the system preview.",
-        ],
-    }
+SAVE_ORIGINAL = (
+    "Use 원본 용지 크기로 PDF 저장. Confirm the action downloads only the chosen version without opening print preview. "
+    "Check source page sizes, page order, bookmarks, embedded fonts and text extraction. Inspect each page in Preview "
+    "and PDFium and verify that viewer UI is absent."
+)
+PRINT_STEPS = {
+    PRINT_PDF: [
+        f"Open PDF B and use 더보기. {SAVE_ORIGINAL}",
+        "From page 4, click toolbar Print. Check all eight B pages, the frame's four sides and the mixed-orientation "
+        "page 6. Record the paper, orientation and scale shown in the system dialog.",
+    ],
+    PRINT_HWP: [
+        f"Open HWP B and use 더보기. {SAVE_ORIGINAL}",
+        "Print HWP B. Verify the eight pages, including the Korean body and B markers on page 8.",
+    ],
+    PRINT_COMPARE: [
+        "Open each PDF and HWP comparison, click toolbar 인쇄 and capture the two button groups. Use the 인쇄 button "
+        "inside 기준본 · main · v1.0.0 for A and inside 수정본 · main · v1.1.0 for B. Save each output separately.",
+        "Verify all eight pages and both markers on each page, with the other version's markers and the comparison "
+        "UI absent. Record dialog paper, orientation and scale. Check for clipping on all four sides of the PDF frame, "
+        "including on mixed-orientation page 6.",
+        f"Reopen the version chooser and use the save button inside each version's group. {SAVE_ORIGINAL}",
+    ],
+    PRINT_XLSX: [
+        f"Open XLSX B and use 더보기. {SAVE_ORIGINAL} Measure A4 landscape and the 15 mm margins.",
+        "Print at system defaults and again with A4 landscape selected. Check the two pages for clipped content, the "
+        "listed markers, the row break and the absence of B EXCLUDED. Then print page 2 only and verify the selection.",
+    ],
+    PRINT_CONTROLS: [
+        "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 375px and 390px measure document coverage "
+        "and scroll ownership, then open More and activate Print by keyboard. Cancel each system preview "
+        "and check the selected version, body marker position and trigger focus.",
+    ],
+    PRINT_ERRORS: [
+        "On the unsupported-format fixture, click Print and check the reason, enabled controls and absence of a system preview.",
+        "On PDF B, run the generated Safari console action. Click Print and check the page-six error, enabled controls, "
+        "unchanged reading position and absence of a system preview. Restore the action and retry from the same view. "
+        "Check that all eight pages reach the system preview.",
+    ],
+}
 
 
-def prepare_print_cases(job, cases):
-    pagination = cases.get(HWP_PAGE_COUNT) or prepare_hwp_page_count(job)
-    evidence = cases.get(PRINT_CASE) or prepare_print(job)
-    pending = cases.get(PENDING_CONTROLS) or pending_controls(evidence)
-    script = job_path(job, pending["errors"]["safari_console_action"])
-    template = Path(__file__).with_name("print-page-six-failure.js").read_text(encoding="utf-8")
-    script.write_text(template.replace("PRINT_PAGE_REQUEST", json.dumps(pending["errors"]["request"])),
-                      encoding="utf-8")
-    return {HWP_PAGE_COUNT: pagination, PENDING_CONTROLS: pending, PRINT_CASE: evidence, **cases}
+def prepare_print_cases(job, cases, selected):
+    if HWP_PAGE_COUNT in selected and HWP_PAGE_COUNT not in cases:
+        cases[HWP_PAGE_COUNT] = prepare_hwp_page_count(job)
+
+    outputs = {key for key in PRINT_OUTPUTS if f"{PRINT_CASE}.{key}" in selected}
+    if not outputs:
+        return
+
+    evidence = cases.get(PRINT_CASE, {})
+    if outputs.difference(evidence):
+        evidence = prepare_print(job, outputs, evidence)
+    cases[PRINT_CASE] = evidence
+    if PRINT_ERRORS in outputs:
+        failure = evidence[PRINT_ERRORS]
+        script = job_path(job, failure["safari_console_action"])
+        script.parent.mkdir(parents=True, exist_ok=True)
+        template = Path(__file__).with_name("print-page-six-failure.js").read_text(encoding="utf-8")
+        script.write_text(template.replace("PRINT_PAGE_REQUEST", json.dumps(failure["request"])), encoding="utf-8")
+
+    shared = {**evidence, **cases.get(PENDING_CONTROLS, {})}
+    for key in sorted(outputs):
+        action = dict(evidence[key], steps=PRINT_STEPS[key])
+        if key == PRINT_HWP:
+            action["page_size_pt"] = HWP_PAGE_SIZE_PT
+        if key == PRINT_CONTROLS:
+            action.update(minimum_document_viewport_ratio=0.9, scroll_owners=1)
+        if key == PRINT_ERRORS:
+            action.update(safari_failure="image decode", expected_message="인쇄할 수 없습니다. 6쪽을 렌더링할 수 없습니다.")
+        shared[key] = cases.setdefault(f"{PRINT_CASE}.{key}", action)
+    shared["steps"] = [step for key, steps in PRINT_STEPS.items() if f"{PRINT_CASE}.{key}" in cases for step in steps]
+    cases[PENDING_CONTROLS] = shared
 
 
 def requested_cases(request):
@@ -262,8 +307,8 @@ def requested_cases(request):
         if isinstance(entry, dict):
             entry = entry.get("id", entry.get("case_id"))
         if isinstance(entry, str):
-            # Retry lists may append a reason after a colon or a spaced em dash.
-            case_id = re.split(r":|\s+—\s+", entry, maxsplit=1)[0].strip()
+            # Retry lists may include a reason or a case evidence summary after the ID.
+            case_id = re.split(r":|\s+[—|]\s+", entry, maxsplit=1)[0].strip()
             if case_id:
                 ids.add(case_id)
                 continue
@@ -272,15 +317,15 @@ def requested_cases(request):
 
 
 def select_cases(requested):
-    """Return the PPT, DOCX, DOC and shared browser print fixture selections."""
+    """Return the PPT, DOCX, DOC and browser print fixture selections."""
     if requested is None:
-        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], True
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], ALL_PRINT_CASES
     ppt = requested.intersection(PPT_VM_CASES)
     docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
     doc = [case for case in DOC_CASES if case in requested]
     if not doc and DOC_GROUPS.intersection(requested):
         doc = list(DOC_CASES)
-    printing = any(case == PRINT_CASE or case.startswith(f"{PRINT_CASE}.") for case in requested)
+    printing = ALL_PRINT_CASES if {PRINT_CASE, PENDING_CONTROLS} & requested else ALL_PRINT_CASES & requested
     if not (ppt or docx or doc or printing):
         raise ValueError("The QA request contains no supported PPT, DOCX, DOC or web print VM cases")
     return ppt, docx, doc, printing
@@ -371,7 +416,12 @@ def prepare(job, request, candidate):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
-    pending_print = printing and not PRINT_RECEIPT_CASES.issubset(receipt["cases"])
+    pending_print = printing.difference(receipt["cases"])
+    error_case = f"{PRINT_CASE}.{PRINT_ERRORS}"
+    if error_case in printing and error_case not in pending_print:
+        script = receipt["cases"][error_case]["safari_console_action"]
+        if not job_path(job, script).is_file():
+            pending_print.add(error_case)
     if not (ppt or pending or doc or pending_print):
         return
 
@@ -401,9 +451,14 @@ def prepare(job, request, candidate):
         update_workspace(receipt, database)
         write_receipt(manifest, receipt)
     if pending_print:
-        receipt["cases"] = prepare_print_cases(job, receipt["cases"])
-        update_workspace(receipt, database)
-        write_receipt(manifest, receipt)
+        try:
+            prepare_print_cases(job, receipt["cases"], pending_print)
+            update_workspace(receipt, database)
+            write_receipt(manifest, receipt)
+        except Exception as error:
+            print(f"VM print fixture preparation failed: {error} (cases: {', '.join(sorted(pending_print))})",
+                  file=sys.stderr, flush=True)
+            raise
 
 
 def main():

@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from doc_compare_cases import CASES as DOC_CASES
 from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
-from prepare import HWP_PAGE_COUNT, PENDING_CONTROLS, PPT_CASES, PRINT_CASE, ROOT, requested_cases, select_cases
+from prepare import ALL_PRINT_CASES, HWP_PAGE_COUNT, PENDING_CONTROLS, PPT_CASES, PRINT_CASE, ROOT, requested_cases, select_cases
 
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
@@ -365,12 +365,13 @@ class PrepareTests(unittest.TestCase):
         receipt = self.read_receipt()
         self.assertEqual(receipt["launch_env"], previous["launch_env"])
         self.assertEqual(receipt["launch_environment"], previous["launch_environment"])
-        self.assertEqual(set(receipt["cases"]), {*previous["cases"], PENDING_CONTROLS})
+        errors = f"{PRINT_CASE}.errors"
+        self.assertEqual(set(receipt["cases"]), {*previous["cases"], PENDING_CONTROLS, errors})
         for case, evidence in previous["cases"].items():
             self.assertEqual(receipt["cases"][case], evidence)
         pending = receipt["cases"][PENDING_CONTROLS]
-        self.assertEqual(pending["controls-and-cancel"]["scroll_owners"], 1)
-        self.assertEqual(pending["controls-and-cancel"]["minimum_document_viewport_ratio"], 0.9)
+        self.assertEqual(pending["controls-and-cancel"], previous["cases"][PRINT_CASE]["controls-and-cancel"])
+        self.assertEqual(pending["errors"], receipt["cases"][errors])
         self.assertIn("6쪽", pending["errors"]["expected_message"])
         script = self.job / pending["errors"]["safari_console_action"]
         self.assertIn('"/preview/6.png?print=1"', script.read_text(encoding="utf-8"))
@@ -381,15 +382,42 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(self.read_receipt(), receipt)
         self.assertEqual(manifest.stat().st_mtime_ns, published)
 
+        script.unlink()
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(script.is_file())
+        self.assertEqual(self.read_receipt(), receipt)
+
+    def test_guest_hook_prepares_only_the_requested_print_fixtures(self):
+        first, second = (f"{PRINT_CASE}.{name}" for name in ("pdf-output", "xlsx-output"))
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [first]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        initial = self.read_receipt()
+        self.assertEqual(set(initial["cases"]), {PRINT_CASE, PENDING_CONTROLS, first})
+        self.assertEqual(initial["launch_env"], {})
+        self.assertEqual(set(initial["cases"][PRINT_CASE]), {"pdf-output"})
+
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [second]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(set(receipt["cases"]), {PRINT_CASE, PENDING_CONTROLS, first, second})
+        self.assertEqual(receipt["cases"][first], initial["cases"][first])
+        self.assertEqual(receipt["cases"][second]["range"], "A1:H40")
+        with store.database(readonly=True) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 4)
+
     @unittest.skipUnless(os.environ.get("DOCVERS_RHWP"), "Set DOCVERS_RHWP to the candidate HWP converter")
     def test_guest_hook_prepares_print_routes_in_the_ppt_and_doc_workspace(self):
         self.request.write_text(json.dumps({
-            "candidate": CANDIDATE, "cases": [NATIVE, "compare.doc-body", f"{PRINT_CASE}.compare-version"],
+            "candidate": CANDIDATE, "cases": [NATIVE, "compare.doc-body", PRINT_CASE],
         }), encoding="utf-8")
         result = self.run_hook()
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = self.read_receipt()
-        self.assertEqual(set(receipt["cases"]), {NATIVE, *DOC_CASES, PRINT_CASE, HWP_PAGE_COUNT, PENDING_CONTROLS})
+        self.assertEqual(set(receipt["cases"]), {NATIVE, *DOC_CASES, PRINT_CASE, PENDING_CONTROLS, *ALL_PRINT_CASES})
         self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
         self.assertEqual(receipt["launch_environment"]["DOCVERS_DB"], str(self.database))
         printing = receipt["cases"][PRINT_CASE]
@@ -430,16 +458,19 @@ class DocxPreparationTest(unittest.TestCase):
 
     def test_case_ids_and_recipe_aliases(self):
         both = {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}
-        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, [], False))
-        self.assertEqual(self.selected(), (set(PPT_CASES), both, [], True))
+        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, [], set()))
+        self.assertEqual(self.selected(), (set(PPT_CASES), both, [], ALL_PRINT_CASES))
         alias = "docx.compare.insert-reflow.browser-gui"
         self.assertEqual(self.selected(cases=[{"case_id": alias}, {"id": "other-case"}]),
-                         (set(), {alias: DOCX_BROWSER}, [], False))
+                         (set(), {alias: DOCX_BROWSER}, [], set()))
 
-    def test_print_group_and_subcases_share_one_fixture_selection(self):
-        self.assertEqual(self.selected(cases=[f"{HWP_PAGE_COUNT}: Print both pages.", f"{PRINT_CASE}.compare-version"]),
-                         (set(), {}, [], True))
-        self.assertEqual(self.selected(cases=[DOCX_NATIVE, PRINT_CASE]), (set(), {DOCX_NATIVE: DOCX_NATIVE}, [], True))
+    def test_print_subcases_select_only_the_requested_recipes(self):
+        compare = f"{PRINT_CASE}.compare-version"
+        self.assertEqual(self.selected(cases=[f"{HWP_PAGE_COUNT}: Print both pages.",
+                                              f"{compare} | failed_step: Print version B."]),
+                         (set(), {}, [], {HWP_PAGE_COUNT, compare}))
+        self.assertEqual(self.selected(cases=[DOCX_NATIVE, PRINT_CASE]),
+                         (set(), {DOCX_NATIVE: DOCX_NATIVE}, [], ALL_PRINT_CASES))
 
     def test_described_cases_use_case_ids(self):
         self.assertEqual(self.selected(required=True, cases=[
@@ -447,7 +478,7 @@ class DocxPreparationTest(unittest.TestCase):
             f"{DOCX_BROWSER}: Verify the browser comparison.",
             f"{NATIVE}: Seed the PPT deck.",
             f"other-case: See also {ROUNDTRIP}.",
-        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, [], False))
+        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, [], set()))
 
     def test_mixed_request_expands_doc_group_alongside_docx_alias(self):
         repeated = "compare.doc-body.native.repeated-paragraph"
@@ -455,9 +486,9 @@ class DocxPreparationTest(unittest.TestCase):
         alias = "docx.compare.insert-reflow.browser-gui"
         group_request = "compare.doc-body.macos.native-display — Show the binary DOC comparison."
         self.assertEqual(self.selected(cases=[alias, group_request]),
-                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged], False))
+                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged], set()))
         self.assertEqual(self.selected(cases=[alias, group_request, {"id": damaged}]),
-                         (set(), {alias: DOCX_BROWSER}, [damaged], False))
+                         (set(), {alias: DOCX_BROWSER}, [damaged], set()))
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):
