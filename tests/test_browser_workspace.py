@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.actions import JavaScript
-from pypdf.generic import ArrayObject, NameObject, NumberObject, RectangleObject
+from pypdf.generic import ArrayObject, DecodedStreamObject, NameObject, NumberObject, RectangleObject
 from pypdfium2 import PdfDocument, raw
 
 from app import aligned_tables, app, approval_token, workbook_token
@@ -38,8 +38,14 @@ class BrowserWorkspaceTests(unittest.TestCase):
             paths = [Path(folder) / name for name in ("sheet.pdf", "print.pdf")]
             for path, count in zip(paths, (1, 2)):
                 writer = PdfWriter()
-                for _ in range(count):
-                    writer.add_blank_page(840, 594)
+                for index in range(count):
+                    page = writer.add_blank_page(840, 594)
+                    if count == 2:
+                        # The second page has more blank space. Both sheets must print at the same scale.
+                        inset = 44 if index == 0 else 60
+                        body = DecodedStreamObject()
+                        body.set_data(f"{inset} {inset} {840 - 2 * inset} {594 - 2 * inset} re f\n".encode("ascii"))
+                        page.replace_contents(body)
                 if count == 2:
                     writer.add_outline_item("Second print page", 1)
                     writer.add_open_action(JavaScript("app.alert('synthetic fixture');"))
@@ -80,9 +86,19 @@ class BrowserWorkspaceTests(unittest.TestCase):
                                      "frame-ancestors 'self'; form-action 'none'; base-uri 'none'")
                     pdf = PdfReader(io.BytesIO(native_print.data))
                     self.assertEqual(len(pdf.pages), 2)
+                    fit_scale = 684 / (840 - 2 * 42)
                     for page in pdf.pages:
+                        self.assertEqual(page.cropbox, page.mediabox)
+                        self.assertAlmostEqual(float(page.cropbox.left), 42 * fit_scale, places=3)
                         self.assertAlmostEqual(float(page.cropbox.width), 684, places=3)
-                        self.assertAlmostEqual(float(page.cropbox.height), 594 * 684 / 840, places=3)
+                        self.assertAlmostEqual(float(page.cropbox.height), (594 - 2 * 42) * fit_scale, places=3)
+                    with PdfDocument(native_print.data) as fitted:
+                        for index, inset in enumerate((44, 60)):
+                            with closing(fitted[index]) as page:
+                                box = page.get_bbox()
+                                left, bottom, right, top = next(page.get_objects()).get_bounds()
+                                for clearance in (left - box[0], bottom - box[1], box[2] - right, box[3] - top):
+                                    self.assertAlmostEqual(clearance, (inset - 42) * fit_scale, places=3)
                     self.assertNotIn("/OpenAction", pdf.root_object)
                     self.assertNotIn("/ViewerPreferences", pdf.root_object)
                     scripts = pdf.root_object["/Names"]["/JavaScript"]["/Names"]
@@ -112,7 +128,7 @@ class BrowserWorkspaceTests(unittest.TestCase):
             writer.write(path)
             url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview/print-dialog.pdf"
             with app.test_client() as client, patch("app.document_preview",
-                                                    return_value=({"filename": path.name}, path, None)):
+                                                    return_value=({"filename": path.name, "extension": "pdf"}, path, None)):
                 with client.get(url) as response:
                     self.assertEqual(response.status_code, 200)
                     pages = list(PdfReader(io.BytesIO(response.data)).pages)

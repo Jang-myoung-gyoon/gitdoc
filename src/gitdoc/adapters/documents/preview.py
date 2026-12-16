@@ -8,10 +8,11 @@ import sys
 import tempfile
 import time
 from collections import deque
-from contextlib import suppress
+from contextlib import closing, suppress
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 
@@ -318,6 +319,32 @@ def preview_path(extension, digest, load_content, *, hangul_editor=False, writer
 def workbook_print_path(extension, digest, load_content):
     """Export Calc's printed pages, with their print ranges and page styles."""
     return _cached_preview_path(extension, digest, load_content, paginated_sheet=True)[0]
+
+
+def workbook_print_blank_insets(path):
+    """Find symmetric blank margins shared by the paginated Calc pages."""
+    horizontal = vertical = float("inf")
+    try:
+        with PDFIUM_LOCK, PdfDocument(path) as document:
+            for number in range(len(document)):
+                with closing(document[number]) as page:
+                    if raw.FPDFPage_GetAnnotCount(page) != 0:
+                        return 0, 0
+                    left, bottom, right, top = page.get_bbox()
+                    for obj in page.get_objects(max_depth=1):
+                        if obj.type in (raw.FPDF_PAGEOBJ_UNKNOWN, raw.FPDF_PAGEOBJ_SHADING):
+                            return 0, 0
+                        x0, y0, x1, y1 = obj.get_bounds()
+                        if not all(isfinite(value) for value in (left, bottom, right, top, x0, y0, x1, y1)):
+                            return 0, 0
+                        horizontal = min(horizontal, x0 - left, right - x1)
+                        vertical = min(vertical, y0 - bottom, top - y1)
+    except (OSError, PdfiumError, ValueError):
+        return 0, 0
+    if not isfinite(horizontal):
+        return 0, 0
+    # Keep clearance for rendered edges and PDF coordinate rounding.
+    return max(0, horizontal - 2), max(0, vertical - 2)
 
 
 def preview_with_cache_state(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):

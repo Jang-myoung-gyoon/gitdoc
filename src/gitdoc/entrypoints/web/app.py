@@ -24,7 +24,9 @@ from extract import comparison_text
 from formats import DELIMITED_EXTENSIONS, FORMAT_FAMILY, REFLOW_COMPARE_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions
 from page_text import page_text
-from preview import PreviewError, page_dimensions, preview_png, requires_poppler, workbook_print_path
+from preview import (
+    PreviewError, page_dimensions, preview_png, requires_poppler, workbook_print_blank_insets, workbook_print_path,
+)
 from workbook import read_workbook
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled,
@@ -47,6 +49,7 @@ app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS,
                              reflow_compare_extensions=REFLOW_COMPARE_EXTENSIONS, workspace=workspace_info())
 app.config["TRUSTED_HOSTS"] = ["localhost", "127.0.0.1"]
 REVIEW_KEY = secrets.token_bytes(32)
+CALC_PRINT_EXTENSIONS = frozenset(WORKBOOK_EXTENSIONS).difference(DELIMITED_EXTENSIONS)
 
 flask_app = app.wsgi_app
 
@@ -367,7 +370,7 @@ def document_preview(document_id, version_id, *, with_layout=False, print_pages=
         with database(readonly=True) as db:
             return version(db, document_id, version_id, "content")["content"]
 
-    if print_pages and item["extension"] in WORKBOOK_EXTENSIONS and item["extension"] not in DELIMITED_EXTENSIONS:
+    if print_pages and item["extension"] in CALC_PRINT_EXTENSIONS:
         path, layout = workbook_print_path(item["extension"], item["sha256"], original_content), None
     elif with_layout and uses_hangul_layout(item["extension"]):
         path, layout = preview_version_with_layout(item["extension"], item["sha256"], original_content)
@@ -517,6 +520,7 @@ def print_dialog_pdf(document_id, version_id):
         writer = PdfWriter(clone_from=path)
         if layout is not None and layout.engine == NATIVE_ENGINE:
             preserve_hangul_print_text(writer)
+        blank_x, blank_y = (workbook_print_blank_insets(path) if item["extension"] in CALC_PRINT_EXTENSIONS else (0, 0))
         # Safari centers and rotates PDF pages for the selected paper, but does
         # not shrink them. Fit either orientation inside a 7 × 9.5 inch area,
         # leaving room for typical A4 and Letter printer margins at 100%.
@@ -526,11 +530,19 @@ def print_dialog_pdf(document_id, version_id):
             # extends outside the media box. Fit only that visible area.
             visible = RectangleObject((max(media.left, crop.left), max(media.bottom, crop.bottom),
                                        min(media.right, crop.right), min(media.top, crop.top)))
-            short_side, long_side = sorted((float(visible.width), float(visible.height)))
+            width, height = float(visible.width), float(visible.height)
             unit = float(page["/UserUnit"]) if "/UserUnit" in page else 1
-            if not all(isfinite(value) and value > 0 for value in (short_side, long_side, unit)):
+            if not all(isfinite(value) and value > 0 for value in (width, height, unit)):
                 raise PreviewError(f"{number}쪽의 용지 크기를 읽을 수 없습니다.")
-            scale = min(unit, 504 / short_side, 684 / long_side)
+            fit_width, fit_height = (684, 504) if width > height else (504, 684)
+            # Use any shared blank margins before shrinking the laid-out sheet.
+            # Symmetric insets keep the printed body aligned across page breaks.
+            inset_x = min(blank_x, max(0, (width - fit_width / unit) / 2))
+            inset_y = min(blank_y, max(0, (height - fit_height / unit) / 2))
+            if inset_x or inset_y:
+                visible = RectangleObject((float(visible.left) + inset_x, float(visible.bottom) + inset_y,
+                                           float(visible.right) - inset_x, float(visible.top) - inset_y))
+            scale = min(unit, fit_width / float(visible.width), fit_height / float(visible.height))
             # Safari may use either box when laying out the sheet.
             page.mediabox = visible
             page.cropbox = RectangleObject(visible)

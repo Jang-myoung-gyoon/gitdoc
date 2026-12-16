@@ -249,8 +249,11 @@ PRINT_STEPS = {
     ],
     PRINT_XLSX: [
         f"Open XLSX B and use 더보기. {SAVE_ORIGINAL} Measure A4 landscape and the 15 mm margins.",
-        "Print at system defaults and again with A4 landscape selected. Check the two pages for clipped content, the "
-        "listed markers, the row break and the absence of B EXCLUDED. Then print page 2 only and verify the selection.",
+        "Print at system defaults and again with A4 landscape at 100%. Match the saved paper to the dialog settings. "
+        "Check both pages for clipped content, the listed markers, the row break and the absence of B EXCLUDED.",
+        "For the A4 landscape system copy, measure the left edges of A1 and A21 and the width of the A1 marker. "
+        "Check that the left edges align and are closer to the sheet edge than the prior 114.00 pt, "
+        "and that A1 is wider than the prior 37.76 pt. Then print page 2 only and verify the selection.",
     ],
     PRINT_CONTROLS: [
         "On PDF B, scroll to page 4. At 1280px use toolbar Print. At 375px and 390px measure document coverage "
