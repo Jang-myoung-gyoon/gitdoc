@@ -2,8 +2,8 @@
 
 Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
-without a case list selects the PPT and DOCX cases. DOC body comparison cases
-are selected by case ID or group.
+without a case list selects the PPT and DOCX cases. DOC body comparison and
+native save cases are selected by case ID or group.
 The PPT comparison and fallback output guard are selected by case ID.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 
 from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
+from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GROUP as DOC_SAVE_GROUP
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
 
 DOCX_CASES = {
@@ -85,6 +86,10 @@ def select_cases(requested):
     doc = [case for case in DOC_CASES if case in requested]
     if not doc and DOC_GROUPS.intersection(requested):
         doc = list(DOC_CASES)
+    doc_save = [case for case in DOC_SAVE_CASES if case in requested]
+    if not doc_save and DOC_SAVE_GROUP in requested:
+        doc_save = list(DOC_SAVE_CASES)
+    doc.extend(doc_save)
     if not (ppt or docx or doc):
         raise ValueError("The QA request contains no supported PPT, DOCX or DOC VM cases")
     return ppt, docx, doc
@@ -175,7 +180,10 @@ def prepare(job, request, candidate):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
-    if not (ppt or pending or doc):
+    doc_save = [case for case in doc if case in DOC_SAVE_CASES
+                and receipt["cases"].get(case, {}).get("status") != "prepared"]
+    doc = [case for case in doc if case in DOC_CASES]
+    if not (ppt or pending or doc or doc_save):
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -198,6 +206,16 @@ def prepare(job, request, candidate):
     if doc:
         receipt["cases"].update(prepare_doc_cases(store, job, job_path, doc))
         update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
+    if doc_save:
+        from doc_body_save_cases import prepare_cases
+
+        os.environ["GITDOC_RENDER_TRACE"] = str(job_path(job, "evidence/doc-body-save-preparation.jsonl"))
+        receipt["cases"].update(prepare_cases(store, job, job_path, doc_save))
+        update_workspace(receipt, database)
+        launch_environment = receipt["launch_environment"]
+        launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        launch_environment[DOC_SAVE_ENV] = "1"
         write_receipt(manifest, receipt)
     if pending:
         prepare_docx(job, receipt, pending)

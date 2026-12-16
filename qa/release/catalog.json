@@ -3285,13 +3285,14 @@
         "src/gitdoc/entrypoints/desktop_bridge/server.py#save_doc_body",
         "src/gitdoc/entrypoints/desktop_bridge/server.py#view",
         "apps/desktop/native/src/screen.rs",
+        "qa/vm/doc_body_save_cases.py",
         "docs/qa/native-doc-body-save.ko.md"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {"bridge": ["view", "doc_body_save"]},
-      "regression_sources": ["tests/test_native_doc_body.py", "apps/desktop/native/src/doc_body_qa.rs"],
+      "regression_sources": ["tests/test_native_doc_body.py", "tests/test_render_trace.py", "apps/desktop/native/src/doc_body_qa.rs", "qa/vm/test_prepare.py"],
       "backlog": {
         "owner": "logic",
         "automation_task": "macOS와 Windows 후보 설치본에서 보존, 화면, 재열기 및 외부 변환 미호출 검사를 통과한 조합만 일반 실행에 허용한다."

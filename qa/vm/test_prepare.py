@@ -13,6 +13,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from doc_compare_cases import CASES as DOC_CASES
+from doc_body_save_cases import ENV as DOC_SAVE_ENV, EXCLUDED as DOC_SAVE_EXCLUDED, GROUP as DOC_SAVE_GROUP
+from doc_body_save_cases import ROUNDTRIP as DOC_SAVE_ROUNDTRIP
 from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
 from prepare import PPT_CASES, ROOT, requested_cases, select_cases
 
@@ -343,6 +345,44 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("no supported PPT, DOCX or DOC VM cases", result.stderr)
         self.assertFalse((self.job / "evidence/prepared-fixtures.json").exists())
 
+    def test_doc_save_prepares_native_input_and_keeps_it_when_controls_need_soffice(self):
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [DOC_SAVE_GROUP]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(receipt["launch_environment"], {
+            DOC_SAVE_ENV: "1", "DOCVERS_DB": str(self.database),
+            "GITDOC_RENDER_TRACE": str(self.job / "evidence/render.jsonl"),
+        })
+        cases = receipt["cases"]
+        self.assertEqual(set(cases), {DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED})
+        self.assertEqual(cases[DOC_SAVE_EXCLUDED]["status"], "blocked")
+        self.assertEqual(cases[DOC_SAVE_EXCLUDED]["preflight"]["stage"], "find-soffice")
+        native = cases[DOC_SAVE_ROUNDTRIP]
+        source = native["source"]
+        doc, base = source["document_id"], source["initial_version_id"]
+        self.assert_original(source)
+        self.assert_head(source, 1, base)
+
+        with patch.dict(os.environ, {DOC_SAVE_ENV: "1"}), patch(
+            "subprocess.Popen", side_effect=AssertionError("Unexpected child process")
+        ):
+            view = bridge.view(doc, [base])
+            self.assertTrue(view["doc_body_editable"])
+            self.assertIn("둘째 ALPHA 문단", view["doc_body"])
+            with self.assertRaisesRegex(ValueError, "같은 길이"):
+                bridge.save_doc_body(doc, "main", base, view["doc_body"].replace("ALPHA", "ALPHABET"))
+            self.assert_head(source, 1, base)
+            saved = bridge.save_doc_body(doc, "main", base, native["expected_saved_body"])["id"]
+            self.assertEqual(bridge.view(doc, [saved])["doc_body"], native["expected_saved_body"])
+        self.assertEqual(sha256(bridge.content(doc, saved)).hexdigest(), native["expected_saved_sha256"])
+        self.assert_original(source)
+        self.assert_head(source, 2, saved)
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [DOC_SAVE_ROUNDTRIP]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_receipt(), receipt)
+
 
 class DocxPreparationTest(unittest.TestCase):
     def selected(self, **request):
@@ -373,6 +413,12 @@ class DocxPreparationTest(unittest.TestCase):
                          (set(), {alias: DOCX_BROWSER}, [repeated, damaged]))
         self.assertEqual(self.selected(cases=[alias, group_request, {"id": damaged}]),
                          (set(), {alias: DOCX_BROWSER}, [damaged]))
+
+    def test_doc_save_group_and_comparison_select_independently(self):
+        self.assertEqual(self.selected(cases=[DOC_SAVE_GROUP]), (set(), {}, [DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED]))
+        comparison = next(iter(DOC_CASES))
+        self.assertEqual(self.selected(cases=[comparison, DOC_SAVE_GROUP, DOC_SAVE_EXCLUDED]),
+                         (set(), {}, [comparison, DOC_SAVE_EXCLUDED]))
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):

@@ -6,6 +6,8 @@
 
 ## 설치본 검증
 
+등록된 VM 준비 훅은 `editor.doc.native-body-save` 그룹 또는 `editor.doc.native-body-save.gui-roundtrip`, `editor.doc.native-body-save.gui-excluded-inputs` 개별 케이스를 받는다. [준비 훅](../../qa/vm/prepare.py)은 격리 문서함에 합성 원본을 등록하고 `evidence/prepared-fixtures.json`에 앱 시작 환경, 초기 버전 ID와 원본 해시를 남긴다. 왕복 케이스 영수증에는 허용 바이트 범위와 기대 저장본 해시도 있다. 읽기 전용 대조군은 준비 단계에서만 LibreOffice를 사용한다. 변환기가 없거나 대조군의 구조를 확인할 수 없으면 해당 케이스를 `blocked`로 기록하며 단일 런 왕복 검증은 진행할 수 있다. 앱 조작 중에는 준비 로그와 분리된 렌더 추적과 자식 프로세스 기록을 사용한다.
+
 1. macOS와 Windows의 후보 설치본마다 새 절대 경로 `DOCVERS_DB`, 새 절대 경로 `GITDOC_RENDER_TRACE`, `DOCVERS_NATIVE_DOC_SAVE_QA=1`을 지정한다. 운영체제의 프로세스 추적을 함께 켜서 GitDoc과 Python 브리지의 자식 실행을 기록한다. [합성 DOC 생성 코드](../../tests/test_native_doc_body.py)의 `synthetic_doc(PARAGRAPHS)`로 저장 후보의 픽스처를 만들고 원본 SHA-256을 기록한다.
 2. 문서함에 등록한 뒤 **DOC 본문 바꾸기 (QA)**로 `ALPHA`를 `OMEGA`로 바꾼다. **DOC 새 버전 저장** 후 문서를 닫는다. 문서를 다시 열고 버전 목록에서 새 버전을 선택한다. 새 버전 한 건과 표시된 `OMEGA`를 확인한다. 같은 길이의 본문 한 곳에서만 글자가 바뀌었는지 화면을 비교한다.
 3. 두 버전을 원본 DOC로 내보낸다. 기준 버전과 등록 파일의 SHA-256이 저장 전과 같은지 확인한다. 새 버전은 [회귀 테스트](../../tests/test_native_doc_body.py)의 `EDIT_BYTE`부터 UTF-16LE 10바이트 범위에서만 달라야 한다. FIB·CLX, OLE 스트림과 디렉터리 및 편집 바깥 본문을 확인한다. 길이가 달라지는 치환은 거부되고 버전 수와 해시가 유지돼야 한다.
