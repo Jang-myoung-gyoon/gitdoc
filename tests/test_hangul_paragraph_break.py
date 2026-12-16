@@ -4,6 +4,7 @@ from contextlib import closing
 import hashlib
 import io
 from itertools import product
+from math import ceil, floor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -162,9 +163,8 @@ class DesktopParagraphBreakTests(unittest.TestCase):
     def test_native_split_reuses_cached_prefix_and_matches_reference(self):
         from blank_documents import blank_hangul
         from desktop.exporting import convert_format
-        from desktop.hangul_native import NativeHangul, hwp_id, native_worker
+        from desktop.hangul_native import NativeHangul, native_worker
         from editing import open_package, parse_part, rewrite_package
-        from PIL import Image
         from preview import PreviewError, rhwp_command
 
         executable = native_worker()
@@ -210,24 +210,6 @@ class DesktopParagraphBreakTests(unittest.TestCase):
             opened, _, _ = worker.render(4, True)
             return opened["geometry"]["pageCount"]
 
-        def frame_payload(frame):
-            meta, _, pixels = frame
-            return meta["geometry"], meta["glyphs"], meta["fragments"], meta["caret"], pixels
-
-        def guard(frame):
-            meta, _, pixels = frame
-            glyph = next(item for item in meta["glyphs"] if item["text"] == "넷째 페이지")
-            width, height = meta["width"], meta["height"]
-            page = meta["geometry"]["tree"]["bbox"]
-            boxes = [bounds for _, bounds in glyph["boxes"]]
-            region = (
-                max(0, int(min(box[0] for box in boxes) * width / page["w"]) - 1),
-                max(0, int(min(box[1] for box in boxes) * height / page["h"]) - 1),
-                int(max(box[0] + box[2] for box in boxes) * width / page["w"]) + 2,
-                int(max(box[1] + box[3] for box in boxes) * height / page["h"]) + 2,
-            )
-            return glyph, Image.frombytes("RGBA", (width, height), pixels).crop(region).tobytes()
-
         for extension in ("hwp", "hwpx"):
             for overflow, offset in product((False, True), (body.index("뒤"), len(body))):
                 with self.subTest(format=extension, offset=offset, overflow=overflow), closing(
@@ -243,36 +225,68 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                         else:
                             self.fail("short page did not overflow")
                     self.assertEqual(load(worker, extension, source), 6)
-                    protected = [worker.render(page, False, passive=True) for page in (1, 2, 3)]
-                    old_page = worker.render(4, False)
-                    worker.edit("paragraphBreak", hwp_id(0, 4 + padding), body, offset, offset, insert="")
-                    self.assertEqual(worker.last_edit["reusedPrefixPages"], 3)
-                    self.assertEqual(worker.last_edit["typesetPages"], 2 if overflow else 1)
-                    caret = dict(section=0, paragraph=5 + padding, first=0, last=0)
-                    selected = worker.render(4, False, caret, follow_caret=True)
-                    destination = 5 if overflow else 4
-                    count = 7 if overflow else 6
-                    self.assertEqual(selected[0]["caretPage"], destination - 1)
-                    self.assertEqual(selected[0]["geometry"]["pageCount"], count)
-                    self.assertTrue(selected[0]["caret"]["rects"])
-                    self.assertEqual(selected[0]["revision"], worker.revision)
-                    pages = [worker.render(page, False, passive=True) for page in (1, 2, 3)]
-                    for before, after in zip(protected, pages):
-                        before[0]["geometry"]["pageCount"] = count
-                        self.assertEqual(frame_payload(after), frame_payload(before))
-                        self.assertEqual(after[0]["revision"], worker.revision)
-                        self.assertEqual(after[0]["treeBuilds"], 0)
-                        self.assertEqual(after[0]["timings"]["rasterPixels"], 0)
-                    pages.extend(selected if page == destination else worker.render(page, False)
-                                 for page in range(4, count + 1))
-                    # The paragraph at the top of the edited page never moves.
-                    self.assertEqual(guard(old_page), guard(pages[3]))
+                    self.assert_native_split_matches_reference(
+                        worker, 4 + padding, body, offset, overflow=overflow, protected_text="넷째 페이지")
 
-                    reference = [worker.render(1, False, reference_layout=True)]
-                    reference.extend(worker.render(page, False, caret if page == destination else None)
-                                     for page in range(2, count + 1))
-                    for incremental, fresh in zip(pages, reference):
-                        self.assertEqual(frame_payload(incremental), frame_payload(fresh))
+    def assert_native_split_matches_reference(self, worker, paragraph, body, offset, *, overflow, protected_text):
+        from desktop.hangul_native import hwp_id
+        from PIL import Image
+
+        def frame_payload(frame):
+            meta, _, pixels = frame
+            return meta["geometry"], meta["glyphs"], meta["fragments"], meta["caret"], pixels
+
+        def guard(frame):
+            meta, _, pixels = frame
+            glyph = next(item for item in meta["glyphs"] if item["text"] == protected_text)
+            width, height = meta["width"], meta["height"]
+            page = meta["geometry"]["tree"]["bbox"]
+            # Each native glyph box contains page-space left, top, right and bottom edges.
+            self.assertEqual([index for index, _ in glyph["boxes"]],
+                             [index for index, char in enumerate(glyph["text"]) if not char.isspace()])
+            boxes = [bounds for _, bounds in glyph["boxes"]]
+            region = (
+                max(0, floor(min(box[0] for box in boxes) * width / page["w"]) - 1),
+                max(0, floor(min(box[1] for box in boxes) * height / page["h"]) - 1),
+                min(width, ceil(max(box[2] for box in boxes) * width / page["w"]) + 1),
+                min(height, ceil(max(box[3] for box in boxes) * height / page["h"]) + 1),
+            )
+            self.assertLess(region[0], region[2])
+            self.assertLess(region[1], region[3])
+            crop = Image.frombytes("RGBA", (width, height), pixels).crop(region)
+            self.assertLess(crop.getchannel("R").getextrema()[0], 255, "Protected text must paint pixels")
+            return glyph, region, crop.tobytes()
+
+        protected = [worker.render(page, False, passive=True) for page in (1, 2, 3)]
+        old_page = worker.render(4, False)
+        worker.edit("paragraphBreak", hwp_id(0, paragraph), body, offset, offset, insert="")
+        self.assertEqual(worker.last_edit["reusedPrefixPages"], 3)
+        self.assertEqual(worker.last_edit["typesetPages"], 2 if overflow else 1)
+        caret = dict(section=0, paragraph=paragraph + 1, first=0, last=0)
+        selected = worker.render(4, False, caret, follow_caret=True)
+        destination = 5 if overflow else 4
+        count = 7 if overflow else 6
+        self.assertEqual(selected[0]["caretPage"], destination - 1)
+        self.assertEqual(selected[0]["geometry"]["pageCount"], count)
+        self.assertTrue(selected[0]["caret"]["rects"])
+        self.assertEqual(selected[0]["revision"], worker.revision)
+        pages = [worker.render(page, False, passive=True) for page in (1, 2, 3)]
+        for before, after in zip(protected, pages):
+            before[0]["geometry"]["pageCount"] = count
+            self.assertEqual(frame_payload(after), frame_payload(before))
+            self.assertEqual(after[0]["revision"], worker.revision)
+            self.assertEqual(after[0]["treeBuilds"], 0)
+            self.assertEqual(after[0]["timings"]["rasterPixels"], 0)
+        pages.extend(selected if page == destination else worker.render(page, False)
+                     for page in range(4, count + 1))
+        # The paragraph at the top of the edited page never moves.
+        self.assertEqual(guard(old_page), guard(pages[3]))
+
+        reference = [worker.render(1, False, reference_layout=True)]
+        reference.extend(worker.render(page, False, caret if page == destination else None)
+                         for page in range(2, count + 1))
+        for incremental, fresh in zip(pages, reference):
+            self.assertEqual(frame_payload(incremental), frame_payload(fresh))
 
     def test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx(self):
         from blank_documents import blank_hangul
