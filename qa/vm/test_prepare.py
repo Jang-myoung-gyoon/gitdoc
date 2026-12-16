@@ -472,6 +472,13 @@ class DocxPreparationTest(unittest.TestCase):
         self.assertEqual(self.selected(cases=[DOCX_NATIVE, PRINT_CASE]),
                          (set(), {DOCX_NATIVE: DOCX_NATIVE}, [], ALL_PRINT_CASES))
 
+    def test_print_acceptance_retry_without_case_ids(self):
+        retry = ("Complete the actual behaviors still unverified in this candidate's acceptance plan. "
+                 "Use existing passing evidence and the recorded local error to determine the remaining scope.")
+        self.assertEqual(self.selected(cases=[retry]), (set(), {}, [], ALL_PRINT_CASES))
+        compare = f"{PRINT_CASE}.compare-version"
+        self.assertEqual(self.selected(cases=[retry, compare]), (set(), {}, [], {compare}))
+
     def test_described_cases_use_case_ids(self):
         self.assertEqual(self.selected(required=True, cases=[
             f"{DOCX_NATIVE}: Seed the DOCX pairs.",

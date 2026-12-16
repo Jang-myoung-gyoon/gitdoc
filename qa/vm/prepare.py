@@ -52,6 +52,10 @@ PRINT_CONTROLS = "controls-and-cancel"
 PRINT_ERRORS = "errors"
 PRINT_OUTPUTS = {PRINT_PDF, PRINT_HWP, PRINT_XLSX, PRINT_COMPARE, PRINT_CONTROLS, PRINT_ERRORS}
 ALL_PRINT_CASES = {HWP_PAGE_COUNT, *(f"{PRINT_CASE}.{key}" for key in PRINT_OUTPUTS)}
+PRINT_ACCEPTANCE_RETRY = (
+    "Complete the actual behaviors still unverified in this candidate's acceptance plan. "
+    "Use existing passing evidence and the recorded local error to determine the remaining scope."
+)
 HWP_PAGE_SIZE_PT = [595.28, 841.88]
 
 
@@ -326,6 +330,9 @@ def select_cases(requested):
     if not doc and DOC_GROUPS.intersection(requested):
         doc = list(DOC_CASES)
     printing = ALL_PRINT_CASES if {PRINT_CASE, PENDING_CONTROLS} & requested else ALL_PRINT_CASES & requested
+    # The print card's VM retry can carry the acceptance handoff in place of case IDs.
+    if requested == {PRINT_ACCEPTANCE_RETRY}:
+        printing = ALL_PRINT_CASES
     if not (ppt or docx or doc or printing):
         raise ValueError("The QA request contains no supported PPT, DOCX, DOC or web print VM cases")
     return ppt, docx, doc, printing
