@@ -1,7 +1,12 @@
-"""Prepare the requested DOCX reflow and browser print cases in a disposable GitDoc VM job.
+"""Prepare synthetic PPT, DOCX, DOC and browser print inputs for a disposable VM job.
 
-Run with the guest Python as python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON.
-The viewer must use the same DOCVERS_DB (default: artifacts/workspace.sqlite).
+Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
+The guest app must use the same job-local DOCVERS_DB as this hook. A request
+without a case list selects the PPT, DOCX and browser print fixture groups.
+DOC body comparison cases are selected by case ID or group.
+The PPT comparison and fallback output guard are selected by case ID.
+PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
+DOCX cases need the staged candidate gitdoc-pdf helper.
 """
 
 import argparse
@@ -16,26 +21,44 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 
-from docx_reflow import BROWSER, NATIVE, prepare_cases
+from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
+from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
 
-CASE = "web.viewer.print"
-HWP_PAGE_COUNT = f"{CASE}.hwp-page-count"
-PENDING_CONTROLS = f"{CASE}.pending-controls"
-HWP_PAGE_SIZE_PT = [595.28, 841.88]
-CASE_IDS = {
+DOCX_CASES = {
     NATIVE: NATIVE,
     BROWSER: BROWSER,
     "docx.compare.insert-reflow.native-gui": NATIVE,
     "docx.compare.insert-reflow.browser-gui": BROWSER,
-    CASE: CASE,
 }
+# ppt_cases imports the product store, so its case IDs are needed before that import.
+PPT_CASES = (
+    "editor.slides.binary-ppt-text",
+    "editor.slides.binary-ppt-fallback-roundtrip",
+    "editor.slides.binary-ppt-fallback-ambiguous",
+)
+PPT_COMPARE = "compare.legacy-slides"
+PPT_OUTPUT_GUARD = "editor.slides.binary-ppt-fallback-output-guard"
+PPT_VM_CASES = (*PPT_CASES, PPT_COMPARE, PPT_OUTPUT_GUARD)
+DOC_GROUPS = {"compare.doc-body", "compare.doc-body.native", "compare.doc-body.macos.native-display"}
+PRINT_CASE = "web.viewer.print"
+HWP_PAGE_COUNT = f"{PRINT_CASE}.hwp-page-count"
+PENDING_CONTROLS = f"{PRINT_CASE}.pending-controls"
+PRINT_RECEIPT_CASES = {PRINT_CASE, HWP_PAGE_COUNT, PENDING_CONTROLS}
+HWP_PAGE_SIZE_PT = [595.28, 841.88]
 
 
 def job_path(job, path):
     resolved = (job / path).resolve()
     if job not in resolved.parents:
-        raise ValueError(f"Expected a path inside the disposable QA job: {path}")
+        raise ValueError(f"Path must be inside the disposable QA job: {path}")
     return resolved
+
+
+def scratch_database(job, path):
+    database = job_path(job, path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        job_path(job, str(database) + suffix)
+    return database
 
 
 def make_hwp_pagination_fixture(path, markers):
@@ -206,27 +229,63 @@ def pending_controls(evidence):
     }
 
 
+def prepare_print_cases(job, cases):
+    pagination = cases.get(HWP_PAGE_COUNT) or prepare_hwp_page_count(job)
+    evidence = cases.get(PRINT_CASE) or prepare_print(job)
+    pending = cases.get(PENDING_CONTROLS) or pending_controls(evidence)
+    script = job_path(job, pending["errors"]["safari_console_action"])
+    template = Path(__file__).with_name("print-page-six-failure.js").read_text(encoding="utf-8")
+    script.write_text(template.replace("PRINT_PAGE_REQUEST", json.dumps(pending["errors"]["request"])),
+                      encoding="utf-8")
+    return {HWP_PAGE_COUNT: pagination, PENDING_CONTROLS: pending, PRINT_CASE: evidence, **cases}
+
+
 def requested_cases(request):
-    entries = request.get("case_ids", request.get("cases", [NATIVE, BROWSER, CASE]))
+    """Return the requested case IDs, or None when the request has no case list."""
+    entries = request.get("case_ids", request.get("cases"))
+    if entries is None:
+        return None
     if not isinstance(entries, list):
-        raise ValueError("The product QA request must list its case IDs")
-    ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
-    if any(not isinstance(case, str) or not case for case in ids):
+        raise ValueError("The QA request must list its case IDs")
+    ids = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            entry = entry.get("id", entry.get("case_id"))
+        if isinstance(entry, str):
+            # Retry lists may append a reason after a colon or a spaced em dash.
+            case_id = re.split(r":|\s+—\s+", entry, maxsplit=1)[0].strip()
+            if case_id:
+                ids.add(case_id)
+                continue
         raise ValueError("Expected a case ID for each requested case")
-    # The guest's verification request can carry entries as "case ID: instructions".
-    case_ids = (case.partition(":")[0].strip() for case in ids)
-    selected = {}
-    for case in case_ids:
-        # All print checks share one set of documents and one receipt.
-        recipe = CASE if case.startswith(f"{CASE}.") else CASE_IDS.get(case)
-        if recipe:
-            selected[case] = recipe
-    if not selected:
-        raise ValueError("The product QA request contains no DOCX insert-reflow or web print VM cases")
-    return selected
+    return ids
+
+
+def select_cases(requested):
+    """Return the PPT, DOCX, DOC and shared browser print fixture selections."""
+    if requested is None:
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], True
+    ppt = requested.intersection(PPT_VM_CASES)
+    docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
+    doc = [case for case in DOC_CASES if case in requested]
+    if not doc and DOC_GROUPS.intersection(requested):
+        doc = list(DOC_CASES)
+    printing = any(case == PRINT_CASE or case.startswith(f"{PRINT_CASE}.") for case in requested)
+    if not (ppt or docx or doc or printing):
+        raise ValueError("The QA request contains no supported PPT, DOCX, DOC or web print VM cases")
+    return ppt, docx, doc, printing
+
+
+def read_request(path):
+    request = json.loads(path.read_text(encoding="utf-8"))
+    candidate = request.get("candidate") or request.get("candidate_sha")
+    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
+        raise ValueError("Expected a full candidate SHA in the QA request")
+    return request, candidate
 
 
 def write_receipt(path, receipt):
+    path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
         try:
@@ -252,90 +311,89 @@ def guest_executable(job, name, *overrides):
     return None
 
 
-def prepare_docx_cases(job, manifest, database, identity, previous, selected):
-    cases = previous.get("cases", {})
-    pending = {case: recipe for case, recipe in selected.items() if case not in cases}
-    if not pending:
-        return previous
-
-    fixtures = job_path(job, "inputs/docx-insert-reflow")
-    trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
-    launch_environment = dict(previous.get("launch_environment", {}), DOCVERS_DB=str(database))
-    launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+def prepare_docx(job, receipt, pending):
     helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
     if not helper:
         raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
+    launch_environment = dict(receipt.get("launch_environment", {}))
+    launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
     launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
     if BROWSER in pending.values():
         web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
         if web:
             launch_environment["DOCVERS_AXUM_BIN"] = web
 
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    database.parent.mkdir(parents=True, exist_ok=True)
-    fixtures.mkdir(parents=True, exist_ok=True)
+    trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
+    os.environ.update(DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
 
-    # The store and render trace read their configuration at import time.
-    os.environ.update(DOCVERS_DB=str(database), DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
-    sys.path.insert(0, str(ROOT))
     import store
+
+    fixtures = job_path(job, "inputs/docx-insert-reflow")
+    fixtures.mkdir(parents=True, exist_ok=True)
+    store.initialize()
+    prepared = prepare_docx_cases(job, fixtures, pending.values())
+    receipt["cases"].update({case: prepared[recipe] for case, recipe in pending.items()})
+    receipt["launch_environment"] = launch_environment
+
+
+def update_workspace(receipt, database):
     from browser_viewer import workspace_info
 
-    if store.DATABASE != database:
-        raise ValueError("The product store must use the disposable QA database")
-    store.initialize()
-    prepared = prepare_cases(job, fixtures, pending.values())
-    cases.update({case: prepared[recipe] for case, recipe in pending.items()})
-    workspace = dict(previous.get("workspace", {}), **workspace_info())
+    workspace = dict(receipt.get("workspace", {}), **workspace_info())
     workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
-    receipt = dict(previous, **identity, launch_environment=launch_environment,
-                   launch_env=previous.get("launch_env", {}), workspace=workspace, cases=cases)
-    write_receipt(manifest, receipt)
-    return receipt
+    launch_environment = dict(receipt.get("launch_environment", {}), DOCVERS_DB=str(database))
+    receipt.update(launch_environment=launch_environment, workspace=workspace)
 
 
-def prepare_print_cases(job, manifest, database, identity, previous):
-    cases = previous.get("cases", {})
-    if HWP_PAGE_COUNT in cases and PENDING_CONTROLS in cases:
+def prepare(job, request, candidate):
+    ppt, docx, doc, printing = select_cases(requested_cases(request))
+    manifest = job_path(job, "evidence/prepared-fixtures.json")
+    database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
+    identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
+    receipt = dict(identity, launch_env={}, cases={})
+    if manifest.exists():
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+        previous.setdefault("database", identity["database"])
+        if any(previous.get(key) != value for key, value in identity.items()) or not database.is_file():
+            raise ValueError("The QA job already has a mismatched fixture receipt")
+        receipt.update(previous)
+        if isinstance(receipt["cases"], list):
+            # Older guest receipts listed completed fixtures by title.
+            receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
+    pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
+    pending_print = printing and not PRINT_RECEIPT_CASES.issubset(receipt["cases"])
+    if not (ppt or pending or doc or pending_print):
         return
 
-    manifest.parent.mkdir(parents=True, exist_ok=True)
     database.parent.mkdir(parents=True, exist_ok=True)
-    # The browser QA fixture helpers import the store, which reads DOCVERS_DB at import time.
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    # The store reads its database configuration at import time.
     os.environ["DOCVERS_DB"] = str(database)
     sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
-    pagination = cases.get(HWP_PAGE_COUNT) or prepare_hwp_page_count(job)
-    evidence = cases.get(CASE) or prepare_print(job)
-    pending = cases.get(PENDING_CONTROLS) or pending_controls(evidence)
-    script = job_path(job, pending["errors"]["safari_console_action"])
-    script.write_text(Path(__file__).with_name("print-page-six-failure.js").read_text(encoding="utf-8")
-                      .replace("PRINT_PAGE_REQUEST", json.dumps(pending["errors"]["request"])), encoding="utf-8")
-    # Retain the shared case entry and other recorded evidence when resuming an older preparation.
-    write_receipt(manifest, {**previous, **identity, "cases": {
-        HWP_PAGE_COUNT: pagination, PENDING_CONTROLS: pending, CASE: evidence, **cases}})
+    import store
 
+    if store.DATABASE != database:
+        raise ValueError("The product store must use the disposable QA job database")
 
-def prepare(job, request):
-    candidate = request.get("candidate") or request.get("candidate_sha")
-    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
-        raise ValueError("Expected a full candidate SHA in the product QA request")
-    selected = requested_cases(request)
-    manifest = job_path(job, "evidence/prepared-fixtures.json")
-    database = job_path(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
-    for suffix in ("-wal", "-shm", "-journal"):
-        job_path(job, str(database) + suffix)
-    identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
-    receipt = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
-    if receipt and (any(receipt.get(key) != value for key, value in identity.items())
-                    or not database.is_file()):
-        raise ValueError("The QA job already has a mismatched fixture receipt")
+    # Keep evidence for each completed format when a later preparation fails.
+    if ppt:
+        from ppt_cases import prepare_ppt
 
-    # Prepare DOCX first because its renderer configuration is read when the product modules are imported.
-    docx = {case: recipe for case, recipe in selected.items() if recipe != CASE}
-    if docx:
-        receipt = prepare_docx_cases(job, manifest, database, identity, receipt, docx)
-    if CASE in selected.values():
-        prepare_print_cases(job, manifest, database, identity, receipt)
+        launch_env = prepare_ppt(job, receipt["cases"], ppt)
+        receipt["launch_env"] = dict(receipt["launch_env"], **launch_env)
+        write_receipt(manifest, receipt)
+    if doc:
+        receipt["cases"].update(prepare_doc_cases(store, job, job_path, doc))
+        update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
+    if pending:
+        prepare_docx(job, receipt, pending)
+        update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
+    if pending_print:
+        receipt["cases"] = prepare_print_cases(job, receipt["cases"])
+        update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
 
 
 def main():
@@ -343,8 +401,7 @@ def main():
     parser.add_argument("job_dir", type=Path)
     parser.add_argument("request", type=Path)
     args = parser.parse_args()
-    job = args.job_dir.resolve(strict=True)
-    prepare(job, json.loads(args.request.read_text(encoding="utf-8")))
+    prepare(args.job_dir.resolve(strict=True), *read_request(args.request))
 
 
 if __name__ == "__main__":
