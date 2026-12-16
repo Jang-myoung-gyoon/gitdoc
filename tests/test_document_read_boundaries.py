@@ -126,7 +126,7 @@ def word_document(version=1, *, ambiguous=False, extra=None):
     })
 
 
-def worksheet(version):
+def worksheet(version, *, cost=11):
     def shape(identity, label):
         return (f'<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="{identity}"/></xdr:nvSpPr>'
                 f'<xdr:txBody><a:p><a:r><a:t>{label}</a:t></a:r></a:p></xdr:txBody></xdr:sp>')
@@ -141,33 +141,35 @@ def worksheet(version):
     drawing = (f'<xdr:wsDr xmlns:xdr="{DRAW}" xmlns:a="{A}" xmlns:r="{R}">'
                '<xdr:oneCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:row>1</xdr:row></xdr:from>'
                '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1" descr="앵커"/></xdr:nvPicPr>'
-               '<xdr:blipFill><a:blip r:embed="png"/></xdr:blipFill></xdr:pic>'
+               '<xdr:blipFill><a:blip r:embed="rId1"/></xdr:blipFill></xdr:pic>'
                '</xdr:oneCellAnchor>' + absolute_anchor(shape(2, "A")) + absolute_anchor(shape(3, "B")) +
                absolute_anchor(connector) + '</xdr:wsDr>')
+    # Ordinary producers restart relationship numbering in each OPC part.
     return package({
         "xl/workbook.xml": f'<workbook xmlns="{S}" xmlns:r="{R}"><sheets>'
-                           '<sheet name="매출" sheetId="1" r:id="sheet1"/>'
-                           '<sheet name="Costs" sheetId="2" r:id="sheet2"/></sheets></workbook>',
-        "xl/_rels/workbook.xml.rels": relations(("sheet1", "worksheets/sheet1.xml", ""),
-                                              ("sheet2", "worksheets/sheet2.xml", "")),
+                           '<sheet name="매출" sheetId="1" r:id="rId1"/>'
+                           '<sheet name="Costs" sheetId="2" r:id="rId2"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": relations(("rId1", "worksheets/sheet1.xml", ""),
+                                              ("rId2", "worksheets/sheet2.xml", "")),
         "xl/styles.xml": '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="000"/></numFmts>'
                          '<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>',
         "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{S}" xmlns:r="{R}"><sheetData>'
                                    '<row r="1"><c r="A1" t="inlineStr"><is><t>항목 Header</t></is></c></row>'
                                    f'<row r="2"><c r="A2" s="1"><v>{6 + version}</v></c><c r="B2"/></row>'
                                    '</sheetData><mergeCells><mergeCell ref="A1:B1"/></mergeCells>'
-                                   '<drawing r:id="drawing"/></worksheet>',
+                                   '<drawing r:id="rId1"/></worksheet>',
         "xl/worksheets/sheet2.xml": f'<worksheet xmlns="{S}" xmlns:r="{R}"><sheetData><row r="1">'
                                    '<c r="A1" t="inlineStr"><is><t>Unchanged cost</t></is></c>'
-                                   '</row></sheetData><tableParts count="1"><tablePart r:id="table"/>'
+                                   f'</row><row r="2"><c r="A2"><v>{cost}</v></c></row>'
+                                   '</sheetData><tableParts count="1"><tablePart r:id="rId1"/>'
                                    '</tableParts></worksheet>',
-        "xl/worksheets/_rels/sheet1.xml.rels": relations(("drawing", "../drawings/drawing1.xml", "")),
-        "xl/worksheets/_rels/sheet2.xml.rels": relations(("table", "../tables/table1.xml", "")),
+        "xl/worksheets/_rels/sheet1.xml.rels": relations(("rId1", "../drawings/drawing1.xml", "")),
+        "xl/worksheets/_rels/sheet2.xml.rels": relations(("rId1", "../tables/table1.xml", "")),
         "xl/tables/table1.xml": f'<table xmlns="{S}" id="1" name="Fixture" displayName="Fixture" '
                                 'ref="A1:A2" headerRowCount="1"><tableColumns count="1">'
                                 '<tableColumn id="1" name="Unchanged cost"/></tableColumns></table>',
         "xl/drawings/drawing1.xml": drawing,
-        "xl/drawings/_rels/drawing1.xml.rels": relations(("png", "../media/image1.png", "")),
+        "xl/drawings/_rels/drawing1.xml.rels": relations(("rId1", "../media/image1.png", "")),
         "xl/media/image1.png": png("black"),
     })
 
@@ -551,25 +553,45 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(result.structuredContent)
 
     async def test_sheet_snapshot_delta(self):
-        doc, base, target = self.save("xlsx", worksheet(1), worksheet(2))
+        initial = worksheet(1)
+        cases = (
+            ("xlsx", initial, worksheet(2), "매출", "007", "008"),
+            ("xlsm", macro_container("xlsm", initial, "xl/workbook.xml"),
+             macro_container("xlsm", worksheet(1, cost=12), "xl/workbook.xml"), "Costs", "11", "12"),
+        )
         async with self.connect() as client:
-            first, delta, _ = await self.replay(client, doc, base, target)
-            table, image, _, _, connector, costs = first["blocks"]
-            self.assertEqual(table["data"]["cells"][1]["value"], 7)
-            self.assertEqual(table["data"]["cells"][1]["display"], "007")
-            self.assertIsNone(table["data"]["cells"][2]["value"])
-            self.assertEqual(table["data"]["merges"], [{"range": "A1:B1"}])
-            self.assertEqual(costs["data"]["table_headers"], [{"range": "A1:A2", "rows": [1]}])
-            self.assertEqual(image["position"]["source"]["cell_anchor"]["from"], {"col": "3", "row": "1"})
-            self.assertEqual(connector["data"]["edges"], [{"id": "4", "from_id": "2", "to_id": "3",
-                                                          "from_site": "0", "to_site": "1"}])
-            self.assertEqual([item["op"] for item in delta["operations"]], ["update"])
-            result = await self.call(client, "read_document", document_id=doc, version_id=base, mode="text",
-                                     scope={"kind": "sheet", "name": "매출"})
-            self.assertEqual(result["text"], "항목 Header\n007\t\nA\nB")
-            attachment = await self.call(client, "read_document_image", document_id=doc, version_id=base,
-                                           image_ref=first["image_refs"][image["id"]])
-            self.assertEqual(base64.b64decode(attachment[-1].data), png("black"))
+            for extension, before, after, changed_sheet, old_display, new_display in cases:
+                with self.subTest(extension=extension):
+                    doc, base, target = self.save(extension, before, after)
+                    first, delta, _ = await self.replay(client, doc, base, target)
+                    table, image, shape_a, shape_b, connector, costs = first["blocks"]
+                    self.assertEqual(table["data"]["cells"][1]["value"], 7)
+                    self.assertEqual(table["data"]["cells"][1]["display"], "007")
+                    self.assertIsNone(table["data"]["cells"][2]["value"])
+                    self.assertEqual(table["data"]["merges"], [{"range": "A1:B1"}])
+                    self.assertEqual(costs["data"]["table_headers"], [{"range": "A1:A2", "rows": [1]}])
+                    scoped_costs = await self.call(client, "read_document", document_id=doc, version_id=base,
+                                                   scope={"kind": "sheet", "name": "Costs"})
+                    self.assertEqual([block["data"] for block in scoped_costs["blocks"]], [costs["data"]])
+                    self.assertEqual(image["position"]["source"]["cell_anchor"]["from"], {"col": "3", "row": "1"})
+                    self.assertEqual([shape["data"]["nodes"][0]["label"] for shape in (shape_a, shape_b)], ["A", "B"])
+                    self.assertEqual(connector["data"]["edges"], [{"id": "4", "from_id": "2", "to_id": "3",
+                                                                  "from_site": "0", "to_site": "1"}])
+                    change, = delta["operations"]
+                    self.assertEqual(change["op"], "update")
+                    self.assertEqual(change["block"]["position"]["source"]["sheet"], changed_sheet)
+                    old_cells = next(block["data"]["cells"] for block in (table, costs)
+                                     if block["position"]["source"]["sheet"] == changed_sheet)
+                    self.assertEqual(old_cells[1]["display"], old_display)
+                    self.assertEqual(change["block"]["data"]["cells"][1]["display"], new_display)
+                    self.assertEqual(delta["image_refs"], {})
+                    result = await self.call(client, "read_document", document_id=doc, version_id=base, mode="text",
+                                             scope={"kind": "sheet", "name": "매출"})
+                    self.assertEqual(result["text"], "항목 Header\n007\t\nA\nB")
+                    attachment = await self.call(client, "read_document_image", document_id=doc, version_id=base,
+                                                 image_ref=first["image_refs"][image["id"]])
+                    self.assertEqual(attachment[-1].mimeType, "image/png")
+                    self.assertEqual(base64.b64decode(attachment[-1].data), png("black"))
 
     async def test_slide_diagram_delta(self):
         doc, base, target = self.save("pptx", presentation(1), presentation(2))

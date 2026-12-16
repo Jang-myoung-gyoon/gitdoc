@@ -434,14 +434,18 @@ def xlsx_value(node, shared, style):
     return value, None, "unavailable"
 
 
-def sheet_pictures(root, package, related, source, out, sheet_id):
+def sheet_drawings(root, package, worksheet_links, source, out, sheet_id):
     for entry in root.findall("./{*}drawing"):
-        drawing = related.get(entry.get(R + "id"))
+        drawing = worksheet_links.get(entry.get(R + "id"))
         if drawing not in package.names:
             out.unreadable(source, "image", "drawing_part_unavailable")
             continue
+        drawing_root = package.xml(drawing)
+        if tag(drawing_root) != "wsDr":
+            out.unreadable({**source, "drawing_part": drawing}, "image", "drawing_part_unsupported")
+            continue
         links = package.relationships(drawing)
-        anchors = [(anchor, list(drawing_shapes(anchor))) for anchor in package.xml(drawing)]
+        anchors = [(anchor, list(drawing_shapes(anchor))) for anchor in drawing_root]
         shape_ids = unique_shape_ids(item for _, items in anchors for item in items)
         for anchor, items in anchors:
             location = {**source, "drawing_part": drawing, "cell_anchor": {
@@ -471,7 +475,7 @@ def sheet_pictures(root, package, related, source, out, sheet_id):
 
 def sheets(package, extension, out):
     part = ZIP_MARKERS[extension]
-    related = package.relationships(part)
+    workbook_links = package.relationships(part)
     cells_path, styles_path = "xl/sharedStrings.xml", "xl/styles.xml"
     shared = []
     if cells_path in package.names:
@@ -485,7 +489,7 @@ def sheets(package, extension, out):
         styles = [custom.get(key, builtins.get(key, "General" if key == "0" else "unsupported"))
                   for item in root.findall("./{*}cellXfs/{*}xf") for key in (item.get("numFmtId", "0"),)]
     for entry in package.xml(part).findall("./{*}sheets/{*}sheet"):
-        path = related.get(entry.get(R + "id"))
+        path = workbook_links.get(entry.get(R + "id"))
         sheet_id = entry.get("sheetId")
         source = {"part": path or part, "sheet": entry.get("name"), "sheet_id": sheet_id}
         if path not in package.names:
@@ -495,6 +499,8 @@ def sheets(package, extension, out):
         if tag(root) != "worksheet":
             out.unreadable(source, "table", "sheet_type_unsupported")
             continue
+        # Relation IDs are local to the XML part that declares the reference.
+        worksheet_links = package.relationships(path)
         cells = []
         for node in root.findall("./{*}sheetData/{*}row/{*}c"):
             if len(cells) >= MAX_CELLS:
@@ -512,23 +518,30 @@ def sheets(package, extension, out):
         header_rows, table_headers, seen_tables = set(), [], set()
         total_headers = 0
         for table in root.findall("./{*}tableParts/{*}tablePart"):
-            table_path = related.get(table.get(R + "id"))
-            if table_path in package.names and table_path not in seen_tables:
-                seen_tables.add(table_path)
-                metadata = package.xml(table_path)
-                region = metadata.get("ref", "")
-                bounds = region.split(":", 1)
-                row, _ = coordinates(bounds[0])
-                last, _ = coordinates(bounds[-1])
-                count = small_int(metadata.get("headerRowCount"))
-                total_headers += count
-                if total_headers > MAX_CELLS or count > last - row + 1:
-                    raise ExtractionLimit("Spreadsheet table headers exceed the limit or their declared range.")
-                if count:
-                    rows = list(range(row, row + count))
-                    header_rows.update(rows)
-                    table_headers.append({"range": region, "rows": rows})
+            table_path = worksheet_links.get(table.get(R + "id"))
+            if table_path not in package.names:
+                out.unreadable(source, "table", "table_part_unavailable")
+                continue
+            if table_path in seen_tables:
+                continue
+            seen_tables.add(table_path)
+            metadata = package.xml(table_path)
+            if tag(metadata) != "table":
+                out.unreadable({**source, "table_part": table_path}, "table", "table_part_unsupported")
+                continue
+            region = metadata.get("ref", "")
+            bounds = region.split(":", 1)
+            row, _ = coordinates(bounds[0])
+            last, _ = coordinates(bounds[-1])
+            count = small_int(metadata.get("headerRowCount"))
+            total_headers += count
+            if total_headers > MAX_CELLS or count > last - row + 1:
+                raise ExtractionLimit("Spreadsheet table headers exceed the limit or their declared range.")
+            if count:
+                rows = list(range(row, row + count))
+                header_rows.update(rows)
+                table_headers.append({"range": region, "rows": rows})
         out.emit("table", source, native=sheet_id, cells=cells, merges=merges,
                  header_rows=sorted(header_rows), table_headers=table_headers,
                  evidence="worksheet_cells", structure_support="partial")
-        sheet_pictures(root, package, related, source, out, sheet_id)
+        sheet_drawings(root, package, worksheet_links, source, out, sheet_id)
