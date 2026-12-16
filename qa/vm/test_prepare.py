@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from odt_cases import AFTER, BEFORE, CASE, COLOR, SCENARIOS
+from odt_cases import AFTER, BEFORE, CASE, COLOR, CONVERTER_AUDIT, SCENARIOS, STYLED_ROUNDTRIP
 from odt_edit import NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, NS, q
 from editing import open_package, parse_part
 from tests import test_odt_native_text as odt_regression
@@ -176,6 +176,36 @@ class PrepareOdtTests(unittest.TestCase):
         selected = self.prepare([case])["cases"][case]
         self.assertEqual(set(selected), {"body-edit"})
         self.assertTrue(any("‘제목으로 이동’을 클릭" in action for action in selected["body-edit"]["actions"]))
+
+    def test_converter_audit_resume_prepares_both_versions_without_rendering(self):
+        case_id = f"{STYLED_ROUNDTRIP}/{CONVERTER_AUDIT}"
+        receipt = self.prepare([f"{case_id}: Audit only the open and saved version reopen."],
+                               request_field="missing_cases")
+        self.assertEqual(set(receipt["cases"]), {case_id})
+        selected = receipt["cases"][case_id]
+        self.assertEqual(set(selected), {CONVERTER_AUDIT})
+        case = selected[CONVERTER_AUDIT]
+        fixture, = case["fixtures"]
+        source = (self.job / fixture["path"]).read_bytes()
+        self.assertEqual(receipt["launch_env"], {NATIVE_TEXT_QA_FIXTURE: sha256(source).hexdigest()})
+        self.assertFalse((self.job / receipt["database"]).with_name("previews-v2").exists())
+
+        doc, base, current = case["document_id"], case["base_version_id"], case["saved_version_id"]
+        original, revised = self.job / "audit-original.odt", self.job / "audit-saved.odt"
+        detail, exported_original, exported_revised = self.bridge(self.env, [
+            ("detail", {"doc": doc}),
+            ("save", {"doc": doc, "version": base, "path": str(original), "format": "odt"}),
+            ("save", {"doc": doc, "version": current, "path": str(revised), "format": "odt"}),
+        ])
+        self.assertEqual([row["id"] for row in detail["result"]["versions"]], [current, base])
+        self.assertEqual(exported_original["result"], "odt")
+        self.assertEqual(exported_revised["result"], "odt")
+        self.assertEqual(original.read_bytes(), source)
+        saved = revised.read_bytes()
+        self.assertEqual(sha256(saved).hexdigest(), case["saved_version_sha256"])
+        regression = odt_regression.OdtNativeTextTests()
+        regression.source = source
+        regression.check_package(saved, "18")
 
     def test_resume_without_odt_cases_does_not_seed_the_default_suite(self):
         result = self.hook(["editor.odt.native-text-save.bridge: Previous bridge pass."], request_field="missing_cases")

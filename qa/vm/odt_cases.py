@@ -3,11 +3,14 @@
 from base64 import b64decode
 from hashlib import sha256
 from io import BytesIO
+import os
 from zipfile import ZipFile, ZipInfo
 
 
 CASE = "editor.odt.native-text-save"
-SUITES = (CASE, f"{CASE}.macos-gui", f"{CASE}.windows-gui", "editor.odt.styled-roundtrip")
+STYLED_ROUNDTRIP = "editor.odt.styled-roundtrip"
+CONVERTER_AUDIT = "external-converter-audit"
+SUITES = (CASE, f"{CASE}.macos-gui", f"{CASE}.windows-gui", STYLED_ROUNDTRIP)
 BEFORE, AFTER = "수량 12개", "수량 18개"
 COLOR = "#1e59b5"
 BOOKMARK = "title"
@@ -38,6 +41,7 @@ def requested_cases(request):
     supported.update({f"{suite}/{name}": (name,) for suite in SUITES for name in SCENARIOS})
     # Bookmark navigation is checked in both versions of the saved body edit.
     supported.update({f"{suite}/bookmark-navigation": ("body-edit",) for suite in SUITES})
+    supported[f"{STYLED_ROUNDTRIP}/{CONVERTER_AUDIT}"] = (CONVERTER_AUDIT,)
     selected = {case: supported[case] for case in ids if case in supported}
     if not selected:
         raise ValueError("The product QA request contains no ODT native text-save VM cases")
@@ -94,9 +98,7 @@ def fixture_data():
     return output.getvalue()
 
 
-def scenario(job, name, fixture, bridge):
-    from odt_edit import NATIVE_TEXT_QA_FIXTURE
-
+def seed_baseline(job, name, fixture, bridge):
     title = f"ODT QA · {name}"
     doc = bridge.register(str(job / fixture["path"]), title)
     detail = bridge.detail(doc, "main")
@@ -105,6 +107,84 @@ def scenario(job, name, fixture, bridge):
     blocks = bridge.edit_contents(doc, base)
     if version["sha256"] != fixture["sha256"] or blocks[1]["text"] != BEFORE:
         raise ValueError("The ODT baseline must reopen with the original digest and quantity")
+    return {
+        "fixtures": [fixture],
+        "document_id": doc,
+        "title": title,
+        "branch": "main",
+        "base_version_id": base,
+        "base_version_label": version["version_label"],
+        "initial_blocks": blocks,
+        "render_trace": "evidence/render.jsonl",
+    }
+
+
+def converter_audit(case, bridge):
+    from odt_edit import NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE
+
+    fixture, = case["fixtures"]
+    doc, branch, base = case["document_id"], case["branch"], case["base_version_id"]
+    blocks = case["initial_blocks"]
+    fields = {"operation": NATIVE_TEXT_EDIT, "changes": [{"id": blocks[1]["id"], "text": AFTER}]}
+    previous = os.environ.get(NATIVE_TEXT_QA_FIXTURE)
+    os.environ[NATIVE_TEXT_QA_FIXTURE] = fixture["sha256"]
+    try:
+        saved = bridge.edit(doc, branch, base, fields, "Prepare saved ODT for converter audit")
+    finally:
+        if previous is None:
+            os.environ.pop(NATIVE_TEXT_QA_FIXTURE, None)
+        else:
+            os.environ[NATIVE_TEXT_QA_FIXTURE] = previous
+
+    current = saved["id"]
+    history = bridge.detail(doc, branch)["versions"]
+    versions = {version["id"]: version for version in history}
+    revised = versions[current]
+    if (set(versions) != {base, current} or revised["base_id"] != base or
+            revised["extension"] != "odt" or revised["status"] != "approved" or
+            versions[base]["sha256"] != fixture["sha256"] or
+            bridge.edit_contents(doc, current) != [blocks[0], dict(blocks[1], text=AFTER), *blocks[2:]]):
+        raise ValueError("The converter audit requires the unchanged original and one saved ODT revision")
+
+    return {
+        **case,
+        "saved_version_id": current,
+        "saved_version_label": revised["version_label"],
+        "saved_version_sha256": revised["sha256"],
+        "expected": {
+            "version_count": 2,
+            "reader_preview": "odt_native_preview",
+            "external_converter_calls": 0,
+            "converter_execs": 0,
+            "conversion_service_requests": 0,
+        },
+        "actions": [
+            "설치 앱 실행 전에 승인된 게스트 OS 실행 감사와 변환 서비스 요청 감사를 시작한다. "
+            "앱·브리지와 하위 프로세스의 짧은 실행 및 기존 변환 서비스로 전달되는 요청까지 수집한다.",
+            "영수증의 후보 SHA, 작업 공간, 두 버전 ID와 SHA-256을 기록한다. 작업 디렉터리 기준 database와 render_trace를 "
+            "DOCVERS_DB와 GITDOC_RENDER_TRACE에 지정하고 launch_env를 적용한다. 두 버전의 미리보기 캐시가 비어 있는지 확인한다.",
+            f"문서함에서 ‘{case['title']}’을 처음 여는 순간부터 기록한다. 버전 이력에서 "
+            f"기준본 {case['base_version_label']} (ID {base})과 저장본 {revised['version_label']} (ID {current})을 각각 열고 "
+            "읽기 화면이 표시된 시각을 기록한다. 문서 선택 시 자동으로 생성되는 미리보기도 측정에 포함한다.",
+            "두 버전의 캐시 미적중 odt_native_preview(ok, converter none)를 조작 시각과 "
+            "previews-v2/odt-native의 해시별 파일로 대조한다. 측정 구간의 convert 이벤트, 외부 변환기 실행과 "
+            "변환 서비스 요청이 각각 0건인지 확인한다. 편집·저장·패키지 증거는 기존 검증에서 가져온다.",
+            "측정 구간을 닫고 같은 감사 수집기를 유지한 채 양성 대조를 실행한다. 설치 앱에서 합성 ODT를 DOCX로 내보내 "
+            "변환기 OS 실행이 관측되는지 확인한다. 승인된 게스트 변환 서비스에 합성 요청을 보내 같은 요청 감사를 통해 "
+            "관측되는지 확인한다. 양성 대조의 시각과 기록을 측정 구간과 구분한다.",
+            "측정 구간에 외부 변환이 관측되면 해당 버전, 조작, 호출 기록을 남긴다. 두 양성 대조 중 하나라도 관측되지 "
+            "않거나 감사 범위 또는 캐시 미적중을 확인할 수 없으면 검증 환경 차단으로 기록한다. "
+            "감사 로그와 화면을 남기고 테스트 앱과 보조 프로세스를 종료한다.",
+        ],
+    }
+
+
+def scenario(job, name, fixture, bridge):
+    from odt_edit import NATIVE_TEXT_QA_FIXTURE
+
+    case = seed_baseline(job, name, fixture, bridge)
+    if name == CONVERTER_AUDIT:
+        return converter_audit(case, bridge)
 
     allowed = name in ("body-edit", "find-replace")
     unqualified = name == "unqualified"
@@ -123,7 +203,7 @@ def scenario(job, name, fixture, bridge):
         "작업 디렉터리 기준 database와 render_trace 경로를 각각 DOCVERS_DB와 GITDOC_RENDER_TRACE에 지정한다. "
         f"{qualification}",
         "후보 SHA, 설치 앱 빌드, 작업 공간 표시를 기록한다.",
-        f"문서함에서 “{title}”을 열고 시작 버전 ID {base}와 버전 표시를 확인한다.",
+        f"문서함에서 “{case['title']}”을 열고 시작 버전 ID {case['base_version_id']}와 버전 표시를 확인한다.",
     ]
     if allowed:
         actions.append(
@@ -154,16 +234,9 @@ def scenario(job, name, fixture, bridge):
         "필요한 화면이나 변환 호출 추적을 확인할 수 없으면 설치본 합격 판정을 보류한다."
     )
     return {
-        "fixtures": [fixture],
-        "document_id": doc,
-        "title": title,
-        "branch": "main",
-        "base_version_id": base,
-        "base_version_label": version["version_label"],
-        "initial_blocks": blocks,
+        **case,
         "edit": edit,
         "unset_environment": [NATIVE_TEXT_QA_FIXTURE] if unqualified else [],
-        "render_trace": "evidence/render.jsonl",
         "expected": outcome,
         "actions": actions,
     }
