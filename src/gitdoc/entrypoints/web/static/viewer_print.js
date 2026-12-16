@@ -24,16 +24,26 @@
     }
   }
 
-  function downloadOriginalSizePDF(url) {
-    const originalPDF = new URL(url, location.href);
-    originalPDF.searchParams.set('download', '1');
+  async function downloadOriginalSizePDF(button) {
+    const response = await fetch(button.dataset.printDownload);
+    const unavailable = '원본 용지 크기의 PDF를 불러올 수 없습니다.';
+    if (!response.ok) {
+      const info = await response.json().catch(() => null);
+      throw new Error(info?.error || unavailable);
+    }
+    const pdf = await response.blob();
+    if (pdf.type !== 'application/pdf' || !pdf.size) throw new Error(unavailable);
+
+    const url = URL.createObjectURL(pdf);
     const download = document.createElement('a');
-    download.href = originalPDF.href;
-    download.download = '';
+    download.href = url;
+    download.download = button.dataset.printFilename;
     download.hidden = true;
     document.body.append(download);
     download.click();
     download.remove();
+    // Safari can start reading the download after click() returns.
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
   async function outputDocument(button, trigger) {
@@ -55,19 +65,19 @@
     };
 
     try {
-      const preview = new URL(download || button.dataset.printPreview, location.href);
+      if (download) {
+        await downloadOriginalSizePDF(button);
+        cleanup();
+        return;
+      }
+
+      const preview = new URL(button.dataset.printPreview, location.href);
       preview.searchParams.set('print', '1');
       const response = await fetch(preview);
       const info = await response.json().catch(() => null);
       if (!response.ok || !info?.pages || info.dimensions?.length !== info.pages) {
         throw new Error(info?.error || '문서의 인쇄 레이아웃을 불러올 수 없습니다.');
       }
-      if (download) {
-        downloadOriginalSizePDF(info.pdf);
-        cleanup();
-        return;
-      }
-
       pdfFrame?.remove();
       pdfFrame = undefined;
 

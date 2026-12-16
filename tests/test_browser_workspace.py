@@ -124,15 +124,24 @@ class BrowserWorkspaceTests(unittest.TestCase):
             landscape.mediabox = RectangleObject((0, 60, 600, 880))
             landscape.cropbox = RectangleObject((50, 20, 650, 760))
             landscape[NameObject("/UserUnit")] = NumberObject(2)
+            body = DecodedStreamObject()
+            body.set_data(b"2 w 62 72 526 676 re S\n")
+            landscape.replace_contents(body)
             writer.add_blank_page(320, 240)
             writer.write(path)
-            url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview/print-dialog.pdf"
+            url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview"
             with app.test_client() as client, patch("app.document_preview",
-                                                    return_value=({"filename": path.name, "extension": "pdf"}, path, None)):
-                with client.get(url) as response:
+                    return_value=({"filename": path.name, "extension": "pdf", "sha256": "synthetic"}, path, None)):
+                self.assertEqual(client.get(url + "?print=1").json["dimensions"],
+                                 [[480, 700], [1400, 1100], [320, 240]])
+                self.assertIn("size: 1400.0pt 1100.0pt;", client.get(url + "/print.css?print=1").text)
+                with client.get(url + "/export.pdf?print=1&download=1") as original:
+                    self.assertEqual(original.data, path.read_bytes())
+                with client.get(url + "/print-dialog.pdf") as response:
                     self.assertEqual(response.status_code, 200)
-                    pages = list(PdfReader(io.BytesIO(response.data)).pages)
+                    fitted = response.data
 
+            pages = list(PdfReader(io.BytesIO(fitted)).pages)
             self.assertEqual([page.rotation for page in pages], [0, 90, 0])
             self.assertTrue(all(page.user_unit == 1 for page in pages))
             landscape_scale = 504 / 550
@@ -143,6 +152,11 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertAlmostEqual(float(page.cropbox.height), height, places=3)
             self.assertAlmostEqual(float(pages[1].cropbox.left), 50 * landscape_scale, places=3)
             self.assertAlmostEqual(float(pages[1].cropbox.bottom), 60 * landscape_scale, places=3)
+            with PdfDocument(fitted) as pdf, closing(pdf[1]) as page:
+                bounds = page.get_bbox()
+                left, bottom, right, top = next(page.get_objects()).get_bounds()
+                for clearance in (left - bounds[0], bottom - bounds[1], bounds[2] - right, bounds[3] - top):
+                    self.assertAlmostEqual(clearance, 11 * landscape_scale, places=3)
 
     def test_native_hangul_print_pdfs_keep_sparse_table_values_searchable(self):
         font_path = store.ROOT / "assets/fonts/nanummyeongjo/NanumMyeongjo-Regular.ttf"

@@ -5,7 +5,6 @@ import io
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
-from math import isfinite
 from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, url_for
@@ -25,7 +24,8 @@ from formats import DELIMITED_EXTENSIONS, FORMAT_FAMILY, REFLOW_COMPARE_EXTENSIO
 from page_alignment import comparison_pages, footer_regions
 from page_text import page_text
 from preview import (
-    PreviewError, page_dimensions, preview_png, requires_poppler, workbook_print_blank_insets, workbook_print_path,
+    PreviewError, page_dimensions, preview_png, print_page_geometry, requires_poppler, workbook_print_blank_insets,
+    workbook_print_path,
 )
 from workbook import read_workbook
 from store import (
@@ -453,18 +453,22 @@ def pdf_response_file(writer):
     return output
 
 
+@app.template_global()
+def pdf_filename(filename):
+    return f"{Path(filename).stem}.pdf"
+
+
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview")
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>.png", endpoint="preview_page")
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf", endpoint="preview_pdf", defaults={"export_pdf": True})
 def visual_preview(document_id, version_id, page=None, export_pdf=False):
     print_pages = request.args.get("print") == "1"
+    download = export_pdf and print_pages and request.args.get("download") == "1"
     try:
         item, path, pdf_layout = document_preview(document_id, version_id, with_layout=True, print_pages=print_pages)
-        dimensions = page_dimensions(path)
+        dimensions = page_dimensions(path, for_print=print_pages and not export_pdf)
         count = len(dimensions)
         if export_pdf:
-            filename = f"{Path(item['filename']).stem}.pdf"
-            download = print_pages and request.args.get("download") == "1"
             source = path
             if print_pages and pdf_layout is not None and pdf_layout.engine == NATIVE_ENGINE:
                 try:
@@ -473,7 +477,8 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
                     source = pdf_response_file(writer)
                 except (PyPdfError, OSError, TypeError, ValueError, RecursionError) as error:
                     raise PreviewError("인쇄용 PDF를 준비할 수 없습니다.") from error
-            response = send_file(source, mimetype="application/pdf", download_name=filename, as_attachment=download)
+            response = send_file(source, mimetype="application/pdf",
+                                 download_name=pdf_filename(item["filename"]), as_attachment=download)
             if pdf_layout is not None:
                 response.headers["X-GitDoc-Layout"] = layout_header(pdf_layout)
             return response
@@ -495,7 +500,7 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
             return Response(preview_png(path, page, prefer_pdfium=use_pdfium), mimetype="image/png")
         layout = render_saved_hangul_page(record, 1, dimensions).describe() if hangul else None
     except PreviewError as error:
-        if export_pdf:
+        if export_pdf and not download:
             return render_template("error.html", message=str(error)), 422
         return jsonify(error=str(error)), 422
     extra = {"layout": layout} if layout is not None else {}
@@ -525,15 +530,8 @@ def print_dialog_pdf(document_id, version_id):
         # not shrink them. Fit either orientation inside a 7 × 9.5 inch area,
         # leaving room for typical A4 and Letter printer margins at 100%.
         for number, page in enumerate(writer.pages, 1):
-            media, crop = page.mediabox, page.cropbox
-            # The visible bounds are limited by both boxes, even if the crop box
-            # extends outside the media box. Fit only that visible area.
-            visible = RectangleObject((max(media.left, crop.left), max(media.bottom, crop.bottom),
-                                       min(media.right, crop.right), min(media.top, crop.top)))
+            visible, unit = print_page_geometry(page, number)
             width, height = float(visible.width), float(visible.height)
-            unit = float(page["/UserUnit"]) if "/UserUnit" in page else 1
-            if not all(isfinite(value) and value > 0 for value in (width, height, unit)):
-                raise PreviewError(f"{number}쪽의 용지 크기를 읽을 수 없습니다.")
             fit_width, fit_height = (684, 504) if width > height else (504, 684)
             # Use any shared blank margins before shrinking the laid-out sheet.
             # Symmetric insets keep the printed body aligned across page breaks.
@@ -576,8 +574,7 @@ def print_dialog_pdf(document_id, version_id):
     except (PreviewError, PyPdfError, OSError, TypeError, ValueError, RecursionError) as error:
         message = str(error) if isinstance(error, PreviewError) else "인쇄용 PDF를 준비할 수 없습니다."
         return render_template("error.html", message=message), 422
-    filename = f"{Path(item['filename']).stem}.pdf"
-    return send_file(output, mimetype="application/pdf", download_name=filename)
+    return send_file(output, mimetype="application/pdf", download_name=pdf_filename(item["filename"]))
 
 
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/print.css")
@@ -585,7 +582,7 @@ def print_stylesheet(document_id, version_id):
     """Serve page sizes from this origin because the CSP blocks inline print styles."""
     try:
         _, path, _ = document_preview(document_id, version_id, with_layout=True, print_pages=True)
-        dimensions = page_dimensions(path)
+        dimensions = page_dimensions(path, for_print=True)
     except PreviewError as error:
         return jsonify(error=str(error)), 422
     names = {}

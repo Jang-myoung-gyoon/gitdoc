@@ -176,10 +176,16 @@ async function checkPrinting(context, config) {
   }
 
   async function saveOriginalPDF(button, versionUrl) {
-    const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
     const opened = new URL(versionUrl);
     const version = opened.searchParams.get('version');
-    assert.equal(download.url(), new URL(`${opened.pathname}/versions/${version}/preview/export.pdf?print=1&download=1`, opened).href);
+    const url = new URL(`${opened.pathname}/versions/${version}/preview/export.pdf?print=1&download=1`, opened);
+    const [download, response] = await Promise.all([
+      page.waitForEvent('download'),
+      page.waitForResponse(response => response.url() === url.href),
+      button.click(),
+    ]);
+    assert.ok(response.ok());
+    assert.equal(download.suggestedFilename(), await button.getAttribute('data-print-filename'));
     await download.saveAs(join(fixtures, 'original-size.pdf'));
     assert.equal(await page.evaluate(() => window.printCalls), 0);
   }
@@ -329,6 +335,15 @@ async function checkPrinting(context, config) {
     assert.equal(await page.evaluate(() => window.printCalls), 0);
     assert.equal(await page.locator('.print-document, [data-print-rules]').count(), 0);
     await page.unroute(printStyles);
+    const originalExport = url => url.pathname.endsWith('/preview/export.pdf') && url.searchParams.get('download') === '1';
+    await page.route(originalExport, route => route.fulfill({status: 422, json: {error: 'PDF 생성 실패'}}));
+    await more.click();
+    await page.getByRole('button', {name: saveLabel, exact: true}).click();
+    await status.getByText(/PDF를 저장할 수 없습니다.*PDF 생성 실패/).waitFor();
+    assert.equal(await page.evaluate(() => window.printCalls), 0);
+    assert.ok(await more.evaluate(node => node === document.activeElement));
+    stable(beforeFailure, await readPosition(page, false));
+    await page.unroute(originalExport);
     await more.click();
     await saveOriginalPDF(page.getByRole('button', {name: saveLabel, exact: true}), config.origin + printing.pdf[2]);
     await print.click();

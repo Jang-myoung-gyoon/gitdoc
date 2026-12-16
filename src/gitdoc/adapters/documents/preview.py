@@ -18,6 +18,7 @@ from threading import Lock
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+from pypdf.generic import RectangleObject
 from pypdfium2 import PdfDocument, PdfiumError, raw
 
 import render_trace
@@ -259,16 +260,31 @@ def docx_reader_preview(digest, load_content):
         return None
 
 
-def read_page_dimensions(path):
+def print_page_geometry(page, number):
+    """Return the visible page box and the number of PDF points per user unit."""
+    media, crop = page.mediabox, page.cropbox
+    visible = RectangleObject((max(media.left, crop.left), max(media.bottom, crop.bottom),
+                               min(media.right, crop.right), min(media.top, crop.top)))
+    try:
+        unit = float(page.user_unit)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise PreviewError(f"{number}쪽의 용지 크기를 읽을 수 없습니다.") from error
+    sizes = (float(visible.width) * unit, float(visible.height) * unit)
+    if unit <= 0 or not all(isfinite(size) and size > 0 for size in sizes):
+        raise PreviewError(f"{number}쪽의 용지 크기를 읽을 수 없습니다.")
+    return visible, unit
+
+
+def read_page_dimensions(path, *, for_print=False):
     try:
         with path.open("rb") as stream:
             pdf = PdfReader(stream)
             if pdf.is_encrypted:
                 raise PreviewError("암호가 걸린 PDF입니다. 원본을 열어 확인하세요.")
             sizes = []
-            for page in pdf.pages:
-                box = page.cropbox
-                width, height = float(box.width), float(box.height)
+            for number, page in enumerate(pdf.pages, 1):
+                box, unit = print_page_geometry(page, number) if for_print else (page.cropbox, 1)
+                width, height = float(box.width) * unit, float(box.height) * unit
                 sizes.append((height, width) if page.rotation % 180 else (width, height))
     except (OSError, PdfReadError, ValueError, RecursionError) as error:
         raise PreviewError("PDF 페이지를 읽을 수 없습니다.") from error

@@ -229,15 +229,21 @@ SAVE_ORIGINAL = (
     "Check source page sizes, page order, bookmarks, embedded fonts and text extraction. Inspect each page in Preview "
     "and PDFium and verify that viewer UI is absent."
 )
+SYSTEM_PRINT = (
+    "Capture the dialog's paper, orientation and scale before saving. Match the system PDF's paper and orientation "
+    "to the dialog. Judge content fit against the printable area at the recorded scale. "
+    "An original-size comparison belongs to the file saved by 원본 용지 크기로 PDF 저장."
+)
 PRINT_STEPS = {
     PRINT_PDF: [
         f"Open PDF B and use 더보기. {SAVE_ORIGINAL}",
-        "From page 4, click toolbar Print. Check all eight B pages, the frame's four sides and the mixed-orientation "
-        "page 6. Record the paper, orientation and scale shown in the system dialog.",
+        f"From page 4, click toolbar Print. {SYSTEM_PRINT} Check all eight B pages and all four sides of each frame, "
+        "including page 6 when Safari turns the landscape content for portrait paper. Repeat with A4 landscape.",
     ],
     PRINT_HWP: [
         f"Open HWP B and use 더보기. {SAVE_ORIGINAL}",
-        "Print HWP B. Verify the eight pages, including the Korean body and B markers on page 8.",
+        f"Print HWP B. {SYSTEM_PRINT} Verify the eight pages and the unclipped Korean body and B markers on each. "
+        "Inspect the system output in Preview and PDFium and check the embedded fonts and Korean text extraction.",
     ],
     PRINT_COMPARE: [
         "Open each PDF and HWP comparison, click toolbar 인쇄 and capture the two button groups. Use the 인쇄 button "
@@ -249,7 +255,7 @@ PRINT_STEPS = {
     ],
     PRINT_XLSX: [
         f"Open XLSX B and use 더보기. {SAVE_ORIGINAL} Measure A4 landscape and the 15 mm margins.",
-        "Print at system defaults and again with A4 landscape at 100%. Match the saved paper to the dialog settings. "
+        f"Print at system defaults and again with A4 landscape at 100%. {SYSTEM_PRINT} "
         "Check both pages for clipped content, the listed markers, the row break and the absence of B EXCLUDED.",
         "For the A4 landscape system copy, measure the left edges of A1 and A21 and the width of the A1 marker. "
         "Check that the left edges align and are closer to the sheet edge than the prior 114.00 pt, "

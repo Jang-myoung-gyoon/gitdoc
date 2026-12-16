@@ -19,7 +19,8 @@
 
 {% macro original_size_pdf_button(document_id, item, version_label='') %}
 <button class="secondary print-original-size" type="button"
-        data-print-download="{{ url_for('visual_preview', document_id=document_id, version_id=item.id) }}">
+        data-print-download="{{ url_for('preview_pdf', document_id=document_id, version_id=item.id, print='1', download='1') }}"
+        data-print-filename="{{ pdf_filename(item.filename) }}">
   원본 용지 크기로 PDF 저장{% if version_label %}<span class="sr-only"> · {{ version_label }}</span>{% endif %}
 </button>
 {% endmacro %}
