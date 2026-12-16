@@ -168,7 +168,7 @@ async function checkPrinting(context, config) {
   const more = page.locator('.reader-more > summary[aria-label="더보기"]');
   const saveLabel = '원본 용지 크기로 PDF 저장';
   const paperHelp = page.locator('#print-paper-help');
-  const paperHelpText = /시스템 인쇄창에서 출력하거나 PDF를 저장하면 선택한 용지, 방향과 배율.*크기, 방향과 여백/;
+  const paperHelpText = /시스템 인쇄창에서 출력하거나 PDF를 저장하면 선택한 용지, 방향과 배율에 따라 본문 위치와 여백이 달라질 수 있습니다.*크기, 방향과 여백/;
   const status = page.locator('[data-print-message]');
   const printing = config.printing;
 
@@ -386,7 +386,19 @@ async function checkPrinting(context, config) {
     stable(beforeFailure, await readPosition(page, false));
     await page.unroute(originalExport);
     await more.click();
+    await page.evaluate(() => {
+      // Reproduce a focus and scroll change during the programmatic download click.
+      function onDownload(event) {
+        if (!event.target.matches('a[download][hidden]')) return;
+        document.removeEventListener('click', onDownload);
+        document.activeElement.blur();
+        document.querySelector('[data-paper-scroll]').scrollTop += 20;
+      }
+      document.addEventListener('click', onDownload);
+    });
     await saveOriginalPDF(page.getByRole('button', {name: saveLabel, exact: true}), config.origin + printing.pdf[2]);
+    assert.ok(await more.evaluate(node => node === document.activeElement));
+    assert.deepEqual((await readPosition(page, false)).owner, beforeFailure.owner);
     await print.click();
     await capture('pdf', config.origin + printing.pdf[2], beforeFailure, false, 8);
     console.log('Print pagination, version selection, mobile keyboard, browser PDF output, and recovery passed.');

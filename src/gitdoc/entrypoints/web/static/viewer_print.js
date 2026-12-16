@@ -50,8 +50,10 @@
       }
       restore();
     }, { signal });
+    // The generated download link also clicks. Keep restoring until the user interacts.
+    const stopOnInput = event => { if (event.isTrusted) controller.abort(); };
     for (const type of ['pointerdown', 'keydown', 'wheel', 'click']) {
-      window.addEventListener(type, () => controller.abort(), { capture: true, passive: true, signal });
+      window.addEventListener(type, stopOnInput, { capture: true, passive: true, signal });
     }
     restore();
     return () => {
