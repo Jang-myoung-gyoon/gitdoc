@@ -1,6 +1,8 @@
 """Exercise native DOC save and reopen using an isolated desktop repository."""
 
 from hashlib import sha256
+import io
+import json
 from pathlib import Path
 from struct import pack, pack_into
 from tempfile import TemporaryDirectory
@@ -88,25 +90,50 @@ class NativeDocBodyTests(unittest.TestCase):
         base = bridge.detail(doc)["branch"]["head_id"]
         return path, doc, base
 
+    def request(self, op, **params):
+        line = json.dumps({"op": op, "params": params}).encode("utf-8") + b"\n"
+        with (
+            io.TextIOWrapper(io.BytesIO(line)) as stdin,
+            io.TextIOWrapper(io.BytesIO()) as stdout,
+            patch("sys.stdin", stdin),
+            patch("sys.stdout", stdout),
+        ):
+            bridge.main()
+            reply = json.loads(stdout.buffer.getvalue())
+        self.assertNotIn("error", reply, reply)
+        return reply["result"]
+
     def test_binary_round_trip_keeps_structure_neighbors_and_previous_version(self):
         source = synthetic_doc(PARAGRAPHS)
         path, doc, base = self.register(source)
-        original = bridge.view(doc, [base])
-        self.assertTrue(original["doc_body_editable"])
-        self.assertEqual(original["doc_body"], BODY)
         digest = sha256(source).hexdigest()
-        saved = bridge.OPERATIONS["doc_body_save"](doc, "main", base, EDITED)
-        new_id = saved["id"]
+        with (
+            patch.object(bridge, "inspect_preview", side_effect=AssertionError("Unexpected page preview")),
+            patch.object(bridge, "read_comparison_version", side_effect=AssertionError("Unexpected cached text")),
+        ):
+            original = self.request("view", doc=doc, ids=[base])
+            self.assertTrue(original["doc_body_editable"])
+            self.assertEqual(original["doc_body"], BODY)
+            new_id = self.request("doc_body_save", doc=doc, branch="main", base=base, body=EDITED)["id"]
+            self.assertEqual(self.request("view", doc=doc, ids=[base])["doc_body"], BODY)
+            self.assertEqual(self.request("view", doc=doc, ids=[new_id])["doc_body"], EDITED)
+            comparison = self.request("view", doc=doc, ids=[base, new_id])
+            self.assertTrue(comparison["doc_comparison"])
+            self.assertTrue(comparison["text_only"])
+            self.assertEqual(comparison["pages"], 0)
+            self.assertNotIn("doc_body_editable", comparison)
+            self.assertEqual(comparison["diff_faults"], [])
+            self.assertEqual(comparison["diff"].splitlines(), [
+                "@@ -1,3 +1,3 @@", f" {PARAGRAPHS[0]}", "-둘째 ALPHA 문단", "+둘째 OMEGA 문단", f" {PARAGRAPHS[2]}",
+            ])
         self.assertNotEqual(base, new_id)
         self.assertEqual(bridge.detail(doc)["branch"]["head_id"], new_id)
         self.assertEqual(bridge.versions(doc, [new_id], text=True)[0]["extracted"], EDITED)
-        self.assertEqual(bridge.view(doc, [new_id])["doc_body"], EDITED)
         updated = bridge.content(doc, new_id)
         self.assertEqual(updated, source[:EDIT_BYTE] + "OMEGA".encode("utf-16le") + source[EDIT_BYTE + 10:])
         export = self.folder / "exported.doc"
         bridge.save_file(doc, new_id, str(export), "doc")
         self.assertEqual(export.read_bytes(), updated)
-        self.assertEqual(bridge.view(doc, [base])["doc_body"], BODY)
         self.assertEqual(sha256(bridge.content(doc, base)).hexdigest(), digest)
         self.assertEqual(sha256(path.read_bytes()).hexdigest(), digest)
         with self.assertRaisesRegex(ValueError, "확정본이 변경"):

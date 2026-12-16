@@ -17,12 +17,14 @@ from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, Na
 import preview
 import store
 from blank_documents import blank_bytes
+from desktop import docx_layout
 from desktop.bridge import CanvasSession, content, detail, register
 from desktop.paged_editor import PagedEditor
 from desktop.paged_preview import page_raster_key
 from editing import WORD, open_package, parse_part, rewrite_package
 from preview import (
-    BUNDLED_BIN, PreviewError, executable, preview_path, preview_png, rhwp_command, run_converter,
+    BUNDLED_BIN, PreviewError, docx_layout_worker, executable, preview_path, preview_png, render_docx_layout,
+    rhwp_command, run_converter,
 )
 
 
@@ -54,7 +56,17 @@ class PageRasterTests(unittest.TestCase):
             executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
         except PreviewError as error:
             self.skipTest(str(error))
-        with tempfile.TemporaryDirectory() as folder:
+        self.check_word_formatting(worker=None, backend="libreoffice")
+
+    def test_rust_word_format_preserves_other_page_and_persists(self):
+        worker = docx_layout_worker()
+        if worker is None:
+            self.skipTest("Build the Rust helper for DOCX rendering checks")
+        self.check_word_formatting(worker=worker, backend="rust")
+
+    def check_word_formatting(self, *, worker, backend):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("desktop.paged_editor.docx_layout_worker", return_value=worker):
             root = Path(folder)
             source = root / "synthetic.docx"
             w = "{" + WORD + "}"
@@ -77,18 +89,30 @@ class PageRasterTests(unittest.TestCase):
                 doc = register(str(source), "Synthetic Word formatting")
                 head = detail(doc, "main")["branch"]["head_id"]
                 first = canvas.open(doc, "main", head, 1)
+                self.assertEqual(first["docx_layout_backend"], backend)
                 self.assertEqual(first["count"], 2)
+                with Image.open(first["image"]) as image:
+                    initial_pixels = image.convert("RGB")
                 target = {"id": first["objects"][0]["id"]}
                 protected = canvas.page(number=2, operation="page")
                 with Image.open(protected["image"]) as image:
                     protected_pixels = image.convert("RGB")
                 edited = canvas.page(number=1, operation="bold", target=target, selection=[0, 8])
+                self.assertEqual(edited["docx_layout_backend"], backend)
                 self.assertNotEqual(edited["edit_digest"], first["edit_digest"])
                 data = canvas.working.data
-                pdf = preview_path("docx", edited["edit_digest"], lambda: data)
-                with Image.open(edited["image"]) as actual, Image.open(
-                        io.BytesIO(preview_png(pdf, 1, prefer_pdfium=True))) as expected:
-                    self.assertIsNone(ImageChops.difference(actual.convert("RGB"), expected.convert("RGB")).getbbox())
+                # Compare against a fresh render using the canvas's selected backend.
+                if worker is None:
+                    pdf = preview_path("docx", edited["edit_digest"], lambda: data, cache=root / "reference")
+                    reference = io.BytesIO(preview_png(pdf, 1, prefer_pdfium=True))
+                else:
+                    model, _ = docx_layout.model(data)
+                    reference = root / "reference.png"
+                    render_docx_layout(worker, dict(model, number=1), reference)
+                with Image.open(edited["image"]) as actual, Image.open(reference) as expected:
+                    edited_pixels = actual.convert("RGB")
+                    self.assertIsNotNone(ImageChops.difference(edited_pixels, initial_pixels).getbbox())
+                    self.assertIsNone(ImageChops.difference(edited_pixels, expected.convert("RGB")).getbbox())
                 second = canvas.page(number=2, operation="page")
                 with Image.open(second["image"]) as after:
                     self.assertIsNone(ImageChops.difference(protected_pixels, after.convert("RGB")).getbbox())
@@ -96,7 +120,12 @@ class PageRasterTests(unittest.TestCase):
                 self.assertEqual(canvas.page(number=1, operation="undo")["edit_digest"], first["edit_digest"])
                 self.assertEqual(canvas.page(number=1, operation="redo")["edit_digest"], edited["edit_digest"])
                 saved = canvas.save("Synthetic formatting", 1)
-                self.assertEqual(canvas.open(doc, "main", saved["id"], 1)["edit_digest"], edited["edit_digest"])
+                canvas.shutdown()
+                reopened = canvas.open(doc, "main", saved["id"], 1)
+                self.assertEqual(reopened["docx_layout_backend"], backend)
+                self.assertEqual(reopened["edit_digest"], edited["edit_digest"])
+                with Image.open(reopened["image"]) as after:
+                    self.assertIsNone(ImageChops.difference(edited_pixels, after.convert("RGB")).getbbox())
 
     def test_visual_identity_tracks_resources_and_rejects_annotations(self):
         def write(path, color, extra_page, *, annotate=False):

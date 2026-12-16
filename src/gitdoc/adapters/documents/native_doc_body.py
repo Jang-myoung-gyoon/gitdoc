@@ -7,9 +7,10 @@ import re
 from struct import unpack_from
 
 import olefile
-from office_oxide import Document, OfficeOxideError, ParseOptions
+from office_oxide import OfficeOxideError
 
 from gitdoc.adapters.documents.legacy_word import validate_doc
+from gitdoc.adapters.documents.oxide import doc_body_text
 
 UNSUPPORTED = "내장 저장은 검토·양식·서식이 없는 단일 UTF-16 본문 DOC에서만 지원됩니다."
 SUBSTITUTION = "한 곳의 영문·숫자만 같은 길이로 바꾸세요."
@@ -33,10 +34,7 @@ def qa_enabled():
 def read_body(data):
     """Read the original DOC with the in-process Office reader."""
     try:
-        with Document.from_bytes(data, "doc", options=ParseOptions(strict=True)) as document:
-            if document.format != "doc":
-                raise ValueError(READ_FAILED)
-            return document.plain_text().removesuffix("\n")
+        return doc_body_text(data).removesuffix("\n")
     except OfficeOxideError as error:
         raise ValueError(READ_FAILED) from error
 
