@@ -29,7 +29,9 @@ from editing import (
     docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, office_macro_status, open_package,
     paste_cells, read_pdf_notes, rust_sheet_scope,
 )
-from extract import UnsupportedOdp, comparison_text, extract_odt_comparison, odp_lines, odp_slides
+from extract import (
+    UnsupportedOdp, comparison_text, extract_odt_comparison, odp_lines, odp_slides, odt_body_paragraphs,
+)
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from gitdoc.adapters.documents.oxide import doc_body_lines
 from gitdoc.bootstrap import (
@@ -196,6 +198,12 @@ def view(doc, ids, mode="auto", row_key=None):
         result.update(doc_comparison=True, diff="")
         if mode == "auto":
             return dict(result, **compare_doc_bodies(doc, records))
+    if mode == "auto" and len(records) == 1 and selected["extension"] == "odt":
+        with render_trace.request("odt_body_open", extension="odt") as trace:
+            paragraphs = odt_body_paragraphs(content(doc, selected["id"]))
+            trace["supported"] = paragraphs is not None
+        if paragraphs is not None:
+            return dict(result, pages=0, odt_body=paragraphs)
     if odt_pair:
         result["odt_comparison"] = True
         if mode == "auto":
