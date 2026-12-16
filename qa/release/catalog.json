@@ -3462,6 +3462,43 @@
       }
     },
     {
+      "id": "mcp.document-structure-delta",
+      "surface": ["mcp"],
+      "platforms": ["macos", "windows", "linux"],
+      "formats": ["hwp", "hwpx", "doc", "docx", "pdf", "ppt", "pptx", "xls", "xlsx", "xlsm", "ods", "csv", "tsv", "odt", "odp", "docm", "pptm"],
+      "entry_point": "read_document / read_document_delta / read_document_image",
+      "fixture": "한·영 문단, 병합 표, 로컬 그림, 네이티브 연결선과 PDF 디지털 텍스트·스캔을 담은 격리 합성 버전",
+      "steps": [
+        "읽기 전용 MCP stdio에서 도구와 스키마를 확인하고 기준 버전의 텍스트와 블록을 페이지로 조회",
+        "범위와 그림의 문서·버전 식별자를 검증하고 MCP 이미지 콘텐츠를 디코딩",
+        "파트마다 같은 관계 ID를 쓰는 XLSX·XLSM에서 시트 범위의 네이티브 표 헤더와 도형·연결선·그림 원본을 조회",
+        "변경분의 전체 페이지를 별도 소비자 저장소에 적용·재적용하고 독립 조회한 대상 버전과 대조",
+        "PDF 페이지 재배치와 실제 순서 변경을 대조하고 PDFium과 독립 렌더러에서 합성 페이지 표시 확인"
+      ],
+      "expected_target": "대상 버전의 블록 ID·해시·순서·원본 위치가 변경분 적용 뒤 일치하며, 모호한 반복 블록은 재조회 범위로 표시",
+      "expected_unchanged_neighbor": "미변경 블록 본문과 그림 바이트 생략, 읽기 전후 원본·브랜치·버전 상태 일치",
+      "evidence": ["MCP 도구 스키마와 호출 결과", "소비자 재적용 결과", "PDF 두 렌더러 표시와 페이지·책갈피 대조"],
+      "source_evidence": [
+        "src/gitdoc/entrypoints/mcp/server.py#read_document",
+        "src/gitdoc/entrypoints/mcp/server.py#read_document_delta",
+        "src/gitdoc/entrypoints/mcp/server.py#read_document_image",
+        "src/gitdoc/adapters/documents/document_structure.py",
+        "src/gitdoc/adapters/documents/structure_ooxml.py#sheets",
+        "docs/mcp-document-reading.md"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {
+        "mcp": ["read_document", "read_document_delta", "read_document_image"]
+      },
+      "regression_sources": ["tests/test_document_read_boundaries.py"],
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "격리 합성 원본으로 stdio·재적용·한도 케이스를 실행하고, PDFium과 별도 PDF 렌더러의 검수 결과를 첨부한다."
+      }
+    },
+    {
       "id": "mcp.word.track-review",
       "surface": [
         "mcp"
