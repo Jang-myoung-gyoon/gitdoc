@@ -5,6 +5,16 @@ deps=${GITDOC_BROWSER_DEPS:?expected browser dependency directory}
 export PLAYWRIGHT_BROWSERS_PATH="$deps/chromium"
 export NODE_PATH="$deps/node_modules"
 
+product_check() {
+    local name=$1
+    shift
+    local evidence=()
+    if [[ -n "${DOCVERS_QA_ARTIFACTS:-}" ]]; then
+        evidence=(--evidence "$DOCVERS_QA_ARTIFACTS/$name-engine-audit.json")
+    fi
+    python -B -m qa.engine_contracts.product_tests "${evidence[@]}" "$@"
+}
+
 case "${1:-}" in
     install)
         mkdir -p "$deps"
@@ -14,10 +24,10 @@ case "${1:-}" in
         chmod -R a+rX "$deps"
         ;;
     test)
-        python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_browser_workspace.py -v
-        python -B -m qa.engine_contracts.product_tests --command -- \
+        product_check browser-workspace -- discover -s tests -p test_browser_workspace.py -v
+        product_check browser-wsgi --command -- \
             python -B -m qa.release.web.check_local_contract --wsgi
-        python -B -m qa.engine_contracts.product_tests --command -- node tests/test_browser_scroll.cjs
+        product_check browser-scroll --command -- node tests/test_browser_scroll.cjs
         ;;
     *)
         printf 'Usage: %s install|test\n' "$0" >&2

@@ -270,3 +270,17 @@ VM의 `review.json`은 후보를 `e4ca927661781c5269a5536ef163f73f8bee6e1b`로 �
 현재 후보와 로컬 `origin/main` `a182744323691655cddb3759b5f87d65c9af1341`을 대조했다. 비교·추출, DOCX 줄바꿈·조판·캐럿, 상주 한글 워커의 관련 런타임 소스가 동일하다. 공식 기준과 클린 아키텍처 기준을 두 부모로 병합한 `455fdefaecc38ac56840ba0538202b0d0bcb2e56`도 현재 후보에 포함돼 있다. main 빌드의 VM 재현은 미확인이며 위 사례는 VM 실패로 유지한다.
 
 격리 CI의 `native-hangul` 작업은 기존 macOS 워커 빌드와 고정 해시의 rhwp를 사용한다. 단일·복수 페이지 HWP/HWPX의 렌더링, 상주 편집의 줄바꿈 주변 입력·저장·재열기와 실패 복구를 합성 자료에서 확인한다. `native-hangul-engine-contract`에는 후보 SHA, 플랫폼, 바이너리 해시, 워커 빌드 매니페스트, 입력 해시와 실행 로그를 남긴다. 설치본의 서명·실행 및 네이티브 GUI 재현은 각각 기존 출시 계약과 VM 검증에서 확인한다. CI 선택·연결 검사 2건과 YAML·셸·Python 문법, `git diff --check`를 확인했다. 실엔진 계약과 전체 제품 검사 전후 p50/p95 결과는 그래프 검증에서 수집한다. [격리 계약 워크플로](../../.github/workflows/engine-contracts.yml)
+
+## 후보 e43e04f macOS VM 결과와 제품 가드 증거
+
+검증팀은 임대 macOS VM에서 후보 `e43e04f16fd46eec15845081565e13c6a239066d`의 세 사례에서 아래 다섯 건을 재현했다. 이 작업 트리에서 로컬 `origin/main` `a182744323691655cddb3759b5f87d65c9af1341`과 관련 비교·편집·추출 런타임 소스를 대조했다. 같은 코드가 포함된 것을 확인했으며 기준선 설치본에서의 VM 실측은 대기 중이다.
+
+| VM 사례 | 관측된 실패 | 제품 검사와 격리 확인 |
+| --- | --- | --- |
+| `compare.docx.insert-reflow.native` | 100% → 50% → 100%에서 양쪽 본문은 보였다. `PARAADD`의 첫 `P`가 빠졌고 대신 `Protected below`의 첫 `P`가 표시됐다. 보호 문단이 2쪽으로 이동한 경우 다음 변경이 그 페이지의 잘못된 표시를 선택했다. 짧은 원본에서는 Return 뒤 캐럿 경고와 저장본의 `PARAADD` 누락을 관측했다. | `test_docx_rust_layout.py::test_comparison_marks_only_inserted_paragraph_after_save_and_reopen`이 메모리 저장소를 붙인 브리지와 웹에서 삽입·이동·강조를 확인한다. 실제 입력, 배율 전환, 다음 변경의 기대값은 기존 VM 사례에 유지한다. |
+| `editor.hangul.paragraph-break.hwp.native` | 재열기 화면에는 두 `Z89`가 있었고 저장 버전 추출에는 첫 페이지 `Z89`가 빠졌다. | `test_hangul_paragraph_break.py`의 구조 검사, 격리 `test_hangul_paragraph_roundtrip.py`의 원본 형식 저장·재열기, `test_hangul_native_draft.py`의 상주 편집을 구분한다. VM의 버전 추출 실패 판정을 유지한다. |
+| `editor.hangul.paragraph-break.hwpx.native` | HWPX에서도 재열기 화면에 있던 첫 페이지 `Z89`가 저장 버전 추출에서 빠졌다. | 같은 구조·격리 검사에서 HWPX를 확인한다. VM의 버전 추출 실패 판정을 유지한다. |
+
+Office 그룹, 데스크톱 네이티브·PDF·MCP·DOCX, 브라우저 WSGI·스크롤, Axum 링크·재생의 기존 제품 명령이 가드 증거를 JSON으로 남긴다. 데스크톱과 Office는 해당 회귀 아티팩트에, 웹은 `browser-engine-audit-<SHA>`에 남긴다. 네이티브 JSON에는 링크를 검사한 실행 파일과 설치한 PATH 차단기, 테스트 종료 상태와 관측한 차단 시도가 들어간다. Hub의 `hub-product-engine-audit`는 검사와 가드의 원본 로그를 보존하며 가드 활성 및 세 경계의 호출 시도 0건을 확인한다. Windows 및 임의 네이티브 후손의 절대 경로 호출에 관한 한계는 앞 절의 범위를 따른다. [제품 회귀 워크플로](../../.github/workflows/document-objects.yml) · [Hub 제품 워크플로](../../.github/workflows/hub-product.yml)
+
+Office 여덟 그룹의 검사 선택이 이전 후보와 일치함을 소스에서 확인했다. 합성 실행기로 Office와 브라우저의 증거 파일 경로 및 실패 종료를 확인했다. 네이티브에는 가짜 테스트 실행 결과와 차단 이벤트를 전달해 증거 생성과 실패 종료를 확인했다. Hub는 합성 Node 검사에서 가드 활성 로그와 SQLite 접근 시도의 실패 종료를 확인했다. Python·YAML·Bash 문법과 `git diff --check`도 확인했다. 전체 제품 실행, 고정 실엔진과 더블 대조, 설치 후보 재실행 및 전체 전후 p50/p95는 그래프 검증에서 확인한다.

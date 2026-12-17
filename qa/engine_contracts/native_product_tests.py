@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from qa.engine_contracts.native_link_guard import inspect, inspect_link_map
-from qa.engine_contracts.product_tests import guarded_environment
+from qa.engine_contracts.product_tests import ENGINE_COMMANDS, guarded_environment
 
 
 def build_tests(manifest, binary, link_map=None):
@@ -54,6 +54,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest-path", required=True)
     parser.add_argument("--bin")
+    parser.add_argument("--evidence", type=Path)
     parser.add_argument("test_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     manifest = Path(args.manifest_path).resolve()
@@ -78,8 +79,16 @@ def main():
             exit_code |= int(result.returncode != 0)
         events = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         blocked = [event for event in events if event["event"] == "blocked"]
-        print(json.dumps({"native_linkage_checked": [binary.name for binary in executables],
-                          "blocked_attempts": len(blocked), "events": events}), file=sys.stderr)
+        evidence = {
+            "native_linkage_checked": [binary.name for binary in executables],
+            "native_path_guards": list(ENGINE_COMMANDS),
+            "native_exit": exit_code,
+            "blocked_attempts": len(blocked),
+            "events": events,
+        }
+        if args.evidence:
+            args.evidence.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(evidence), file=sys.stderr)
     return exit_code or int(bool(blocked))
 
 

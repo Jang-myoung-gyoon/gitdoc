@@ -29,9 +29,9 @@ def office_suite_commands():
         if label:
             current = label.group(1)
             arms[current] = []
-        launcher = "python -B -m qa.engine_contracts.product_tests --"
-        if current and launcher in line:
-            command = line.split(launcher, 1)[1].rstrip(" \\")
+        launch = re.search(r'\bproduct_check (?:\S+) (.+)$', line)
+        if current and launch:
+            command = launch[1].rstrip(" \\")
             arms[current].append(command.split("||")[0].strip())
         elif current and arms[current] and line.strip().startswith(("-k ", "test_document_objects.")):
             arms[current][-1] += " " + line.split("||")[0].strip().rstrip(" \\")
@@ -250,6 +250,7 @@ class CIScopeTests(unittest.TestCase):
                 **os.environ,
                 "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
                 "DOCVERS_SOFFICE": str(recorder),
+                "GITDOC_ENGINE_AUDIT_DIR": folder,
                 "RECORDER_EXIT": "0",
             }
             for group in object_groups:
@@ -267,8 +268,11 @@ class CIScopeTests(unittest.TestCase):
                     self.assertEqual(failed_tests.returncode, 23)
                     result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=True)
                     arguments = result.stdout.splitlines()
-                    self.assertEqual(arguments[:5], ["-B", "-m", "qa.engine_contracts.product_tests", "--", "-v"])
-                    cases = arguments[5:]
+                    self.assertEqual(arguments[:7], [
+                        "-B", "-m", "qa.engine_contracts.product_tests",
+                        "--evidence", str(Path(folder) / f"{group}-engine-audit.json"), "--", "-v",
+                    ])
+                    cases = arguments[7:]
                     self.assertTrue(cases)
                     actual_cases.extend(cases)
         self.assertCountEqual(actual_cases, expected_cases)

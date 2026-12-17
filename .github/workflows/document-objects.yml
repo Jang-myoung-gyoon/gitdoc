@@ -155,10 +155,10 @@ jobs:
         run: |
           test -n "$OFFICE_GROUP"
           db=/tmp/gitdoc-office.sqlite3
-          extra=()
+          extra=(-e GITDOC_ENGINE_AUDIT_DIR=/text-qa -v "$DOCVERS_QA_ARTIFACTS:/text-qa")
           if [[ "$OFFICE_GROUP" == word-pixels ]]; then
             db=/tmp/gitdoc-text-qa.sqlite3
-            extra=(-e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1 -v "$DOCVERS_QA_ARTIFACTS:/text-qa")
+            extra+=(-e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1)
           fi
           echo "::group::Office regression $OFFICE_GROUP"
           start=$SECONDS
@@ -265,23 +265,26 @@ jobs:
           OFFICE_GROUPS: ${{ matrix.group }}
         run: |
           run_text_qa() {
+            local name=$1
+            shift
             docker run --rm --network none --user "$(id -u):$(id -g)" \
               -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-text-qa.sqlite3 -e DOCVERS_SOFFICE=/usr/bin/soffice \
               -e DOCVERS_QA_RENDER_WORD=1 -e DOCVERS_QA_RENDER_PPTX=1 \
               -e DOCVERS_QA_ARTIFACTS=/text-qa -e PYTHONDONTWRITEBYTECODE=1 \
               -v "$PWD:/workspace:ro" -v "$DOCVERS_QA_ARTIFACTS:/text-qa" gitdoc-office-ci:ci \
-              python -B -m qa.engine_contracts.product_tests -- discover -s tests "$@" -v
+              python -B -m qa.engine_contracts.product_tests \
+              --evidence "/text-qa/$name-engine-audit.json" -- discover -s tests "$@" -v
           }
           failed=0
           case " $OFFICE_GROUPS " in
-            *" slides "*) run_text_qa -p test_office_text_edit_style_ranges.py \
+            *" slides "*) run_text_qa slide-pixels -p test_office_text_edit_style_ranges.py \
               -k SlideRangePreservationTests || failed=1 ;;
           esac
           case " $OFFICE_GROUPS " in
             *" spreadsheet "*)
-              run_text_qa -p test_office_text_edit_data_preservation.py \
+              run_text_qa workbook-pixels -p test_office_text_edit_data_preservation.py \
                 -k WorkbookTextPreservationTests -k DelimitedTextPreservationTests || failed=1
-              run_text_qa -p test_document_read_boundaries.py -k test_binary_workbook || failed=1 ;;
+              run_text_qa binary-workbook -p test_document_read_boundaries.py -k test_binary_workbook || failed=1 ;;
           esac
           exit "$failed"
 
@@ -323,7 +326,10 @@ jobs:
           workspaces: apps/desktop/native
       - name: Test the desktop editor controls
         if: needs.scope.outputs.desktop == 'true'
-        run: python3 -B -m qa.engine_contracts.native_product_tests --manifest-path apps/desktop/native/Cargo.toml -- --skip updates::tests
+        run: |
+          python3 -B -m qa.engine_contracts.native_product_tests \
+            --manifest-path apps/desktop/native/Cargo.toml \
+            --evidence "$DOCVERS_QA_ARTIFACTS/desktop-native-engine-audit.json" -- --skip updates::tests
       - uses: actions/setup-python@v5
         if: needs.scope.outputs.native_pdf == 'true'
         with:
@@ -334,8 +340,11 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-mcp.txt
           cargo build --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-pdf
           python -B -m qa.engine_contracts.native_link_guard apps/desktop/native/target/debug/gitdoc-pdf
-          python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_pdf_edit.py -v
-          python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_mcp_document_tools.py -k move_via_mcp -v
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$DOCVERS_QA_ARTIFACTS/native-pdf-engine-audit.json" -- discover -s tests -p test_pdf_edit.py -v
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$DOCVERS_QA_ARTIFACTS/native-pdf-mcp-engine-audit.json" \
+            -- discover -s tests -p test_mcp_document_tools.py -k move_via_mcp -v
       - name: Verify native DOCX body preview and persistence
         if: needs.scope.outputs.native_pdf == 'true'
         env:
@@ -347,8 +356,10 @@ jobs:
           export DOCVERS_DB="$evidence/unused.sqlite3"
           export GITDOC_DOCX_RUST_EVIDENCE="$evidence"
           set -o pipefail
-          python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_docx_rust_layout.py -v 2>&1 | tee "$evidence/bridge.log"
-          python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_paged_editor_rendering.py \
+          python -B -m qa.engine_contracts.product_tests --evidence "$evidence/bridge-engine-audit.json" \
+            -- discover -s tests -p test_docx_rust_layout.py -v 2>&1 | tee "$evidence/bridge.log"
+          python -B -m qa.engine_contracts.product_tests --evidence "$evidence/canvas-engine-audit.json" \
+            -- discover -s tests -p test_paged_editor_rendering.py \
             -k test_rust_word_format_preserves_other_page_and_persists -v 2>&1 | tee "$evidence/canvas.log"
       - name: Upload desktop pixel evidence
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
@@ -384,18 +395,30 @@ jobs:
         run: docker build --platform linux/amd64 --progress plain -t gitdoc-browser-reader-ci:ci -f .github/ci/browser-reader.Dockerfile .
       - name: Test the current checkout in the browser-reader image
         run: &test-browser-image |
+          evidence="$RUNNER_TEMP/gitdoc-browser-engine-audit"
+          mkdir -p "$evidence"
           docker run --rm --init --shm-size=1g --user "$(id -u):$(id -g)" \
-            -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-browser.sqlite3 \
-            -v "$PWD:/workspace:ro" gitdoc-browser-reader-ci:ci bash .github/ci/browser-reader.sh test
+            -e HOME=/tmp -e DOCVERS_DB=/tmp/gitdoc-browser.sqlite3 -e DOCVERS_QA_ARTIFACTS=/engine-audit \
+            -v "$evidence:/engine-audit" -v "$PWD:/workspace:ro" \
+            gitdoc-browser-reader-ci:ci bash .github/ci/browser-reader.sh test
       - name: Replay the local web contract through Flask and Axum
         run: |
+          evidence="$RUNNER_TEMP/gitdoc-browser-engine-audit"
           cargo build --manifest-path apps/local-web/Cargo.toml
-          python3 -B -m qa.engine_contracts.native_product_tests --manifest-path apps/local-web/Cargo.toml
+          python3 -B -m qa.engine_contracts.native_product_tests --manifest-path apps/local-web/Cargo.toml \
+            --evidence "$evidence/axum-native-engine-audit.json"
           python3 -B -m qa.engine_contracts.native_link_guard apps/local-web/target/debug/gitdoc-local-web
           docker run --rm --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
-            -v "$PWD:/workspace:ro" gitdoc-browser-reader-ci:ci \
-            python -B -m qa.engine_contracts.product_tests --command -- \
+            -v "$evidence:/engine-audit" -v "$PWD:/workspace:ro" gitdoc-browser-reader-ci:ci \
+            python -B -m qa.engine_contracts.product_tests \
+            --evidence /engine-audit/axum-replay-engine-audit.json --command -- \
             python -B -m qa.release.web.check_axum_contract apps/local-web/target/debug/gitdoc-local-web
+      - name: Upload browser and Axum product guard evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-engine-audit-${{ github.sha }}
+          path: ${{ runner.temp }}/gitdoc-browser-engine-audit/
       - name: Archive the verified browser-reader image
         if: >-
           steps.browser-cache.outputs.cache-hit != 'true' &&
