@@ -731,18 +731,25 @@
       "steps": [
         "두 버전 열기",
         "비교 대상 교체",
-        "변경 위치 순회",
+        "변경 위치 순회 및 수정 위치 복사",
+        "문장·줄·문단 삽입, 반복 문구, 페이지 이동, 글자 서식 변경을 합성 문서로 확인",
+        "DOCX에서 Protected below 앞에 PARAADD 문단을 삽입해 저장·재열기한 뒤, PARAADD 전체에만 변경 상자와 탐색 위치가 하나 생기는지 확인",
         "단일 보기 복귀 및 지원되는 HWP·HWPX 웹 PNG·PDF, MCP 및 설치본 데스크톱 보기 대조",
         "데스크톱의 기존 경로·쪽 번호 래스터 호출로 공통 조판 PDF 읽기"
       ],
-      "expected_target": "페이지 정렬·빈 대응칸·하단 변화 분리와 변경 상자",
-      "expected_unchanged_neighbor": "일치 페이지와 기준 버전",
+      "expected_target": "페이지 정렬·빈 대응칸·하단 변화 분리와 실제 콘텐츠·서식 변경의 버전별 상자",
+      "expected_unchanged_neighbor": "줄바꿈·페이지 이동 후 같은 내용, 일치 페이지와 양쪽 원본",
       "evidence": [
         "조작 전후 로그 또는 화면",
-        "원본 및 인접 대조 결과"
+        "원본 및 인접 대조 결과",
+        "삽입·삭제·교체의 버전별 상자와 이동·줄바꿈된 텍스트의 제외 결과"
       ],
       "source_evidence": [
         "page_alignment.py",
+        "document_render.py#comparison_marks",
+        "document_render.py#position_changes",
+        "pdf_visual_text.py#document_text_changes",
+        "tests/test_pdf_visual_changes.py",
         "preview.py",
         "apps/desktop/native/src/pages.rs",
         "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:pdf_changes",
@@ -782,6 +789,9 @@
       "regression_sources": [
         "tests/test_recorded_insertions.py",
         "tests/test_pdf_visual_changes.py",
+        "tests/test_docx_rust_layout.py",
+        "tests/test_browser_scroll.cjs",
+        "apps/desktop/native/src/screen.rs",
         "tests/test_layout_use_cases.py",
         "tests/test_layout_native_entrypoints.py"
       ],
@@ -926,6 +936,50 @@
       }
     },
     {
+      "id": "compare.doc-body",
+      "surface": [
+        "desktop"
+      ],
+      "platforms": [
+        "macos",
+        "windows"
+      ],
+      "formats": [
+        "doc"
+      ],
+      "entry_point": "두 버전 비교 → 본문 비교",
+      "fixture": "한글 문단 하나만 수정한 합성 Word 97 DOC 두 버전, 같은 문단이 201개 반복되는 대조본, 빈 본문 및 손상된 piece table 대조본",
+      "steps": [
+        "저장 버전 두 개를 선택하여 본문 비교",
+        "반복 문단 중 하나만 바꾼 버전을 비교하여 해당 위치에만 삭제·추가 표시 확인",
+        "기준본, 비교본, 양쪽 본문 추출 실패를 각각 비교",
+        "각 비교 후 저장 원본을 다시 읽고 외부 변환기 호출 기록 확인"
+      ],
+      "expected_target": "수정 문단만 삭제·추가로 표시. 추출 실패 시 실패한 버전 라벨을 표시하고 차이 계산 중단",
+      "expected_unchanged_neighbor": "변경하지 않은 앞뒤 문단과 양쪽 저장 원본 바이트",
+      "evidence": [
+        "데스크톱 JSON-lines 비교 응답 및 외부 변환기 호출 0건",
+        "비교 전후 원본 바이트 대조"
+      ],
+      "source_evidence": [
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#view",
+        "src/gitdoc/adapters/documents/oxide.py#doc_body_lines",
+        "apps/desktop/native/src/screen.rs"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": [
+        "tests/test_revision_doc_body_comparison.py",
+        "apps/desktop/native/src/screen.rs"
+      ],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "설치본에서 합성 DOC의 문단 차이와 읽을 수 없는 버전 라벨의 화면 표시를 대조한다."
+      }
+    },
+    {
       "id": "compare.legacy-slides",
       "surface": [
         "desktop"
@@ -954,6 +1008,7 @@
       "source_evidence": [
         "legacy_slides.py",
         "extract.py",
+        "apps/desktop/native/src/screen.rs#slides",
         "src/gitdoc/entrypoints/desktop_bridge/server.py#view",
         "tests/test_legacy_slides.py"
       ],
@@ -964,6 +1019,44 @@
       "backlog": {
         "owner": "logic",
         "automation_task": "격리 합성 PPT 두 버전으로 설치 앱의 보기·비교를 구동하고 슬라이드 대응과 변환기 미실행을 단언한 뒤 결과 증거를 보관한다."
+      }
+    },
+    {
+      "id": "editor.slides.binary-ppt-text",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["ppt"],
+      "entry_point": "슬라이드 텍스트 편집",
+      "fixture": "텍스트 상자와 숨김 슬라이드가 있는 합성 PowerPoint 97–2003 파일",
+      "steps": [
+        "격리된 설치본에서 DOCVERS_PPT_NATIVE_TEXT=1을 켜고 빈 캐시로 합성 PPT 열기",
+        "지원되는 문단을 같은 바이트 길이로 편집하고 새 PPT 버전으로 저장",
+        "캐시를 비우고 새 버전을 재열어 원본 버전과 비교",
+        "길이 변경을 변환 경로로 저장하고 같은 형식의 저장본을 재열어 편집값, 슬라이드 순서, 숨김 상태와 텍스트 편집 대상 확인",
+        "미지원 입력, 모호한 변환 편집 대상 또는 변환 저장본 검증 실패 시 원본 및 기존 버전 이력 보존 확인",
+        "저장에 성공한 문서에서 편집이 거부되는 PPT로 이동해 오류만 표시되고 이전 저장 성공 안내가 남지 않음을 확인"
+      ],
+      "expected_target": "새 버전의 실제 바이너리 PPT 형식과 편집값",
+      "expected_unchanged_neighbor": "편집 대상 밖의 화면, 슬라이드 순서·숨김 속성, 문서 구조 및 원본 SHA-256",
+      "evidence": [
+        "macOS와 Windows 설치본의 빌드 식별자와 열린 화면·비교 화면",
+        "새 PPT의 구조 및 편집값 확인 기록",
+        "직접 저장의 외부 변환기 호출 0건, 변환 저장본의 재열기 결과와 원본 해시"
+      ],
+      "source_evidence": [
+        "src/gitdoc/adapters/documents/editing.py#edit_ppt_blocks",
+        "src/gitdoc/adapters/documents/legacy_ppt.py",
+        "apps/desktop/native/src/screen.rs",
+        "docs/ppt-binary-text.ko.md"
+      ],
+      "automation": "manual",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_legacy_ppt.py#DesktopSaveTests", "tests/test_legacy_ppt.py#FallbackTests", "tests/test_legacy_ppt.py#ScopeTests", "apps/desktop/native/src/screen.rs"],
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "양쪽 설치본에서 열기·저장·재열기·화면 비교와 변환기 미호출을 검증한다."
       }
     },
     {
@@ -3171,6 +3264,42 @@
       }
     },
     {
+      "id": "editor.doc.native-body-save",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["doc"],
+      "entry_point": "DOC 본문 바꾸기 (QA) → DOC 새 버전 저장 → 버전 목록",
+      "fixture": "단일 UTF-16 런 합성 DOC, 두 쪽의 서식 있는 plain.doc, 검토 review.doc, 양식 form.doc, 양식과 검토 review_form.doc",
+      "steps": [
+        "후보 설치본마다 격리 문서함과 호출 추적을 사용해 ALPHA를 OMEGA로 치환",
+        "지원 조합은 문서를 닫았다가 버전 목록에서 새 버전을 다시 열고 편집 위치 밖 화면과 둘째 쪽 전체를 대조",
+        "FIB·CLX·OLE 구조와 변경 허용 범위 밖의 바이트를 대조하고 해당 검토와 양식의 내용·앵커·위치를 비교",
+        "길이가 달라지는 치환, 필드 경계를 가로지르는 치환, 보존이 확인되지 않은 입력의 내장 저장 거부를 확인",
+        "본문과 OLE 디렉터리가 같은 섹터를 참조하는 입력은 본문을 읽을 수 있어도 새 버전 저장을 거부",
+        "이전 버전을 다시 열어 본문과 SHA-256을 대조하고 외부 변환 호출 및 변환기 프로세스 0건 확인"
+      ],
+      "expected_target": "두 설치본에서 보존이 확인된 조합에만 바이너리 DOC 내장 저장 허용",
+      "expected_unchanged_neighbor": "편집 위치 밖의 화면과 바이너리, 검토와 양식 정보, 기준 버전과 원본",
+      "evidence": ["설치본별 화면·구조·데이터 대조", "새 버전 ID와 원본 SHA-256", "변환 호출과 자식 프로세스 추적 로그"],
+      "source_evidence": [
+        "src/gitdoc/adapters/documents/native_doc_body.py#replace",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#save_doc_body",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#view",
+        "apps/desktop/native/src/screen.rs",
+        "qa/vm/doc_body_save_cases.py",
+        "docs/qa/native-doc-body-save.ko.md"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {"bridge": ["doc_body_save"]},
+      "regression_sources": ["tests/test_native_doc_body.py", "tests/test_render_trace.py", "apps/desktop/native/src/doc_body_qa.rs", "qa/vm/test_prepare.py"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "macOS와 Windows 후보 설치본에서 보존, 화면, 재열기 및 외부 변환 미호출 검사를 통과한 조합만 일반 실행에 허용한다."
+      }
+    },
+    {
       "id": "editor.doc.structure",
       "surface": [
         "cli"
@@ -3217,6 +3346,38 @@
         "owner": "logic",
         "automation_task": "격리 합성 픽스처에서 docvers word --edits 경로를 구동하고 대상과 인접값을 단언한 뒤 결과 증거를 보관한다."
       }
+    },
+    {
+      "id": "desktop.odt.body-preview",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["odt"],
+      "entry_point": "파일 선택 → 문서 등록 → 단일 버전 본문 보기",
+      "fixture": "일반 문단 세 개가 있는 합성 simple-body.odt",
+      "steps": [
+        "원본의 바이트 사본과 SHA-256을 기록하고 격리된 설치 앱에서 파일을 연다",
+        "읽기 전용 화면의 문단 순서와 텍스트를 확인하고 문자를 입력한다",
+        "닫은 뒤 같은 파일을 다시 열고 화면과 원본 바이트를 대조한다"
+      ],
+      "expected_target": "본문 문단은 원본 순서로 각각 한 번 표시되고 입력해도 바뀌지 않으며 두 열기 모두 외부 변환 호출과 변환기 실행이 0건",
+      "expected_unchanged_neighbor": "같은 경로의 원본 바이트 및 SHA-256",
+      "evidence": ["열기와 재열기 화면", "엔진 호출, 변환 추적 및 원본 바이트 대조 로그"],
+      "source_evidence": [
+        "extract.py",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py",
+        "apps/desktop/native/src/screen.rs",
+        "tests/test_office_odt.py",
+        "qa/vm/odt_body_cases.py"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "설치본 드라이버에서 단일 ODT 본문을 열고 재열어 화면, 변환 추적, 원본 바이트를 대조한다."
+      },
+      "pass_evidence_suffixes": [[".png"], [".log", ".json"]]
     },
     {
       "id": "editor.odt.structure",
@@ -3301,7 +3462,7 @@
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["tests/test_odt_native_text.py", "tests/test_odt_native_preview.py", "apps/desktop/native/src/screen.rs"],
+      "regression_sources": ["tests/test_odt_native_text.py", "tests/test_odt_native_preview.py", "apps/desktop/native/src/screen.rs", "qa/vm/test_prepare.py"],
       "backlog": {
         "owner": "verification",
         "automation_task": "ODT 내장 읽기 경로에서 macOS와 Windows 설치본별로 화면·패키지·원본 보존, 저장 차단 및 변환 미호출 증거를 수집한다."
@@ -3404,6 +3565,43 @@
       "backlog": {
         "owner": "ui",
         "automation_task": "합성 DOC·DOCX·DOCM을 실제 데스크톱에서 검토하고 확정본 조회, 한 항목씩 수락·거절, 원래 형식과 이웃 데이터 보존을 기록한다."
+      }
+    },
+    {
+      "id": "mcp.document-structure-delta",
+      "surface": ["mcp"],
+      "platforms": ["macos", "windows", "linux"],
+      "formats": ["hwp", "hwpx", "doc", "docx", "pdf", "ppt", "pptx", "xls", "xlsx", "xlsm", "ods", "csv", "tsv", "odt", "odp", "docm", "pptm"],
+      "entry_point": "read_document / read_document_delta / read_document_image",
+      "fixture": "한·영 문단, 병합 표, 로컬 그림, 네이티브 연결선과 PDF 디지털 텍스트·스캔을 담은 격리 합성 버전",
+      "steps": [
+        "읽기 전용 MCP stdio에서 도구와 스키마를 확인하고 기준 버전의 텍스트와 블록을 페이지로 조회",
+        "범위와 그림의 문서·버전 식별자를 검증하고 MCP 이미지 콘텐츠를 디코딩",
+        "파트마다 같은 관계 ID를 쓰는 XLSX·XLSM에서 시트 범위의 네이티브 표 헤더와 도형·연결선·그림 원본을 조회",
+        "변경분의 전체 페이지를 별도 소비자 저장소에 적용·재적용하고 독립 조회한 대상 버전과 대조",
+        "PDF 페이지 재배치와 실제 순서 변경을 대조하고 PDFium과 독립 렌더러에서 합성 페이지 표시 확인"
+      ],
+      "expected_target": "대상 버전의 블록 ID·해시·순서·원본 위치가 변경분 적용 뒤 일치하며, 모호한 반복 블록은 재조회 범위로 표시",
+      "expected_unchanged_neighbor": "미변경 블록 본문과 그림 바이트 생략, 읽기 전후 원본·브랜치·버전 상태 일치",
+      "evidence": ["MCP 도구 스키마와 호출 결과", "소비자 재적용 결과", "PDF 두 렌더러 표시와 페이지·책갈피 대조"],
+      "source_evidence": [
+        "src/gitdoc/entrypoints/mcp/server.py#read_document",
+        "src/gitdoc/entrypoints/mcp/server.py#read_document_delta",
+        "src/gitdoc/entrypoints/mcp/server.py#read_document_image",
+        "src/gitdoc/adapters/documents/document_structure.py",
+        "src/gitdoc/adapters/documents/structure_ooxml.py#sheets",
+        "docs/mcp-document-reading.md"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {
+        "mcp": ["read_document", "read_document_delta", "read_document_image"]
+      },
+      "regression_sources": ["tests/test_document_read_boundaries.py"],
+      "backlog": {
+        "owner": "verification",
+        "automation_task": "격리 합성 원본으로 stdio·재적용·한도 케이스를 실행하고, PDFium과 별도 PDF 렌더러의 검수 결과를 첨부한다."
       }
     },
     {
@@ -4193,6 +4391,11 @@
     }
   ],
   "ui_mappings": [
+    {
+      "case_id": "editor.doc.native-body-save",
+      "source": "apps/desktop/native/src/screen.rs",
+      "tokens": ["Button::new(\"DOC 본문 바꾸기 (QA)\")", "Button::new(\"DOC 새 버전 저장\")"]
+    },
     {
       "case_id": "library.word-template",
       "source": "apps/desktop/native/src/screen.rs",

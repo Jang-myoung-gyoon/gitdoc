@@ -23,6 +23,7 @@ BOOKMARK = "title"
 BRIDGE_WITH_AUDIT = """
 import json
 import sys
+import threading
 from desktop.bridge import main
 
 calls = []
@@ -33,17 +34,21 @@ def audit(event, _args):
         raise RuntimeError("Unexpected external process or service")
 
 def profile(frame, event, _arg):
-    if event == "call" and frame.f_code.co_name in {
+    # Pillow also has a convert method. Only count GitDoc's converter entry points.
+    module = frame.f_globals.get("__name__", "")
+    if event == "call" and module.startswith("gitdoc.adapters.documents.") and frame.f_code.co_name in {
         "convert", "convert_once", "convert_format", "convert_for_edit",
         "run_converter", "run_office_converter",
     }:
-        calls.append(frame.f_code.co_name)
+        calls.append(f"{module}.{frame.f_code.co_name}")
 
 sys.addaudithook(audit)
 sys.setprofile(profile)
+threading.setprofile(profile)
 try:
     main()
 finally:
+    threading.setprofile(None)
     sys.setprofile(None)
     print(json.dumps(calls), file=sys.stderr)
 """

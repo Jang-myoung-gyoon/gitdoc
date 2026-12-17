@@ -23,6 +23,7 @@ from pypdf.errors import PyPdfError
 
 from delimited import CONTROL as DELIMITED_CONTROL, TABLE_NAME, address as cell_address, update_fields
 from extract import ZIP_MARKERS, UnsupportedOdp, odp_slides, ordered_parts
+from gitdoc.adapters.documents import legacy_ppt
 from gitdoc.adapters.documents.conversion import convert_for_edit
 from gitdoc.adapters.documents.hangul import hancom_replace
 from gitdoc.adapters.documents.legacy_word import (
@@ -816,6 +817,8 @@ def odp_converted_changes(native, converted, changes):
 def editable_office_blocks(extension, data):
     if extension == "odt":
         return odt_edit_targets(data)["blocks"]
+    if extension == "ppt" and legacy_ppt.enabled():
+        return legacy_ppt.blocks(read_ppt_edit_deck(data))
     if extension == "odp":
         try:
             return odp_native_blocks(data)
@@ -1604,10 +1607,48 @@ def edit_hangul(extension, data, fields, max_file, *, worksheet_pilot, metrics):
     return hancom_replace(extension, data, *replacement_fields(fields), max_file)
 
 
+def read_ppt_edit_deck(data):
+    try:
+        return legacy_ppt.read_deck(data)
+    except legacy_ppt.OutOfScope as error:
+        raise ValueError("이 PPT는 직접 텍스트 편집을 지원하지 않습니다. 원본은 그대로 유지됩니다.") from error
+
+
+def edit_ppt_blocks(data, changes, metrics):
+    deck = read_ppt_edit_deck(data)
+    try:
+        updated = legacy_ppt.edit_blocks(data, changes, deck)
+    except legacy_ppt.OutOfScope as reason:
+        if metrics is not None:
+            metrics.update(backend="fallback", fallback=str(reason))
+        converted = convert_for_edit("ppt", "pptx", data)
+        with open_package(converted) as archive:
+            blocks = [(number, section, "".join(map(office_run_text, runs)))
+                      for number, section, *_, runs in office_blocks(archive, "pptx", include_empty=True)]
+        remapped = legacy_ppt.remap_changes(deck, changes, blocks)
+        updated = replace_office_blocks("pptx", converted, remapped, include_empty=True)
+        saved = convert_for_edit("pptx", "ppt", updated)
+        legacy_ppt.verify_fallback_save(saved, deck, changes)
+        return saved
+    if metrics is not None:
+        metrics.update(backend="ppt-native", scope=legacy_ppt.SCOPE, converter_calls=0)
+    return updated
+
+
 def edit_presentation(extension, data, fields, max_file, *, worksheet_pilot, metrics):
     target = OFFICE_EDIT_FORMATS.get(extension, extension)
     if target == extension:
         return edit_office_text(extension, target, data, fields)
+
+    if extension == "ppt" and fields.get("operation") == "edit_blocks":
+        changes = fields.get("changes")
+        if legacy_ppt.enabled():
+            return edit_ppt_blocks(data, changes, metrics)
+        if isinstance(changes, list) and any(
+            isinstance(change, dict) and type(change.get("id")) is int and change["id"] > legacy_ppt.BLOCK_BASE
+            for change in changes
+        ):
+            raise ValueError("PPT 문서를 다시 열어 편집할 단락을 선택하세요.")
 
     if extension == "odp" and fields.get("operation") in (None, "replace_text") and "occurrence" not in fields:
         find, replacement = replacement_fields(fields)

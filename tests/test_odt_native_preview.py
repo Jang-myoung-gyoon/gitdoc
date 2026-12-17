@@ -149,6 +149,7 @@ class OdtNativePreviewTests(unittest.TestCase):
 
         doc = request("register", file=str(original), title="Synthetic Writer")
         base = request("detail", doc=doc)["branch"]["head_id"]
+        before = request("view", doc=doc, ids=[base])
         blocks = request("edit_contents", doc=doc, version=base)
         quantity, = (block for block in blocks if block["text"] == "수량 12개")
         fields = {"operation": NATIVE_TEXT_EDIT, "changes": [{"id": quantity["id"], "text": "수량 18개"}]}
@@ -159,13 +160,14 @@ class OdtNativePreviewTests(unittest.TestCase):
         changed = [line for line in comparison["diff"].splitlines() if line.startswith(("-", "+"))]
         self.assertEqual(changed, ["-수량 12개", "+수량 18개"])
         # Print layout of the same comparison uses the built-in reader pages.
-        views = [request("view", doc=doc, ids=[base]), request("view", doc=doc, ids=[current]),
+        views = [before, request("view", doc=doc, ids=[current]),
                  request("view", doc=doc, ids=[base, current], mode="pages")]
-        for view in views:
+        for view, expected in zip(views, [("수량12개",), ("수량18개",), ("수량12개", "수량18개")], strict=True):
             self.assertGreater(view["pages"], 0)
             self.assertEqual(set(view["faults"]), {""})
-            for path, links in zip(view["paths"], view["links"], strict=True):
+            for path, links, quantity in zip(view["paths"], view["links"], expected, strict=True):
                 self.assertEqual(Path(path).parent.name, FOLDER)
+                self.assertIn(quantity, page_text(path))
                 (page, (left, top, right, bottom), target, (x, y)), = links
                 self.assertEqual((page, target), (1, 1))
                 self.assertTrue(0 < left < right < 1 and 0 < top < bottom < 1)
@@ -182,7 +184,7 @@ class OdtNativePreviewTests(unittest.TestCase):
         events = [json.loads(line) for line in (self.folder / "render.jsonl").read_text().splitlines()]
         self.assertFalse([event for event in events if event["name"] == "convert"])
         native = [event for event in events if event["name"] == "odt_native_preview"]
-        self.assertTrue(native)
+        self.assertEqual(sum(not event["cache_hit"] for event in native), 2)
         self.assertTrue(all(event["ok"] and event["converter"] == "none" for event in native))
 
 

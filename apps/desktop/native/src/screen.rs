@@ -87,6 +87,18 @@ fn cell_editable(extension: &str) -> bool {
     matches!(extension, "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv")
 }
 
+fn odt_body_view(ui: &mut Ui, paragraphs: &[Value]) {
+    ui.weak("ODT 본문 · 읽기 전용");
+    ScrollArea::vertical().id_salt("odt-body").show(ui, |ui| {
+        if paragraphs.iter().all(|paragraph| text(paragraph).trim().is_empty()) {
+            ui.weak("표시할 본문 텍스트가 없습니다.");
+        } else {
+            let body = paragraphs.iter().map(text).collect::<Vec<_>>().join("\n\n");
+            ui.add(Label::new(body).wrap().selectable(true));
+        }
+    });
+}
+
 fn blank_format(ui: &mut Ui, format: &mut String) {
     ui.label("파일 형식");
     ComboBox::from_id_salt("blank-format")
@@ -218,10 +230,17 @@ impl Form {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct PageMark {
+    #[serde(rename = "box")]
+    bounds: [f32; 4],
+}
+
 #[derive(Default)]
 struct PagePreview {
     textures: Vec<Option<TextureHandle>>,
     regions: Vec<[f32; 4]>,
+    marks: Option<Vec<[Option<PageMark>; 2]>>,
     notes: Vec<String>,
     footer_only: bool,
     text: Option<Vec<Lines>>,
@@ -243,6 +262,7 @@ struct Pane {
     data: Value,
     links: Vec<Vec<BookmarkLink>>,
     link_target: Option<LinkTarget>,
+    doc_body_draft: Option<String>,
     ratios: Vec<Vec<f32>>,
     page_pairs: Vec<Vec<Option<usize>>>,
     previews: HashMap<usize, Option<PagePreview>>,
@@ -371,6 +391,10 @@ impl GitDoc {
         self.error = error;
     }
     fn request(&mut self, op: &'static str, scope: u64, params: Value) -> bool {
+        // Editors report their own failures, so an earlier result must not stay beside them.
+        if matches!(op, "edit_contents" | "edit" | "deck_save" | "sheet_save" | "doc_body_save") {
+            self.notify("", false);
+        }
         if self.bridge.send.send(Message { op, scope, params }).is_ok() {
             if !matches!(op, "page" | "changes" | "page_text" | "deck_open" | "deck_close") {
                 self.busy += 1;
@@ -402,6 +426,7 @@ impl GitDoc {
         id(&self.detail["branch"]["head_id"])
     }
     fn open_doc(&mut self, doc: i64, place: Destination) {
+        self.notify("", false);
         self.cancel_canvas_open();
         self.committed_canvas = None;
         self.doc = doc;
@@ -521,7 +546,8 @@ impl GitDoc {
                 "footer":self.pane.data["footers"][page - 1], "reused": self.pane.data["reused"][page - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
                 "native_hangul":self.pane.data["native_hangul"],
-                "pdf_comparison":self.pane.data["pdf_comparison"],
+                "text_comparison":self.pane.data["text_comparison"],
+                "recorded":self.pane.data["sources"][page - 1] == "recorded",
                 "paths":self.pane.data["paths"],"pdfium_directory":self.pane.data["pdfium_directory"],
                 "pdf_notes":self.pane.data["pdf_notes"]}),
         ) {
@@ -754,7 +780,7 @@ impl GitDoc {
             "deck_close" => return,
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
             | "edit_contents" | "pdf_text_targets" | "docx_revision_targets"
-            | "sheet_open" | "sheet_paste" | "sheet_preview" | "sheet_save" => {
+            | "sheet_open" | "sheet_paste" | "sheet_preview" | "sheet_save" | "doc_body_save" => {
                 reply.scope == self.epoch
             }
             _ => true,
@@ -987,6 +1013,18 @@ impl GitDoc {
                     self.open_view(ids, place);
                 }
             }
+            "doc_body_save" => {
+                self.refresh();
+                self.open_doc(
+                    self.doc,
+                    Destination {
+                        ids: vec![id(&result["id"])],
+                        branch: Some(self.branch.clone()),
+                        ..Default::default()
+                    },
+                );
+                self.notify(saved_message(&result), false);
+            }
             "view" => {
                 self.pane.data = result;
                 if let Some(books) = self.pane.data["books"].as_array() {
@@ -1062,6 +1100,7 @@ impl GitDoc {
                         textures,
                         regions: serde_json::from_value(result["regions"].clone())
                             .unwrap_or_default(),
+                        marks: serde_json::from_value(result["marks"].clone()).unwrap_or(None),
                         notes: serde_json::from_value(result["notes"].clone()).unwrap_or_default(),
                         footer_only: result["footer_only"] == true,
                         text: None,
@@ -1602,6 +1641,8 @@ impl GitDoc {
                     "pages":self.selection.pages, "open_tab":open_web}));
             }
             let edit_label = match extension.as_str() {
+                "doc" if self.pane.data.is_null() || self.pane.data["doc_body"].is_string()
+                    || self.pane.data["doc_body_note"].is_string() => None,
                 "pptx" => Some("슬라이드 편집"),
                 "ppt" | "pptm" | "odp" => Some("슬라이드 텍스트 편집"),
                 "doc" | "docx" | "docm" | "odt" | "hwp" | "hwpx" => Some("본문 편집"),
@@ -1717,7 +1758,115 @@ impl GitDoc {
         }
         ui.separator();
     }
+    fn doc_body(&mut self, ui: &mut Ui) {
+        let original = text(&self.pane.data["doc_body"]);
+        let note = text(&self.pane.data["doc_body_note"]);
+        let base = self.head();
+        let can_edit = self.pane.data["doc_body_editable"] == true && self.ids == [base];
+        if let Some(draft) = &mut self.pane.doc_body_draft {
+            let mut save = false;
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                save = ui
+                    .add_enabled(
+                        can_edit && self.busy == 0 && original != draft,
+                        Button::new("DOC 새 버전 저장"),
+                    )
+                    .clicked();
+                cancel = ui.add_enabled(self.busy == 0, Button::new("취소")).clicked();
+            });
+            ui.label("한 곳의 영문·숫자만 같은 길이로 바꾸세요.");
+            ScrollArea::both().id_salt("doc-body-edit").show(ui, |ui| {
+                ui.add_enabled(self.busy == 0, TextEdit::multiline(draft).code_editor());
+            });
+            if save {
+                let args = json!({"doc":self.doc, "branch":self.branch, "base":base, "body":draft});
+                self.request("doc_body_save", self.epoch, args);
+            } else if cancel {
+                self.pane.doc_body_draft = None;
+            }
+        } else {
+            if can_edit
+                && ui
+                    .add_enabled(self.busy == 0, Button::new("DOC 본문 바꾸기 (QA)"))
+                    .clicked()
+            {
+                self.pane.doc_body_draft = Some(original.to_owned());
+            } else if !can_edit {
+                ui.weak("DOC 본문 · 읽기 전용");
+            }
+            ScrollArea::both().id_salt("doc-body-preview").show(ui, |ui| {
+                if !note.is_empty() {
+                    ui.label(note);
+                } else {
+                    ui.add(Label::new(RichText::new(original).monospace()).extend().selectable(true));
+                }
+            });
+        }
+    }
+
+    /// Slides the bridge read without a converter. They carry text and no page images.
+    fn slides(&self, ui: &mut Ui) {
+        let data = &self.pane.data;
+        let decks = rows(&data["slides"]);
+        let comparison = decks.len() == 2;
+        let aligned: Vec<(Vec<Option<&Value>>, bool)> = if data["slide_pairs"].is_array() {
+            let find = |side: usize, number: &Value| {
+                rows(&decks[side]).iter().find(|slide| slide["number"] == *number)
+            };
+            rows(&data["slide_pairs"]).iter().map(|pair| {
+                let sides = if comparison {
+                    vec![find(0, &pair["left"]), find(1, &pair["right"])]
+                } else {
+                    vec![find(0, &pair["right"])]
+                };
+                (sides, pair["changed"] == true)
+            }).collect()
+        } else {
+            // ODP slides carry no stable ID, so they align by position.
+            let total = decks.iter().map(|deck| rows(deck).len()).max().unwrap_or(0);
+            (0..total).map(|index| {
+                let sides: Vec<_> = decks.iter().map(|deck| rows(deck).get(index)).collect();
+                let changed = comparison && sides[0] != sides[1];
+                (sides, changed)
+            }).collect()
+        };
+        ui.weak("슬라이드의 텍스트만 표시합니다.");
+        ScrollArea::vertical().id_salt("slides").auto_shrink([false, false]).show(ui, |ui| {
+            for (index, (sides, changed)) in aligned.iter().enumerate() {
+                ui.push_id(index, |ui| {
+                    ui.columns(sides.len(), |columns| {
+                        for (side, ui) in columns.iter_mut().enumerate() {
+                            let version = text(&data["versions"][side]);
+                            let Some(slide) = sides[side] else {
+                                ui.strong(version);
+                                ui.weak("이 버전에 대응하는 슬라이드가 없습니다.");
+                                continue;
+                            };
+                            let hidden = if slide["hidden"] == true { " · 숨김" } else { "" };
+                            let change = if *changed { " · 변경" } else { "" };
+                            ui.strong(format!(
+                                "{version} · 슬라이드 {}{hidden}{change}", count(&slide["number"])
+                            ));
+                            let body = text(&slide["text"]);
+                            if body.is_empty() {
+                                ui.weak("텍스트가 없습니다.");
+                            } else {
+                                ui.add(Label::new(body).wrap().selectable(true));
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+            }
+        });
+    }
+
     fn pager(&mut self, ui: &mut Ui) {
+        if self.pane.data["doc_body"].is_string() || self.pane.data["doc_body_note"].is_string() {
+            self.doc_body(ui);
+            return;
+        }
         let pages = count(&self.pane.data["pages"]);
         if pages == 0 {
             self.show_committed_canvas(ui);
@@ -1862,11 +2011,14 @@ impl GitDoc {
             if let Some((_, change)) = region {
                 if let Some(preview) = self.pane.previews.get(&number).and_then(Option::as_ref) {
                     if let Some((region, height)) = preview.regions.get(change).zip(
-                        preview
-                            .textures
-                            .iter()
-                            .zip(row.heights)
-                            .find_map(|(texture, height)| texture.as_ref().and(height)),
+                        preview.marks.as_ref().and_then(|marks| {
+                            let [base, target] = marks.get(change)?;
+                            row.heights[usize::from(target.is_some())]
+                                .filter(|_| base.is_some() || target.is_some())
+                        }).or_else(|| {
+                            preview.textures.iter().zip(row.heights)
+                                .find_map(|(texture, height)| texture.as_ref().and(height))
+                        }),
                     ) {
                         offset += paper::HEADER + (region[1] + region[3]) * height / 2.0
                             - ui.available_height() / 2.0;
@@ -1970,7 +2122,9 @@ impl GitDoc {
         let gap_label = self.page_gap(number);
         let mut followed = None;
         for side in 0..self.ids.len() {
-            let missing = pair[side].is_none() && gap_label.is_some();
+            let missing = pair[side].is_none()
+                && self.ids.len() == 2
+                && rows(&self.pane.data["counts"]).iter().all(|n| count(n) > 0);
             let start = origin + vec2(side as f32 * (width + gap), row.top);
             let header = Rect::from_min_size(start, vec2(width, paper::HEADER));
             ui.scope_builder(
@@ -2030,6 +2184,15 @@ impl GitDoc {
                     Color32::from_rgba_unmultiplied(30, 169, 112, 59)
                 };
                 for (index, region) in preview.regions.iter().enumerate() {
+                    let region = match &preview.marks {
+                        Some(marks) => {
+                            let Some(mark) = marks.get(index).and_then(|entry| entry[side].as_ref()) else {
+                                continue;
+                            };
+                            &mark.bounds
+                        }
+                        None => region,
+                    };
                     let bounds = Rect::from_min_max(
                         image.min + vec2(region[0] * image.width(), region[1] * image.height()),
                         image.min + vec2(region[2] * image.width(), region[3] * image.height()),
@@ -2124,8 +2287,12 @@ impl GitDoc {
         match (pair.as_slice(), source == "recorded") {
             ([None, Some(_)], true) => Some("삽입 · GitDoc 편집 기록"),
             ([Some(_), None], true) => Some("삭제 · GitDoc 편집 기록"),
-            ([None, Some(_)], false) => Some("삽입 · 자동 판정"),
-            ([Some(_), None], false) => Some("삭제 · 자동 판정"),
+            ([None, Some(_)], false) if self.pane.data["text_comparison"] != true => {
+                Some("삽입 · 자동 판정")
+            }
+            ([Some(_), None], false) if self.pane.data["text_comparison"] != true => {
+                Some("삭제 · 자동 판정")
+            }
             _ => None,
         }
     }
@@ -2167,7 +2334,8 @@ impl GitDoc {
             json!({"number":number, "pages":self.pane.page_pairs.get(number - 1), "paths":self.pane.data["paths"],
                 "footer":self.pane.data["footers"][number - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
-                "pdf_comparison":self.pane.data["pdf_comparison"],
+                "text_comparison":self.pane.data["text_comparison"],
+                "recorded":self.pane.data["sources"][number - 1] == "recorded",
                 "pdfium_directory":self.pane.data["pdfium_directory"]}),
         );
     }
@@ -2608,14 +2776,25 @@ impl GitDoc {
             self.right_header(ui);
             let text_only = self.pane.data["text_only"] == true;
             let odt_comparison = self.pane.data["odt_comparison"] == true;
+            let doc_comparison = self.pane.data["doc_comparison"] == true;
+            // ODT and binary DOC pairs open as a body comparison with a print-layout toggle.
+            let body_comparison = odt_comparison || doc_comparison;
             ui.horizontal(|ui| {
-                if self.pane.data["workbook"] == true || odt_comparison {
-                    let pages = !self.selection.pages;
+                let odt_body = self.pane.data["odt_body"].is_array();
+                let odt_pages = self.selection.pages
+                    && self.ids.len() == 1
+                    && self.record(self.ids[0]).is_some_and(|row| row["extension"] == "odt");
+                if self.pane.data["workbook"] == true || odt_body || odt_pages || body_comparison {
+                    let show_pages = !self.selection.pages;
                     if ui
-                        .button(if pages {
+                        .button(if show_pages {
                             "인쇄 레이아웃"
+                        } else if doc_comparison {
+                            "본문 비교"
                         } else if odt_comparison {
                             "추출 텍스트 차이"
+                        } else if odt_pages {
+                            "본문 보기"
                         } else {
                             "시트 보기"
                         })
@@ -2624,18 +2803,18 @@ impl GitDoc {
                         self.open_view(
                             self.ids.clone(),
                             Destination {
-                                pages,
+                                pages: show_pages,
                                 row_key: self.selection.row_key.clone(),
                                 ..Default::default()
                             },
                         );
                     }
                 }
-                if self.ids.len() == 2 && !odt_comparison {
+                if self.ids.len() == 2 && !body_comparison {
                     ui.checkbox(&mut self.show_diff, "추출 텍스트 차이");
                 }
             });
-            if self.ids.len() == 2 && (text_only || (!odt_comparison && self.show_diff)) {
+            if self.ids.len() == 2 && (text_only || (!body_comparison && self.show_diff)) {
                 let report = text(&self.pane.data["diff"]);
                 let faults = rows(&self.pane.data["diff_faults"]);
                 ScrollArea::vertical()
@@ -2658,6 +2837,10 @@ impl GitDoc {
             }
             if self.pane.data["books"].is_array() {
                 self.sheets(ui);
+            } else if self.pane.data["slides"].is_array() {
+                self.slides(ui);
+            } else if let Some(paragraphs) = self.pane.data["odt_body"].as_array() {
+                odt_body_view(ui, paragraphs);
             } else {
                 self.pager(ui);
             }
@@ -3357,6 +3540,10 @@ fn sheet_changes(books: &[Value], names: &[String]) -> Vec<(String, String)> {
     output
 }
 
+#[cfg(test)]
+#[path = "doc_body_qa.rs"]
+mod doc_body_qa;
+
 #[cfg(all(test, target_os = "macos"))]
 #[path = "worksheet_roundtrip_qa.rs"]
 mod worksheet_roundtrip_qa;
@@ -3615,6 +3802,115 @@ mod tests {
         assert_eq!(app.pane.page, 1);
         assert_eq!(app.ids, [82]);
         assert_eq!(app.zoom, 200.0);
+    }
+
+    #[test]
+    fn converter_free_slides_show_text_in_single_and_comparison_views() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        let before = json!([{"number":1,"id":256,"hidden":false,"text":"Body line A"},
+                            {"number":2,"id":257,"hidden":true,"text":"Notes"}]);
+        let after = json!([{"number":1,"id":257,"hidden":true,"text":"Notes"},
+                           {"number":2,"id":256,"hidden":false,"text":"Body line A, longer"},
+                           {"number":3,"id":258,"hidden":false,"text":""}]);
+        let odp = |body: &str| json!([{"number":1,"name":"page1","hidden":false,"text":body}]);
+        let cases = [
+            ("ppt", None, json!({"versions":["v1.0.1"],"pages":0,"faults":[],"slides":[after],"slide_pairs":[
+                {"left":null,"right":1,"changed":false}, {"left":null,"right":2,"changed":false},
+                {"left":null,"right":3,"changed":false}]}),
+             vec!["v1.0.1 · 슬라이드 1 · 숨김", "Notes", "v1.0.1 · 슬라이드 2", "Body line A, longer",
+                  "v1.0.1 · 슬라이드 3", "텍스트가 없습니다."]),
+            ("ppt", Some(81), json!({"versions":["v1.0.0","v1.0.1"],"pages":0,"faults":[],"slides":[before,after],
+                "slide_pairs":[{"left":2,"right":1,"changed":true}, {"left":1,"right":2,"changed":true},
+                               {"left":null,"right":3,"changed":true}]}),
+             vec!["v1.0.0 · 슬라이드 2 · 숨김 · 변경", "v1.0.1 · 슬라이드 1 · 숨김 · 변경",
+                  "Body line A", "Body line A, longer", "이 버전에 대응하는 슬라이드가 없습니다."]),
+            ("odp", None, json!({"versions":["v1.0.1"],"pages":0,"slides":[odp("ODP body")]}),
+             vec!["v1.0.1 · 슬라이드 1", "ODP body"]),
+            ("odp", Some(81), json!({"versions":["v1.0.0","v1.0.1"],"pages":0,"slides":[odp("Old"),odp("New")]}),
+             vec!["v1.0.0 · 슬라이드 1 · 변경", "Old", "v1.0.1 · 슬라이드 1 · 변경", "New"]),
+        ];
+        for (extension, base, result, expected) in cases {
+            app.detail = json!({"title":"Synthetic slides","branch":{"head_id":82},"versions":[
+                {"id":81,"extension":extension}, {"id":82,"base_id":81,"extension":extension}
+            ]});
+            app.display(82, base);
+            let request = std::iter::from_fn(|| requests.try_recv().ok())
+                .find(|request| request.op == "view").unwrap();
+            assert_eq!(request.params["ids"], json!(base.into_iter().chain([82]).collect::<Vec<_>>()));
+            assert_eq!(request.params["mode"], "auto");
+            app.receive(&ctx, None, Reply {
+                op: "view", scope: request.scope, result: Ok(result), images: vec![],
+                page: None, preview_font: None,
+            });
+            let output = ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                ..Default::default()
+            }, |ctx| app.central(ctx));
+            for label in expected {
+                assert!(output.shapes.iter().any(|entry| {
+                    matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == label)
+                }), "missing {label:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn doc_comparison_shows_body_diff_or_failed_version_with_print_layout_toggle() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 6;
+        app.detail = json!({"title":"Synthetic DOC","branch":{"head_id":92},"versions":[
+            {"id":91,"extension":"doc"}, {"id":92,"base_id":91,"extension":"doc"}
+        ]});
+        app.display(92, Some(91));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "view");
+        assert_eq!(request.params["ids"], json!([91, 92]));
+        assert_eq!(request.params["mode"], "auto");
+
+        let diff = "@@ -1,3 +1,3 @@\n 시작\n-검토 중\n+검토 완료\n 끝";
+        let failure = "비교본 · v1.0.1 · 이 바이너리 DOC의 본문을 읽을 수 없습니다.";
+        for (report, faults, expected) in [(diff, json!([]), diff), ("", json!([failure]), failure)] {
+            app.receive(&ctx, None, Reply {
+                op: "view",
+                scope: request.scope,
+                result: Ok(json!({"doc_comparison":true,"text_only":true,"pages":0,
+                    "diff":report,"diff_faults":faults})),
+                images: vec![],
+                page: None,
+                preview_font: None,
+            });
+            let output = ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                ..Default::default()
+            }, |ctx| app.central(ctx));
+            let shown = |wanted: &str| output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Text(text) if text.galley.job.text == wanted)
+            });
+            assert!(shown(expected), "missing {expected:?}");
+            assert!(shown("인쇄 레이아웃"), "missing print layout toggle");
+            assert!(!shown("추출 텍스트 차이"), "DOC body comparison has no converter text checkbox");
+        }
     }
 
     #[test]
@@ -3905,6 +4201,47 @@ mod tests {
     }
 
     #[test]
+    fn refused_ppt_edit_does_not_keep_an_earlier_save_notice() {
+        let (send, _requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
+                                    TextureOptions::LINEAR);
+        let mut app = GitDoc::new(Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon);
+        let detail = json!({"branch":{"head_id":82},"versions":[{"id":82,"extension":"ppt"}]});
+        let reply = |op, scope, result| Reply {
+            op, scope, result, images: vec![], page: None, preview_font: None,
+        };
+        let saved = saved_message(&json!({"id":83}));
+        // The refusal can follow a save in another document or in the same one.
+        for switch in [true, false] {
+            for refused in ["edit_contents", "edit"] {
+                app.doc = 5;
+                app.detail = detail.clone();
+                app.receive(&ctx, None, reply("edit", 0, Ok(json!({"id":83}))));
+                assert_eq!(app.notice, saved);
+                if switch {
+                    app.open_doc(6, Destination::default());
+                    assert_eq!(app.notice, "", "notice followed the user to another document");
+                }
+
+                app.detail = detail.clone();
+                app.open_editor();
+                if refused == "edit" {
+                    app.receive(&ctx, None, reply("edit_contents", app.epoch, Ok(json!([]))));
+                    app.notify(saved, false);
+                    assert!(app.request("edit", 0, json!({})));
+                }
+                app.receive(&ctx, None, reply(refused, app.epoch, Err("Synthetic refusal".into())));
+                assert_eq!(app.form.as_ref().unwrap().error.as_deref(), Some("Synthetic refusal"));
+                assert_eq!((app.notice.as_str(), app.error), ("", false), "{refused}");
+                app.form = None;
+            }
+        }
+    }
+
+    #[test]
     fn status_bar_keeps_version_visible_beside_a_long_notice() {
         let ctx = Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(220.0, 340.0));
@@ -4085,6 +4422,75 @@ mod tests {
             }), "Missing accessible format option {label}");
             click(&mut format, option);
             assert_eq!(format, expected);
+        }
+    }
+
+    #[test]
+    fn pager_uses_the_same_side_specific_marks_for_painting_and_navigation() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(std::path::Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "reflow fixture", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        app.ids = vec![81, 82];
+        app.pane.data = json!({"pages":2, "counts":[1,2], "text_comparison":true,
+                              "sources":[null,"inferred"], "versions":["v1.0.0","v1.1.0"]});
+        app.pane.page_pairs = vec![vec![Some(1), Some(1)], vec![None, Some(2)]];
+        app.pane.ratios = vec![vec![1.4], vec![1.4, 1.4]];
+        let scope = app.epoch;
+        let page_result = json!({
+            "regions": [[0.1,0.1,0.3,0.13], [0.1,0.2,0.3,0.23]],
+            "marks": [[null,{"box":[0.1,0.1,0.3,0.13]}], [null,{"box":[0.1,0.2,0.3,0.23]}]],
+        });
+        let image = || Some(std::sync::Arc::new(ColorImage::filled([40,56], Color32::WHITE)));
+        for (page, result, images) in [
+            (1, page_result, vec![image(), image()]),
+            (2, json!({"regions":[], "marks":[]}), vec![None, image()]),
+        ] {
+            app.receive(&ctx, None, Reply {
+                op: "changes", scope, result: Ok(json!({"count":rows(&result["regions"]).len()})),
+                images: vec![], page: Some(page), preview_font: None,
+            });
+            app.pane.previews.insert(page, None);
+            app.receive(&ctx, None, Reply {
+                op: "page", scope, result: Ok(result), images, page: Some(page), preview_font: None,
+            });
+        }
+        while requests.try_recv().is_ok() {}
+        app.go_to_page(1, None);
+        let render = |app: &mut GitDoc, events| ctx.run(RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(950.0, 780.0))),
+            events, ..Default::default()
+        }, |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.pager(ui));
+        });
+        let frame = render(&mut app, vec![]);
+        let count_shade = |shade| frame.shapes.iter().filter(
+            |entry| matches!(&entry.shape, Shape::Rect(rect) if rect.fill == shade)
+        ).count();
+        assert_eq!(count_shade(Color32::from_rgba_unmultiplied(207, 49, 65, 59)), 0);
+        assert_eq!(count_shade(Color32::from_rgba_unmultiplied(30, 169, 112, 59)), 2);
+        assert_eq!(app.pane.index, vec![(1, 0), (1, 1)]);
+        for (label, expected) in [("다음 변경", 0), ("다음 변경", 1), ("이전 변경", 0)] {
+            let pos = render(&mut app, vec![]).shapes.iter().find_map(|entry| {
+                match &entry.shape {
+                    Shape::Text(text) if text.galley.job.text == label => {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                }
+            }).unwrap_or_else(|| panic!("Missing {label}"));
+            for pressed in [true, false] {
+                render(&mut app, vec![Event::PointerMoved(pos), Event::PointerButton {
+                    pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE,
+                }]);
+            }
+            assert_eq!(app.pane.selected_region, Some((1, expected)));
         }
     }
 

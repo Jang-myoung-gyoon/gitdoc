@@ -10,6 +10,7 @@ from functools import lru_cache, wraps
 from pathlib import Path
 from time import perf_counter
 
+from office_oxide import OfficeOxideError
 import pypdfium2_raw
 from pypdf.errors import PyPdfError
 from pypdfium2 import PdfiumError
@@ -18,7 +19,7 @@ from browser_viewer import viewer_url, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
 from blank_documents import create_blank, create_from_template
 from desktop_link import document_path
-from document_render import use_pdfium, visual_difference
+from document_render import comparison_marks, use_pdfium, visual_difference
 from desktop.agent_setup import agent_setup
 from desktop.bug_report import reporter
 from desktop.exporting import export_formats, write_export
@@ -28,8 +29,12 @@ from editing import (
     docx_tracked_changes, editable_office_blocks, modify_document, odt_edit_targets, office_macro_status, open_package,
     paste_cells, read_pdf_notes, rust_sheet_scope,
 )
-from extract import UnsupportedOdp, comparison_text, extract_odt_comparison, odp_lines, odp_slides
+from extract import (
+    UnsupportedOdp, comparison_text, extract_odt_comparison, odp_lines, odp_slides, odt_body_paragraphs,
+)
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
+from gitdoc.adapters.documents import native_doc_body
+from gitdoc.adapters.documents.oxide import doc_body_lines
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
     read_comparison_version, read_first_parents, read_full_history, read_original, register_document,
@@ -39,13 +44,14 @@ from gitdoc.bootstrap import (
 from gitdoc.adapters.documents.odt_preview import FOLDER as ODT_READER_FOLDER, bookmark_links, odt_reader_preview
 from gitdoc.adapters.storage.version_objects import CorruptVersion
 from gitdoc.domain.comparison import paragraph_diff
-from gitdoc.domain.layout import NATIVE_ENGINE, uses_hangul_layout
-from gitdoc.domain.revisions import require
+from gitdoc.domain.layout import NATIVE_ENGINE
+from gitdoc.domain.revisions import MissingEntity, require
 from gitdoc.entrypoints.formats import export_version, preview_version, preview_version_with_layout
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
-from preview import CACHE, PreviewError, docx_reader_preview, page_dimensions, page_sizes, poppler_available, preview_png, unembedded_fonts
+from gitdoc.domain.formats import REFLOW_COMPARE_EXTENSIONS
+from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_png, unembedded_fonts
 import render_trace
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled, find_branch,
@@ -134,6 +140,24 @@ def deck_text(slides):
         line.strip() for line in odp_lines(slides) if line.strip())})
 
 
+def compare_doc_bodies(doc, records):
+    """Compare Word 97–2003 main text read from both stored originals, without a converter."""
+    bodies, faults = [], []
+    for side, record in zip(("기준본", "비교본"), records):
+        try:
+            body = doc_body_lines(content(doc, record["id"]))
+        except (CorruptVersion, MissingEntity, OfficeOxideError):
+            message = "이 바이너리 DOC의 본문을 읽을 수 없습니다."
+        else:
+            if len(body) <= 2500 and sum(map(len, body)) + len(body) <= 500000:
+                bodies.append(body)
+                continue
+            message = "DOC 본문이 텍스트 비교 한도를 초과했습니다."
+        faults.append(f"{side} · {record['version_label']} · {message}")
+    return dict(text_only=True, pages=0, diff_faults=faults,
+                diff="" if faults else format_paragraph_diff(*paragraph_diff(*bodies, limit=450)))
+
+
 def odt_comparison(doc, records):
     paragraphs, faults = [], []
     for record in records:
@@ -149,10 +173,10 @@ def odt_comparison(doc, records):
         if note:
             faults.append(f"{record['version_label']} · 본문 비교 불가: {note}")
     return dict(text_only=True, pages=0, diff_faults=faults,
-                diff="" if faults else format_odt_diff(*paragraph_diff(*paragraphs, limit=450)))
+                diff="" if faults else format_paragraph_diff(*paragraph_diff(*paragraphs, limit=450)))
 
 
-def format_odt_diff(diff, truncated):
+def format_paragraph_diff(diff, truncated):
     if truncated:
         diff.append("… 일부 변경만 표시합니다.")
     # Indent line breaks inside a paragraph so diff markers only label whole paragraphs.
@@ -160,12 +184,41 @@ def format_odt_diff(diff, truncated):
 
 
 def view(doc, ids, mode="auto", row_key=None):
-    records = versions(doc, ids, text=True)
-    before, selected = records[0], records[-1]
+    with database(readonly=True) as db:
+        records = [dict(item(db, doc, value)) for value in ids]
+        before, selected = records[0], records[-1]
+        pair = {row["extension"] for row in records} if len(records) == 2 else set()
+        doc_comparison = pair == {"doc"}
+        odt_pair = pair == {"odt"}
+        doc_body_view = (mode == "auto" and len(records) == 1
+                         and selected["extension"] == "doc" and native_doc_body.qa_enabled())
+        if not (doc_body_view or doc_comparison or (odt_pair and mode == "auto")):
+            left, right = (comparison_text(require(read_comparison_version(db, doc, row["id"]), "버전"))
+                           for row in (before, selected))
     result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
               "save_as": export_formats(selected["extension"]),
               "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
-    if len(records) == 2 and all(row["extension"] == "odt" for row in records):
+    if doc_body_view:
+        data = content(doc, selected["id"])
+        try:
+            body = native_doc_body.read_body(data)
+        except ValueError as error:
+            return dict(result, pages=0, doc_body_note=str(error))
+        if len(body) > 500000:
+            return dict(result, pages=0, doc_body_note="DOC 본문이 표시 한도를 초과했습니다.")
+        render_trace.record("doc_body_opened", 0, version_id=selected["id"])
+        return dict(result, pages=0, doc_body=body, doc_body_editable=native_doc_body.eligible(data, body))
+    if doc_comparison:
+        result.update(doc_comparison=True, diff="")
+        if mode == "auto":
+            return dict(result, **compare_doc_bodies(doc, records))
+    if mode == "auto" and len(records) == 1 and selected["extension"] == "odt":
+        with render_trace.request("odt_body_open", extension="odt") as trace:
+            paragraphs = odt_body_paragraphs(content(doc, selected["id"]))
+            trace["supported"] = paragraphs is not None
+        if paragraphs is not None:
+            return dict(result, pages=0, odt_body=paragraphs)
+    if odt_pair:
         result["odt_comparison"] = True
         if mode == "auto":
             return dict(result, **odt_comparison(doc, records))
@@ -173,8 +226,6 @@ def view(doc, ids, mode="auto", row_key=None):
     if odp_decks is not None:
         # The view and the comparison read the same stored slide order and hidden state.
         left, right = deck_text(odp_decks[0]), deck_text(odp_decks[-1])
-    else:
-        left, right = comparison_text(before), comparison_text(selected)
     if mode == "auto" and selected["extension"] in DELIMITED_EXTENSIONS:
         try:
             tables = [table_rows(row["extension"], content(doc, row["id"])) for row in records]
@@ -186,10 +237,11 @@ def view(doc, ids, mode="auto", row_key=None):
             left, right = ("\n".join(table_lines(table)) for table in tables)
         result.update(books=[[table_sheet(table)] for table in tables], pages=0, delimited=True,
                       row_keys=list(columns), row_key=row_key if row_key in columns else None)
-    diff, truncated = compare_text(left, right, limit=450)
-    if truncated:
-        diff.append("… 일부 변경만 표시합니다.")
-    result["diff"] = "\n".join(diff)
+    if not doc_comparison:
+        diff, truncated = compare_text(left, right, limit=450)
+        if truncated:
+            diff.append("… 일부 변경만 표시합니다.")
+        result["diff"] = "\n".join(diff)
     if result.get("delimited"):
         return result
     if odp_decks is not None:
@@ -225,7 +277,8 @@ def view(doc, ids, mode="auto", row_key=None):
                 footers=footer_regions(paths, pairs), reused=reused_pages(paths, pairs),
                 substitute_fonts=poppler_available() and any(path and unembedded_fonts(Path(path)) for path in paths),
                 pdfium_directory=str(Path(pypdfium2_raw.__file__).resolve().parent),
-                pdf_comparison=len(records) == 2 and all(row["extension"] == "pdf" for row in records),
+                text_comparison=len(records) == 2 and all(
+                    row["extension"] in REFLOW_COMPARE_EXTENSIONS for row in records),
                 pdf_notes=len(records) == 1 and records[0]["extension"] == "pdf")
 
 
@@ -246,14 +299,13 @@ def inspect_preview(record):
         def load():
             return content(record["document_id"], record["id"])
 
-        extension = record["extension"]
+        extension, digest = record["extension"], record["sha256"]
         layout = None
-        if uses_hangul_layout(extension):
-            path, layout = preview_version_with_layout(extension, record["sha256"], load)
-        else:
-            native = (docx_reader_preview(record["sha256"], load) if extension == "docx" else
-                      odt_reader_preview(record["sha256"], load) if extension == "odt" else None)
-            path = native or page_path(record)
+        # The desktop ODT reader also handles print-layout views. PDF export
+        # and other formats keep using the shared format entry point.
+        path = odt_reader_preview(digest, load) if extension == "odt" else None
+        if path is None:
+            path, layout = preview_version_with_layout(extension, digest, load)
         dimensions = page_dimensions(path)
         ratios = [height / width if width > 0 and 0 < height / width < 100 else 1.4
                   for width, height in dimensions]
@@ -301,13 +353,17 @@ def font_raster(path, number, doc=None, version=None):
     return str(output)
 
 
-def pdf_changes(paths, pages, footer=None):
+def pdf_changes(paths, pages, footer=None, recorded=False):
     sources = tuple(Path(path).resolve() for path in paths)
     if len(sources) != 2 or not all(map(cached_preview_pdf, sources)):
         raise ValueError("미리보기 파일 경로를 확인하세요.")
-    if len(pages) != 2 or any(type(page) is not int or page < 1 for page in pages):
+    valid = len(pages) == 2 and any(pages) and all(
+        page is None or type(page) is int and page >= 1 for page in pages)
+    if not valid:
         raise ValueError("비교 페이지 번호를 확인하세요.")
     hint = tuple(footer) if footer else None
+    if not recorded and (result := comparison_marks(sources, tuple(pages), hint)) is not None:
+        return result
     # Match the native viewer's PDFium rendering when the optional Poppler tools are absent.
     native = not poppler_available()
     regions, footer_only = visual_difference(sources, tuple(pages), hint, native or use_pdfium(sources),
@@ -480,6 +536,23 @@ def save_worksheet(doc, branch, base, changes):
 def saved_version(doc, version):
     with database(readonly=True) as db:
         return dict(item(db, doc, version, "id, status"))
+
+
+def save_doc_body(doc, branch, base, body):
+    if not native_doc_body.qa_enabled():
+        raise ValueError("설치본 검증에서만 DOC 내장 저장을 사용할 수 있습니다.")
+    with database(readonly=True) as db:
+        active = require(find_branch(db, doc, branch), "브랜치")
+        if active["head_id"] != base:
+            raise ValueError("확정본이 변경되었습니다. 새 확정본에서 다시 편집하세요.")
+        original = item(db, doc, base, "filename, extension, content")
+    if original["extension"] != "doc":
+        raise ValueError("DOC 문서를 선택하세요.")
+    updated = native_doc_body.replace(original["content"], body)
+    upload = prepare_upload(original["filename"], updated)
+    version = save_proposal(doc, branch, base, upload, "DOC 본문 바꾸기", use_workspace_policy=True)
+    render_trace.record("doc_body_saved", 0, base_version_id=base, version_id=version)
+    return saved_version(doc, version)
 
 
 def desktop_workspace():
@@ -778,7 +851,7 @@ OPERATIONS = {
     "pdf_image_targets": pdf_image_targets, "save_pdf_image": save_pdf_image,
     "save_pdf_annotations": save_pdf_annotations,
     "pdf_text_targets": edit_pdf_contents, "pdf_objects": pdf_objects, "docx_revision_targets": docx_revision_targets,
-    "odt_targets": odt_targets,
+    "odt_targets": odt_targets, "doc_body_save": save_doc_body,
     "legacy_word_structure": legacy_word_structure, "macro_status": macro_status,
     "browser": open_browser_view, "font_raster": font_raster,
     "sheet_open": open_worksheet, "sheet_paste": paste_cells, "sheet_preview": preview_worksheet,

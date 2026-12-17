@@ -1,4 +1,14 @@
-"""Prepare synthetic ODT cases in the disposable GitDoc VM guest."""
+"""Prepare synthetic PPT, DOCX, DOC and ODT inputs for a disposable VM job.
+
+Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
+The guest app must use the same job-local DOCVERS_DB as this hook. A request
+without a case list selects the PPT and DOCX cases. DOC body comparison and
+native save cases are selected by case ID or group.
+ODT body preview and styled save, PPT comparison and PPT fallback output guard are selected by case ID.
+Each ODT converter audit case requires a separate VM lease.
+PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
+DOCX cases need the staged candidate gitdoc-pdf helper.
+"""
 
 import argparse
 import json
@@ -8,58 +18,171 @@ import re
 import sys
 from tempfile import NamedTemporaryFile
 
-sys.dont_write_bytecode = True
-from odt_cases import AUDIT_CASE, CONVERTER_AUDIT, SERVICE_CONTROL, prepare_cases, requested_cases
-
 ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+
+from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
+from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GROUP as DOC_SAVE_GROUP
+from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER, excluded_actions
+from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
+from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
+from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
+from odt_cases import AUDIT_CASE, CONVERTER_AUDIT, SERVICE_CONTROL
+from odt_cases import prepare_cases as prepare_styled_odt_cases, select_cases as select_styled_odt_cases
+
+DOCX_CASES = {
+    NATIVE: NATIVE,
+    BROWSER: BROWSER,
+    "docx.compare.insert-reflow.native-gui": NATIVE,
+    "docx.compare.insert-reflow.browser-gui": BROWSER,
+}
+# ppt_cases imports the product store, so its case IDs are needed before that import.
+PPT_CASES = (
+    "editor.slides.binary-ppt-text",
+    "editor.slides.binary-ppt-fallback-roundtrip",
+    "editor.slides.binary-ppt-fallback-ambiguous",
+)
+PPT_COMPARE = "compare.legacy-slides"
+PPT_OUTPUT_GUARD = "editor.slides.binary-ppt-fallback-output-guard"
+PPT_VM_CASES = (*PPT_CASES, PPT_COMPARE, PPT_OUTPUT_GUARD)
+DOC_GROUPS = {"compare.doc-body", "compare.doc-body.native", "compare.doc-body.macos.native-display"}
 
 
 def job_path(job, path):
     resolved = (job / path).resolve()
     if job not in resolved.parents:
-        raise ValueError(f"Expected a path inside the disposable QA job: {path}")
+        raise ValueError(f"Path must be inside the disposable QA job: {path}")
     return resolved
 
 
-def write_receipt(path, receipt):
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-    try:
-        temporary.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def prepare(job, request):
-    candidate = request.get("candidate") or request.get("candidate_sha")
-    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
-        raise ValueError("Expected a full candidate SHA in the product QA request")
-    selected = requested_cases(request)
-    database = job_path(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
+def scratch_database(job, path):
+    database = job_path(job, path)
     for suffix in ("-wal", "-shm", "-journal"):
         job_path(job, str(database) + suffix)
-    manifest = job_path(job, "evidence/prepared-fixtures.json")
-    fixture = job_path(job, "inputs/styled-linked-image.odt")
-    trace = job_path(job, "evidence/render.jsonl")
-    if manifest.exists() or fixture.exists():
-        raise ValueError("ODT preparation requires fresh fixture and receipt paths")
+    return database
 
-    # Import the product store only after setting the job-local database.
-    os.environ["DOCVERS_DB"] = str(database)
-    sys.path.insert(0, str(ROOT))
+
+def requested_cases(request):
+    """Return the requested case IDs, or None when the request has no case list."""
+    entries = request.get("case_ids", request.get("cases", request.get("missing_cases")))
+    if entries is None:
+        return None
+    if not isinstance(entries, list):
+        raise ValueError("The QA request must list its case IDs")
+    ids = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            entry = entry.get("id", entry.get("case_id"))
+        if isinstance(entry, str):
+            # Retry lists may append a reason after a colon or a spaced em dash.
+            case_id = re.split(r":|\s+—\s+", entry, maxsplit=1)[0].strip()
+            if case_id:
+                ids.add(case_id)
+                continue
+        raise ValueError("Expected a case ID for each requested case")
+    return ids
+
+
+def select_cases(requested):
+    """Return the selected PPT, DOCX, DOC and ODT recipes in that order."""
+    if requested is None:
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], [], {}
+    ppt = requested.intersection(PPT_VM_CASES)
+    docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
+    doc = [case for case in DOC_CASES if case in requested]
+    if not doc and DOC_GROUPS.intersection(requested):
+        doc = list(DOC_CASES)
+    doc_save = [case for case in DOC_SAVE_CASES if case in requested]
+    if not doc_save and DOC_SAVE_GROUP in requested:
+        doc_save = list(DOC_SAVE_CASES)
+    doc.extend(doc_save)
+    odt = [case for case in ODT_CASES if case in requested]
+    styled_odt = select_styled_odt_cases(requested)
+    if any(case == AUDIT_CASE or case.startswith(f"{AUDIT_CASE}/") for case in styled_odt):
+        if ppt or docx or doc or odt or len(styled_odt) > 1:
+            raise ValueError("Request each ODT converter audit case in its own VM lease")
+    if not (ppt or docx or doc or odt or styled_odt):
+        raise ValueError("The QA request contains no supported PPT, DOCX, DOC or ODT VM cases")
+    return ppt, docx, doc, odt, styled_odt
+
+
+def read_request(path):
+    request = json.loads(path.read_text(encoding="utf-8"))
+    candidate = request.get("candidate") or request.get("candidate_sha")
+    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
+        raise ValueError("Expected a full candidate SHA in the QA request")
+    return request, candidate
+
+
+def write_receipt(path, receipt):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(receipt, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def guest_executable(job, name, *overrides):
+    for key in overrides:
+        if configured := os.environ.get(key):
+            path = Path(configured).resolve(strict=True)
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError(f"{key} must name an executable candidate helper")
+            return str(path)
+    for directory in ("GitDoc VM QA.app/Contents/MacOS", "artifacts"):
+        path = job_path(job, Path(directory) / name)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def prepare_docx(job, receipt, pending):
+    helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
+    if not helper:
+        raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
+    launch_environment = dict(receipt.get("launch_environment", {}))
+    launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+    launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
+    if BROWSER in pending.values():
+        web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
+        if web:
+            launch_environment["DOCVERS_AXUM_BIN"] = web
+
+    trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
+    os.environ.update(DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
+
     import store
+
+    fixtures = job_path(job, "inputs/docx-insert-reflow")
+    fixtures.mkdir(parents=True, exist_ok=True)
+    store.initialize()
+    prepared = prepare_docx_cases(job, fixtures, pending.values())
+    receipt["cases"].update({case: prepared[recipe] for case, recipe in pending.items()})
+    receipt["launch_environment"] = launch_environment
+
+
+def update_workspace(receipt, database):
     from browser_viewer import workspace_info
+
+    workspace = dict(receipt.get("workspace", {}), **workspace_info())
+    workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
+    launch_environment = dict(receipt.get("launch_environment", {}), DOCVERS_DB=str(database))
+    receipt.update(launch_environment=launch_environment, workspace=workspace)
+
+
+def prepare_styled_odt(job, receipt, selected):
     from desktop import bridge
     from odt_edit import NATIVE_TEXT_QA_FIXTURE
 
-    if store.DATABASE != database:
-        raise ValueError("The product store must use the disposable QA database")
-    store.initialize()
-    store.set_desktop_review(False)
-    manifest.parent.mkdir(parents=True, exist_ok=True)
+    fixture = job_path(job, "inputs/styled-linked-image.odt")
+    trace = job_path(job, "evidence/render.jsonl")
     fixture.parent.mkdir(parents=True, exist_ok=True)
-    digest, cases = prepare_cases(job, fixture, selected, bridge)
+    digest, cases = prepare_styled_odt_cases(job, fixture, selected, bridge)
     for case_id, name, output in (
         (AUDIT_CASE, CONVERTER_AUDIT, "odt-service-access.json"),
         (f"{AUDIT_CASE}/{SERVICE_CONTROL}", SERVICE_CONTROL, "odt-service-positive-control.json"),
@@ -74,17 +197,91 @@ def prepare(job, request):
                 verifier = script.with_name("odt_service_evidence.py").resolve(strict=True)
                 recipe["verify_argv"] = [sys.executable, "-B", str(verifier), str(job)]
             cases[case_id][name]["service_recipe"] = recipe
-    workspace = workspace_info()
-    workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
-    write_receipt(manifest, {
-        "candidate": candidate,
-        "status": "prepared",
-        "database": database.relative_to(job).as_posix(),
-        "render_trace": trace.relative_to(job).as_posix(),
-        "launch_env": {NATIVE_TEXT_QA_FIXTURE: digest},
-        "workspace": workspace,
-        "cases": cases,
-    })
+    receipt["cases"].update(cases)
+    receipt["render_trace"] = trace.relative_to(job).as_posix()
+    receipt["launch_env"][NATIVE_TEXT_QA_FIXTURE] = digest
+    receipt["launch_environment"].update(GITDOC_RENDER_TRACE=str(trace), **{NATIVE_TEXT_QA_FIXTURE: digest})
+
+
+def prepare(job, request, candidate):
+    ppt, docx, doc, odt, styled_odt = select_cases(requested_cases(request))
+    manifest = job_path(job, "evidence/prepared-fixtures.json")
+    database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
+    identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
+    receipt = dict(identity, launch_env={}, cases={})
+    if manifest.exists():
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+        previous.setdefault("database", identity["database"])
+        if any(previous.get(key) != value for key, value in identity.items()) or not database.is_file():
+            raise ValueError("The QA job already has a mismatched fixture receipt")
+        receipt.update(previous)
+        if isinstance(receipt["cases"], list):
+            # Older guest receipts listed completed fixtures by title.
+            receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
+    pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
+    doc_save = []
+    for case in doc:
+        if case in DOC_SAVE_CASES:
+            previous_case = receipt["cases"].get(case, {})
+            if (previous_case.get("status") != "prepared"
+                    or (case == DOC_SAVE_EXCLUDED and previous_case.get("runner") != EXCLUDED_RUNNER)):
+                doc_save.append(case)
+            elif case == DOC_SAVE_EXCLUDED:
+                actions = excluded_actions(job)
+                if any(previous_case.get(key) != value for key, value in actions.items()):
+                    previous_case.update(actions)
+                    write_receipt(manifest, receipt)
+    doc = [case for case in doc if case in DOC_CASES]
+    odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
+    styled_odt = {case: names for case, names in styled_odt.items() if case not in receipt["cases"]}
+    if not (ppt or pending or doc or doc_save or odt or styled_odt):
+        return
+
+    database.parent.mkdir(parents=True, exist_ok=True)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    # The store reads its database configuration at import time.
+    os.environ["DOCVERS_DB"] = str(database)
+    sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+    import store
+
+    if store.DATABASE != database:
+        raise ValueError("The product store must use the disposable QA job database")
+
+    # Keep evidence for each completed format when a later preparation fails.
+    if ppt:
+        from ppt_cases import prepare_ppt
+
+        launch_env = prepare_ppt(job, receipt["cases"], ppt)
+        receipt["launch_env"] = dict(receipt["launch_env"], **launch_env)
+        write_receipt(manifest, receipt)
+    if doc:
+        receipt["cases"].update(prepare_doc_cases(store, job, job_path, doc))
+        update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
+    if doc_save:
+        os.environ["GITDOC_RENDER_TRACE"] = str(job_path(job, "evidence/doc-body-save-preparation.jsonl"))
+        receipt["cases"].update(prepare_doc_save_cases(store, job, job_path, doc_save))
+        update_workspace(receipt, database)
+        launch_environment = receipt["launch_environment"]
+        launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        launch_environment[DOC_SAVE_ENV] = "1"
+        receipt["launch_env"][DOC_SAVE_ENV] = "1"
+        write_receipt(manifest, receipt)
+    if odt:
+        store.initialize()
+        receipt["cases"].update(prepare_odt_cases(job, job_path, odt))
+        update_workspace(receipt, database)
+        receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        write_receipt(manifest, receipt)
+    if styled_odt:
+        store.initialize()
+        update_workspace(receipt, database)
+        prepare_styled_odt(job, receipt, styled_odt)
+        write_receipt(manifest, receipt)
+    if pending:
+        prepare_docx(job, receipt, pending)
+        update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
 
 
 def main():
@@ -92,8 +289,7 @@ def main():
     parser.add_argument("job_dir", type=Path)
     parser.add_argument("request", type=Path)
     args = parser.parse_args()
-    job = args.job_dir.resolve(strict=True)
-    prepare(job, json.loads(args.request.read_text(encoding="utf-8")))
+    prepare(args.job_dir.resolve(strict=True), *read_request(args.request))
 
 
 if __name__ == "__main__":

@@ -35,27 +35,14 @@ SCENARIOS = {
 }
 
 
-def requested_cases(request):
-    entries = request.get("case_ids", request.get("cases", request.get("missing_cases", [CASE])))
-    if not isinstance(entries, list):
-        raise ValueError("The product QA request must list its case IDs")
-    ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
-    if any(not isinstance(case, str) or not case.strip() for case in ids):
-        raise ValueError("Expected a case ID for each requested case")
-    # Verification resume entries separate the case ID from its description with a colon or spaced em dash.
-    ids = [case.partition(" — ")[0].partition(":")[0].strip() for case in ids]
+def select_cases(ids):
     supported = {suite: tuple(SCENARIOS) for suite in SUITES}
     supported.update({f"{suite}/{name}": (name,) for suite in SUITES for name in SCENARIOS})
     # Bookmark navigation is checked in both versions of the saved body edit.
     supported.update({f"{suite}/bookmark-navigation": ("body-edit",) for suite in SUITES})
     supported[AUDIT_CASE] = (CONVERTER_AUDIT,)
     supported.update({f"{AUDIT_CASE}/{name}": (name,) for name in AUDIT_CONTROLS})
-    selected = {case: supported[case] for case in ids if case in supported}
-    if not selected:
-        raise ValueError("The product QA request contains no ODT native text-save VM cases")
-    if len(selected) > 1 and any(case == AUDIT_CASE or case.startswith(f"{AUDIT_CASE}/") for case in selected):
-        raise ValueError("Request each ODT converter audit case in its own VM lease")
-    return selected
+    return {case: supported[case] for case in supported if case in ids}
 
 
 def fixture_data():
@@ -147,6 +134,8 @@ def seed_audit_revision(case, bridge):
             os.environ[NATIVE_TEXT_QA_FIXTURE] = previous
 
     current = saved["id"]
+    if saved["status"] == "pending":
+        bridge.review(doc, current, "approve", base, "Prepare the synthetic ODT audit revision")
     history = bridge.detail(doc, branch)["versions"]
     versions = {version["id"]: version for version in history}
     revised = versions[current]
@@ -192,10 +181,10 @@ def converter_audit(case):
             "확인에 실패하면 실패한 단계와 오류를 검증 복구로 보낸다. 이전 임대의 음성 감사 결과는 참고 증거로 남긴다.",
             "두 버전의 캐시 미적중 odt_native_preview(ok, converter none)를 조작 시각과 "
             "previews-v2/odt-native의 해시별 파일로 대조한다. 측정 구간의 convert 이벤트, 외부 변환기 실행과 "
-            "변환 서비스 요청이 각각 0건인지 확인한다. 편집·저장·패키지 증거는 기존 검증에서 가져온다.",
+            "변환 서비스 요청이 각각 0건인지 확인한다. 편집·저장·패키지 증거는 같은 후보와 설치본의 별도 왕복 케이스에서 확보한다.",
             "이 VM에서는 두 버전의 열기·재열기만 실행한다. 테스트 앱과 보조 프로세스를 종료해 이 VM의 OS 감사 영수증을 수집한다. "
-            "서비스 양성 대조는 같은 감사 구성의 별도 VM 작업으로 실행한다. "
-            "이 카드의 기존 DOCX와 OS 감사 통과 증거를 재사용한다. 서비스는 별도 작업에서 같은 기록기 해시, "
+            "DOCX와 서비스 양성 대조는 같은 후보·설치본·감사 구성의 별도 VM 작업에서 각각 실행한다. "
+            "서비스는 별도 작업에서 같은 기록기 해시, "
             "원본·저장본 해시, 정상 종료와 positive_control.status=observed를 확인해야 0건으로 판정할 수 있다. "
             "other 요청은 렌더러 추적과 대조하고 변환 요청인지 확인할 수 없으면 서비스 판정을 보류한다. "
             "서비스 영수증은 worker/os-exec-audit.json과 별도로 판정한다.",
@@ -286,7 +275,7 @@ def scenario(job, name, fixture, bridge):
         input_action = f'본문 편집 → 찾기·바꾸기에서 찾을 문구 “{edit["find"]}”, 바꿀 문구 “{edit["replacement"]}”를 입력한다.'
 
     qualification = (
-        f"launch_env에서 {NATIVE_TEXT_QA_FIXTURE}를 제거한 환경으로 설치 앱을 새로 실행한다."
+        f"설치 앱을 새로 실행할 때 시작 환경에서 unset_environment의 {NATIVE_TEXT_QA_FIXTURE}를 제거한다."
         if unqualified else "launch_env를 적용해 설치 앱을 실행한다."
     )
     actions = [
@@ -306,6 +295,7 @@ def scenario(job, name, fixture, bridge):
                "reader_preview": "odt_native_preview"}
     if allowed:
         actions.extend([
+            "작업 공간에서 검토가 켜져 있으면 이 합성 문서의 수정안을 승인하고 새 버전 ID를 기록한다.",
             "문서함으로 돌아간 뒤 버전 목록에서 새 버전과 시작 버전을 각각 다시 연다. "
             f"새 버전의 본문 편집에서 “{AFTER}”를 확인하고, 내장 읽기 화면에서 두 버전의 같은 요소를 대조한다.",
             "두 버전의 읽기 화면을 각각 200%로 확대하고 제목을 화면 밖으로 스크롤한 뒤 ‘제목으로 이동’을 클릭한다. "
@@ -337,7 +327,12 @@ def prepare_cases(job, path, selected, bridge):
     from odt_edit import CONTENT
 
     data = fixture_data()
-    path.write_bytes(data)
+    try:
+        with path.open("xb") as fixture_file:
+            fixture_file.write(data)
+    except FileExistsError:
+        if path.read_bytes() != data:
+            raise ValueError(f"Existing synthetic ODT differs: {path.relative_to(job)}")
     digest = sha256(data).hexdigest()
     with ZipFile(BytesIO(data)) as package:
         fixture = {

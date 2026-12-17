@@ -216,6 +216,31 @@ async function run(config) {
     await page.locator('#changes-dialog[open]').waitFor();
     await page.keyboard.press('Escape');
 
+    // The text moved to page 2 remains outside both navigation and the overlay.
+    await page.goto(config.origin + config.routes.reflow);
+    await readyPage(page);
+    const reflow = page.locator('.paper-row[data-page-number="1"]');
+    await reflow.locator('.viewer-overlay:visible').waitFor();
+    assert.equal(await reflow.locator('.viewer-overlay:visible').count(), 1);
+    for (const [direction, order, text] of [['next', 1, 'ADD1'], ['next', 2, 'ADD2'], ['previous', 1, 'ADD1']]) {
+      await page.locator(`[data-${direction}-change]`).click();
+      await page.waitForFunction(order => document.querySelector('[data-change-position]').textContent ===
+        `이 페이지의 변경 ${order} / 2`, order);
+      await page.locator('.reader-more summary').click();
+      await page.locator('[data-edit-location]').click();
+      await page.waitForFunction(() => document.querySelector('[data-edit-location]').textContent === '위치 복사됨');
+      const location = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+      assert.equal(location.selected_text, text);
+      assert.equal(location.comparison_side, 'target');
+      assert.equal(location.page, 1);
+      assert.equal(location.end.offset_utf16 - location.start.offset_utf16, text.length);
+      await page.locator('.reader-more summary').click();
+    }
+    await page.locator('[data-page]').fill('2');
+    await page.locator('[data-page]').press('Enter');
+    await page.locator('.paper-row[data-page-number="2"] img').waitFor();
+    assert.equal(await page.locator('.paper-row[data-page-number="2"] .viewer-overlay:visible').count(), 0);
+
     const phone = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
     const mobile = await phone.newPage();
     const touch = await phone.newCDPSession(mobile);
