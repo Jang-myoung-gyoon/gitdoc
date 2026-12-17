@@ -3,12 +3,17 @@
 from office_oxide import Document, OfficeOxideError, ParseOptions
 
 
-def doc_body_lines(data):
-    """Read the Word 97–2003 main text in source order."""
+def doc_body_text(data):
+    """Read the Word 97–2003 main text without altering its whitespace."""
     with Document.from_bytes(data, "doc", options=ParseOptions(strict=True)) as document:
         if document.format != "doc":
             raise OfficeOxideError("Expected a binary DOC document")
-        text = document.plain_text()
+        return document.plain_text()
+
+
+def doc_body_lines(data):
+    """Read the Word 97–2003 main text in source order."""
+    text = doc_body_text(data)
     return [] if text == "\n" else text.splitlines()
 
 

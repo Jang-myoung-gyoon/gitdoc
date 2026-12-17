@@ -9,6 +9,8 @@ from pathlib import Path
 from threading import BoundedSemaphore
 from xml.etree import ElementTree as ET
 
+import render_trace
+
 
 BUNDLED_BIN = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override"
 WORKERS = BoundedSemaphore(2)
@@ -74,6 +76,7 @@ def macos_office_socket(profile_url):
 
 
 def run_office_converter(command, args, profile, cwd, env=None, *, timeout=CONVERTER_TIMEOUT):
+    render_trace.record("office_converter_called", 0, converter="soffice")
     if sys.platform == "darwin":
         profile_url = profile.resolve().as_uri()
         macos_socket = macos_office_socket(profile_url)

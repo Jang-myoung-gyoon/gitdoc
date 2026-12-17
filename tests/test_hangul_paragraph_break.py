@@ -251,7 +251,10 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                 redone = canvas.page(number=1, operation="redo")
                 self.assertEqual(current("redo")[:3], (expected, 4, 0))
                 with self.subTest(stage="redo caret"):
-                    self.assertEqual(redone.get("hangul_selection"), [0, 0])
+                    self.assertEqual(
+                        (redone.get("selected"), redone.get("hangul_selection")),
+                        ({"id": hwp_id(0, 2)}, [0, 0]),
+                    )
                 canvas.page(number=1, operation="redo")
 
                 # Enter at a paragraph end leaves the caret in an empty paragraph.

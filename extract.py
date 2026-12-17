@@ -429,6 +429,12 @@ def extract(extension, data):
         finally:
             workbook.release_resources()
     else:
+        if extension == "doc":
+            from gitdoc.adapters.documents.native_doc_body import qa_enabled, read_body
+
+            if qa_enabled():
+                yield from read_body(data).splitlines()
+                return
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             source = folder / f"document.{extension}"
