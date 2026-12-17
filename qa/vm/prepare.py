@@ -182,6 +182,35 @@ def prepare_hwp_page_count(job):
     }
 
 
+def prepare_narrow_print_hwp(job):
+    from browser_scroll_fixtures import generate_pair, make_hwp, seed_pair
+    from store import initialize
+
+    title = ("아주 긴 한글 문서 제목에서 확정 버전과 파일 이름 표시를 확인 " * 2).strip()
+    inputs = job_path(job, "inputs/web-viewer-print/narrow-hwp")
+    inputs.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=inputs) as staging:
+        a, b, pages = generate_pair(Path(staging), "hwp", make_hwp, title)
+        paths = [source.replace(inputs / source.name) for source in (a, b)]
+    initialize()
+    base, compare, target = seed_pair(*paths, title)
+    return {
+        "a": base, "compare": compare, "b": target,
+        "title": title, "filenames": [path.name for path in paths],
+        "files": [path.relative_to(job).as_posix() for path in paths],
+        "pages": pages, "viewport": {"width": 640, "height": 420},
+        "steps": [
+            "Open the HWP comparison at 640 × 420 CSS px. Check that the fixed toolbar fits on one row, "
+            "the title and revised filename are visible in it, and 더보기 is reachable by keyboard.",
+            "With 더보기 focused, press Enter to open it. Compare the complete title and revised filename "
+            "shown there with title and filenames[1] in this receipt. Record the current reading position.",
+            "From 더보기 press Tab and confirm focus is on 인쇄. Press Enter and verify 인쇄할 버전 선택 opens "
+            "with 기준본 and 수정본. Press Escape and verify the chooser closes, focus returns to 인쇄 in "
+            "더보기, and the reading position is unchanged.",
+        ],
+    }
+
+
 def prepare_print(job, pending, previous):
     from browser_scroll_fixtures import PRINT_FRAME_INSET_PT, generate_pair, make_hwp, make_pdf, make_print_sheet, seed_pair
     from store import database, initialize
@@ -293,6 +322,7 @@ PRINT_STEPS = {
         "and that A1 is wider than the prior 37.76 pt. Then print page 2 only and verify the selection.",
     ],
     PRINT_CONTROLS: [
+        "If the PDF width checks already passed, use only the narrow_hwp steps below for the remaining HWP check.",
         "Open PDF A and switch to B. Confirm the system preview stays closed until Print is activated. "
         "On PDF B, scroll to page 4. Open More and check that the help describes the system paper settings and "
         "the option to preserve source paper dimensions, orientation and margins. At 1280px use toolbar Print. "
@@ -304,6 +334,7 @@ PRINT_STEPS = {
         "and after cancelling the system preview. Record the marker and viewport coordinates and active page. "
         "Check focus returns to toolbar Print at 1280px and to More at 375px and 390px. Then scroll manually "
         "and confirm the document moves normally.",
+        "Use narrow_hwp for the 640 × 420 comparison, including the expected full title and filenames.",
     ],
     PRINT_ERRORS: [
         "On the unsupported-format fixture, click Print and check the reason, enabled controls and absence of a system preview.",
@@ -328,6 +359,8 @@ def prepare_print_cases(job, cases, selected):
     evidence = cases.get(PRINT_CASE, {})
     if outputs.difference(evidence):
         evidence = prepare_print(job, outputs, evidence)
+    if PRINT_CONTROLS in outputs and "narrow_hwp" not in evidence[PRINT_CONTROLS]:
+        evidence[PRINT_CONTROLS]["narrow_hwp"] = prepare_narrow_print_hwp(job)
     cases[PRINT_CASE] = evidence
     if PRINT_ERRORS in outputs:
         failure = evidence[PRINT_ERRORS]
@@ -343,11 +376,14 @@ def prepare_print_cases(job, cases, selected):
     shared = {**evidence, **cases.get(PENDING_CONTROLS, {})}
     for key in sorted(outputs):
         action = dict(evidence[key], steps=PRINT_STEPS[key])
+        case_id = f"{PRINT_CASE}.{key}"
         if key == PRINT_CONTROLS:
             action.update(minimum_document_viewport_ratio=0.9, scroll_owners=1)
+            # Refresh receipts that already have the PDF controls evidence.
+            cases.setdefault(case_id, {}).update(action)
         if key == PRINT_ERRORS:
             action.update(safari_failure="image decode", expected_message="인쇄할 수 없습니다. 6쪽을 렌더링할 수 없습니다.")
-        shared[key] = cases.setdefault(f"{PRINT_CASE}.{key}", action)
+        shared[key] = cases.setdefault(case_id, action)
     shared["steps"] = [step for key, steps in PRINT_STEPS.items() if f"{PRINT_CASE}.{key}" in cases for step in steps]
     cases[PENDING_CONTROLS] = shared
 
@@ -479,6 +515,9 @@ def prepare(job, request, candidate):
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
     pending_odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
     pending_print = printing.difference(receipt["cases"])
+    controls_case = f"{PRINT_CASE}.{PRINT_CONTROLS}"
+    if controls_case in printing and "narrow_hwp" not in receipt["cases"].get(controls_case, {}):
+        pending_print.add(controls_case)
     error_case = f"{PRINT_CASE}.{PRINT_ERRORS}"
     if error_case in printing and error_case not in pending_print:
         script = receipt["cases"][error_case]["safari_console_action"]

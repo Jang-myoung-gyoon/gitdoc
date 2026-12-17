@@ -434,6 +434,50 @@ class PrepareTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 4)
 
     @unittest.skipUnless(os.environ.get("DOCVERS_RHWP"), "Set DOCVERS_RHWP to the candidate HWP converter")
+    def test_print_controls_retry_adds_long_korean_hwp_to_an_existing_receipt(self):
+        pdf, controls = (f"{PRINT_CASE}.{name}" for name in ("pdf-output", "controls-and-cancel"))
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [pdf]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        previous = self.read_receipt()
+        pdf_evidence = previous["cases"][pdf]
+        legacy_controls = {"route": pdf_evidence["b"], "viewport_widths": [1280, 375, 390], "start_page": 4}
+        previous["cases"][PRINT_CASE]["controls-and-cancel"] = legacy_controls
+        previous["cases"][controls] = legacy_controls
+        manifest = self.job / "evidence/prepared-fixtures.json"
+        manifest.write_text(json.dumps(previous), encoding="utf-8")
+
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [controls]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        case = receipt["cases"][controls]
+        hwp = case["narrow_hwp"]
+        self.assertEqual(hwp["viewport"], {"width": 640, "height": 420})
+        self.assertGreaterEqual(len([char for char in hwp["title"] if "가" <= char <= "힣"]), 40)
+        self.assertEqual(hwp["filenames"], [f"{hwp['title']} {label}.hwp" for label in ("원본", "수정본")])
+        self.assertEqual(receipt["cases"][PENDING_CONTROLS]["controls-and-cancel"], case)
+        self.assertEqual(receipt["cases"][pdf], pdf_evidence)
+        self.assertEqual(receipt["launch_env"], {})
+
+        compare = urlsplit(hwp["compare"])
+        document = int(compare.path.split("/")[-2])
+        ids = [parse_qs(urlsplit(hwp[side]).query)["version"][0] for side in ("a", "b")]
+        self.assertEqual(parse_qs(compare.query), {"base": ids[:1], "target": ids[1:]})
+        with store.database(readonly=True) as db:
+            self.assertEqual(store.find_document(db, document)["title"], hwp["title"])
+            for version, filename, path in zip(ids, hwp["filenames"], hwp["files"], strict=True):
+                stored = store.find_version(db, document, int(version), "filename, extension, content")
+                self.assertEqual(stored["filename"], filename)
+                self.assertEqual(stored["extension"], "hwp")
+                self.assertEqual(stored["content"], (self.job / path).read_bytes())
+
+        published = manifest.stat().st_mtime_ns
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(manifest.stat().st_mtime_ns, published)
+
+    @unittest.skipUnless(os.environ.get("DOCVERS_RHWP"), "Set DOCVERS_RHWP to the candidate HWP converter")
     def test_guest_hook_prepares_print_routes_in_the_ppt_and_doc_workspace(self):
         self.request.write_text(json.dumps({
             "candidate": CANDIDATE, "cases": [NATIVE, "compare.doc-body", PRINT_CASE],
