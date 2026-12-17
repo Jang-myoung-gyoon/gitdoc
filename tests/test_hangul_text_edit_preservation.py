@@ -205,7 +205,8 @@ def wrapped_suffix_differences(before, after, roi, dx, dy):
 
     old_glyphs, old_underline = split_colored_ink(before)
     nominal_y = round(dy)
-    new_glyphs, new_underline = split_colored_ink(crop_at(nominal_y))
+    nominal_crop = crop_at(nominal_y)
+    new_glyphs, new_underline = split_colored_ink(nominal_crop)
     glyph_delta = pixel_differences(old_glyphs, new_glyphs)
     glyph_y = nominal_y
     # Skia samples the glyph baseline and draws the underline separately.
@@ -218,38 +219,58 @@ def wrapped_suffix_differences(before, after, roi, dx, dy):
         alternate_delta = pixel_differences(old_glyphs, alternate_glyphs)
         if alternate_delta[0] < glyph_delta[0]:
             glyph_delta, glyph_y = alternate_delta, alternate_y
+    # Keep the original whole-crop score when both layers share an origin.
+    if glyph_y == nominal_y:
+        return pixel_differences(before, nominal_crop), glyph_y
     underline_delta = pixel_differences(old_underline, new_underline)
     return tuple(a + b for a, b in zip(glyph_delta, underline_delta, strict=True)), glyph_y
 
 
 class WrappedSuffixRegistrationTests(unittest.TestCase):
     def test_only_a_shared_baseline_snap_is_corrected(self):
-        def raster(glyph_y, underline_y, *, second_offset=0, underline=True):
+        def raster(glyph_y, underline_y, *, second_offset=0, color="#AF2030"):
             image = Image.new("RGB", (64, 64), "white")
             draw = ImageDraw.Draw(image)
-            draw.rectangle((4, glyph_y, 13, glyph_y + 9), fill="#AF2030")
-            draw.rectangle((19, glyph_y + second_offset, 28, glyph_y + 9 + second_offset), fill="#AF2030")
-            if underline:
+            for y in (glyph_y, glyph_y + 4, glyph_y + 8):
+                draw.rectangle((4, y, 13, y + 1), fill=color)
+                second_y = y + second_offset
+                draw.rectangle((19, second_y, 28, second_y + 1), fill=color)
+            if underline_y is not None:
                 draw.rectangle((4, underline_y, 38, underline_y + 1), fill="black")
             return image
 
         roi = (0, 0, 48, 24)
         before = raster(4, 19).crop(roi)
-        after = raster(23, 39)
-        self.assertGreater(pixel_differences(before, after.crop((0, 20, 48, 44)))[0], 0)
-        (rgb, mask_delta, mask_union), glyph_y = wrapped_suffix_differences(before, after, roi, 0, 19.92)
-        self.assertEqual((rgb, mask_delta, glyph_y), (0, 0, 19))
-        self.assertGreater(mask_union, 0)
-
         old_ink = sum(765 - sum(rgb) for rgb in before.get_flattened_data())
+        for dy, glyph_y, underline_y in ((19.92, 23, 39), (19.08, 24, 38)):
+            with self.subTest(dy=dy):
+                after = raster(glyph_y, underline_y)
+                offset = round(dy)
+                rigid_crop = after.crop((0, offset, 48, offset + 24))
+                self.assertGreater(pixel_differences(before, rigid_crop)[0] / old_ink, .20)
+                (rgb, mask_delta, mask_union), applied_y = wrapped_suffix_differences(before, after, roi, 0, dy)
+                self.assertEqual((rgb, mask_delta, applied_y), (0, 0, glyph_y - 4))
+                self.assertGreater(mask_union, 0)
+
+        nominal = raster(24, 39, color="#30AF20")
+        self.assertEqual(wrapped_suffix_differences(before, nominal, roi, 0, 19.92),
+                         (pixel_differences(before, nominal.crop((0, 20, 48, 44))), 20))
+
         for label, changed in (
             ("one glyph moves independently", raster(23, 39, second_offset=3)),
             ("all glyphs move beyond the snap", raster(22, 39)),
-            ("underline disappears", raster(23, 39, underline=False)),
+            ("underline moves with the snapped glyphs", raster(23, 38)),
+            ("underline disappears", raster(23, None)),
         ):
             with self.subTest(case=label):
                 (rgb, mask_delta, mask_union), _ = wrapped_suffix_differences(before, changed, roi, 0, 19.92)
                 self.assertTrue(rgb / old_ink >= .20 or mask_delta / mask_union >= .12)
+
+        (rgb, mask_delta, _), _ = wrapped_suffix_differences(
+            before, raster(23, 39, color="#30AF20"), roi, 0, 19.92,
+        )
+        self.assertGreaterEqual(rgb / old_ink, .20)
+        self.assertEqual(mask_delta, 0)
 
 
 class HangulRangePreservationTests(unittest.TestCase):
@@ -422,11 +443,11 @@ class HangulRangePreservationTests(unittest.TestCase):
                         old_crop, after, roi, round(dx), dy,
                     )
                     registration = (f" glyph y={glyph_y}, underline y={round(dy)},"
-                                    f" nominal RGB/ink={raw_rgb / old_ink:.3f},")
+                                    f" nominal RGB/ink={raw_rgb / old_ink:.6f},")
                 rgb_error = rgb / old_ink
                 mask_error = mask_delta / mask_union
                 print(f"{extension}: {label} translation=({dx:.2f},{dy:.2f}){registration}"
-                      f" RGB/ink difference={rgb_error:.3f}, mask difference={mask_error:.3f}")
+                      f" RGB/ink difference={rgb_error:.6f}, mask difference={mask_error:.6f}")
                 self.assertLess(rgb_error, max_rgb_error)
                 self.assertLess(mask_error, .12)
                 # The continuous underline must survive independently of the letter pixels.
