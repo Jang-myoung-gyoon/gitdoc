@@ -21,7 +21,7 @@ from extract import matches_format
 from mcp_server import get_preview_info, register_document, render_document_page
 from page_text import embedded_text
 from preview import PreviewError, page_dimensions, preview_path, rhwp_command
-from text_pixel_checkpoint import pixel_checkpoint
+from qa.engine_contracts.text_pixel_checkpoint import pixel_checkpoint
 from workflow import review_revision
 
 

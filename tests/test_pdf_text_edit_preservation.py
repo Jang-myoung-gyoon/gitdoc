@@ -18,7 +18,7 @@ from pdf_objects import text_form
 from pdf_text_edit import pdf_text_targets, render
 import store
 from qa.engine_contracts.document_repository import document_repository
-from text_pixel_checkpoint import pixel_checkpoint, region
+from qa.engine_contracts.text_pixel_checkpoint import pixel_checkpoint, region
 
 
 def sample(*, paragraph=False, near_page_end=False):

@@ -25,7 +25,7 @@ from page_text import embedded_text
 from preview import preview_path
 import store
 from qa.engine_contracts.document_repository import document_repository
-from text_pixel_checkpoint import centered_line_offset, pixel_checkpoint
+from qa.engine_contracts.text_pixel_checkpoint import centered_line_offset, pixel_checkpoint
 
 
 def reopen_canvas_file(canvas, source, doc, version):

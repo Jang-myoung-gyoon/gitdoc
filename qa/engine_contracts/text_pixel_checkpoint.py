@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 import tempfile
 
-from PIL import ImageChops
+from PIL import Image, ImageChops
+
+
+INK_MASK_LIMIT = .12
 
 
 def region(boxes, size):
@@ -85,3 +88,56 @@ def centered_line_offset(before, after, size):
                                               for value, shift in zip(offsets(a, b), expected)):
                 raise ValueError(f"Centered line changed relative glyph geometry: {old[0]!r}")
     return round(dx * size[0]), round(dy * size[1])
+
+
+def native_pixels(response):
+    frame = response["native_frame"]
+    if (frame["revision"], frame["page"]) != (response["edit_digest"], response["page"]):
+        raise AssertionError("Native raster and glyph geometry must share the same revision and page")
+    return Image.frombytes("RGBA", (frame["width"], frame["height"]),
+                           Path(frame["path"]).read_bytes()).convert("RGB")
+
+
+def pixel_differences(before, after):
+    delta = ImageChops.difference(before, after)
+    rgb = sum(map(sum, delta.get_flattened_data()))
+    old_mask, new_mask = ([min(pixel) < 185 for pixel in crop.get_flattened_data()]
+                          for crop in (before, after))
+    return (rgb, sum(a != b for a, b in zip(old_mask, new_mask, strict=True)),
+            sum(a or b for a, b in zip(old_mask, new_mask, strict=True)))
+
+
+def split_colored_ink(crop):
+    red, green, blue = crop.split()
+    chroma = ImageChops.lighter(ImageChops.difference(red, green), ImageChops.difference(green, blue))
+    mask = chroma.point([0] + [255] * 255)
+    white = Image.new("RGB", crop.size, "white")
+    return Image.composite(crop, white, mask), Image.composite(white, crop, mask)
+
+
+def wrapped_suffix_differences(before, after, roi, dx, dy):
+    """Compare the fixture's colored glyphs and black underline at their raster origins."""
+    def crop_at(y):
+        left, top, right, bottom = roi
+        return after.crop((left + dx, top + y, right + dx, bottom + y))
+
+    old_glyphs, old_underline = split_colored_ink(before)
+    nominal_y = round(dy)
+    nominal_crop = crop_at(nominal_y)
+    new_glyphs, new_underline = split_colored_ink(nominal_crop)
+    _, nominal_mismatch, nominal_union = pixel_differences(old_glyphs, new_glyphs)
+    alternate_y = math.floor(dy) if nominal_y == math.ceil(dy) else math.ceil(dy)
+    if alternate_y == nominal_y or nominal_mismatch <= INK_MASK_LIMIT * nominal_union:
+        return pixel_differences(before, nominal_crop), nominal_y
+
+    # Skia samples the glyph baseline and draws the underline separately.
+    # Snapping each frame's baseline can produce either adjacent integer
+    # displacement. Require the alternate alignment to explain the glyph
+    # coverage on its own. The underline stays on the layout-predicted grid.
+    alternate_glyphs, _ = split_colored_ink(crop_at(alternate_y))
+    glyph_delta = pixel_differences(old_glyphs, alternate_glyphs)
+    _, alternate_mismatch, alternate_union = glyph_delta
+    if alternate_mismatch >= INK_MASK_LIMIT * alternate_union:
+        return pixel_differences(before, nominal_crop), nominal_y
+    underline_delta = pixel_differences(old_underline, new_underline)
+    return tuple(a + b for a, b in zip(glyph_delta, underline_delta, strict=True)), alternate_y
