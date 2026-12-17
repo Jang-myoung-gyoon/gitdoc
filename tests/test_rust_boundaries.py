@@ -66,7 +66,7 @@ CRATES = (
         **dict.fromkeys(("src/main.rs", "build.rs", "src/screen.rs", "src/presentation.rs",
                          "src/presentation", "src/worksheet.rs", "src/office_editor.rs",
                          "src/worksheet_integration.rs", "src/worksheet_roundtrip_qa.rs",
-                         "src/text_pixel_qa.rs", "src/hangul_saved_qa.rs"), "entrypoints"),
+                         "src/text_pixel_qa.rs", "src/hangul_saved_qa.rs", "src/doc_body_qa.rs"), "entrypoints"),
         **dict.fromkeys(("src/agent_setup.rs", "src/bridge.rs", "src/bug_report.rs", "src/editor_fonts.rs",
                          "src/pages.rs", "src/paper_text.rs", "src/pdf_objects.rs", "src/pdf_text_tools.rs",
                          "src/printing.rs", "src/updates.rs", "src/ime_reset.rs"), "adapters"),

@@ -1,7 +1,10 @@
 """Enter splits Hangul body paragraphs in the source format; Shift+Enter keeps a line break."""
 
 import io
+from pathlib import Path
+from subprocess import CalledProcessError
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from lxml import etree
@@ -11,6 +14,10 @@ from desktop.hangul_paragraphs import (
     BREAK_MISMATCH, BREAK_UNSUPPORTED, blank_paragraphs, section_structure, sections,
     split_hwpx, split_plan, verify_split,
 )
+from extract import extract_for_version
+from gitdoc.domain.comparison import text_diff
+import preview
+import render_trace
 
 SECTION = "Contents/section0.xml"
 SECTION_TAG = "{http://www.hancom.co.kr/hwpml/2011/section}sec"
@@ -119,6 +126,54 @@ class SplitStructureTests(unittest.TestCase):
                 operation()
             self.assertEqual(str(raised.exception), BREAK_UNSUPPORTED)
         self.assertEqual(output.getvalue(), protected)
+
+
+class ParagraphExtractionTests(unittest.TestCase):
+    def test_shift_enter_text_diff_keeps_both_markers(self):
+        upper = ("0", [("0", "Upper guard 012")])
+        lower = ("0", [("0", "Lower guard 890")])
+        mixed = ("0", [("0", "가A12 mixed 한글 "), ("1", "Z89")])
+        broken = ("0", [("0", "가A12 mixed 한글 "), ("1", "\nZ89")])
+        source, source_note = extract_for_version("hwpx", package([upper, mixed, lower, mixed]))
+        saved, saved_note = extract_for_version("hwpx", package([upper, broken, lower, mixed]))
+        self.assertEqual((source_note, saved_note), ("", ""))
+        self.assertEqual(source, "Upper guard 012\n가A12 mixed 한글 Z89\nLower guard 890\n가A12 mixed 한글 Z89")
+        self.assertEqual(saved, source.replace("한글 Z89", "한글\nZ89", 1))
+        rows, truncated = text_diff(source, saved)
+        self.assertFalse(truncated)
+        self.assertEqual(rows[1:], [" Upper guard 012", "-가A12 mixed 한글 Z89", "+가A12 mixed 한글",
+                                    "+Z89", " Lower guard 890", " 가A12 mixed 한글 Z89"])
+
+    def test_hwp_fallback_preserves_inline_text_tail_and_records_extraction_backends(self):
+        original = "가A12 mixed 한글 Z89"
+        converted = package([
+            ("0", [("1", "한mixed 한글 \nZ89")]),
+            ("0", [("1", original)]),
+        ])
+        binary = b"synthetic HWP sent to the converter double"
+
+        def export_hwpx(command, folder, *, env):
+            self.assertEqual(command, ["synthetic-rhwp", "export-hwpx", str(folder / "document.hwp"),
+                                       str(folder / "document.hwpx")])
+            self.assertEqual(Path(command[2]).read_bytes(), binary)
+            self.assertEqual(env["RHWP_WEBFONT_OFFLINE"], "1")
+            Path(command[3]).write_bytes(converted)
+
+        render_trace.events(clear=True)
+        self.addCleanup(render_trace.events, clear=True)
+        with patch("extract.subprocess.run", side_effect=CalledProcessError(1, "hwp5txt")), \
+                patch.object(preview, "rhwp_command", return_value="synthetic-rhwp"), \
+                patch.object(preview, "run_converter", side_effect=export_hwpx) as convert, \
+                render_trace.request("deck_save"):
+            self.assertEqual(extract_for_version("hwp", binary), (f"한mixed 한글\nZ89\n{original}", ""))
+
+        convert.assert_called_once()
+        pyhwp, rhwp, request = render_trace.events()
+        self.assertEqual([(event["name"], event["backend"], event["ok"]) for event in (pyhwp, rhwp)],
+                         [("hwp_text_converter", "pyhwp", False), ("hwp_text_converter", "rhwp", True)])
+        for event in (pyhwp, rhwp):
+            self.assertEqual(set(event), {"name", "request", "ms", "end_wall_ms", "backend", "ok"})
+            self.assertEqual(event["request"], request["request"])
 
 
 if __name__ == "__main__":

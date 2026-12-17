@@ -277,6 +277,9 @@ jobs:
             qa.engine_contracts.hangul_native.test_layout_native_entrypoints.NativeEntrypointParityTests.test_native_worker_contract \
             qa.engine_contracts.hangul_regressions.test_hangul_native_draft -v \
             2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/contract.log"
+          python -B -m unittest \
+            qa.engine_contracts.hangul_regressions.test_hangul_rendered_text -v \
+            2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/character-preservation.log"
       - if: always()
         uses: actions/upload-artifact@v4
         with:

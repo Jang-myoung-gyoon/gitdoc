@@ -8,19 +8,19 @@ from lxml import etree
 
 from desktop.hangul_format import HANGUL, format_paragraph, set_text_with_breaks
 from desktop.hangul_paragraphs import section_structure, sections
+from qa.engine_contracts.document_repository import document_repository
 from test_hangul_paragraph_break import SECTION
 
 
 class DesktopParagraphBreakTests(unittest.TestCase):
     def test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx(self):
         from blank_documents import blank_hangul
-        from desktop.bridge import CanvasSession, detail, register, save_file
+        from desktop.bridge import CanvasSession, content, detail, register, save_file, versions
         from desktop.exporting import convert_format
         from desktop.paged_editor import hangul_xml, hwp_id, hwp_paragraphs
         from editing import open_package, parse_part, rewrite_package
         from preview import PreviewError, rhwp_command
         import store
-        from qa.engine_contracts.document_repository import document_repository
 
         try:
             rhwp_command(require_current=True)
@@ -45,7 +45,7 @@ class DesktopParagraphBreakTests(unittest.TestCase):
         def structure(path):
             xml = hangul_xml(path)
             header, roots = sections(xml)
-            chars, controls, _ = section_structure(header, roots[0])
+            chars, _, _ = section_structure(header, roots[0])
             with open_package(xml) as archive:
                 section = parse_part(archive, SECTION)
             texts = [text for _, text in sorted(hwp_paragraphs(xml))]
@@ -120,7 +120,10 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                 redone = canvas.page(number=1, operation="redo")
                 self.assertEqual(current("redo")[:3], (expected, 4, 0))
                 with self.subTest(stage="redo caret"):
-                    self.assertEqual(redone.get("hangul_selection"), [0, 0])
+                    self.assertEqual(
+                        (redone.get("selected"), redone.get("hangul_selection")),
+                        ({"id": hwp_id(0, 2)}, [0, 0]),
+                    )
                 canvas.page(number=1, operation="redo")
 
                 # Enter at a paragraph end leaves the caret in an empty paragraph.
@@ -140,11 +143,16 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                 self.assertEqual(current("soft-break")[:3], (final, 5, 1))
 
                 version = canvas.save(f"Synthetic paragraph break {extension}", 1)
+                saved = versions(doc, [version["id"]], text=True)[0]
+                expected_text = "\n".join(line.strip() for line in "\n".join(final).splitlines() if line.strip())
+                self.assertEqual(saved["extracted"], expected_text)
+                self.assertEqual(content(doc, base), original)
                 exported = folder / f"saved.{extension}"
                 save_file(doc, version["id"], str(exported), extension, overwrite=False)
                 self.assertEqual(structure(exported)[:3], (final, 5, 1))
                 imported = register(str(exported), f"Reopened paragraph break {extension}")
                 head = detail(imported, "main")["branch"]["head_id"]
+                self.assertEqual(versions(imported, [head], text=True)[0]["extracted"], expected_text)
                 reopened = canvas.open(imported, "main", head, 1)
                 self.assertEqual(canvas.extension, extension)
                 ids = {obj["text"]: obj["id"] for obj in reopened["objects"]}

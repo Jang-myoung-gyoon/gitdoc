@@ -2,14 +2,15 @@
 
 Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
-without a case list selects the PPT and DOCX cases. DOC body comparison cases
-are selected by case ID or group.
-The PPT comparison and fallback output guard are selected by case ID.
-ODT body preview cases are selected by case ID.
+without a case list selects the PPT and DOCX cases. DOC body comparison and
+native save cases are selected by case ID or group.
+ODT body preview, PPT comparison and PPT fallback output guard are selected by case ID.
+HWP and HWPX paragraph-break cases are selected by case ID and use guest rhwp
+to reconstruct their inputs when needed. The HWP CLI case stages its conversion
+input so export and extraction run during case execution.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 The DOCX browser preflight needs the staged candidate gitdoc-pdf helper.
 The native DOCX recipe also uses that helper when it is available.
-Hangul paragraph-break cases reuse the guest originals or generate them with rhwp.
 """
 
 import argparse
@@ -25,6 +26,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 
 from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
+from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GROUP as DOC_SAVE_GROUP
+from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER, excluded_actions
+from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
 from hangul_paragraph_cases import CASES as HANGUL_CASES, prepare_case as prepare_hangul_case
 from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
@@ -92,6 +96,10 @@ def select_cases(requested):
     doc = [case for case in DOC_CASES if case in requested]
     if not doc and DOC_GROUPS.intersection(requested):
         doc = list(DOC_CASES)
+    doc_save = [case for case in DOC_SAVE_CASES if case in requested]
+    if not doc_save and DOC_SAVE_GROUP in requested:
+        doc_save = list(DOC_SAVE_CASES)
+    doc.extend(doc_save)
     odt = [case for case in ODT_CASES if case in requested]
     hangul = [case for case in HANGUL_CASES if case in requested]
     if not (ppt or docx or doc or odt or hangul):
@@ -164,9 +172,9 @@ def prepare_docx(job, receipt, pending):
 
 def configure_rhwp(job):
     helper = guest_executable(job, "rhwp", "DOCVERS_RHWP")
-    if not helper:
-        raise ValueError("Generating the synthetic Hangul originals requires the staged candidate rhwp helper")
-    os.environ["DOCVERS_RHWP"] = helper
+    if helper:
+        os.environ["DOCVERS_RHWP"] = helper
+    return helper
 
 
 def update_workspace(receipt, database):
@@ -194,9 +202,22 @@ def prepare(job, request, candidate):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
+    doc_save = []
+    for case in doc:
+        if case in DOC_SAVE_CASES:
+            previous_case = receipt["cases"].get(case, {})
+            if (previous_case.get("status") != "prepared"
+                    or (case == DOC_SAVE_EXCLUDED and previous_case.get("runner") != EXCLUDED_RUNNER)):
+                doc_save.append(case)
+            elif case == DOC_SAVE_EXCLUDED:
+                actions = excluded_actions(job)
+                if any(previous_case.get(key) != value for key, value in actions.items()):
+                    previous_case.update(actions)
+                    write_receipt(manifest, receipt)
+    doc = [case for case in doc if case in DOC_CASES]
     odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
-    hangul = [case for case in hangul if case not in receipt["cases"]]
-    if not (ppt or pending or doc or odt or hangul):
+    hangul = [case for case in hangul if receipt["cases"].get(case, {}).get("status") not in {"prepared", "passed"}]
+    if not (ppt or pending or doc or doc_save or odt or hangul):
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -219,6 +240,15 @@ def prepare(job, request, candidate):
     if doc:
         receipt["cases"].update(prepare_doc_cases(store, job, job_path, doc))
         update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
+    if doc_save:
+        os.environ["GITDOC_RENDER_TRACE"] = str(job_path(job, "evidence/doc-body-save-preparation.jsonl"))
+        receipt["cases"].update(prepare_doc_save_cases(store, job, job_path, doc_save))
+        update_workspace(receipt, database)
+        launch_environment = receipt["launch_environment"]
+        launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        launch_environment[DOC_SAVE_ENV] = "1"
+        receipt["launch_env"][DOC_SAVE_ENV] = "1"
         write_receipt(manifest, receipt)
     if odt:
         store.initialize()
