@@ -16,6 +16,9 @@ SERVICE_CONTROL = "service-positive-control"
 AUDIT_CONTROLS = (DOCX_CONTROL, SERVICE_CONTROL)
 SUITES = (CASE, f"{CASE}.macos-gui", f"{CASE}.windows-gui", STYLED_ROUNDTRIP)
 BEFORE, AFTER = "수량 12개", "수량 18개"
+# Installed-app save/reopen and DOCX positive-control evidence used these exact bytes.
+AUDIT_ORIGINAL_SHA256 = "52c980f450f26b12078b6a84dca4aab2a51475f076e8e5ca9499f84cf627bc87"
+AUDIT_SAVED_SHA256 = "880b7aba15a19c9b4c36c3e7fe26a9838ca231c50c59d991bcc9991a8ff749ba"
 COLOR = "#1e59b5"
 BOOKMARK = "title"
 IMAGE = "Pictures/synthetic.png"
@@ -166,6 +169,7 @@ def converter_audit(case):
     return {
         **case,
         "positive_control_cases": [f"{AUDIT_CASE}/{name}" for name in AUDIT_CONTROLS],
+        "service_positive_control_required": f"{AUDIT_CASE}/{SERVICE_CONTROL}",
         "expected": {
             "version_count": 2,
             "reader_preview": "odt_native_preview",
@@ -176,16 +180,20 @@ def converter_audit(case):
         "actions": [
             "영수증의 후보 SHA, 작업 공간, 두 버전 ID와 SHA-256을 기록한다. 작업 디렉터리 기준 database와 render_trace를 "
             "DOCVERS_DB와 GITDOC_RENDER_TRACE에 지정하고 launch_env를 적용한다. 두 버전의 미리보기 캐시가 비어 있는지 확인한다.",
-            f"문서함에서 ‘{case['title']}’을 처음 선택하기 직전에 게스트 UTC 시각과 변환 서비스 접근 로그를 기록한다. "
+            "service_recipe.argv를 실행하고 ready가 표시될 때까지 기다린다. 앱과 기록기의 DOCVERS_PORT 설정이 일치해야 한다. "
+            f"문서함에서 ‘{case['title']}’을 처음 선택한다. "
             f"버전 이력에서 기준본 {case['base_version_label']} (ID {base})과 저장본 {case['saved_version_label']} (ID {current})을 "
             "각각 열고 저장본을 다시 연다. 문서 선택 시 자동으로 생성되는 미리보기도 측정에 포함한다. "
-            "마지막 읽기 화면이 표시되면 게스트 UTC 시각과 접근 로그를 다시 기록한다.",
+            "마지막 읽기 화면이 표시되면 테스트 앱을 종료하고 기록기에서 Enter를 눌러 service_recipe.receipt를 수집한다.",
             "두 버전의 캐시 미적중 odt_native_preview(ok, converter none)를 조작 시각과 "
             "previews-v2/odt-native의 해시별 파일로 대조한다. 측정 구간의 convert 이벤트, 외부 변환기 실행과 "
             "변환 서비스 요청이 각각 0건인지 확인한다. 편집·저장·패키지 증거는 기존 검증에서 가져온다.",
             "이 VM에서는 두 버전의 열기·재열기만 실행한다. 테스트 앱과 보조 프로세스를 종료해 이 VM의 OS 감사 영수증을 수집한다. "
-            "positive_control_cases의 각 케이스는 같은 후보와 감사 구성으로 새 VM 작업에 따로 요청한다. "
-            "별도 대조 영수증을 확보할 수 없으면 OS 감사의 양성 대조를 미확인으로 기록한다.",
+            "서비스 양성 대조는 같은 감사 구성의 별도 VM 작업으로 실행한다. "
+            "이 카드의 기존 DOCX와 OS 감사 통과 증거를 재사용한다. 서비스는 별도 작업에서 같은 기록기 해시, "
+            "원본·저장본 해시, 정상 종료와 positive_control.status=observed를 확인해야 0건으로 판정할 수 있다. "
+            "other 요청은 렌더러 추적과 대조하고 변환 요청인지 확인할 수 없으면 서비스 판정을 보류한다. "
+            "서비스 영수증은 worker/os-exec-audit.json과 별도로 판정한다.",
         ],
     }
 
@@ -211,15 +219,17 @@ def positive_control(case, name):
             "method": "GET", "path": f"/documents/{doc}/versions/{version}/preview/export.pdf",
         }}
         actions = [
-            "같은 후보의 승인된 게스트 변환 서비스를 127.0.0.1에서 격리 DB와 이 작업의 렌더 추적으로 실행한다. "
-            "접근 로그와 게스트 UTC 시각을 기록하고 http_request 경로로 한 번 요청해 응답을 output에 저장한다.",
-            "HTTP 200, PDF 출력의 크기와 SHA-256, 해당 접근 로그 줄, 변환 이벤트, 게스트 UTC 시각과 OS 감사 영수증을 남긴다.",
+            "service_recipe.argv를 실행한다. 기록기가 127.0.0.1에서 설치본의 변환 서비스 경로로 "
+            "저장본 PDF를 한 번 요청하고 응답을 output에 저장한다.",
+            "service_recipe.receipt에서 기록기가 관측한 HTTP 200, PDF 해시와 쪽 수, 같은 요청의 변환 이벤트를 확인한다.",
         ]
     return {
         **case,
         "output": output,
         **inputs,
-        "expected": {"min_converter_execs": 1},
+        "expected": {"min_converter_execs": 1} if name == DOCX_CONTROL else {
+            "conversion_service_requests": 1, "http_status": 200, "pages": 1,
+        },
         "actions": [
             "이 VM에서는 지정된 양성 대조 한 건만 실행한다. 후보 SHA와 픽스처 SHA-256을 기록한다.",
             *actions,
@@ -230,6 +240,10 @@ def positive_control(case, name):
 
 def audit_scenario(case, name, bridge):
     case = seed_audit_revision(case, bridge)
+    if name != DOCX_CONTROL and (case["fixtures"][0]["sha256"], case["saved_version_sha256"]) != (
+        AUDIT_ORIGINAL_SHA256, AUDIT_SAVED_SHA256,
+    ):
+        raise ValueError("ODT service audit versions differ from the installed-app save/reopen evidence")
     result = converter_audit(case) if name == CONVERTER_AUDIT else positive_control(case, name)
     return {
         **result,

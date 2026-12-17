@@ -9,7 +9,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 sys.dont_write_bytecode = True
-from odt_cases import prepare_cases, requested_cases
+from odt_cases import AUDIT_CASE, CONVERTER_AUDIT, SERVICE_CONTROL, prepare_cases, requested_cases
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,6 +60,16 @@ def prepare(job, request):
     manifest.parent.mkdir(parents=True, exist_ok=True)
     fixture.parent.mkdir(parents=True, exist_ok=True)
     digest, cases = prepare_cases(job, fixture, selected, bridge)
+    for case_id, name, output in (
+        (AUDIT_CASE, CONVERTER_AUDIT, "odt-service-access.json"),
+        (f"{AUDIT_CASE}/{SERVICE_CONTROL}", SERVICE_CONTROL, "odt-service-positive-control.json"),
+    ):
+        if case_id in cases:
+            script = Path(__file__).with_name("odt_service_audit.py").resolve(strict=True)
+            cases[case_id][name]["service_recipe"] = {
+                "argv": [sys.executable, "-B", str(script), str(job)],
+                "receipt": f"evidence/{output}",
+            }
     workspace = workspace_info()
     workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
     write_receipt(manifest, {

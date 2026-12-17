@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from odt_cases import (
-    AFTER, AUDIT_CASE, BEFORE, CASE, COLOR, CONVERTER_AUDIT, DOCX_CONTROL, SCENARIOS, SERVICE_CONTROL,
+    AFTER, AUDIT_CASE, AUDIT_ORIGINAL_SHA256, AUDIT_SAVED_SHA256, BEFORE, CASE, COLOR,
+    CONVERTER_AUDIT, DOCX_CONTROL, SCENARIOS, SERVICE_CONTROL,
 )
 from odt_edit import NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, NS, q
 from editing import open_package, parse_part
@@ -51,7 +52,7 @@ class PrepareOdtTests(unittest.TestCase):
         (app / "desktop").mkdir()
         for file in (root / "desktop").glob("*.py"):
             copy2(file, app / "desktop")
-        for name in ("prepare.py", "odt_cases.py"):
+        for name in ("prepare.py", "odt_cases.py", "odt_service_audit.py"):
             copy2(root / "qa/vm" / name, hook_folder)
         return hook_folder / "prepare.py"
 
@@ -191,9 +192,12 @@ class PrepareOdtTests(unittest.TestCase):
         self.assertEqual(case["audit_scope"]["collection"], "one_case_per_lease")
         self.assertEqual(case["positive_control_cases"],
                          [f"{case_id}/{DOCX_CONTROL}", f"{case_id}/{SERVICE_CONTROL}"])
+        self.assertEqual(case["service_positive_control_required"], f"{case_id}/{SERVICE_CONTROL}")
+        self.assertEqual(case["service_recipe"]["receipt"], "evidence/odt-service-access.json")
         self.assertEqual(case["expected"]["converter_execs"], 0)
         self.assertNotIn("output", case)
         fixture, = case["fixtures"]
+        self.assertEqual((fixture["sha256"], case["saved_version_sha256"]), (AUDIT_ORIGINAL_SHA256, AUDIT_SAVED_SHA256))
         source = (self.job / fixture["path"]).read_bytes()
         self.assertEqual(receipt["launch_env"], {NATIVE_TEXT_QA_FIXTURE: sha256(source).hexdigest()})
         self.assertFalse((self.job / receipt["database"]).with_name("previews-v2").exists())
@@ -230,11 +234,16 @@ class PrepareOdtTests(unittest.TestCase):
 
     def test_service_control_prepares_only_the_saved_version_pdf_request(self):
         case_id = f"{AUDIT_CASE}/{SERVICE_CONTROL}"
-        receipt = self.prepare([f"{case_id} — Resume loopback PDF export."], request_field="missing_cases")
+        hook = self.staged_hook()
+        receipt = self.prepare([f"{case_id} — Resume loopback PDF export."], request_field="missing_cases", hook_path=hook)
         self.assertEqual(set(receipt["cases"]), {case_id})
         case = receipt["cases"][case_id][SERVICE_CONTROL]
         self.assertEqual(case["audit_scope"]["case_id"], case_id)
-        self.assertEqual(case["expected"], {"min_converter_execs": 1})
+        self.assertEqual(case["expected"], {"conversion_service_requests": 1, "http_status": 200, "pages": 1})
+        self.assertEqual(case["service_recipe"], {
+            "argv": [sys.executable, "-B", str(hook.with_name("odt_service_audit.py")), str(self.job)],
+            "receipt": "evidence/odt-service-positive-control.json",
+        })
         self.assertEqual(case["http_request"], {
             "method": "GET",
             "path": f"/documents/{case['document_id']}/versions/{case['saved_version_id']}/preview/export.pdf",
