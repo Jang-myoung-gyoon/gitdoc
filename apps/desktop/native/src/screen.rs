@@ -87,6 +87,18 @@ fn cell_editable(extension: &str) -> bool {
     matches!(extension, "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv")
 }
 
+fn odt_body_view(ui: &mut Ui, paragraphs: &[Value]) {
+    ui.weak("ODT 본문 · 읽기 전용");
+    ScrollArea::vertical().id_salt("odt-body").show(ui, |ui| {
+        if paragraphs.iter().all(|paragraph| text(paragraph).trim().is_empty()) {
+            ui.weak("표시할 본문 텍스트가 없습니다.");
+        } else {
+            let body = paragraphs.iter().map(text).collect::<Vec<_>>().join("\n\n");
+            ui.add(Label::new(body).wrap().selectable(true));
+        }
+    });
+}
+
 fn blank_format(ui: &mut Ui, format: &mut String) {
     ui.label("파일 형식");
     ComboBox::from_id_salt("blank-format")
@@ -2707,15 +2719,21 @@ impl GitDoc {
             // ODT and binary DOC pairs open as a body comparison with a print-layout toggle.
             let body_comparison = odt_comparison || doc_comparison;
             ui.horizontal(|ui| {
-                if self.pane.data["workbook"] == true || body_comparison {
-                    let pages = !self.selection.pages;
+                let odt_body = self.pane.data["odt_body"].is_array();
+                let odt_pages = self.selection.pages
+                    && self.ids.len() == 1
+                    && self.record(self.ids[0]).is_some_and(|row| row["extension"] == "odt");
+                if self.pane.data["workbook"] == true || odt_body || odt_pages || body_comparison {
+                    let show_pages = !self.selection.pages;
                     if ui
-                        .button(if pages {
+                        .button(if show_pages {
                             "인쇄 레이아웃"
                         } else if doc_comparison {
                             "본문 비교"
                         } else if odt_comparison {
                             "추출 텍스트 차이"
+                        } else if odt_pages {
+                            "본문 보기"
                         } else {
                             "시트 보기"
                         })
@@ -2724,7 +2742,7 @@ impl GitDoc {
                         self.open_view(
                             self.ids.clone(),
                             Destination {
-                                pages,
+                                pages: show_pages,
                                 row_key: self.selection.row_key.clone(),
                                 ..Default::default()
                             },
@@ -2760,6 +2778,8 @@ impl GitDoc {
                 self.sheets(ui);
             } else if self.pane.data["slides"].is_array() {
                 self.slides(ui);
+            } else if let Some(paragraphs) = self.pane.data["odt_body"].as_array() {
+                odt_body_view(ui, paragraphs);
             } else {
                 self.pager(ui);
             }

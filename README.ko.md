@@ -145,6 +145,7 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 | PDF | 원본 페이지를 렌더링해 나란히 표시 |
 | HWP, HWPX | rhwp에서 PDF로 변환 |
 | DOCX | 지원 범위의 데스크톱 본문은 Rust 조판으로 미리 보기. 나머지 DOCX 미리보기는 LibreOffice 사용 |
+| 일반 본문 문단으로 된 ODT | 데스크톱 앱에서 한 버전을 열면 LibreOffice 없이 읽기 전용 본문을 표시합니다. **인쇄 레이아웃**에서 페이지를 미리 볼 수 있습니다. |
 | ODT | 빈 문단, 명시적으로 넣은 공백, 문단 안 줄바꿈을 포함해 데스크톱 앱에서 현재 본문을 직접 비교. 본문에 명시적 공백만 있어도 비교 가능. 변경된 문단 앞뒤에 그대로 남은 반복 문단은 정렬을 유지. 메모, 각주·미주, 도형 안의 텍스트, 변경 추적 기록에 저장된 삭제 본문은 비교에서 제외. `content.xml` 또는 본문 요소가 중복되거나 본문 형식이 섞인 패키지처럼 본문을 추출할 수 없는 경우 해당 버전을 표시. 명시적 공백의 반복이나 `content.xml` 크기 등으로 비교 한도를 넘을 때도 해당 버전을 표시. 인쇄 레이아웃을 선택하면 LibreOffice로 페이지 표시 |
 | DOC, DOCM, PPT, PPTX, PPTM, ODP | LibreOffice에서 PDF로 변환 |
 | 데스크톱 DOC 버전 비교 | Word 97–2003 본문을 직접 읽어 변환 없이 문단 차이를 표시합니다. 본문을 읽지 못하면 해당 버전을 표시합니다. 페이지 비교는 **인쇄 레이아웃**에서 열 수 있습니다. |
@@ -257,7 +258,7 @@ CSV·TSV를 편집하면 감지한 인코딩과 BOM, 레코드 줄 끝, 수정�
 
 데스크톱 브리지의 `edit`에서 `fields: {"operation":"add_sheet"}`로 XLSX·XLSM 파일에 빈 시트를 추가할 수 있습니다. 기존 시트 순서, 셀 내용과 XLSM의 VBA 파트를 보존하고 같은 형식으로 새 버전을 저장합니다. 탭 연결, 실행 취소·다시 실행, 형식별 검증 범위는 [스프레드시트 기능 대조표](docs/spreadsheet-feature-inventory.ko.md)에 기록합니다.
 
-PPT·XLS·ODS·ODP를 만들거나 편집하려면 LibreOffice가 필요합니다. GitDoc은 편집 내용을 원래 형식으로 변환해 새 버전으로 저장하며, 이때 복잡한 서식이나 일부 고급 기능이 달라질 수 있습니다. ODT는 원본 형식으로 직접 만들고 편집합니다. ODT 미리보기와 PDF 내보내기는 LibreOffice를 사용합니다. 로컬 `edit_odt` 작업은 세부 서식, 표·도형 편집, PNG·JPEG 그림 포함, 참조·페이지 설정·메모를 지원합니다. [ODT 명령과 호환 범위](docs/odt-editing.ko.md)를 참고하세요. MCP의 `edit_blocks`로 문단과 슬라이드 텍스트의 기본 서식도 수정할 수 있습니다. DOCM·XLSM·PPTM은 텍스트와 셀 편집 시 기존 VBA 프로젝트를 유지하며, 새 파일은 매크로가 없는 상태로 만들어집니다. DOCM 수정안은 `.docm`으로 저장되며 VBA 프로젝트와 서명 파트, 패키지 관계 및 콘텐츠 유형을 보존합니다. GitDoc의 LibreOffice 변환 프로필은 매크로 실행과 활성 OLE·DDE 콘텐츠를 끄고 Writer·Calc 링크 자동 갱신을 꺼 둡니다. 패키지 서명이 있거나 쓰기 보호가 적용된 문서는 편집이 제한됩니다. Word 변경 추적이 켜진 DOCM은 **변경 추적 검토**에서 지원되는 기존 변경을 처리할 수 있습니다.
+PPT·XLS·ODS·ODP를 만들거나 편집하려면 LibreOffice가 필요합니다. GitDoc은 편집 내용을 원래 형식으로 변환해 새 버전으로 저장하며, 이때 복잡한 서식이나 일부 고급 기능이 달라질 수 있습니다. ODT는 원본 형식으로 직접 만들고 편집합니다. ODT 인쇄 레이아웃과 PDF 내보내기는 LibreOffice를 사용합니다. 로컬 `edit_odt` 작업은 세부 서식, 표·도형 편집, PNG·JPEG 그림 포함, 참조·페이지 설정·메모를 지원합니다. [ODT 명령과 호환 범위](docs/odt-editing.ko.md)를 참고하세요. MCP의 `edit_blocks`로 문단과 슬라이드 텍스트의 기본 서식도 수정할 수 있습니다. DOCM·XLSM·PPTM은 텍스트와 셀 편집 시 기존 VBA 프로젝트를 유지하며, 새 파일은 매크로가 없는 상태로 만들어집니다. DOCM 수정안은 `.docm`으로 저장되며 VBA 프로젝트와 서명 파트, 패키지 관계 및 콘텐츠 유형을 보존합니다. GitDoc의 LibreOffice 변환 프로필은 매크로 실행과 활성 OLE·DDE 콘텐츠를 끄고 Writer·Calc 링크 자동 갱신을 꺼 둡니다. 패키지 서명이 있거나 쓰기 보호가 적용된 문서는 편집이 제한됩니다. Word 변경 추적이 켜진 DOCM은 **변경 추적 검토**에서 지원되는 기존 변경을 처리할 수 있습니다.
 
 데스크톱 브리지의 `macro_status` 작업은 저장된 DOCM·XLSM·PPTM 버전의 VBA 프로젝트, VBA 서명 구조, 패키지 서명 구조를 각각 반환합니다. 연결된 VBA 파트는 끝까지 읽어 ZIP 체크섬을 검사합니다. 서명 상태는 표식 없음, 불완전한 연결 또는 파트, 읽기 실패, 연결된 파트의 암호학적 유효성 미검증을 구분합니다. [형식별 QA 기능표](docs/qa/file-roundtrip-macros.ko.md)를 참고하세요.
 
@@ -392,9 +393,13 @@ CSV·TSV의 행 순서가 바뀐 경우 `compare_versions`의 `row_key`에 열 �
 | 단일 페이지 또는 두 버전 비교를 PNG로 받기 | `render_document_page` |
 | 시각적 변경 영역 번호 및 하단 표시 변경 찾기 | `list_visual_changes` |
 | PDF 메모와 시트의 셀·수식·서식·병합 조회 및 비교 | `get_pdf_notes`, `inspect_workbook` |
+| 지정 버전의 일반 텍스트·구조 블록을 읽고 버전 변경분 적용 | `read_document`, `read_document_delta` |
+| 지정 버전에 포함된 그림이나 PDF 렌더 증거 읽기 | `read_document_image` |
 | 원본·PDF·호환 형식으로 저장 | `export_document` |
 
-MCP는 렌더링 결과를 `image/png` 이미지로 직접 반환합니다. 비교 이미지는 대상 버전을 `version_id`, 기준 버전을 `base_version_id`, 정렬된 비교 위치를 `page`에 전달합니다. `change`를 지정하면 해당 변경 영역을 강조합니다. 위치나 변경 목록은 `next_offset`으로 이어서 조회할 수 있습니다. 내보내려면 로컬 절대 경로를 지정하고, 기존 파일을 교체하려면 `overwrite`를 명시하세요.
+범위 지정, 변경분 재적용, 이미지 참조와 형식별 지원 범위는 [원본 버전 MCP 계약](docs/mcp-document-reading.md)을 참고하세요.
+
+미리보기 도구는 렌더링 결과를 `image/png` 이미지로 직접 반환합니다. 비교 이미지는 대상 버전을 `version_id`, 기준 버전을 `base_version_id`, 정렬된 비교 위치를 `page`에 전달합니다. `change`를 지정하면 해당 변경 영역을 강조합니다. 위치나 변경 목록은 `next_offset`으로 이어서 조회할 수 있습니다. 내보내려면 로컬 절대 경로를 지정하고, 기존 파일을 교체하려면 `overwrite`를 명시하세요.
 
 모든 MCP 도구는 CLI에서도 실행할 수 있습니다. `docvers tool`은 도구 목록과 입력 스키마를 출력합니다. `--json -`는 표준 입력으로 JSON을 받고, `--output -`는 표준 출력으로 PNG를 보냅니다.
 

@@ -1,4 +1,4 @@
-"""Regression checks for the PPT, DOCX and DOC VM inputs and job-local handoff."""
+"""Regression checks for the PPT, DOCX, DOC and ODT VM inputs and job-local handoff."""
 
 from hashlib import sha256
 import json
@@ -16,6 +16,7 @@ from doc_compare_cases import CASES as DOC_CASES
 from doc_body_save_cases import ENV as DOC_SAVE_ENV, EXCLUDED as DOC_SAVE_EXCLUDED, GROUP as DOC_SAVE_GROUP
 from doc_body_save_cases import ROUNDTRIP as DOC_SAVE_ROUNDTRIP
 from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
+from odt_body_cases import CASES as ODT_CASES
 from prepare import PPT_CASES, ROOT, requested_cases, select_cases
 
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -23,6 +24,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from ppt_cases import AMBIGUOUS, BEFORE, LONGER, NATIVE, ROUNDTRIP, fallback_seed, normalize_impress_fixture, prepare_ppt
 from desktop import bridge
 from editing import editable_office_blocks
+from extract import odt_body_paragraphs
 from gitdoc.adapters.documents import legacy_ppt
 from test_legacy_ppt import ppt_bytes
 import preview
@@ -342,7 +344,7 @@ class PrepareTests(unittest.TestCase):
         self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": ["other-case"]}), encoding="utf-8")
         result = self.run_hook()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no supported PPT, DOCX or DOC VM cases", result.stderr)
+        self.assertIn("no supported PPT, DOCX, DOC or ODT VM cases", result.stderr)
         self.assertFalse((self.job / "evidence/prepared-fixtures.json").exists())
 
     def test_doc_save_prepares_native_input_and_keeps_it_when_controls_need_soffice(self):
@@ -383,6 +385,75 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read_receipt(), receipt)
 
+    def test_guest_hook_prepares_only_requested_odt_actions_and_reuses_the_body(self):
+        open_case, input_case, reopen_case = ODT_CASES
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "case_ids": [
+            f"{input_case} — Attempt typing in the read-only body.",
+        ]}), encoding="utf-8")
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first = self.read_receipt()
+        self.assertEqual(set(first["cases"]), {input_case})
+        self.assertEqual(first["cases"][input_case]["input_text"], "QA-READONLY-431")
+
+        self.request.write_text(json.dumps({"candidate_sha": CANDIDATE, "cases": [
+            {"id": open_case}, {"case_id": input_case}, f"{reopen_case}: Reopen the same file.",
+        ]}), encoding="utf-8")
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual((receipt["candidate"], receipt["status"]), (CANDIDATE, "prepared"))
+        self.assertEqual(set(receipt["cases"]), set(ODT_CASES))
+        self.assertEqual(receipt["cases"][input_case], first["cases"][input_case])
+        self.assertEqual(receipt["launch_env"], {})
+        self.assertEqual(receipt["launch_environment"], {
+            "DOCVERS_DB": str(self.database), "GITDOC_RENDER_TRACE": str(self.job / "evidence/render.jsonl"),
+        })
+        source = receipt["cases"][open_case]["source"]
+        data = (self.job / source["path"]).read_bytes()
+        self.assertEqual(data, (self.job / source["baseline_path"]).read_bytes())
+        self.assertEqual(sha256(data).hexdigest(), source["sha256"])
+        self.assertEqual(odt_body_paragraphs(data), ["첫 문단", "둘째 문단"])
+        for evidence in receipt["cases"].values():
+            self.assertEqual(evidence["source"], source)
+            self.assertEqual(evidence["expected_converter_calls"], 0)
+        with store.database(readonly=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM documents").fetchone()[0], 0)
+
+    def test_mixed_doc_save_and_odt_preview_share_a_workspace_and_launch_environment(self):
+        open_case = next(iter(ODT_CASES))
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [open_case, DOC_SAVE_ROUNDTRIP]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(set(receipt["cases"]), {open_case, DOC_SAVE_ROUNDTRIP})
+        environment = receipt["launch_environment"]
+        trace = self.job / "evidence/render.jsonl"
+        self.assertEqual(environment, {
+            DOC_SAVE_ENV: "1", "DOCVERS_DB": str(self.database), "GITDOC_RENDER_TRACE": str(trace),
+        })
+        odt = receipt["cases"][open_case]
+        path = self.job / odt["source"]["path"]
+        doc = receipt["cases"][DOC_SAVE_ROUNDTRIP]["source"]
+
+        with patch.dict(os.environ, environment), patch(
+            "subprocess.Popen", side_effect=AssertionError("Unexpected child process")
+        ), patch.object(bridge, "inspect_preview", side_effect=AssertionError("Unexpected page preview")):
+            odt_doc = bridge.register(str(path), "Synthetic ODT preview")
+            base = bridge.detail(odt_doc)["branch"]["head_id"]
+            self.assertTrue(bridge.view(doc["document_id"], [doc["initial_version_id"]])["doc_body_editable"])
+            for _ in range(2):
+                view = bridge.view(odt_doc, [base])
+                self.assertEqual(view["odt_body"], odt["expected_paragraphs"])
+                self.assertEqual(view["pages"], 0)
+                self.assertEqual(bridge.content(odt_doc, base), path.read_bytes())
+        self.assertEqual(sha256(path.read_bytes()).hexdigest(), odt["source"]["sha256"])
+        events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        opens = [event for event in events if event["name"] == "odt_body_open"]
+        self.assertEqual(len(opens), 2)
+        self.assertTrue(all(event["ok"] and event["supported"] for event in opens))
+        self.assertNotIn("office_converter_called", {event["name"] for event in events})
+
 
 class DocxPreparationTest(unittest.TestCase):
     def selected(self, **request):
@@ -390,11 +461,11 @@ class DocxPreparationTest(unittest.TestCase):
 
     def test_case_ids_and_recipe_aliases(self):
         both = {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}
-        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, []))
-        self.assertEqual(self.selected(), (set(PPT_CASES), both, []))
+        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, [], []))
+        self.assertEqual(self.selected(), (set(PPT_CASES), both, [], []))
         alias = "docx.compare.insert-reflow.browser-gui"
         self.assertEqual(self.selected(cases=[{"case_id": alias}, {"id": "other-case"}]),
-                         (set(), {alias: DOCX_BROWSER}, []))
+                         (set(), {alias: DOCX_BROWSER}, [], []))
 
     def test_described_cases_use_case_ids(self):
         self.assertEqual(self.selected(required=True, cases=[
@@ -402,7 +473,7 @@ class DocxPreparationTest(unittest.TestCase):
             f"{DOCX_BROWSER}: Verify the browser comparison.",
             f"{NATIVE}: Seed the PPT deck.",
             f"other-case: See also {ROUNDTRIP}.",
-        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, []))
+        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, [], []))
 
     def test_mixed_request_expands_doc_group_alongside_docx_alias(self):
         repeated = "compare.doc-body.native.repeated-paragraph"
@@ -410,15 +481,17 @@ class DocxPreparationTest(unittest.TestCase):
         alias = "docx.compare.insert-reflow.browser-gui"
         group_request = "compare.doc-body.macos.native-display — Show the binary DOC comparison."
         self.assertEqual(self.selected(cases=[alias, group_request]),
-                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged]))
+                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged], []))
         self.assertEqual(self.selected(cases=[alias, group_request, {"id": damaged}]),
-                         (set(), {alias: DOCX_BROWSER}, [damaged]))
+                         (set(), {alias: DOCX_BROWSER}, [damaged], []))
 
     def test_doc_save_group_and_comparison_select_independently(self):
-        self.assertEqual(self.selected(cases=[DOC_SAVE_GROUP]), (set(), {}, [DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED]))
+        self.assertEqual(self.selected(cases=[DOC_SAVE_GROUP]),
+                         (set(), {}, [DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED], []))
         comparison = next(iter(DOC_CASES))
-        self.assertEqual(self.selected(cases=[comparison, DOC_SAVE_GROUP, DOC_SAVE_EXCLUDED]),
-                         (set(), {}, [comparison, DOC_SAVE_EXCLUDED]))
+        odt = next(iter(ODT_CASES))
+        self.assertEqual(self.selected(cases=[comparison, DOC_SAVE_GROUP, DOC_SAVE_EXCLUDED, odt]),
+                         (set(), {}, [comparison, DOC_SAVE_EXCLUDED], [odt]))
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):

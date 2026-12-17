@@ -231,7 +231,7 @@ jobs:
               python -m unittest discover -s tests -p test_blank_documents.py -k hangul -v || exit
               patterns=('test_hangul_*.py')
               ;;
-            pdf) patterns=('test_page_*.py' 'test_pdf_*.py' test_recorded_insertions.py test_mcp_document_tools.py) ;;
+            pdf) patterns=('test_page_*.py' 'test_pdf_*.py' test_recorded_insertions.py test_mcp_document_tools.py test_document_read_boundaries.py) ;;
             *) printf '%s\n' "Unknown regression suite: $SUITE" >&2; exit 1 ;;
           esac
           for pattern in "${patterns[@]}"; do
@@ -261,8 +261,10 @@ jobs:
               -k SlideRangePreservationTests || failed=1 ;;
           esac
           case " $OFFICE_GROUPS " in
-            *" spreadsheet "*) run_text_qa -p test_office_text_edit_data_preservation.py \
-              -k WorkbookTextPreservationTests -k DelimitedTextPreservationTests || failed=1 ;;
+            *" spreadsheet "*)
+              run_text_qa -p test_office_text_edit_data_preservation.py \
+                -k WorkbookTextPreservationTests -k DelimitedTextPreservationTests || failed=1
+              run_text_qa -p test_document_read_boundaries.py -k test_binary_workbook || failed=1 ;;
           esac
           exit "$failed"
 

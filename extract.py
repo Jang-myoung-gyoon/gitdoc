@@ -218,21 +218,55 @@ def odf_lines(data, *, native_text=False, body_only=False):
             if not native_text:
                 yield "".join(node.itertext())
                 continue
-            pieces = []
-            size = 0
-            for value in odt_paragraph_text(node):
-                size += len(value)
-                if size > paragraph_limit:
-                    if body_only:
-                        raise VersionTextLimit
-                    raise ValueError("ODT paragraph exceeds extraction limit")
-                pieces.append(value)
-            yield "".join(pieces)
+            yield bounded_odt_paragraph(node, paragraph_limit, version_limit=body_only)
+
+
+def bounded_odt_paragraph(node, limit=200000, *, version_limit=False):
+    """Join one ODT paragraph; version comparison reports the size limit as VersionTextLimit."""
+    pieces = []
+    size = 0
+    for value in odt_paragraph_text(node):
+        size += len(value)
+        if size > limit:
+            if version_limit:
+                raise VersionTextLimit
+            raise ValueError("ODT paragraph exceeds extraction limit")
+        pieces.append(value)
+    return "".join(pieces)
 
 
 ODF = "{{urn:oasis:names:tc:opendocument:xmlns:{}:1.0}}"
 ODF_DRAW, ODF_PRESENTATION, ODF_STYLE, ODF_OFFICE, ODF_TABLE = map(
     ODF.format, ("drawing", "presentation", "style", "office", "table"))
+ODT_BODY_INLINE = {ODF_TEXT + name for name in ("span", "s", "tab", "line-break")}
+
+
+def odt_body_paragraphs(data):
+    """Read plain Writer body paragraphs, or return None for the page preview path."""
+    try:
+        with ZipFile(io.BytesIO(data)) as package:
+            content = read_xml(package, "content.xml")
+        body = content.find(f"./{ODF_OFFICE}body/{ODF_OFFICE}text")
+        if content.tag != ODF_OFFICE + "document-content" or body is None or len(body) > 2500:
+            return None
+
+        result = []
+        size = 0
+        for paragraph in body:
+            if paragraph.tag != ODF_TEXT + "p" or any(
+                child.tag not in ODT_BODY_INLINE for child in paragraph.iter() if child is not paragraph
+            ):
+                return None
+            value = bounded_odt_paragraph(paragraph)
+            size += len(value)
+            if size > 500000:
+                return None
+            result.append(value)
+        return result
+    except (BadZipFile, DefusedXmlException, KeyError, RecursionError, ValueError, xml.ParseError):
+        return None
+
+
 ODP_HIDDEN_MARKER = "[숨김 슬라이드]"
 ODP_PARAGRAPHS = (ODF_TEXT + "p", ODF_TEXT + "h")
 ODP_LISTS = (ODF_TEXT + "list", ODF_TEXT + "list-item", ODF_TEXT + "list-header")
