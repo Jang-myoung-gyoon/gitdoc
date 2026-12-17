@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import io
 import json
@@ -12,14 +11,12 @@ from zipfile import ZIP_STORED, ZipFile
 
 from lxml import etree
 
-from editing import open_package, parse_part, rewrite_package
+from editing import parse_part
 from formats import ODF_MIMETYPES
-from odt_edit import CONTENT, MANIFEST, NS, NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, blank_odt, element, q
-from tests.test_office_odt import png
+from odt_edit import CONTENT, MANIFEST, NS, NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, q
+from qa.vm.odt_cases import BOOKMARK, COLOR, IMAGE, IMAGE_DATA, fixture_data
 
 
-IMAGE = "Pictures/synthetic.png"
-BOOKMARK = "title"
 BRIDGE_WITH_AUDIT = """
 import json
 import sys
@@ -54,39 +51,11 @@ finally:
 """
 
 
-def styled_linked_image():
-    with open_package(blank_odt()) as package:
-        content, styles, manifest = (parse_part(package, part) for part in (CONTENT, STYLES, MANIFEST))
-        named = styles.find(q("office:styles"))
-        for name, size in (("TitleStyle", "18pt"), ("QuantityStyle", "12pt"), ("EndStyle", "10pt")):
-            style = element("style:style", named, style_name=name, style_family="paragraph")
-            element("style:text-properties", style, fo_font_size=size)
-        style = element("style:style", named, style_name="NumberStyle", style_family="text")
-        element("style:text-properties", style, fo_font_weight="bold")
-        body = content.find("office:body/office:text", NS)
-        body.remove(body[0])
-        title = element("text:h", body, text_style_name="TitleStyle", text_outline_level="1")
-        element("text:bookmark", title, text_name=BOOKMARK).tail = "합성 문서 제목"
-        body_text = element("text:p", body, text_style_name="QuantityStyle")
-        body_text.text = "수량 "
-        number = element("text:span", body_text, text_style_name="NumberStyle")
-        number.text, number.tail = "12", "개"
-        end = element("text:p", body, text_style_name="EndStyle")
-        end.text = "끝 문단 "
-        element("text:a", end, xlink_href="#" + BOOKMARK, xlink_type="simple").text = "제목으로 이동"
-        frame = element("draw:frame", end, text_anchor_type="as-char", svg_width="12mm", svg_height="10mm")
-        element("draw:image", frame, xlink_href=IMAGE, xlink_type="simple")
-        element("manifest:file-entry", manifest, manifest_full_path=IMAGE, manifest_media_type="image/png")
-        content.addprevious(etree.Comment("Keep this package comment"))
-        parts = {CONTENT: etree.tostring(content.getroottree()), STYLES: styles, MANIFEST: manifest}
-        return rewrite_package(package, parts, additions={IMAGE: base64.b64decode(png())})
-
-
 class OdtNativeTextTests(unittest.TestCase):
     def setUp(self):
         workspace = self.enterContext(tempfile.TemporaryDirectory())
         self.folder = Path(workspace)
-        self.source = styled_linked_image()
+        self.source = fixture_data()
         self.digest = hashlib.sha256(self.source).hexdigest()
         self.original = self.folder / "styled-linked-image.odt"
         self.original.write_bytes(self.source)
@@ -144,17 +113,19 @@ class OdtNativeTextTests(unittest.TestCase):
             manifest = parse_part(saved, MANIFEST)
             image = end.find("draw:frame/draw:image", NS).get(q("xlink:href"))
             self.assertEqual(image, IMAGE)
-            self.assertEqual(saved.read(image), base64.b64decode(png()))
-            self.assertIn(image, [node.get(q("manifest:full-path")) for node in manifest])
-            self.assertEqual(end.find(q("text:a")).get(q("xlink:href")),
-                             "#" + title.find(q("text:bookmark")).get(q("text:name")))
+            self.assertEqual(saved.read(image), IMAGE_DATA)
+            image_entry, = (node for node in manifest if node.get(q("manifest:full-path")) == image)
+            self.assertEqual(image_entry.get(q("manifest:media-type")), "image/png")
+            self.assertEqual(title.find(q("text:bookmark")).get(q("text:name")), BOOKMARK)
+            self.assertEqual(end.find(q("text:a")).get(q("xlink:href")), f"#{BOOKMARK}")
             span, = body.findall(q("text:span"))
             self.assertEqual(span.text, number)
             styles = {node.get(q("style:name")): node for node in parse_part(saved, STYLES).iter(q("style:style"))}
             self.assertEqual([styles[node.get(q("text:style-name"))].get(q("style:family"))
                               for node in (title, body, end, span)], ["paragraph", "paragraph", "paragraph", "text"])
-            self.assertEqual(styles[span.get(q("text:style-name"))].find(q("style:text-properties"))
-                             .get(q("fo:font-weight")), "bold")
+            properties = styles[span.get(q("text:style-name"))].find(q("style:text-properties"))
+            self.assertEqual(properties.get(q("fo:font-weight")), "bold")
+            self.assertEqual(properties.get(q("fo:color")), COLOR)
             span.text = "12"
             self.assertEqual(etree.tostring(content.getroottree()),
                              etree.tostring(parse_part(original, CONTENT).getroottree()))

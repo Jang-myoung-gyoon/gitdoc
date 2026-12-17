@@ -19,10 +19,8 @@ from editing import open_package, parse_part, rewrite_package
 from odt_edit import CONTENT, NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, NS, STYLES, edit_odt, element, q
 from gitdoc.adapters.documents.odt_preview import FOLDER, odt_reader_preview
 from preview import unembedded_fonts
+from qa.vm.odt_cases import COLOR, fixture_data
 from tests.test_odt_native_text import BRIDGE_WITH_AUDIT
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qa/vm"))
-from odt_cases import COLOR, fixture_data  # noqa: E402
 
 SCALE = 2
 
@@ -176,6 +174,13 @@ class OdtNativePreviewTests(unittest.TestCase):
         base_links = views[0]["links"][0]
         self.assertEqual(views[1]["links"], [base_links])
         self.assertEqual(views[2]["links"], [base_links, base_links])
+        for revision, view in zip((base, current), views[:2], strict=True):
+            exported = self.folder / f"version-{revision}.odt"
+            self.assertEqual(request("save", doc=doc, version=revision, path=str(exported), format="odt"), "odt")
+            exported_digest = hashlib.sha256(exported.read_bytes()).hexdigest()
+            self.assertEqual(Path(view["paths"][0]).stem.split("-", 1)[0], exported_digest)
+            if revision == base:
+                self.assertEqual(exported_digest, digest)
         raster_path = request("font_raster", path=views[1]["paths"][0], number=1)
         self.assertTrue(Path(raster_path).read_bytes().startswith(b"\x89PNG"))
         child.stdin.close()
