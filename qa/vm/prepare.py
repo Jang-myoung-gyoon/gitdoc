@@ -26,6 +26,7 @@ sys.dont_write_bytecode = True
 from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
 from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
+from print_evidence import HANDOFF as PRINT_HANDOFF, prepare_handoff as prepare_print_handoff
 
 DOCX_CASES = {
     NATIVE: NATIVE,
@@ -483,7 +484,7 @@ def prepare(job, request, candidate):
         script = receipt["cases"][error_case]["safari_console_action"]
         if any(not job_path(job, path).is_file() for path in (script, PRINT_DOWNLOAD_FAILURE_SCRIPT)):
             pending_print.add(error_case)
-    if not (ppt or pending or doc or pending_odt or pending_print):
+    if not (ppt or pending or doc or pending_odt or printing):
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -517,13 +518,20 @@ def prepare(job, request, candidate):
         prepare_docx(job, receipt, pending)
         update_workspace(receipt, database)
         write_receipt(manifest, receipt)
-    if pending_print:
+    if printing:
         try:
-            prepare_print_cases(job, receipt["cases"], pending_print)
-            update_workspace(receipt, database)
-            write_receipt(manifest, receipt)
+            if pending_print:
+                prepare_print_cases(job, receipt["cases"], pending_print)
+                update_workspace(receipt, database)
+            actions = prepare_print_handoff(job, receipt["cases"], printing, job_path)
+            before = receipt.get(PRINT_HANDOFF, {})
+            after = {**before, **actions}
+            if pending_print or before != after:
+                if after:
+                    receipt[PRINT_HANDOFF] = after
+                write_receipt(manifest, receipt)
         except Exception as error:
-            print(f"VM print fixture preparation failed: {error} (cases: {', '.join(sorted(pending_print))})",
+            print(f"VM print fixture preparation failed: {error} (cases: {', '.join(sorted(printing))})",
                   file=sys.stderr, flush=True)
             raise
 
