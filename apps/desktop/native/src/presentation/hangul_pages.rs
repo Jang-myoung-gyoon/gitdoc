@@ -192,14 +192,16 @@ impl Strip {
         revision_changed: bool,
         size: [f32; 2],
         frame: &Value,
+        retained_prefix: usize,
     ) {
         if self.geometry.is_none() && self.jump.is_none() {
             self.jump = Some(page);
         }
         let native = frame["native_frame"].is_object();
         if revision_changed || native != self.native {
-            self.ratios.clear();
-            self.previews.clear();
+            let prefix = if native == self.native { retained_prefix } else { 0 };
+            self.ratios.truncate(prefix);
+            self.previews.retain(|&page, _| page <= prefix);
             self.wanted.clear();
             self.failed.clear();
         }
