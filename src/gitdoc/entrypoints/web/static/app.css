@@ -308,13 +308,9 @@ a.reader-review { font-size: 12px; font-weight: 600; }
   .reading-viewport { --reader-toolbar-height: 30px; }
 }
 @media (max-width: 700px) {
-  .reader-controls .print-toolbar { display: none; }
-  .reader-popover .print-mobile { display: inline-block; }
-}
-@media (max-width: 570px) {
   .reader-controls { gap: 3px; padding-inline: 3px; }
-  .reader-controls .fullscreen-toolbar { display: none; }
-  .reader-popover .fullscreen-mobile { display: inline-block; }
+  .reader-controls :is(.fullscreen-toolbar, .print-toolbar) { display: none; }
+  .reader-popover :is(.fullscreen-mobile, .print-mobile) { display: inline-block; }
   .reader-controls .reader-count, .reader-controls [data-total] { display: none; }
   .reader-controls .reader-home, .reader-controls .reader-more > summary { padding-inline: 3px; }
   .reader-identity { gap: 3px; }

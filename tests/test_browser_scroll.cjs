@@ -145,10 +145,23 @@ async function checkWheel(page, url, compare, width, height, hwp) {
   await page.keyboard.press('PageDown');
   await page.waitForFunction(selector => document.querySelector(selector).scrollTop > 0, scope);
   stable(before, await readPosition(page, compare));
-  await page.locator('.reader-more summary').click();
+  const more = page.locator('.reader-more summary');
+  await more.click();
   stable(before, await readPosition(page, compare));
   const details = await page.locator('.reader-details').textContent();
   assert.ok(details.includes(before.identity[0][4]) && details.includes(before.identity[3][4]));
+  if (width === 640 && height === 420 && compare && hwp) {
+    const print = page.getByRole('button', {name: '인쇄', exact: true});
+    await more.focus();
+    await page.keyboard.press('Tab');
+    assert.ok(await print.evaluate(button => button === document.activeElement));
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', {name: '인쇄할 버전 선택'});
+    await dialog.waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state: 'hidden'});
+    stable(before, await readPosition(page, compare));
+  }
   return before.ratio;
 }
 
