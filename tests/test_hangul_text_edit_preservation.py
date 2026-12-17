@@ -5,6 +5,7 @@ from contextlib import closing
 from copy import deepcopy
 import io
 from itertools import groupby
+from math import ceil, floor
 import os
 from pathlib import Path
 import subprocess
@@ -14,7 +15,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from lxml import etree
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
 from blank_documents import blank_hangul
 from desktop.bridge import CanvasSession, detail, register, save_file
@@ -179,6 +180,78 @@ def character_style(style):
     return property_signature(style)
 
 
+def pixel_differences(before, after):
+    delta = ImageChops.difference(before, after)
+    rgb = sum(map(sum, delta.get_flattened_data()))
+    old_mask, new_mask = ([min(pixel) < 185 for pixel in crop.get_flattened_data()]
+                          for crop in (before, after))
+    return (rgb, sum(a != b for a, b in zip(old_mask, new_mask, strict=True)),
+            sum(a or b for a, b in zip(old_mask, new_mask, strict=True)))
+
+
+def split_colored_ink(crop):
+    red, green, blue = crop.split()
+    chroma = ImageChops.lighter(ImageChops.difference(red, green), ImageChops.difference(green, blue))
+    mask = chroma.point([0] + [255] * 255)
+    white = Image.new("RGB", crop.size, "white")
+    return Image.composite(crop, white, mask), Image.composite(white, crop, mask)
+
+
+def wrapped_suffix_differences(before, after, roi, dx, dy):
+    """Compare the fixture's colored glyphs and black underline at their raster origins."""
+    def crop_at(y):
+        left, top, right, bottom = roi
+        return after.crop((left + dx, top + y, right + dx, bottom + y))
+
+    old_glyphs, old_underline = split_colored_ink(before)
+    nominal_y = round(dy)
+    new_glyphs, new_underline = split_colored_ink(crop_at(nominal_y))
+    glyph_delta = pixel_differences(old_glyphs, new_glyphs)
+    glyph_y = nominal_y
+    # Skia samples the glyph baseline and draws the underline separately.
+    # Snapping each frame's baseline can produce either adjacent integer
+    # displacement. Use one displacement for all glyphs and keep the
+    # underline on the layout-predicted grid.
+    alternate_y = floor(dy) if nominal_y == ceil(dy) else ceil(dy)
+    if alternate_y != nominal_y:
+        alternate_glyphs, _ = split_colored_ink(crop_at(alternate_y))
+        alternate_delta = pixel_differences(old_glyphs, alternate_glyphs)
+        if alternate_delta[0] < glyph_delta[0]:
+            glyph_delta, glyph_y = alternate_delta, alternate_y
+    underline_delta = pixel_differences(old_underline, new_underline)
+    return tuple(a + b for a, b in zip(glyph_delta, underline_delta, strict=True)), glyph_y
+
+
+class WrappedSuffixRegistrationTests(unittest.TestCase):
+    def test_only_a_shared_baseline_snap_is_corrected(self):
+        def raster(glyph_y, underline_y, *, second_offset=0, underline=True):
+            image = Image.new("RGB", (64, 64), "white")
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((4, glyph_y, 13, glyph_y + 9), fill="#AF2030")
+            draw.rectangle((19, glyph_y + second_offset, 28, glyph_y + 9 + second_offset), fill="#AF2030")
+            if underline:
+                draw.rectangle((4, underline_y, 38, underline_y + 1), fill="black")
+            return image
+
+        roi = (0, 0, 48, 24)
+        before = raster(4, 19).crop(roi)
+        after = raster(23, 39)
+        self.assertGreater(pixel_differences(before, after.crop((0, 20, 48, 44)))[0], 0)
+        (rgb, mask_delta, mask_union), glyph_y = wrapped_suffix_differences(before, after, roi, 0, 19.92)
+        self.assertEqual((rgb, mask_delta, glyph_y), (0, 0, 19))
+        self.assertGreater(mask_union, 0)
+
+        old_ink = sum(765 - sum(rgb) for rgb in before.get_flattened_data())
+        for label, changed in (
+            ("one glyph moves independently", raster(23, 39, second_offset=3)),
+            ("all glyphs move beyond the snap", raster(22, 39)),
+            ("underline disappears", raster(23, 39, underline=False)),
+        ):
+            with self.subTest(case=label):
+                (rgb, mask_delta, mask_union), _ = wrapped_suffix_differences(before, changed, roi, 0, 19.92)
+                self.assertTrue(rgb / old_ink >= .20 or mask_delta / mask_union >= .12)
+
+
 class HangulRangePreservationTests(unittest.TestCase):
     def require_converter(self, *, current=False):
         if not os.environ.get("DOCVERS_NATIVE_HANGUL_QA_CONVERTER"):
@@ -341,15 +414,21 @@ class HangulRangePreservationTests(unittest.TestCase):
                 moved = tuple(value + round(dx if edge % 2 == 0 else dy) for edge, value in enumerate(roi))
                 old_crop, new_crop = before.crop(roi), after.crop(moved)
                 old_ink = sum(765 - sum(rgb) for rgb in old_crop.get_flattened_data())
-                delta = ImageChops.difference(old_crop, new_crop)
-                rgb_error = sum(map(sum, delta.get_flattened_data())) / old_ink
-                # One whole-region translation, with edge coverage tolerance for subpixel rasterization.
-                print(f"{extension}: {label} translation=({dx:.2f},{dy:.2f}) RGB/ink difference={rgb_error:.3f}")
+                rgb, mask_delta, mask_union = pixel_differences(old_crop, new_crop)
+                registration = ""
+                if label == "wrapped suffix":
+                    raw_rgb = rgb
+                    (rgb, mask_delta, mask_union), glyph_y = wrapped_suffix_differences(
+                        old_crop, after, roi, round(dx), dy,
+                    )
+                    registration = (f" glyph y={glyph_y}, underline y={round(dy)},"
+                                    f" nominal RGB/ink={raw_rgb / old_ink:.3f},")
+                rgb_error = rgb / old_ink
+                mask_error = mask_delta / mask_union
+                print(f"{extension}: {label} translation=({dx:.2f},{dy:.2f}){registration}"
+                      f" RGB/ink difference={rgb_error:.3f}, mask difference={mask_error:.3f}")
                 self.assertLess(rgb_error, max_rgb_error)
-                old_mask, new_mask = ([min(rgb) < 185 for rgb in crop.get_flattened_data()]
-                                      for crop in (old_crop, new_crop))
-                self.assertLess(sum(a != b for a, b in zip(old_mask, new_mask)) /
-                                sum(a or b for a, b in zip(old_mask, new_mask)), .12)
+                self.assertLess(mask_error, .12)
                 # The continuous underline must survive independently of the letter pixels.
                 def underline(crop):
                     pixels = crop.load()
