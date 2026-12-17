@@ -259,10 +259,11 @@ class WrappedSuffixRegistrationTests(unittest.TestCase):
         self.assertEqual(wrapped_suffix_differences(before, nominal, roi, dx, 19.92),
                          (pixel_differences(before, nominal.crop((0, 20, 48, 44))), 20))
 
-        shifted = raster(23, 39)
-        nominal = pixel_differences(before, shifted.crop((0, 20, 48, 44)))
-        self.assertGreater(nominal[0] / old_ink, .20)
-        self.assertEqual(wrapped_suffix_differences(before, shifted, roi, dx, 20), (nominal, 20))
+        with self.subTest(case="integer translation keeps the nominal crop"):
+            shifted = raster(23, 39)
+            nominal = pixel_differences(before, shifted.crop((0, 20, 48, 44)))
+            self.assertGreater(nominal[0] / old_ink, .20)
+            self.assertEqual(wrapped_suffix_differences(before, shifted, roi, dx, 20), (nominal, 20))
 
         for label, changed in (
             ("one glyph moves independently", raster(23, 39, second_offset=3)),
