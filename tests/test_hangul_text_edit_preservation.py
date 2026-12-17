@@ -134,6 +134,8 @@ def character_properties(path, *, read_hwpx=hangul_xml):
 
 def native_pixels(response):
     frame = response["native_frame"]
+    if (frame["revision"], frame["page"]) != (response["edit_digest"], response["page"]):
+        raise AssertionError("Native raster and glyph geometry must share the same revision and page")
     return Image.frombytes("RGBA", (frame["width"], frame["height"]),
                            Path(frame["path"]).read_bytes()).convert("RGB")
 
@@ -257,6 +259,11 @@ class WrappedSuffixRegistrationTests(unittest.TestCase):
         self.assertEqual(wrapped_suffix_differences(before, nominal, roi, dx, 19.92),
                          (pixel_differences(before, nominal.crop((0, 20, 48, 44))), 20))
 
+        shifted = raster(23, 39)
+        nominal = pixel_differences(before, shifted.crop((0, 20, 48, 44)))
+        self.assertGreater(nominal[0] / old_ink, .20)
+        self.assertEqual(wrapped_suffix_differences(before, shifted, roi, dx, 20), (nominal, 20))
+
         for label, changed in (
             ("one glyph moves independently", raster(23, 39, second_offset=3)),
             ("all glyphs move beyond the snap", raster(22, 39)),
@@ -305,6 +312,20 @@ class WrappedSuffixRegistrationTests(unittest.TestCase):
 
 
 class HangulRangePreservationTests(unittest.TestCase):
+    def test_native_pixels_match_the_glyph_geometry_revision_and_page(self):
+        with TemporaryDirectory() as directory:
+            raw = Path(directory) / "frame.rgba"
+            raw.write_bytes(bytes((175, 32, 48, 255)))
+            frame = {"path": str(raw), "width": 1, "height": 1, "revision": "edited", "page": 2}
+            response = {"native_frame": frame, "edit_digest": "edited", "page": 2}
+            self.assertEqual(native_pixels(response).getpixel((0, 0)), (175, 32, 48))
+
+            for metadata in ({"revision": "before"}, {"page": 1}):
+                with self.subTest(metadata=metadata):
+                    stale = dict(response, native_frame={**frame, **metadata})
+                    with self.assertRaisesRegex(AssertionError, "same revision and page"):
+                        native_pixels(stale)
+
     def require_converter(self, *, current=False):
         if not os.environ.get("DOCVERS_NATIVE_HANGUL_QA_CONVERTER"):
             try:
