@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 from threading import Thread
 
-from odt_cases import AUDIT_CASE, CONVERTER_AUDIT, SERVICE_CONTROL
+from odt_cases import AUDIT_CASE, CONVERTER_AUDIT, SERVICE_CONTROL, dedicated_audit_case
 from prepare import ROOT, job_path, write_receipt
 
 MAX_RECORDS = 32
@@ -98,12 +98,10 @@ def positive_receipt(job, case, port, export_path, recorder):
 
 def run(job):
     prepared = json.loads(job_path(job, "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))
-    (case_id, scenarios), = prepared["cases"].items()
-    (name, case), = scenarios.items()
-    if prepared["status"] != "prepared" or (case_id, name) not in (
+    case_id, name, case = dedicated_audit_case(
+        prepared,
         (AUDIT_CASE, CONVERTER_AUDIT), (f"{AUDIT_CASE}/{SERVICE_CONTROL}", SERVICE_CONTROL),
-    ):
-        raise ValueError("The recorder requires a prepared, dedicated ODT service case")
+    )
     report = job_path(job, case["service_recipe"]["receipt"])
     if report.exists():
         raise ValueError("The ODT QA service receipt already exists")

@@ -14,6 +14,8 @@ AUDIT_CASE = f"{STYLED_ROUNDTRIP}/{CONVERTER_AUDIT}"
 DOCX_CONTROL = "docx-positive-control"
 SERVICE_CONTROL = "service-positive-control"
 AUDIT_CONTROLS = (DOCX_CONTROL, SERVICE_CONTROL)
+AUDIT_CASE_IDS = (AUDIT_CASE, *(f"{AUDIT_CASE}/{name}" for name in AUDIT_CONTROLS))
+BOOKMARK_NAVIGATION = "bookmark-navigation"
 SUITES = (CASE, f"{CASE}.macos-gui", f"{CASE}.windows-gui", STYLED_ROUNDTRIP)
 BEFORE, AFTER = "수량 12개", "수량 18개"
 # Installed-app save/reopen and DOCX positive-control evidence used these exact bytes.
@@ -36,10 +38,9 @@ SCENARIOS = {
 
 
 def select_cases(ids):
-    supported = {suite: tuple(SCENARIOS) for suite in SUITES}
+    supported = {suite: (*SCENARIOS, BOOKMARK_NAVIGATION) for suite in SUITES}
     supported.update({f"{suite}/{name}": (name,) for suite in SUITES for name in SCENARIOS})
-    # Bookmark navigation is checked in both versions of the saved body edit.
-    supported.update({f"{suite}/bookmark-navigation": ("body-edit",) for suite in SUITES})
+    supported.update({f"{suite}/{BOOKMARK_NAVIGATION}": (BOOKMARK_NAVIGATION,) for suite in SUITES})
     supported[AUDIT_CASE] = (CONVERTER_AUDIT,)
     supported.update({f"{AUDIT_CASE}/{name}": (name,) for name in AUDIT_CONTROLS})
     return {case: supported[case] for case in supported if case in ids}
@@ -116,7 +117,7 @@ def seed_baseline(job, name, fixture, bridge):
     }
 
 
-def seed_audit_revision(case, bridge):
+def seed_saved_revision(case, bridge):
     from odt_edit import NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE
 
     fixture, = case["fixtures"]
@@ -126,7 +127,7 @@ def seed_audit_revision(case, bridge):
     previous = os.environ.get(NATIVE_TEXT_QA_FIXTURE)
     os.environ[NATIVE_TEXT_QA_FIXTURE] = fixture["sha256"]
     try:
-        saved = bridge.edit(doc, branch, base, fields, "Prepare saved ODT for converter audit")
+        saved = bridge.edit(doc, branch, base, fields, "Prepare saved ODT for installed-app QA")
     finally:
         if previous is None:
             os.environ.pop(NATIVE_TEXT_QA_FIXTURE, None)
@@ -135,15 +136,15 @@ def seed_audit_revision(case, bridge):
 
     current = saved["id"]
     if saved["status"] == "pending":
-        bridge.review(doc, current, "approve", base, "Prepare the synthetic ODT audit revision")
-    history = bridge.detail(doc, branch)["versions"]
-    versions = {version["id"]: version for version in history}
+        bridge.review(doc, current, "approve", base, "Prepare the synthetic ODT revision")
+    detail = bridge.detail(doc, branch)
+    versions = {version["id"]: version for version in detail["versions"]}
     revised = versions[current]
-    if (set(versions) != {base, current} or revised["base_id"] != base or
+    if (set(versions) != {base, current} or detail["branch"]["head_id"] != current or revised["base_id"] != base or
             revised["extension"] != "odt" or revised["status"] != "approved" or
             versions[base]["sha256"] != fixture["sha256"] or
             bridge.edit_contents(doc, current) != [blocks[0], dict(blocks[1], text=AFTER), *blocks[2:]]):
-        raise ValueError("The converter audit requires the unchanged original and one saved ODT revision")
+        raise ValueError("The ODT QA case requires the unchanged original and one saved ODT revision")
 
     return {
         **case,
@@ -233,22 +234,25 @@ def positive_control(case, name):
 
 
 def audit_scenario(case, name, bridge):
-    case = seed_audit_revision(case, bridge)
+    case = seed_saved_revision(case, bridge)
     if name != DOCX_CONTROL and (case["fixtures"][0]["sha256"], case["saved_version_sha256"]) != (
         AUDIT_ORIGINAL_SHA256, AUDIT_SAVED_SHA256,
     ):
         raise ValueError("ODT service audit versions differ from the installed-app save/reopen evidence")
     result = converter_audit(case) if name == CONVERTER_AUDIT else positive_control(case, name)
+    case_id = AUDIT_CASE if name == CONVERTER_AUDIT else f"{AUDIT_CASE}/{name}"
     return {
         **result,
         "audit_scope": {
-            "case_id": AUDIT_CASE if name == CONVERTER_AUDIT else f"{AUDIT_CASE}/{name}",
+            "case_id": case_id,
             "collection": "one_case_per_lease",
             "os_exec_report": "worker/os-exec-audit.json",
             "limitation": "A lease-wide total cannot attribute an execution to an individual action. "
             "If audit coverage or separate receipts cannot be verified, record the affected check as unavailable.",
         },
         "actions": [
+            f"이 케이스({case_id})는 이 ID만 요청한 새 전용 임대에서 실행한다. "
+            "준비 영수증에 dedicated_lease_requests가 있으면 이 작업에서는 준비까지만 진행하고 해당 요청을 검증에 인계한다.",
             "앱 실행 전에 기존 승인된 게스트 OS 실행 감사와 변환 서비스 요청 기록을 확인한다. "
             "구간별 집계가 없는 수집기는 한 VM 임대에 한 케이스만 배정해 사용한다.",
             *result["actions"],
@@ -259,12 +263,44 @@ def audit_scenario(case, name, bridge):
     }
 
 
+def dedicated_audit_case(prepared, *allowed):
+    """Load a case tool's input from a single-audit preparation receipt."""
+    if (prepared["status"] != "prepared" or len(prepared["cases"]) != 1
+            or prepared.get("dedicated_lease_requests")):
+        raise ValueError("Run each ODT converter audit in a prepared, dedicated VM lease")
+    (case_id, scenarios), = prepared["cases"].items()
+    if len(scenarios) != 1:
+        raise ValueError("The dedicated ODT audit requires exactly one scenario")
+    (name, case), = scenarios.items()
+    if (case_id, name) not in allowed:
+        raise ValueError("The prepared ODT audit does not match this case tool")
+    return case_id, name, case
+
+
+def bookmark_navigation(case, bridge):
+    case = seed_saved_revision(case, bridge)
+    return {
+        **case,
+        "expected": {"version_count": 2, "zoom_percent": 200, "visible_title": "합성 문서 제목"},
+        "actions": [
+            f"설치 앱을 작업 공간에 연결한 뒤 ‘{case['title']}’을 연다. 버전 이력에서 "
+            f"시작본 {case['base_version_label']} (ID {case['base_version_id']})과 "
+            f"저장본 {case['saved_version_label']} (ID {case['saved_version_id']})을 각각 다시 연다.",
+            "각 버전에서 200%로 확대하고 제목이 화면 밖이고 링크가 보일 때까지 스크롤한다. "
+            "‘제목으로 이동’을 클릭하고 스크롤이 멈춘 뒤에도 ‘합성 문서 제목’이 보이는지 확인한다.",
+            "버전 ID와 확대율, 클릭 직전·직후와 스크롤이 멈춘 뒤의 화면을 기록한다.",
+        ],
+    }
+
+
 def scenario(job, name, fixture, bridge):
     from odt_edit import NATIVE_TEXT_QA_FIXTURE
 
     case = seed_baseline(job, name, fixture, bridge)
     if name == CONVERTER_AUDIT or name in AUDIT_CONTROLS:
         return audit_scenario(case, name, bridge)
+    if name == BOOKMARK_NAVIGATION:
+        return bookmark_navigation(case, bridge)
 
     allowed = name in ("body-edit", "find-replace")
     unqualified = name == "unqualified"
@@ -275,7 +311,8 @@ def scenario(job, name, fixture, bridge):
         input_action = f'본문 편집 → 찾기·바꾸기에서 찾을 문구 “{edit["find"]}”, 바꿀 문구 “{edit["replacement"]}”를 입력한다.'
 
     qualification = (
-        f"설치 앱을 새로 실행할 때 시작 환경에서 unset_environment의 {NATIVE_TEXT_QA_FIXTURE}를 제거한다."
+        f"테스트 앱과 브리지를 종료한 뒤 launch_environment와 launch_env를 적용하고, "
+        f"unset_environment의 {NATIVE_TEXT_QA_FIXTURE}를 시작 환경에서 제거해 설치 앱을 새로 실행한다."
         if unqualified else "launch_env를 적용해 설치 앱을 실행한다."
     )
     actions = [
@@ -287,10 +324,17 @@ def scenario(job, name, fixture, bridge):
     ]
     if allowed:
         actions.append(
-            "내장 ODT 읽기 화면에서 제목과 끝 문단, 파란색 굵은 숫자, PNG와 책갈피 이동을 기록한다. "
+            "내장 ODT 읽기 화면에서 제목과 끝 문단, 파란색 굵은 숫자, PNG와 책갈피 링크를 기록한다. "
             "render_trace에 이 버전의 odt_native_preview(ok, converter none) 이벤트가 있고 convert 이벤트가 없는지 확인한다."
         )
-    actions.extend([input_action, "수정안 저장을 눌러 화면의 결과와 버전 목록을 기록한다."])
+    actions.append(input_action)
+    if name == "body-edit":
+        actions.append(
+            "‘수정안 저장’ 위에서 마우스 버튼을 누른 채 8을 한 번 더 입력하고 버튼을 뗀다. "
+            "누름·입력·뗌 순서를 기록하고 저장본에는 추가 8 없이 ‘수량 18개’만 있는지 확인한다."
+        )
+    else:
+        actions.append("수정안 저장을 눌러 화면의 결과와 버전 목록을 기록한다.")
     outcome = {"version_count": 2 if allowed else 1, "external_converter_calls": 0,
                "reader_preview": "odt_native_preview"}
     if allowed:
@@ -298,16 +342,17 @@ def scenario(job, name, fixture, bridge):
             "작업 공간에서 검토가 켜져 있으면 이 합성 문서의 수정안을 승인하고 새 버전 ID를 기록한다.",
             "문서함으로 돌아간 뒤 버전 목록에서 새 버전과 시작 버전을 각각 다시 연다. "
             f"새 버전의 본문 편집에서 “{AFTER}”를 확인하고, 내장 읽기 화면에서 두 버전의 같은 요소를 대조한다.",
-            "두 버전의 읽기 화면을 각각 200%로 확대하고 제목을 화면 밖으로 스크롤한 뒤 ‘제목으로 이동’을 클릭한다. "
-            "제목이 화면에 나타나는지 클릭 전후 화면으로 확인한다.",
             "두 버전에서 저장 → 원본 (ODT)으로 내보내 SHA-256을 기록한다. 이전 버전은 픽스처와 바이트 단위로 대조한다.",
-            "새 버전의 ZIP 항목 순서, mimetype, PNG·manifest·책갈피 참조를 확인한다. content.xml의 숫자 18만 12로 되돌려 기준 XML과 대조하고 다른 ZIP 항목은 바이트 단위로 대조한다.",
+            "새 버전의 ZIP 항목 순서와 첫 항목인 무압축 mimetype, PNG·manifest·책갈피 참조를 확인한다. "
+            "content.xml에서 NumberStyle의 숫자 18만 12로 되돌려 기준 XML과 대조하고 "
+            "나머지 ZIP 항목은 바이트 단위로 대조한다.",
         ])
         outcome.update(saved_extension="odt", saved_quantity=AFTER)
     else:
         outcome["error_contains"] = "검증된 ODT" if unqualified else "서식 구간"
+        outcome["branch_head_id"] = case["base_version_id"]
         actions.append(
-            "오류를 기록하고 편집 창을 닫는다. 버전 목록에 시작 버전만 있는지 확인하고 "
+            "오류를 기록하고 편집 창을 닫는다. 버전 목록에 시작 버전만 있고 브랜치 HEAD가 시작 버전 ID인지 확인한다. "
             "저장 → 원본 (ODT)으로 내보내 픽스처와 SHA-256을 대조한다."
         )
     actions.append(

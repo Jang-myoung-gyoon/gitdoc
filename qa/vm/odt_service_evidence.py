@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from odt_cases import AUDIT_CASE, CONVERTER_AUDIT
+from odt_cases import AUDIT_CASE, CONVERTER_AUDIT, dedicated_audit_case
 from prepare import job_path
 
 
@@ -19,7 +19,7 @@ def evidence_file(job, relative):
 
 def verify(job):
     prepared = json.loads(evidence_file(job, "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))
-    case = prepared["cases"][AUDIT_CASE][CONVERTER_AUDIT]
+    _, _, case = dedicated_audit_case(prepared, (AUDIT_CASE, CONVERTER_AUDIT))
     recipe = case["service_recipe"]
     receipt = json.loads(evidence_file(job, recipe["receipt"]).read_text(encoding="utf-8"))
     recorder = Path(__file__).with_name("odt_service_audit.py")

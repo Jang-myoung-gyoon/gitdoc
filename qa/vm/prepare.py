@@ -5,7 +5,7 @@ The guest app must use the same job-local DOCVERS_DB as this hook. A request
 without a case list selects the PPT and DOCX cases. DOC body comparison and
 native save cases are selected by case ID or group.
 ODT body preview and styled save, PPT comparison and PPT fallback output guard are selected by case ID.
-Each ODT converter audit case requires a separate VM lease.
+ODT converter audit inputs can be prepared in a batch. Each audit runs in its own VM lease.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
 """
@@ -27,7 +27,7 @@ from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER, 
 from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
 from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
-from odt_cases import AUDIT_CASE, CONVERTER_AUDIT, SERVICE_CONTROL
+from odt_cases import AUDIT_CASE, AUDIT_CASE_IDS, CONVERTER_AUDIT, SERVICE_CONTROL
 from odt_cases import prepare_cases as prepare_styled_odt_cases, select_cases as select_styled_odt_cases
 
 DOCX_CASES = {
@@ -98,9 +98,6 @@ def select_cases(requested):
     doc.extend(doc_save)
     odt = [case for case in ODT_CASES if case in requested]
     styled_odt = select_styled_odt_cases(requested)
-    if any(case == AUDIT_CASE or case.startswith(f"{AUDIT_CASE}/") for case in styled_odt):
-        if ppt or docx or doc or odt or len(styled_odt) > 1:
-            raise ValueError("Request each ODT converter audit case in its own VM lease")
     if not (ppt or docx or doc or odt or styled_odt):
         raise ValueError("The QA request contains no supported PPT, DOCX, DOC or ODT VM cases")
     return ppt, docx, doc, odt, styled_odt
@@ -199,8 +196,10 @@ def prepare_styled_odt(job, receipt, selected):
             cases[case_id][name]["service_recipe"] = recipe
     receipt["cases"].update(cases)
     receipt["render_trace"] = trace.relative_to(job).as_posix()
-    receipt["launch_env"][NATIVE_TEXT_QA_FIXTURE] = digest
-    receipt["launch_environment"].update(GITDOC_RENDER_TRACE=str(trace), **{NATIVE_TEXT_QA_FIXTURE: digest})
+    receipt["launch_environment"]["GITDOC_RENDER_TRACE"] = str(trace)
+    if any(name != "unqualified" for names in selected.values() for name in names):
+        receipt["launch_env"][NATIVE_TEXT_QA_FIXTURE] = digest
+        receipt["launch_environment"][NATIVE_TEXT_QA_FIXTURE] = digest
 
 
 def prepare(job, request, candidate):
@@ -218,6 +217,14 @@ def prepare(job, request, candidate):
         if isinstance(receipt["cases"], list):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
+    all_cases = set(receipt["cases"]).union(ppt, docx, doc, odt, styled_odt)
+    if len(all_cases) > 1 and all_cases.intersection(AUDIT_CASE_IDS):
+        # The guest OS audit covers the whole lease. Hand off fresh requests
+        # even though the synthetic audit inputs can be seeded together.
+        receipt["dedicated_lease_requests"] = [
+            {"candidate": candidate, "case_ids": [case_id]}
+            for case_id in AUDIT_CASE_IDS if case_id in all_cases
+        ]
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
     doc_save = []
     for case in doc:

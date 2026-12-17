@@ -20,7 +20,7 @@ from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
 from odt_body_cases import CASES as ODT_CASES
 from odt_cases import BEFORE as ODT_BEFORE
 from odt_cases import (
-    AFTER, AUDIT_CASE, AUDIT_ORIGINAL_SHA256, AUDIT_SAVED_SHA256, CASE, COLOR,
+    AFTER, AUDIT_CASE, AUDIT_ORIGINAL_SHA256, AUDIT_SAVED_SHA256, BOOKMARK_NAVIGATION, CASE, COLOR,
     CONVERTER_AUDIT, DOCX_CONTROL, SCENARIOS, SERVICE_CONTROL,
 )
 from prepare import PPT_CASES, ROOT, requested_cases, select_cases
@@ -656,11 +656,11 @@ class PrepareOdtTests(unittest.TestCase):
             **receipt["launch_env"],
         })
         cases = receipt["cases"][suite]
-        self.assertEqual(set(cases), set(SCENARIOS))
+        self.assertEqual(set(cases), {*SCENARIOS, BOOKMARK_NAVIGATION})
         self.assertEqual(len({case["document_id"] for case in cases.values()}), len(cases))
-        for name, case in cases.items():
+        for name in SCENARIOS:
             with self.subTest(name=name):
-                self.check_scenario(name, case, receipt)
+                self.check_scenario(name, cases[name], receipt)
 
     def check_scenario(self, name, case, receipt):
         launch = receipt["launch_env"]
@@ -727,6 +727,7 @@ class PrepareOdtTests(unittest.TestCase):
                 self.assertEqual(number.get(q("fo:color")), COLOR)
         else:
             self.assertIn(case["expected"]["error_contains"], edited["error"])
+            self.assertEqual(history["result"]["branch"]["head_id"], case["expected"]["branch_head_id"])
             exported, = self.bridge(env, requests)
         self.assertEqual(exported["result"], "odt")
         self.assertEqual(original.read_bytes(), source)
@@ -743,7 +744,9 @@ class PrepareOdtTests(unittest.TestCase):
         fixture = selected["unqualified"]["fixtures"][0]
         data = (self.job / fixture["path"]).read_bytes()
         self.assertEqual(data, fixture_data())
-        self.assertEqual(receipt["launch_env"], {NATIVE_TEXT_QA_FIXTURE: sha256(data).hexdigest()})
+        self.assertEqual(receipt["launch_env"], {})
+        self.assertNotIn(NATIVE_TEXT_QA_FIXTURE, receipt["launch_environment"])
+        self.assertEqual(selected["unqualified"]["unset_environment"], [NATIVE_TEXT_QA_FIXTURE])
 
     def test_styled_and_plain_body_cases_share_a_resumable_workspace(self):
         styled = "editor.odt.styled-roundtrip/body-edit"
@@ -766,11 +769,19 @@ class PrepareOdtTests(unittest.TestCase):
         self.assertEqual(view["result"]["pages"], 0)
         self.check_scenario("body-edit", receipt["cases"][styled]["body-edit"], receipt)
 
-    def test_bookmark_navigation_case_seeds_the_saved_body_edit(self):
-        case = "editor.odt.styled-roundtrip/bookmark-navigation"
-        selected = self.prepare([case])["cases"][case]
-        self.assertEqual(set(selected), {"body-edit"})
-        self.assertTrue(any("‘제목으로 이동’을 클릭" in action for action in selected["body-edit"]["actions"]))
+    def test_bookmark_navigation_seeds_two_versions_independently_of_body_edit(self):
+        bookmark_id = f"{CASE}.macos-gui/{BOOKMARK_NAVIGATION}"
+        body_id = f"{CASE}.macos-gui/body-edit"
+        cases = self.prepare([bookmark_id, body_id])["cases"]
+        bookmark = cases[bookmark_id][BOOKMARK_NAVIGATION]
+        body = cases[body_id]["body-edit"]
+        self.assertNotEqual(bookmark["document_id"], body["document_id"])
+        self.assertNotIn("saved_version_id", body)
+        self.assertTrue(any("버튼을 누른 채 8" in action for action in body["actions"]))
+        self.assertTrue(any("스크롤이 멈춘 뒤에도" in action for action in bookmark["actions"]))
+        detail, = self.bridge(self.env, [("detail", {"doc": bookmark["document_id"]})])
+        self.assertEqual([version["id"] for version in detail["result"]["versions"]],
+                         [bookmark["saved_version_id"], bookmark["base_version_id"]])
 
     def test_converter_audit_resume_prepares_both_versions_without_rendering(self):
         case_id = AUDIT_CASE
@@ -848,14 +859,27 @@ class PrepareOdtTests(unittest.TestCase):
         })
         self.assertFalse((self.job / case["output"]).exists())
 
-    def test_converter_audit_rejects_mixed_cases_before_seeding(self):
-        for case in (f"{AUDIT_CASE}/{DOCX_CONTROL} — Resume DOCX export.", next(iter(ODT_CASES)), DOCX_NATIVE):
-            with self.subTest(case=case):
-                result = self.hook([AUDIT_CASE, case])
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("own VM lease", result.stderr)
-                self.assertFalse((self.job / "inputs").exists())
-                self.assertFalse(self.receipt.exists())
+    def test_mixed_odt_retry_prepares_all_inputs_and_requests_dedicated_audit_leases(self):
+        gui = [f"{CASE}.macos-gui/{name}" for name in (
+            "body-edit", BOOKMARK_NAVIGATION, "cross-paragraph", "cross-style", "unqualified",
+        )]
+        audits = [AUDIT_CASE, f"{AUDIT_CASE}/{DOCX_CONTROL}", f"{AUDIT_CASE}/{SERVICE_CONTROL}"]
+        request = [f"{case_id}: Retry with synthetic inputs." for case_id in [*gui, *audits]]
+        receipt = self.prepare(request, request_field="missing_cases", hook_path=self.staged_hook())
+        self.assertEqual(receipt["status"], "prepared")
+        self.assertEqual(set(receipt["cases"]), set(gui + audits))
+        self.assertEqual(receipt["dedicated_lease_requests"], [
+            {"candidate": self.candidate, "case_ids": [case_id]} for case_id in audits
+        ])
+        self.assertFalse(self.receipt.with_name("render.jsonl").exists())
+        self.assertFalse((self.job / receipt["database"]).with_name("previews-v2").exists())
+        self.assertEqual(self.prepare(request, request_field="missing_cases"), receipt)
+
+        case = receipt["cases"][AUDIT_CASE][CONVERTER_AUDIT]
+        result = subprocess.run(case["service_recipe"]["verify_argv"], cwd=self.job,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("dedicated VM lease", result.stderr)
 
     def test_resume_without_odt_cases_does_not_seed_the_default_suite(self):
         result = self.hook(["editor.odt.native-text-save.bridge: Previous bridge pass."], request_field="missing_cases")
