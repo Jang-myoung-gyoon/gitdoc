@@ -184,13 +184,15 @@ async function checkPrinting(context, config) {
     const opened = new URL(versionUrl);
     const version = opened.searchParams.get('version');
     const url = new URL(`${opened.pathname}/versions/${version}/preview/export.pdf?print=1&download=1`, opened);
+    // Saving closes the overflow menu or version dialog, hiding this button.
+    const filename = await button.getAttribute('data-print-filename');
     const [download, response] = await Promise.all([
       page.waitForEvent('download'),
       page.waitForResponse(response => response.url() === url.href),
       button.click(),
     ]);
     assert.ok(response.ok());
-    assert.equal(download.suggestedFilename(), await button.getAttribute('data-print-filename'));
+    assert.equal(download.suggestedFilename(), filename);
     await download.saveAs(join(fixtures, 'original-size.pdf'));
     assert.equal(await page.evaluate(() => window.printCalls), 0);
   }
