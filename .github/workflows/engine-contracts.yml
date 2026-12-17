@@ -128,16 +128,17 @@ jobs:
 
   rhwp:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.measure_product && 90 || 25 }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: ${{ inputs.measure_product && '0' || '1' }}
-      - uses: actions/setup-python@v5
+      - &setup-python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements.txt -r requirements-mcp.txt
+      - &install-python-dependencies
+        run: python -m pip install -r requirements.txt -r requirements-mcp.txt
       - name: Run the guarded rhwp contract double
         run: |
           set -o pipefail
@@ -145,8 +146,8 @@ jobs:
             --evidence "$RUNNER_TEMP/rhwp-double-audit.json" \
             -- discover -s tests -p test_hangul_port_contract.py -v \
             | tee "$RUNNER_TEMP/rhwp-double.jsonl"
-      - name: Prepare the pinned rhwp
-        id: pinned-rhwp
+      - &prepare-pinned-rhwp
+        name: Prepare the pinned rhwp
         run: |
           archive="$RUNNER_TEMP/rhwp-v0.9.0-linux-x86_64.tar.gz"
           curl --fail --location --retry 3 -o "$archive" "https://github.com/edwardkim/rhwp/releases/download/v0.9.0/rhwp-v0.9.0-linux-x86_64.tar.gz"
@@ -170,9 +171,8 @@ jobs:
           python -B -m qa.engine_contracts.compare_observations rhwp \
             "$RUNNER_TEMP/rhwp-reference.jsonl" "$RUNNER_TEMP/rhwp-double.jsonl" \
             | tee "$RUNNER_TEMP/rhwp-parity.json"
-      - name: Install converters for the physical document regressions
-        id: converters
-        if: ${{ !cancelled() && steps.pinned-rhwp.outcome == 'success' && (success() || inputs.measure_product) }}
+      - &install-converters
+        name: Install Office and PDF converters
         run: |
           .github/scripts/install_converter_packages.sh update office
           .github/scripts/install_converter_packages.sh install office
@@ -191,22 +191,6 @@ jobs:
           export DOCVERS_DB="$RUNNER_TEMP/format-regression.sqlite3"
           python -B -m unittest qa.engine_contracts.format_regressions.test_format_replay -v \
             2>&1 | tee "$RUNNER_TEMP/format-regression.log"
-      - name: Measure full Python product discovery before and after separation
-        if: ${{ !cancelled() && inputs.measure_product && steps.converters.outcome == 'success' }}
-        run: |
-          evidence="$RUNNER_TEMP/product-timing"
-          mkdir -p "$evidence"
-          # Keep the same installed interpreter and converters for both trees.
-          # Only the archived historical suite can invoke rhwp and SQLite.
-          export DOCVERS_SOFFICE=/usr/bin/soffice
-          python -B qa/perf/measure_engine_separation.py --repeats 9 --output "$evidence/timings.json"
-      - name: Upload product discovery timing and raw logs
-        if: ${{ !cancelled() && inputs.measure_product && steps.converters.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: product-discovery-timing
-          path: ${{ runner.temp }}/product-timing/
-          if-no-files-found: error
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -220,6 +204,36 @@ jobs:
             ${{ runner.temp }}/rhwp-regressions.log
             ${{ runner.temp }}/format-regression.log
             ${{ runner.temp }}/rhwp-evidence
+
+  measure_product:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_product }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - *setup-python
+      - *install-python-dependencies
+      - *prepare-pinned-rhwp
+      - *install-converters
+      - name: Measure full Python product discovery before and after separation
+        id: product-timing
+        run: |
+          evidence="$RUNNER_TEMP/product-timing"
+          mkdir -p "$evidence"
+          # Keep the same installed interpreter and converters for both trees.
+          # Only the archived historical suite can invoke rhwp and SQLite.
+          export DOCVERS_SOFFICE=/usr/bin/soffice
+          python -B qa/perf/measure_engine_separation.py --repeats 9 --output "$evidence/timings.json"
+      - name: Upload product discovery timing and raw logs
+        if: ${{ always() && steps.product-timing.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-discovery-timing
+          path: ${{ runner.temp }}/product-timing/
+          if-no-files-found: error
 
   native-hangul:
     runs-on: macos-15

@@ -261,7 +261,7 @@ VM의 `review.json`은 후보를 `e4ca927661781c5269a5536ef163f73f8bee6e1b`로 �
 
 검증팀이 전달한 `019252d1485142af349f1d0c518d846f730b4d0d`의 VM에서도 같은 세 사례가 실패했다. 전달된 로그에는 `sips`의 임시 파일 쓰기 오류도 있다. 이 명령은 재실행하지 않았다. 관련 비교·추출 런타임 소스를 `origin/main`과 다시 대조했다. VM에서 기준선 설치본을 실행한 결과는 아직 없다. 두 필수 기준 `d58184e94d56b2a94496186d0012c37b2e8744ad`와 `40ceab042818a49660df336da42db479c327bb46`은 측정 기준 `58b6a0387059214d3bd2e0ad3d741fa3d36f2706`과 VM 후보의 조상이다.
 
-격리 계약 워크플로의 `measure_product` 입력을 켜면 공식 해시를 검증한 rhwp와 LibreOffice를 준비한 같은 Linux 실행기에서 과거 전체 검색과 가드를 적용한 후보 전체 검색을 각각 9회 번갈아 실행한다. 각 실행은 새 합성 홈·DB·캐시 경로를 사용하고 운영체제 파일 캐시는 유지한다. `product-discovery-timing` 아티팩트에는 각 명령의 원본 로그, 후보 가드 이벤트, 성공한 전체 표본의 p50/p95가 남는다. 격리 엔진 계약은 엔진별 아티팩트에서 별도로 읽는다. 이 워크플로에서 측정한 결과는 아직 없다. [격리 계약 워크플로](../../.github/workflows/engine-contracts.yml)
+격리 계약 워크플로의 `measure_product` 입력을 켜면 독립된 `measure_product` 작업이 실행된다. 공식 해시를 검증한 rhwp와 LibreOffice를 준비한 같은 Linux 실행기에서 과거 전체 검색과 가드를 적용한 후보 전체 검색을 각각 9회 번갈아 실행한다. 각 실행은 새 합성 홈·DB·캐시 경로를 사용하고 운영체제 파일 캐시는 유지한다. `product-discovery-timing` 아티팩트에는 각 명령의 원본 로그, 후보 가드 이벤트, 성공한 전체 표본의 p50/p95가 남는다. `rhwp` 계약 작업이 실패해도 측정 작업은 자체 준비 조건에 따라 진행한다. 격리 엔진 계약의 소요 시간과 결과는 엔진별 아티팩트에서 읽는다. 새 측정 작업의 실제 실행 결과는 아직 없다. [격리 계약 워크플로](../../.github/workflows/engine-contracts.yml)
 
 ## 후보 f8f2ad6 VM 재현과 네이티브 계약 인계
 
@@ -284,3 +284,16 @@ VM의 `review.json`은 후보를 `e4ca927661781c5269a5536ef163f73f8bee6e1b`로 �
 Office 그룹, 데스크톱 네이티브·PDF·MCP·DOCX, 브라우저 WSGI·스크롤, Axum 링크·재생의 기존 제품 명령이 가드 증거를 JSON으로 남긴다. 데스크톱과 Office는 해당 회귀 아티팩트에, 웹은 `browser-engine-audit-<SHA>`에 남긴다. 네이티브 JSON에는 링크를 검사한 실행 파일과 설치한 PATH 차단기, 테스트 종료 상태와 관측한 차단 시도가 들어간다. Hub의 `hub-product-engine-audit`는 검사와 가드의 원본 로그를 보존하며 가드 활성 및 세 경계의 호출 시도 0건을 확인한다. Windows 및 임의 네이티브 후손의 절대 경로 호출에 관한 한계는 앞 절의 범위를 따른다. [제품 회귀 워크플로](../../.github/workflows/document-objects.yml) · [Hub 제품 워크플로](../../.github/workflows/hub-product.yml)
 
 Office 여덟 그룹의 검사 선택이 이전 후보와 일치함을 소스에서 확인했다. 합성 실행기로 Office와 브라우저의 증거 파일 경로 및 실패 종료를 확인했다. 네이티브에는 가짜 테스트 실행 결과와 차단 이벤트를 전달해 증거 생성과 실패 종료를 확인했다. Hub는 합성 Node 검사에서 가드 활성 로그와 SQLite 접근 시도의 실패 종료를 확인했다. Python·YAML·Bash 문법과 `git diff --check`도 확인했다. 전체 제품 실행, 고정 실엔진과 더블 대조, 설치 후보 재실행 및 전체 전후 p50/p95는 그래프 검증에서 확인한다.
+
+## 후보 88092a2 macOS VM의 한글 저장 추출
+
+검증팀이 전달한 `88092a2c74d4ec4bdca73ca78e82a1b198d6cd1d`의 VM 보고서에서 두 사례는 제품 실패다. 두 형식 모두 문단 수가 4→5→4→5로 바뀌었고, 두벌식으로 확정한 `한`이 한 번 들어갔다. Shift+Return 뒤 `Z89` 앞에 캐럿이 놓였으며 원본 형식 저장 및 재열기 화면에는 두 페이지의 `Z89`가 보였다. 원본 추출에는 `Z89` 두 곳, 저장 버전 추출에는 둘째 쪽 한 곳이 있었다. 앱의 추출 텍스트 차이에서도 첫 쪽 `Z89`가 빠졌다.
+
+| VM 사례 | 저장 추출 증거 |
+| --- | --- |
+| `editor.hangul.paragraph-break.hwp.native` | 저장 버전 ID 3. `hwp-reopen-p1.png`, `hwp-extracted-diff.png`, `versions-final.json` |
+| `editor.hangul.paragraph-break.hwpx.native` | 저장 버전 ID 4. `review.json`의 사례별 재열기와 추출 차이 증거 |
+
+배정된 트리에서 후보와 로컬 `origin/main` `a182744323691655cddb3759b5f87d65c9af1341`의 저장·한글 추출 관련 코드를 대조했다. 두 SHA의 `office_lines`를 같은 합성 HWPX에 적용하자 `<hp:lineBreak/>` 다음에 있던 첫 쪽 `Z89`가 모두 빠졌으며 둘째 쪽 `Z89`는 남았다. HWP는 `hwp5txt` 결과를 먼저 사용하고 실패 시 HWPX로 변환해 같은 추출기를 호출한다. VM에서 선택된 HWP 경로와 기준선 설치본 동작은 미확인이다. 두 사례의 기대값과 VM 실패 판정을 유지한다. GitDoc 저장·렌더·추출 런타임 수정은 별도 제품 결함 범위다. [본문 추출 코드](../../extract.py)
+
+이번 인계에서 독립 시간 측정 작업과 엔진 입력 선택의 CI 연결 검사 2건을 확인했다. 전체 제품 검사, 실엔진과 더블의 동등성, 전체 전후 p50/p95는 새 CI 실행과 그래프 검증에서 확인할 항목이다.

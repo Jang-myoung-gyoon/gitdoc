@@ -120,7 +120,7 @@ class CIScopeTests(unittest.TestCase):
                 for artifact in ("reference.jsonl", "reference.log", "double.jsonl", "double-audit.json"):
                     self.assertIn(f"${{{{ runner.temp }}}}/{key}-{artifact}", workflow)
         self.assertLess(workflow.index("- name: Run the guarded rhwp contract double"),
-                        workflow.index("- name: Prepare the pinned rhwp"))
+                        workflow.index("name: Prepare the pinned rhwp"))
         windows_probe = workflow.split("  windows-guard:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("runs-on: windows-latest", windows_probe)
         self.assertIn("-m unittest qa.engine_contracts.test_product_guard", windows_probe)
@@ -144,13 +144,25 @@ class CIScopeTests(unittest.TestCase):
         dispatch = workflow.split("  workflow_dispatch:\n", 1)[1].split("  pull_request:", 1)[0]
         self.assertIn("measure_product:", dispatch)
         self.assertIn("default: false", dispatch)
+        rhwp = workflow.split("  rhwp:\n", 1)[1].split("\n  measure_product:", 1)[0]
+        job = workflow.split("  measure_product:\n", 1)[1].split("\n  native-hangul:", 1)[0]
+        self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_product }}", job)
+        self.assertNotIn("needs:", job)
+        self.assertNotIn("inputs.measure_product", rhwp)
+        self.assertNotIn("product-discovery-timing", rhwp)
+        for step in ("setup-python", "install-python-dependencies", "prepare-pinned-rhwp", "install-converters"):
+            with self.subTest(step=step):
+                self.assertIn(f"- &{step}\n", rhwp)
+                self.assertIn(f"- *{step}\n", job)
+        self.assertIn("fetch-depth: 0", job)
         timing_step = "Measure full Python product discovery before and after separation"
-        timing = workflow.split(f"      - name: {timing_step}\n", 1)[1].split("      - name:", 1)[0]
-        self.assertIn("if: ${{ !cancelled() && inputs.measure_product && steps.converters.outcome == 'success' }}", timing)
+        timing = job.split(f"      - name: {timing_step}\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("id: product-timing", timing)
         self.assertIn('qa/perf/measure_engine_separation.py --repeats 9 --output "$evidence/timings.json"',
-                      workflow_step_script(workflow, timing_step))
-        self.assertIn("name: product-discovery-timing", workflow)
-        self.assertIn("path: ${{ runner.temp }}/product-timing/", workflow)
+                      workflow_step_script(job, timing_step))
+        self.assertIn("if: ${{ always() && steps.product-timing.outcome != 'skipped' }}", job)
+        self.assertIn("name: product-discovery-timing", job)
+        self.assertIn("path: ${{ runner.temp }}/product-timing/", job)
 
     def test_graph_project_checks_follow_the_moved_layout(self):
         import tomllib
