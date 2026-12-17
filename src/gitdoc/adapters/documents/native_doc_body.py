@@ -39,8 +39,7 @@ def read_body(data):
         raise ValueError(READ_FAILED) from error
 
 
-def stream_sectors(container, name, size):
-    sector = container.direntries[container._find(name)].isectStart
+def sector_chain(container, sector, size):
     chain = []
     for _ in range(size // 512):
         if not 0 <= sector < len(container.fat) or sector in chain:
@@ -52,9 +51,35 @@ def stream_sectors(container, name, size):
     return tuple(chain)
 
 
+def body_sectors(data, container, table_name, word_size, table_size):
+    # This subset has no mini stream or extended DIFAT. Check every owner of a
+    # regular sector before accepting physical offsets as WordDocument bytes.
+    if (container.num_mini_fat_sectors or container.root.size or container.num_difat_sectors
+            or not 1 <= container.num_fat_sectors <= 109 or len(container.fat) != container.nb_sect):
+        raise ValueError(UNSUPPORTED)
+    fat = unpack_from(f"<{container.num_fat_sectors}I", data, 76)
+    if any(sector >= len(container.fat) or container.fat[sector] != olefile.FATSECT for sector in fat):
+        raise ValueError(UNSUPPORTED)
+    directory = container.directory_fp.getvalue()
+    for sid, entry in enumerate(container.direntries):
+        if entry is None and directory[128 * sid + 66] != olefile.STGTY_EMPTY:
+            raise ValueError(UNSUPPORTED)
+    directory_chain = sector_chain(container, container.first_dir_sector, len(directory))
+    word_start = container.direntries[container._find("WordDocument")].isectStart
+    table_start = container.direntries[container._find(table_name)].isectStart
+    word_chain = sector_chain(container, word_start, word_size)
+    table_chain = sector_chain(container, table_start, table_size)
+    allocated = (*fat, *directory_chain, *word_chain, *table_chain)
+    owners = set(allocated)
+    in_use = {sector for sector, link in enumerate(container.fat) if link != olefile.FREESECT}
+    if len(owners) != len(allocated) or owners != in_use:
+        raise ValueError(UNSUPPORTED)
+    return word_chain
+
+
 def read_piece(data):
     """Qualify the source and locate its single plain-text piece."""
-    if len(data) > 256 * 1024:
+    if len(data) > 256 * 1024 or len(data) % 512:
         raise ValueError(UNSUPPORTED)
     try:
         validate_doc(data, exported=True)
@@ -69,9 +94,7 @@ def read_piece(data):
             table = container.openstream(table_name).read()
             if len(table) < 4096 or len(table) % 512:
                 raise ValueError(UNSUPPORTED)
-            sectors = stream_sectors(container, "WordDocument", len(word))
-            if set(sectors).intersection(stream_sectors(container, table_name, len(table))):
-                raise ValueError(UNSUPPORTED)
+            sectors = body_sectors(data, container, table_name, len(word), len(table))
         offset, text = plain_piece(word, table, flags)
         return BodyPiece(word, table, offset, text, sectors)
     except (OSError, UnicodeError) as error:

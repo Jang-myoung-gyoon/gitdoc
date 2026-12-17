@@ -195,6 +195,28 @@ class NativeDocBodyTests(unittest.TestCase):
         self.assertEqual(offset % 512, 510)
         self.assertEqual(edited, original[:offset] + "OMEGA".encode("utf-16le") + original[offset + 10:])
 
+    def test_readable_body_in_a_shared_directory_sector_cannot_be_saved(self):
+        source = bytearray(synthetic_doc(["ALPHA"]))
+        encoded = "ALPHA\r".encode("utf-16le")
+        # Append the last WordDocument sector to the directory chain. The body
+        # remains readable because it lands within an unused directory entry.
+        start = 7 * 512 + 68
+        pack_into("<I", source, 512 + 4, 9)
+        pack_into("<II", source, WORD + 24, start, start + len(encoded))
+        pack_into("<I", source, WORD + 4096 + 15, start)
+        source[BODY_OFFSET:BODY_OFFSET + len(encoded)] = bytes(len(encoded))
+        source[WORD + start:WORD + start + len(encoded)] = encoded
+        source = bytes(source)
+        path, doc, base = self.register(source)
+        view = self.request("view", doc=doc, ids=[base])
+        self.assertEqual(view["doc_body"], "ALPHA")
+        self.assertFalse(view["doc_body_editable"])
+        with self.assertRaisesRegex(ValueError, native_doc_body.UNSUPPORTED):
+            bridge.save_doc_body(doc, "main", base, "OMEGA")
+        self.assertEqual([row["id"] for row in bridge.detail(doc)["versions"]], [base])
+        self.assertEqual(bridge.content(doc, base), source)
+        self.assertEqual(path.read_bytes(), source)
+
     def test_workspace_review_saves_pending_and_allows_reopening_the_draft(self):
         _, doc, base = self.register(synthetic_doc(PARAGRAPHS))
         bridge.set_desktop_review(True)
