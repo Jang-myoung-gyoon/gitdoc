@@ -25,7 +25,11 @@ Q = {prefix: f"{{{uri}}}" for prefix, uri in NS.items()}
 CONTENT, STYLES, MANIFEST = "content.xml", "styles.xml", "META-INF/manifest.xml"
 NATIVE_TEXT_EDIT = "edit_odt_native_text"
 NATIVE_TEXT_QA_FIXTURE = "GITDOC_ODT_NATIVE_TEXT_QA_SHA256"
-NATIVE_TEXT_SCOPE = "하나의 글자 서식 구간에 속한 ODT 본문 텍스트 한 곳을 바꾸세요."
+# The installed QA case exercises styled-linked-image.odt with 12 replaced by 18.
+NATIVE_TEXT_QA_SOURCE = "52c980f450f26b12078b6a84dca4aab2a51475f076e8e5ca9499f84cf627bc87"
+NATIVE_TEXT_QA_RESULT = "880b7aba15a19c9b4c36c3e7fe26a9838ca231c50c59d991bcc9991a8ff749ba"
+NATIVE_TEXT_UNVERIFIED = "이 설치본에서 검증된 ODT 본문 편집 조합이 없습니다."
+NATIVE_TEXT_SCOPE = "하나의 글자 서식 구간에 속한 ODT 본문 텍스트 한 곳만 바꾸고 저장하세요."
 PARAGRAPHS = {Q["text"] + name for name in ("p", "h")}
 WHITE = {Q["text"] + name: value for name, value in (("s", " "), ("tab", "\t"), ("line-break", "\n"))}
 COLOR = re.compile(r"#?[0-9a-fA-F]{6}")
@@ -1210,10 +1214,10 @@ def inspect_odt(data, open_package, parse_part):
 def edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file):
     operation = fields.get("operation")
     if operation == NATIVE_TEXT_EDIT:
-        # The installed-app QA runner may exercise this combination against its
-        # synthetic input. Keep production disabled until installed QA qualifies it.
-        require(os.environ.get(NATIVE_TEXT_QA_FIXTURE) == hashlib.sha256(data).hexdigest(),
-                "이 설치본에서 검증된 ODT 본문 편집 조합이 없습니다.")
+        # The QA opt-in admits one synthetic round trip. Other source packages
+        # remain blocked even when their digest is supplied in the environment.
+        require(os.environ.get(NATIVE_TEXT_QA_FIXTURE) == NATIVE_TEXT_QA_SOURCE
+                and hashlib.sha256(data).hexdigest() == NATIVE_TEXT_QA_SOURCE, NATIVE_TEXT_UNVERIFIED)
     with open_package(data) as package:
         writer = Writer(package, parse_part)
         writer.ensure_editable()
@@ -1243,6 +1247,8 @@ def edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file):
                 "편집된 ODT 문서 구성 요소가 너무 큽니다.")
         result = rewrite_package(package, parts, additions=writer.additions)
         require(len(result) <= max_file, "문서가 최대 파일 크기를 초과했습니다.")
+        if operation == NATIVE_TEXT_EDIT:
+            require(hashlib.sha256(result).hexdigest() == NATIVE_TEXT_QA_RESULT, NATIVE_TEXT_UNVERIFIED)
         return result
 
 

@@ -164,14 +164,42 @@ class OdtNativeTextTests(unittest.TestCase):
                 ) if digest == self.digest else ([{"id": blocks[1]["id"], "text": "수량 18개"}],)
                 negative = [{"changes": changes} for changes in edits]
                 if digest == self.digest:
-                    negative += [{"find": "12개끝", "replacement": "18"}, {"find": "12개", "replacement": "18건"}]
+                    negative += [
+                        {"find": "12개끝", "replacement": "18"},
+                        {"find": "12개", "replacement": "18건"},
+                        {"changes": [{"id": blocks[1]["id"], "text": "수량 18개", "style": {"bold": True}}]},
+                        {"changes": [{"id": blocks[1]["id"], "text": "수량 18개"}],
+                         "commands": [{"operation": "insert_table", "block": blocks[1]["id"],
+                                       "rows": 2, "columns": 2}]},
+                    ]
                 for fields in negative:
                     reply = request("edit", doc=doc, branch="main", base=base, reason="차단 검증",
                                     fields=dict(fields, operation=NATIVE_TEXT_EDIT))
                     self.assertIn("error", reply)
                     self.assertIn("서식 구간" if digest == self.digest else "검증된", reply["error"])
+                if digest == self.digest:
+                    for replacement in ("19", "🙂", "8" * 200):
+                        reply = request("edit", doc=doc, branch="main", base=base, reason="미검증 결과 차단",
+                                        fields={"operation": NATIVE_TEXT_EDIT, "find": "12",
+                                                "replacement": replacement})
+                        self.assertIn("검증된", reply["error"])
                 detail = self.result(request, "detail", doc=doc)
                 self.assertEqual([(row["id"], row["sha256"]) for row in detail["versions"]], [(base, self.digest)])
                 target = self.folder / f"unchanged-{doc}.odt"
                 self.result(request, "save", doc=doc, version=base, path=str(target), format="odt")
                 self.assertEqual(target.read_bytes(), self.source)
+
+    def test_matching_environment_digest_does_not_qualify_another_package(self):
+        mock_package = io.BytesIO(self.source)
+        with ZipFile(mock_package, "a") as archive:
+            archive.comment = b"Different source package"
+        self.source = mock_package.getvalue()
+        self.digest = hashlib.sha256(self.source).hexdigest()
+        self.original.write_bytes(self.source)
+        request = self.bridge(self.digest)
+        doc, base, _ = self.baseline(request)
+        reply = request("edit", doc=doc, branch="main", base=base, reason="미검증 원본 차단",
+                        fields={"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "18"})
+        self.assertIn("검증된", reply["error"])
+        detail = self.result(request, "detail", doc=doc)
+        self.assertEqual([(row["id"], row["sha256"]) for row in detail["versions"]], [(base, self.digest)])

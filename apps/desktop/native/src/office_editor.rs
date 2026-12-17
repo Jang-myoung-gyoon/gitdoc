@@ -86,14 +86,19 @@ impl Editor {
                 Some(change)
             })
             .collect();
-        if self.is_odt() && self.commands.is_empty() && self.formatting.is_empty() {
-            json!({"operation": "edit_odt_native_text", "changes": changes})
+        let operation = if self.is_odt() && !self.changes.is_empty() {
+            "edit_odt_native_text"
         } else if self.commands.is_empty() {
-            json!({"operation": "edit_blocks", "changes": changes})
-        } else if changes.is_empty() {
-            json!({"operation": "edit_odt", "commands": self.commands})
+            "edit_blocks"
         } else {
-            json!({"operation": "edit_odt", "changes": changes, "commands": self.commands})
+            "edit_odt"
+        };
+        if self.commands.is_empty() {
+            json!({"operation": operation, "changes": changes})
+        } else if changes.is_empty() {
+            json!({"operation": operation, "commands": self.commands})
+        } else {
+            json!({"operation": operation, "changes": changes, "commands": self.commands})
         }
     }
 
@@ -377,6 +382,17 @@ mod tests {
             editor.replacement_fields("12", "18"),
             json!({"operation": "edit_odt_native_text", "find": "12", "replacement": "18"})
         );
+        editor
+            .formatting
+            .insert(2, json!({"style":{"bold":true},"paragraph":{}}));
+        assert_eq!(editor.fields()["operation"], "edit_odt_native_text");
+        assert_eq!(editor.fields()["changes"][0]["style"]["bold"], true);
+        editor.formatting.clear();
+        editor
+            .commands
+            .push(json!({"operation":"insert_table","block":2,"rows":2,"columns":2}));
+        assert_eq!(editor.fields()["operation"], "edit_odt_native_text");
+        assert_eq!(editor.fields()["commands"][0]["operation"], "insert_table");
     }
 
     #[test]
