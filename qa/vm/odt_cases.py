@@ -10,6 +10,10 @@ from zipfile import ZipFile, ZipInfo
 CASE = "editor.odt.native-text-save"
 STYLED_ROUNDTRIP = "editor.odt.styled-roundtrip"
 CONVERTER_AUDIT = "external-converter-audit"
+AUDIT_CASE = f"{STYLED_ROUNDTRIP}/{CONVERTER_AUDIT}"
+DOCX_CONTROL = "docx-positive-control"
+SERVICE_CONTROL = "service-positive-control"
+AUDIT_CONTROLS = (DOCX_CONTROL, SERVICE_CONTROL)
 SUITES = (CASE, f"{CASE}.macos-gui", f"{CASE}.windows-gui", STYLED_ROUNDTRIP)
 BEFORE, AFTER = "수량 12개", "수량 18개"
 COLOR = "#1e59b5"
@@ -41,10 +45,13 @@ def requested_cases(request):
     supported.update({f"{suite}/{name}": (name,) for suite in SUITES for name in SCENARIOS})
     # Bookmark navigation is checked in both versions of the saved body edit.
     supported.update({f"{suite}/bookmark-navigation": ("body-edit",) for suite in SUITES})
-    supported[f"{STYLED_ROUNDTRIP}/{CONVERTER_AUDIT}"] = (CONVERTER_AUDIT,)
+    supported[AUDIT_CASE] = (CONVERTER_AUDIT,)
+    supported.update({f"{AUDIT_CASE}/{name}": (name,) for name in AUDIT_CONTROLS})
     selected = {case: supported[case] for case in ids if case in supported}
     if not selected:
         raise ValueError("The product QA request contains no ODT native text-save VM cases")
+    if len(selected) > 1 and any(case == AUDIT_CASE or case.startswith(f"{AUDIT_CASE}/") for case in selected):
+        raise ValueError("Request each ODT converter audit case in its own VM lease")
     return selected
 
 
@@ -119,7 +126,7 @@ def seed_baseline(job, name, fixture, bridge):
     }
 
 
-def converter_audit(case, bridge):
+def seed_audit_revision(case, bridge):
     from odt_edit import NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE
 
     fixture, = case["fixtures"]
@@ -151,6 +158,14 @@ def converter_audit(case, bridge):
         "saved_version_id": current,
         "saved_version_label": revised["version_label"],
         "saved_version_sha256": revised["sha256"],
+    }
+
+
+def converter_audit(case):
+    base, current = case["base_version_id"], case["saved_version_id"]
+    return {
+        **case,
+        "positive_control_cases": [f"{AUDIT_CASE}/{name}" for name in AUDIT_CONTROLS],
         "expected": {
             "version_count": 2,
             "reader_preview": "odt_native_preview",
@@ -159,22 +174,79 @@ def converter_audit(case, bridge):
             "conversion_service_requests": 0,
         },
         "actions": [
-            "설치 앱 실행 전에 승인된 게스트 OS 실행 감사와 변환 서비스 요청 감사를 시작한다. "
-            "앱·브리지와 하위 프로세스의 짧은 실행 및 기존 변환 서비스로 전달되는 요청까지 수집한다.",
             "영수증의 후보 SHA, 작업 공간, 두 버전 ID와 SHA-256을 기록한다. 작업 디렉터리 기준 database와 render_trace를 "
             "DOCVERS_DB와 GITDOC_RENDER_TRACE에 지정하고 launch_env를 적용한다. 두 버전의 미리보기 캐시가 비어 있는지 확인한다.",
-            f"문서함에서 ‘{case['title']}’을 처음 여는 순간부터 기록한다. 버전 이력에서 "
-            f"기준본 {case['base_version_label']} (ID {base})과 저장본 {revised['version_label']} (ID {current})을 각각 열고 "
-            "읽기 화면이 표시된 시각을 기록한다. 문서 선택 시 자동으로 생성되는 미리보기도 측정에 포함한다.",
+            f"문서함에서 ‘{case['title']}’을 처음 선택하기 직전에 게스트 UTC 시각과 변환 서비스 접근 로그를 기록한다. "
+            f"버전 이력에서 기준본 {case['base_version_label']} (ID {base})과 저장본 {case['saved_version_label']} (ID {current})을 "
+            "각각 열고 저장본을 다시 연다. 문서 선택 시 자동으로 생성되는 미리보기도 측정에 포함한다. "
+            "마지막 읽기 화면이 표시되면 게스트 UTC 시각과 접근 로그를 다시 기록한다.",
             "두 버전의 캐시 미적중 odt_native_preview(ok, converter none)를 조작 시각과 "
             "previews-v2/odt-native의 해시별 파일로 대조한다. 측정 구간의 convert 이벤트, 외부 변환기 실행과 "
             "변환 서비스 요청이 각각 0건인지 확인한다. 편집·저장·패키지 증거는 기존 검증에서 가져온다.",
-            "측정 구간을 닫고 같은 감사 수집기를 유지한 채 양성 대조를 실행한다. 설치 앱에서 합성 ODT를 DOCX로 내보내 "
-            "변환기 OS 실행이 관측되는지 확인한다. 승인된 게스트 변환 서비스에 합성 요청을 보내 같은 요청 감사를 통해 "
-            "관측되는지 확인한다. 양성 대조의 시각과 기록을 측정 구간과 구분한다.",
-            "측정 구간에 외부 변환이 관측되면 해당 버전, 조작, 호출 기록을 남긴다. 두 양성 대조 중 하나라도 관측되지 "
-            "않거나 감사 범위 또는 캐시 미적중을 확인할 수 없으면 검증 환경 차단으로 기록한다. "
-            "감사 로그와 화면을 남기고 테스트 앱과 보조 프로세스를 종료한다.",
+            "이 VM에서는 두 버전의 열기·재열기만 실행한다. 테스트 앱과 보조 프로세스를 종료해 이 VM의 OS 감사 영수증을 수집한다. "
+            "positive_control_cases의 각 케이스는 같은 후보와 감사 구성으로 새 VM 작업에 따로 요청한다. "
+            "별도 대조 영수증을 확보할 수 없으면 OS 감사의 양성 대조를 미확인으로 기록한다.",
+        ],
+    }
+
+
+def positive_control(case, name):
+    doc, version = case["document_id"], case["saved_version_id"]
+    if name == DOCX_CONTROL:
+        output = "evidence/audit-docx-positive.docx"
+        inputs = {"bridge_request": {
+            "op": "save",
+            "params": {"doc": doc, "version": version, "path": output, "format": "docx", "overwrite": False},
+        }}
+        actions = [
+            "설치본의 Contents/Resources/app에서 번들 Python으로 -m desktop.bridge를 실행한다. "
+            "DOCVERS_DB와 GITDOC_RENDER_TRACE를 작업 경로로 지정하고 launch_env를 적용한다. "
+            "bridge_request.params.path를 작업 디렉터리 안의 절대 경로로 바꿔 JSON 한 줄을 보내고 입력을 닫는다.",
+            "브리지의 docx 응답을 evidence/audit-docx-response.jsonl에 기록한다. "
+            "생성 파일의 크기와 SHA-256, 게스트 UTC 시각과 OS 감사 영수증을 남긴다.",
+        ]
+    else:
+        output = "evidence/audit-service-positive.pdf"
+        inputs = {"http_request": {
+            "method": "GET", "path": f"/documents/{doc}/versions/{version}/preview/export.pdf",
+        }}
+        actions = [
+            "같은 후보의 승인된 게스트 변환 서비스를 127.0.0.1에서 격리 DB와 이 작업의 렌더 추적으로 실행한다. "
+            "접근 로그와 게스트 UTC 시각을 기록하고 http_request 경로로 한 번 요청해 응답을 output에 저장한다.",
+            "HTTP 200, PDF 출력의 크기와 SHA-256, 해당 접근 로그 줄, 변환 이벤트, 게스트 UTC 시각과 OS 감사 영수증을 남긴다.",
+        ]
+    return {
+        **case,
+        "output": output,
+        **inputs,
+        "expected": {"min_converter_execs": 1},
+        "actions": [
+            "이 VM에서는 지정된 양성 대조 한 건만 실행한다. 후보 SHA와 픽스처 SHA-256을 기록한다.",
+            *actions,
+            "테스트 앱과 보조 프로세스를 종료한다. 이 VM의 OS 감사 영수증과 대조 출력은 제품 열기 작업의 증거와 별도로 제출한다.",
+        ],
+    }
+
+
+def audit_scenario(case, name, bridge):
+    case = seed_audit_revision(case, bridge)
+    result = converter_audit(case) if name == CONVERTER_AUDIT else positive_control(case, name)
+    return {
+        **result,
+        "audit_scope": {
+            "case_id": AUDIT_CASE if name == CONVERTER_AUDIT else f"{AUDIT_CASE}/{name}",
+            "collection": "one_case_per_lease",
+            "os_exec_report": "worker/os-exec-audit.json",
+            "limitation": "A lease-wide total cannot attribute an execution to an individual action. "
+            "If audit coverage or separate receipts cannot be verified, record the affected check as unavailable.",
+        },
+        "actions": [
+            "앱 실행 전에 기존 승인된 게스트 OS 실행 감사와 변환 서비스 요청 기록을 확인한다. "
+            "구간별 집계가 없는 수집기는 한 VM 임대에 한 케이스만 배정해 사용한다.",
+            *result["actions"],
+            "수집된 OS 감사 영수증의 후보·작업 ID, complete 상태, 시작·종료 프로브, 시퀀스 누락 및 파싱 오류를 확인한다. "
+            "임대 합계에 다른 동작이 섞였거나 감사 범위가 불완전하면 해당 OS 실행 건수를 미확정으로 기록한다. "
+            "제품 구간에서 외부 변환이 확인되면 해당 버전, 조작과 호출 기록을 남긴다.",
         ],
     }
 
@@ -183,8 +255,8 @@ def scenario(job, name, fixture, bridge):
     from odt_edit import NATIVE_TEXT_QA_FIXTURE
 
     case = seed_baseline(job, name, fixture, bridge)
-    if name == CONVERTER_AUDIT:
-        return converter_audit(case, bridge)
+    if name == CONVERTER_AUDIT or name in AUDIT_CONTROLS:
+        return audit_scenario(case, name, bridge)
 
     allowed = name in ("body-edit", "find-replace")
     unqualified = name == "unqualified"

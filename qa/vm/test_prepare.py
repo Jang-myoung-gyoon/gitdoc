@@ -10,7 +10,9 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from odt_cases import AFTER, BEFORE, CASE, COLOR, CONVERTER_AUDIT, SCENARIOS, STYLED_ROUNDTRIP
+from odt_cases import (
+    AFTER, AUDIT_CASE, BEFORE, CASE, COLOR, CONVERTER_AUDIT, DOCX_CONTROL, SCENARIOS, SERVICE_CONTROL,
+)
 from odt_edit import NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, NS, q
 from editing import open_package, parse_part
 from tests import test_odt_native_text as odt_regression
@@ -178,13 +180,19 @@ class PrepareOdtTests(unittest.TestCase):
         self.assertTrue(any("‘제목으로 이동’을 클릭" in action for action in selected["body-edit"]["actions"]))
 
     def test_converter_audit_resume_prepares_both_versions_without_rendering(self):
-        case_id = f"{STYLED_ROUNDTRIP}/{CONVERTER_AUDIT}"
+        case_id = AUDIT_CASE
         receipt = self.prepare([f"{case_id}: Audit only the open and saved version reopen."],
                                request_field="missing_cases")
         self.assertEqual(set(receipt["cases"]), {case_id})
         selected = receipt["cases"][case_id]
         self.assertEqual(set(selected), {CONVERTER_AUDIT})
         case = selected[CONVERTER_AUDIT]
+        self.assertEqual(case["audit_scope"]["case_id"], case_id)
+        self.assertEqual(case["audit_scope"]["collection"], "one_case_per_lease")
+        self.assertEqual(case["positive_control_cases"],
+                         [f"{case_id}/{DOCX_CONTROL}", f"{case_id}/{SERVICE_CONTROL}"])
+        self.assertEqual(case["expected"]["converter_execs"], 0)
+        self.assertNotIn("output", case)
         fixture, = case["fixtures"]
         source = (self.job / fixture["path"]).read_bytes()
         self.assertEqual(receipt["launch_env"], {NATIVE_TEXT_QA_FIXTURE: sha256(source).hexdigest()})
@@ -206,6 +214,39 @@ class PrepareOdtTests(unittest.TestCase):
         regression = odt_regression.OdtNativeTextTests()
         regression.source = source
         regression.check_package(saved, "18")
+
+    def test_docx_control_prepares_only_the_saved_version_export_request(self):
+        case_id = f"{AUDIT_CASE}/{DOCX_CONTROL}"
+        receipt = self.prepare([case_id])
+        self.assertEqual(set(receipt["cases"]), {case_id})
+        case = receipt["cases"][case_id][DOCX_CONTROL]
+        self.assertEqual(case["audit_scope"]["case_id"], case_id)
+        self.assertEqual(case["expected"], {"min_converter_execs": 1})
+        self.assertEqual(case["bridge_request"], {"op": "save", "params": {
+            "doc": case["document_id"], "version": case["saved_version_id"], "path": case["output"], "format": "docx",
+            "overwrite": False,
+        }})
+        self.assertFalse((self.job / case["output"]).exists())
+
+    def test_service_control_prepares_only_the_saved_version_pdf_request(self):
+        case_id = f"{AUDIT_CASE}/{SERVICE_CONTROL}"
+        receipt = self.prepare([case_id])
+        self.assertEqual(set(receipt["cases"]), {case_id})
+        case = receipt["cases"][case_id][SERVICE_CONTROL]
+        self.assertEqual(case["audit_scope"]["case_id"], case_id)
+        self.assertEqual(case["expected"], {"min_converter_execs": 1})
+        self.assertEqual(case["http_request"], {
+            "method": "GET",
+            "path": f"/documents/{case['document_id']}/versions/{case['saved_version_id']}/preview/export.pdf",
+        })
+        self.assertFalse((self.job / case["output"]).exists())
+
+    def test_converter_audit_rejects_mixed_cases_before_seeding(self):
+        result = self.hook([AUDIT_CASE, f"{AUDIT_CASE}/{DOCX_CONTROL}"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("own VM lease", result.stderr)
+        self.assertFalse((self.job / "inputs").exists())
+        self.assertFalse(self.receipt.exists())
 
     def test_resume_without_odt_cases_does_not_seed_the_default_suite(self):
         result = self.hook(["editor.odt.native-text-save.bridge: Previous bridge pass."], request_field="missing_cases")
