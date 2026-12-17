@@ -1,22 +1,233 @@
+import io
 import os
 import re
 import runpy
 import tempfile
 import unittest
+from contextlib import closing
+from ctypes import c_ubyte, c_ushort
 from pathlib import Path
 from unicodedata import normalize
 from unittest.mock import patch
+
+from pypdf import PdfReader, PdfWriter
+from pypdf.actions import JavaScript
+from pypdf.generic import ArrayObject, DecodedStreamObject, NameObject, NumberObject, RectangleObject
+from pypdfium2 import PdfDocument, raw
 
 from app import aligned_tables, app, approval_token, workbook_token
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
 from delimited import TABLE_NAME, table_rows
 from desktop.bridge import desktop_workspace, open_browser_view
+from gitdoc.domain.layout import NATIVE_ENGINE, LayoutOutcome
 import store
+import preview
 from uploads import prepare_upload
 from workflow import save_proposal
 
 
 class BrowserWorkspaceTests(unittest.TestCase):
+    def test_workbook_print_uses_paginated_layout_without_replacing_preview(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "print.sqlite"):
+            store.initialize()
+            with store.database(write=True) as db:
+                doc = store.create_document(db, "Print settings", prepare_upload("fixture.csv", b"a,b\n1,2\n"))
+                version = store.find_document(db, doc)["current_id"]
+                # The distinct paths stand in for Calc's sheet preview and paginated export.
+                db.execute("UPDATE versions SET extension = 'xlsx' WHERE id = ?", (version,))
+            paths = [Path(folder) / name for name in ("sheet.pdf", "print.pdf")]
+            for path, count in zip(paths, (1, 2)):
+                writer = PdfWriter()
+                for index in range(count):
+                    page = writer.add_blank_page(840, 594)
+                    if count == 2:
+                        # The second page has more blank space. Both sheets must print at the same scale.
+                        inset = 44 if index == 0 else 60
+                        body = DecodedStreamObject()
+                        body.set_data(f"{inset} {inset} {840 - 2 * inset} {594 - 2 * inset} re f\n".encode("ascii"))
+                        page.replace_contents(body)
+                if count == 2:
+                    writer.add_outline_item("Second print page", 1)
+                    writer.add_open_action(JavaScript("app.alert('synthetic fixture');"))
+                    writer.add_js("app.alert('synthetic document script');")
+                    writer.create_viewer_preferences().print_pagerange = ArrayObject([NumberObject(1), NumberObject(1)])
+                writer.write(path)
+
+            url = f"{WORKSPACE_PREFIX}/documents/{doc}/versions/{version}/preview"
+            with app.test_client() as client, patch("app.preview_version", return_value=paths[0]), \
+                    patch("app.workbook_print_path", return_value=paths[1]), \
+                    patch("app.preview_png", return_value=b"page") as raster:
+                self.assertEqual(client.get(url).json["pages"], 1)
+                info = client.get(url + "?print=1").json
+                self.assertEqual(info["dimensions"], [[840, 594], [840, 594]])
+                self.assertEqual(info["pdf"], url + "/export.pdf?print=1")
+                self.assertEqual(info["print_dialog_pdf"], url + "/print-dialog.pdf")
+                self.assertNotIn("print_dialog_pdf", client.get(url).json)
+                self.assertEqual(client.get(url + "/2.png").status_code, 404)
+                self.assertEqual(client.get(url + "/2.png?print=1").data, b"page")
+                raster.assert_called_once_with(paths[1], 2, prefer_pdfium=True)
+                with client.get(info["pdf"]) as print_pdf:
+                    self.assertEqual(print_pdf.mimetype, "application/pdf")
+                    self.assertEqual(print_pdf.data, paths[1].read_bytes())
+                    self.assertTrue(print_pdf.headers["Content-Disposition"].startswith("inline;"))
+                    self.assertIn("frame-ancestors 'none'; object-src 'none';",
+                                  print_pdf.headers["Content-Security-Policy"])
+                with client.get(info["pdf"] + "&download=1") as download:
+                    self.assertTrue(download.headers["Content-Disposition"].startswith("attachment;"))
+                    self.assertEqual(download.data, paths[1].read_bytes())
+                with client.get(url + "/export.pdf") as preview_pdf:
+                    self.assertIn("frame-ancestors 'none';", preview_pdf.headers["Content-Security-Policy"])
+                with client.get(info["print_dialog_pdf"]) as native_print:
+                    self.assertEqual(native_print.mimetype, "application/pdf")
+                    self.assertTrue(native_print.headers["Content-Disposition"].startswith("inline;"))
+                    # Safari's plugin wrapper needs the object and inline style allowances.
+                    self.assertEqual(native_print.headers["Content-Security-Policy"],
+                                     "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; "
+                                     "frame-ancestors 'self'; form-action 'none'; base-uri 'none'")
+                    pdf = PdfReader(io.BytesIO(native_print.data))
+                    self.assertEqual(len(pdf.pages), 2)
+                    fit_scale = 684 / (840 - 2 * 42)
+                    for page in pdf.pages:
+                        self.assertEqual(page.cropbox, page.mediabox)
+                        self.assertAlmostEqual(float(page.cropbox.left), 42 * fit_scale, places=3)
+                        self.assertAlmostEqual(float(page.cropbox.width), 684, places=3)
+                        self.assertAlmostEqual(float(page.cropbox.height), (594 - 2 * 42) * fit_scale, places=3)
+                    with PdfDocument(native_print.data) as fitted:
+                        for index, inset in enumerate((44, 60)):
+                            with closing(fitted[index]) as page:
+                                box = page.get_bbox()
+                                left, bottom, right, top = next(page.get_objects()).get_bounds()
+                                for clearance in (left - box[0], bottom - box[1], box[2] - right, box[3] - top):
+                                    self.assertAlmostEqual(clearance, (inset - 42) * fit_scale, places=3)
+                    self.assertNotIn("/OpenAction", pdf.root_object)
+                    self.assertNotIn("/ViewerPreferences", pdf.root_object)
+                    scripts = pdf.root_object["/Names"]["/JavaScript"]["/Names"]
+                    self.assertEqual(len(scripts), 2)
+                    action = scripts[1].get_object()
+                    self.assertEqual(action["/S"], "/JavaScript")
+                    self.assertEqual(action["/JS"], "this.print();")
+                    self.assertEqual(pdf.get_destination_page_number(pdf.outline[0]), 1)
+                styles = client.get(url + "/print.css?print=1")
+                self.assertEqual(styles.mimetype, "text/css")
+                self.assertIn("style-src 'self';", styles.headers["Content-Security-Policy"])
+                self.assertRegex(styles.text, r"^@page \{ size: 840(\.0)?pt 594(\.0)?pt; margin: 0; \}")
+                self.assertEqual(styles.text.count("@page gitdoc-print-"), 1)
+                self.assertEqual(styles.text.count(".print-page:nth-child("), 2)
+
+    def test_safari_print_fits_mixed_pages_using_visible_bounds_and_keeps_rotation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "mixed.pdf"
+            writer = PdfWriter()
+            writer.add_blank_page(480, 700)
+            landscape = writer.add_blank_page(600, 820).rotate(90)
+            # A crop box can extend beyond the visible page on either axis.
+            landscape.mediabox = RectangleObject((0, 60, 600, 880))
+            landscape.cropbox = RectangleObject((50, 20, 650, 760))
+            landscape[NameObject("/UserUnit")] = NumberObject(2)
+            body = DecodedStreamObject()
+            body.set_data(b"2 w 62 72 526 676 re S\n")
+            landscape.replace_contents(body)
+            writer.add_blank_page(320, 240)
+            writer.write(path)
+            url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview"
+            with app.test_client() as client, patch("app.document_preview",
+                    return_value=({"filename": path.name, "extension": "pdf", "sha256": "synthetic"}, path, None)):
+                self.assertEqual(client.get(url + "?print=1").json["dimensions"],
+                                 [[480, 700], [1400, 1100], [320, 240]])
+                self.assertIn("size: 1400.0pt 1100.0pt;", client.get(url + "/print.css?print=1").text)
+                with client.get(url + "/export.pdf?print=1&download=1") as original:
+                    self.assertEqual(original.data, path.read_bytes())
+                with client.get(url + "/print-dialog.pdf") as response:
+                    self.assertEqual(response.status_code, 200)
+                    fitted = response.data
+
+            pages = list(PdfReader(io.BytesIO(fitted)).pages)
+            self.assertEqual([page.rotation for page in pages], [0, 90, 0])
+            self.assertTrue(all(page.user_unit == 1 for page in pages))
+            landscape_scale = 504 / 550
+            expected_boxes = ((480 * 684 / 700, 684), (504, 700 * landscape_scale), (320, 240))
+            for page, (width, height) in zip(pages, expected_boxes, strict=True):
+                self.assertEqual(page.mediabox, page.cropbox)
+                self.assertAlmostEqual(float(page.cropbox.width), width, places=3)
+                self.assertAlmostEqual(float(page.cropbox.height), height, places=3)
+            self.assertAlmostEqual(float(pages[1].cropbox.left), 50 * landscape_scale, places=3)
+            self.assertAlmostEqual(float(pages[1].cropbox.bottom), 60 * landscape_scale, places=3)
+            with PdfDocument(fitted) as pdf, closing(pdf[1]) as page:
+                bounds = page.get_bbox()
+                left, bottom, right, top = next(page.get_objects()).get_bounds()
+                for clearance in (left - bounds[0], bottom - bounds[1], bounds[2] - right, bounds[3] - top):
+                    self.assertAlmostEqual(clearance, 11 * landscape_scale, places=3)
+
+    def test_native_hangul_print_pdfs_keep_sparse_table_values_searchable(self):
+        font_path = store.ROOT / "assets/fonts/nanummyeongjo/NanumMyeongjo-Regular.ttf"
+        font_bytes = font_path.read_bytes()
+        data = (c_ubyte * len(font_bytes)).from_buffer_copy(font_bytes)
+        markers = ("123", "246")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "hangul-layout.pdf"
+            with PdfDocument.new() as pdf:
+                font = raw.FPDFText_LoadFont(pdf, data, len(data), raw.FPDF_FONT_TRUETYPE, 1)
+                self.assertTrue(font)
+                try:
+                    for marker in markers:
+                        with closing(pdf.new_page(595.28, 841.89)) as page:
+                            # Skia's laid-out pages can paint a separate object for each glyph.
+                            for text, x, y, advance in (("인쇄 검수", 85, 735, 12), (marker, 365, 716, 7.44),
+                                                        ("인쇄 끝", 85, 689, 12)):
+                                for index, char in enumerate(text):
+                                    if char == " ":
+                                        continue
+                                    glyph = raw.FPDFPageObj_CreateTextObj(pdf, font, 12)
+                                    self.assertTrue(glyph)
+                                    raw.FPDFPage_InsertObject(page, glyph)
+                                    self.assertTrue(raw.FPDFText_SetText(glyph, (c_ushort * 2)(ord(char), 0)))
+                                    raw.FPDFPageObj_Transform(glyph, 1, 0, 0, 1, x + index * advance, y)
+                            page.gen_content()
+                    pdf.save(path)
+                finally:
+                    raw.FPDFFont_Close(font)
+
+            item = {"filename": "print.hwp", "extension": "hwp"}
+            url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview"
+            with app.test_client() as client, patch(
+                "app.document_preview", return_value=(item, path, LayoutOutcome(NATIVE_ENGINE)),
+            ):
+                with client.get(url + "/export.pdf") as response:
+                    self.assertEqual(response.data, path.read_bytes())
+                outputs = (("/export.pdf?print=1&download=1", "original-size.pdf", 841.89),
+                           ("/print-dialog.pdf", "system-print.pdf", 684))
+                for route, filename, height in outputs:
+                    with self.subTest(route=route), client.get(url + route) as response:
+                        self.assertEqual(response.status_code, 200)
+                        written = Path(folder) / filename
+                        written.write_bytes(response.data)
+                        self.assertEqual(preview.unembedded_fonts(written), {})
+                        pages = PdfReader(io.BytesIO(response.data)).pages
+                        self.assertEqual(len(pages), 2)
+                        with PdfDocument(response.data) as pdf:
+                            for index, marker in enumerate(markers):
+                                self.assertAlmostEqual(float(pages[index].mediabox.height), height, places=2)
+                                with closing(pdf[index]) as page, closing(page.get_textpage()) as text:
+                                    self.assertIn("인쇄 검수", text.get_text_range())
+                                    with closing(text.search(marker)) as match:
+                                        self.assertIsNotNone(match.get_next())
+                                        self.assertIsNone(match.get_next())
+
+    def test_calc_print_export_keeps_saved_page_settings(self):
+        with tempfile.TemporaryDirectory() as folder, patch("preview.executable", return_value="soffice"), \
+                patch("preview.run_office_converter") as converter:
+            for paginated, expected in ((True, "pdf:calc_pdf_Export"), (False, "SinglePageSheets")):
+                target = Path(folder) / str(paginated)
+                target.mkdir()
+                preview.convert_office(target / "fixture.xlsx", "xlsx", {}, page_range=None,
+                                       hidden_slides=False, paginated_sheet=paginated)
+                options = converter.call_args.args[1]
+                filter_value = options[options.index("--convert-to") + 1]
+                if paginated:
+                    self.assertEqual(filter_value, expected)
+                else:
+                    self.assertIn(expected, filter_value)
+
     def test_workspace_label_composes_a_decomposed_database_filename(self):
         title = "커서 동작 확인"
         path = Path(normalize("NFD", title) + ".sqlite3")
