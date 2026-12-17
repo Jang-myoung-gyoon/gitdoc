@@ -125,6 +125,20 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("runs-on: windows-latest", windows_probe)
         self.assertIn("-m unittest qa.engine_contracts.test_product_guard", windows_probe)
 
+    def test_native_hangul_adapter_runs_before_tag_installation(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        job = workflow.split("  native-hangul:\n", 1)[1].split("\n  hub-sqlite:", 1)[0]
+        self.assertIn("runs-on: macos-15", job)
+        self.assertIn("uses: ./.github/actions/macos-hangul-worker", job)
+        stage = workflow_step_script(job, "Stage the verified rhwp for the native Hangul contract")
+        self.assertIn("packaging/bundle-rhwp.py macos-arm64", stage)
+        self.assertIn('"DOCVERS_DB=$RUNNER_TEMP/native-hangul-contract.sqlite3"', stage)
+        run = workflow_step_script(job, "Run the isolated native Hangul adapter checks")
+        self.assertIn("DOCVERS_REQUIRE_NATIVE_HANGUL=1", run)
+        self.assertIn("NativeEntrypointParityTests.test_native_worker_contract", run)
+        self.assertIn("qa.engine_contracts.hangul_regressions.test_hangul_native_draft", run)
+        self.assertIn("path: ${{ runner.temp }}/native-hangul-evidence/", job)
+
     def test_full_product_timing_is_opt_in_and_keeps_separate_evidence(self):
         workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
         dispatch = workflow.split("  workflow_dispatch:\n", 1)[1].split("  pull_request:", 1)[0]

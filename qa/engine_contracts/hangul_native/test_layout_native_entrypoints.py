@@ -154,7 +154,11 @@ class NativeEntrypointParityTests(unittest.TestCase):
                 multi = Path(self.fixtures) / f"table-shape.{extension}"
             for path in (single, multi):
                 with self.subTest(fixture=path.name):
-                    check_engine(self, engine, extension, path.read_bytes())
+                    data = path.read_bytes()
+                    check_engine(self, engine, extension, data)
+                    print(json.dumps({"backend": "hangul-native", "fixture": path.name,
+                                      "input_sha256": hashlib.sha256(data).hexdigest(), "result": "passed"}),
+                          flush=True)
 
     def test_synthetic_saved_web_mcp_and_desktop_use_one_layout(self):
         fixtures = self.fixtures

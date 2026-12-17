@@ -221,6 +221,54 @@ jobs:
             ${{ runner.temp }}/format-regression.log
             ${{ runner.temp }}/rhwp-evidence
 
+  native-hangul:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - uses: ./.github/actions/macos-hangul-worker
+      - name: Stage the verified rhwp for the native Hangul contract
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/native-hangul-tools"
+          evidence="$RUNNER_TEMP/native-hangul-evidence"
+          mkdir -p "$stage/bin" "$evidence"
+          git rev-parse HEAD > "$evidence/commit.txt"
+          uname -sm > "$evidence/platform.txt"
+          python -B packaging/bundle-rhwp.py macos-arm64 "$stage/bin" "$stage/notices" \
+            2>&1 | tee "$evidence/rhwp-stage.log"
+          worker="$PWD/dist/cache/hangul-worker-ci/gitdoc-hangul-native"
+          cp "$PWD/dist/cache/hangul-worker-ci/manifest" "$evidence/worker-manifest.txt"
+          shasum -a 256 "$worker" "$stage/bin/rhwp" > "$evidence/binaries.sha256"
+          printf '%s\n' \
+            "DOCVERS_NATIVE_HANGUL_WORKER=$worker" \
+            "DOCVERS_NATIVE_HANGUL_QA_CONVERTER=$stage/bin/rhwp" \
+            "DOCVERS_RHWP=$stage/bin/rhwp" \
+            "DOCVERS_DB=$RUNNER_TEMP/native-hangul-contract.sqlite3" \
+            "DOCVERS_NATIVE_HANGUL_QA_OUTPUT=$evidence" >> "$GITHUB_ENV"
+      - name: Run the isolated native Hangul adapter checks
+        run: |
+          set -euo pipefail
+          test -x "$DOCVERS_NATIVE_HANGUL_WORKER"
+          test -x "$DOCVERS_RHWP"
+          export DOCVERS_REQUIRE_NATIVE_HANGUL=1 RHWP_WEBFONT_OFFLINE=1
+          export PYTHONPATH="$PWD/tests" DOCVERS_QA_ARTIFACTS="$DOCVERS_NATIVE_HANGUL_QA_OUTPUT"
+          python -B -m unittest \
+            qa.engine_contracts.hangul_native.test_layout_native_entrypoints.NativeEntrypointParityTests.test_native_worker_contract \
+            qa.engine_contracts.hangul_regressions.test_hangul_native_draft -v \
+            2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/contract.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-hangul-engine-contract
+          path: ${{ runner.temp }}/native-hangul-evidence/
+
   hub-sqlite:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
