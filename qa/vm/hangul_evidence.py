@@ -429,6 +429,8 @@ def main():
     restart = actions.add_parser("converter-restart")
     restart.add_argument("--candidate-manifest", type=Path, default=Path("evidence/candidate.txt"))
     actions.add_parser("protected-pages")
+    prerequisite = actions.add_parser("frame-prerequisite", help="Report missing presentation telemetry before Return")
+    prerequisite.add_argument("--candidate-manifest", type=Path, default=Path("evidence/candidate.txt"))
     trace = actions.add_parser("frame-trace")
     trace.add_argument("samples", type=Path)
     trace.add_argument("trace", type=Path, nargs="?")
@@ -443,15 +445,33 @@ def main():
     require(database.is_file(), "The prepared scratch database is missing")
     for suffix in ("-wal", "-shm", "-journal"):
         job_path(job, str(database) + suffix)
-    _, _, _, runtime = guest_runtime(job, receipt)
+    desktop, worker, converter, runtime = guest_runtime(job, receipt)
+    case = {
+        "converter-restart": CONVERTER, "protected-pages": FRAMES,
+        "frame-prerequisite": FRAMES, "frame-trace": FRAMES,
+    }.get(args.action, getattr(args, "case", None))
+    entry = receipt["cases"][case]
+    if args.action == "frame-prerequisite":
+        manifest = job_path(job, args.candidate_manifest)
+        hashes = staged_hashes(job, receipt, manifest, (desktop, worker, converter))
+        evidence = {
+            "passed": False,
+            "status": PRESENTATION_TRACE["status"],
+            "executed_return": False,
+            "execution_location": "leased macOS QA guest",
+            "stage_manifest": manifest.relative_to(job).as_posix(),
+            "binary_sha256": hashes,
+            "presentation_trace": PRESENTATION_TRACE,
+        }
+        print_evidence(receipt, case, args.action, evidence)
+        return
+
     os.environ.update(runtime)
     # Keep the canvas probe's events separate from the VNC timeline.
     if args.action == "protected-pages":
         os.environ.pop("GITDOC_RENDER_TRACE", None)
     sys.path.insert(0, str(ROOT))
-    case = {"converter-restart": CONVERTER, "protected-pages": FRAMES, "frame-trace": FRAMES}.get(
-        args.action, getattr(args, "case", None))
-    fixtures = receipt["cases"][case]["fixtures"]
+    fixtures = entry["fixtures"]
     if args.action == "saved":
         fixture, = (item for item in fixtures if item["format"] == args.format)
         evidence = inspect_saved(job, case, fixture, args)
@@ -464,7 +484,11 @@ def main():
                 "A copied trace requires its prior evidence manifest")
         evidence = frame_trace(job, args.samples, args.trace or runtime["GITDOC_RENDER_TRACE"],
                                manifest=args.prior_manifest, candidate=receipt["candidate"])
-    print(json.dumps({"candidate": receipt["candidate"], "case_id": case, "action": args.action,
+    print_evidence(receipt, case, args.action, evidence)
+
+
+def print_evidence(receipt, case, action, evidence):
+    print(json.dumps({"candidate": receipt["candidate"], "case_id": case, "action": action,
                       **evidence}, ensure_ascii=False, indent=2))
 
 

@@ -17,8 +17,20 @@ CASE_IDS = {INPUT, SOFT_BREAK, NEIGHBORS, FRAMES, CONVERTER}
 RESUME_CASES = {SOFT_BREAK, FRAMES, CONVERTER}
 PRESENTATION_TRACE = {
     "status": "unavailable",
+    "blocker": "frame_trace_coverage",
+    "failed_step": "capture-presentations",
     "existing_source": "GITDOC_RENDER_TRACE selected shell/bridge events and saved VNC samples",
-    "missing": "An event for every actual surface presentation in the Return transition, including between VNC samples.",
+    "existing_producers": {
+        "desktop/paged_editor.py::hangul_enter_revision": "Records the edit result before the desktop draws it.",
+        "apps/desktop/native/src/presentation.rs::HangulEnterFrame::mark_painted":
+            "Marks the egui frame number when the new caret is drawable within the canvas clip.",
+        "apps/desktop/native/src/presentation.rs::trace_drawn_frames":
+            "Emits a queued Return event on a later egui frame. It does not observe surface presentation.",
+        "apps/desktop/native/src/bridge.rs::trace_frame":
+            "Writes a request sequence, a wall-clock timestamp and a 12-character edit revision.",
+    },
+    "missing": "A native desktop renderer/compositor producer that emits an event on every completed surface "
+               "presentation during Return, including repeated frames and frames between VNC samples.",
     "required_fields": {
         "trial_id": "Edit transition ID shared by the Return acceptance and presentation events.",
         "surface_id": "Stable editor surface identity, scoped to one app process and viewport.",
@@ -28,7 +40,7 @@ PRESENTATION_TRACE = {
         "caret_revision": "Full revision that supplied the caret geometry actually drawn in the same frame.",
         "body_page": "Visible page or pages whose composited revision is recorded.",
         "caret_page": "Actual caret page in that frame.",
-        "caret_position": "Actual paragraph identity and Unicode scalar offset, plus a caret visibility flag.",
+        "caret_position": "Actual paragraph identity, Unicode scalar offset, drawn position and caret visibility.",
         "transition_bounds": "Last presentation before Return, accepted edit/request ID, old and resulting "
                              "revision digests, and first confirmed presentation of the resulting revision.",
         "dropped_events": "An explicit dropped-event counter or gap marker for each traced transition.",
@@ -36,6 +48,11 @@ PRESENTATION_TRACE = {
     "acceptance": "Require contiguous coverage from the last pre-Return presentation through the first "
                   "confirmed post-Return presentation. Each frame uses the old body/caret pair or the new "
                   "body/caret pair, as drawn. A missing frame or a dropped event leaves coverage unavailable.",
+    "retained_evidence": [
+        "The prior same-candidate review.json records the telemetry limitation and the completed restart checks.",
+        "Keep the prior protected-pages.json raster, render-tree and revision evidence for pages 1–3, "
+        "and any VNC and decoded/confirmed revision evidence as partial coverage.",
+    ],
 }
 SECTION = "Contents/section0.xml"
 GUARD = "보호 R78"
@@ -364,10 +381,11 @@ def add_resume_actions(job, cases, selected):
         if case == FRAMES:
             updates["presentation_trace"] = PRESENTATION_TRACE
             actions = [
-                "Retain the passed protected-pages.json evidence for pages 1–3, the VNC captures, "
-                "and the decoded and confirmed revision evidence. The existing guest trace cannot "
-                "establish full presentation coverage. Supply presentation_trace.required_fields "
-                "to implementation and leave the remaining full-frame condition unavailable.",
+                "Retain the passed protected-pages.json evidence for pages 1–3 and the previous review.json. "
+                f"Run {join([*command, 'frame-prerequisite'])} in the leased guest with the staged "
+                "candidate.txt under evidence/ or pass --candidate-manifest JOB_RELATIVE_PATH. "
+                "Record its JSON output and stop at the missing presentation producer. "
+                "Resume Return input when that producer supplies presentation_trace.required_fields.",
             ]
         else:
             actions = [
