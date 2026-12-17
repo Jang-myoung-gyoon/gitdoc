@@ -7,7 +7,8 @@ are selected by case ID or group.
 The PPT comparison and fallback output guard are selected by case ID.
 ODT body preview cases are selected by case ID.
 HWP and HWPX paragraph-break cases are selected by case ID and use guest rhwp
-to reconstruct their originals when needed.
+to reconstruct their inputs when needed. The HWP CLI case stages its conversion
+input so export and extraction run during case execution.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
 """

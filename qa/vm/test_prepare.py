@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from doc_compare_cases import CASES as DOC_CASES
 from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
-from hangul_paragraph_cases import CASES as HANGUL_CASES, mixed_hwpx
+from hangul_paragraph_cases import mixed_hwpx
 from odt_body_cases import CASES as ODT_CASES
 from prepare import PPT_CASES, ROOT, requested_cases, select_cases
 
@@ -427,8 +427,14 @@ class DocxPreparationTest(unittest.TestCase):
         ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, [], [], []))
 
     def test_hangul_retry_request_selects_only_the_two_native_recipes(self):
-        self.assertEqual(self.selected(cases=[f"{case}: Missing synthetic original" for case in HANGUL_CASES]),
-                         (set(), {}, [], [], list(HANGUL_CASES)))
+        native = ["editor.hangul.paragraph-break.hwpx.native", "editor.hangul.paragraph-break.hwp.native"]
+        self.assertEqual(self.selected(cases=[f"{case}: Missing synthetic original" for case in native]),
+                         (set(), {}, [], [], native))
+
+    def test_hwp_cli_retry_selects_its_case_without_native_actions(self):
+        case = "editor.hangul.paragraph-break.hwp.cli-extraction"
+        self.assertEqual(self.selected(cases=[f"{case} — Retry HWP conversion and extraction."]),
+                         (set(), {}, [], [], [case]))
 
     def test_mixed_request_expands_doc_group_alongside_docx_alias(self):
         repeated = "compare.doc-body.native.repeated-paragraph"
