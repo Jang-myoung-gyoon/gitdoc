@@ -15,6 +15,8 @@ from desktop.hangul_paragraphs import (
     BREAK_MISMATCH, BREAK_UNSUPPORTED, blank_paragraphs, section_structure, sections,
     split_hwpx, split_plan, verify_split,
 )
+from extract import extract_for_version
+from gitdoc.domain.comparison import text_diff
 
 SECTION = "Contents/section0.xml"
 SECTION_TAG = "{http://www.hancom.co.kr/hwpml/2011/section}sec"
@@ -126,9 +128,24 @@ class SplitStructureTests(unittest.TestCase):
 
 
 class DesktopParagraphBreakTests(unittest.TestCase):
+    def test_shift_enter_text_diff_keeps_both_markers(self):
+        upper = ("0", [("0", "Upper guard 012")])
+        lower = ("0", [("0", "Lower guard 890")])
+        mixed = ("0", [("0", "가A12 mixed 한글 "), ("1", "Z89")])
+        broken = ("0", [("0", "가A12 mixed 한글 "), ("1", "\nZ89")])
+        source, source_note = extract_for_version("hwpx", package([upper, mixed, lower, mixed]))
+        saved, saved_note = extract_for_version("hwpx", package([upper, broken, lower, mixed]))
+        self.assertEqual((source_note, saved_note), ("", ""))
+        self.assertEqual(source, "Upper guard 012\n가A12 mixed 한글 Z89\nLower guard 890\n가A12 mixed 한글 Z89")
+        self.assertEqual(saved, source.replace("한글 Z89", "한글\nZ89", 1))
+        rows, truncated = text_diff(source, saved)
+        self.assertFalse(truncated)
+        self.assertEqual(rows[1:], [" Upper guard 012", "-가A12 mixed 한글 Z89", "+가A12 mixed 한글",
+                                    "+Z89", " Lower guard 890", " 가A12 mixed 한글 Z89"])
+
     def test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx(self):
         from blank_documents import blank_hangul
-        from desktop.bridge import CanvasSession, detail, register, save_file
+        from desktop.bridge import CanvasSession, content, detail, register, save_file, versions
         from desktop.exporting import convert_format
         from desktop.paged_editor import hangul_xml, hwp_id, hwp_paragraphs
         from editing import open_package, parse_part, rewrite_package
@@ -257,11 +274,16 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                 self.assertEqual(current("soft-break")[:3], (final, 5, 1))
 
                 version = canvas.save(f"Synthetic paragraph break {extension}", 1)
+                saved = versions(doc, [version["id"]], text=True)[0]
+                expected_text = "\n".join(line.strip() for line in "\n".join(final).splitlines() if line.strip())
+                self.assertEqual(saved["extracted"], expected_text)
+                self.assertEqual(content(doc, base), original)
                 exported = folder / f"saved.{extension}"
                 save_file(doc, version["id"], str(exported), extension, overwrite=False)
                 self.assertEqual(structure(exported)[:3], (final, 5, 1))
                 imported = register(str(exported), f"Reopened paragraph break {extension}")
                 head = detail(imported, "main")["branch"]["head_id"]
+                self.assertEqual(versions(imported, [head], text=True)[0]["extracted"], expected_text)
                 reopened = canvas.open(imported, "main", head, 1)
                 self.assertEqual(canvas.extension, extension)
                 ids = {obj["text"]: obj["id"] for obj in reopened["objects"]}

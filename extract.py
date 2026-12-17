@@ -18,8 +18,10 @@ from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, ODF_MIMETYPES
 import gitdoc_src  # noqa: F401
 from gitdoc.domain.comparison import comparison_text
 from legacy_slides import read_slides, slide_lines
+import render_trace
 
 OLE = bytes.fromhex("D0CF11E0A1B11AE1")
+HWPX_LINE_BREAK = "{http://www.hancom.co.kr/hwpml/2011/paragraph}lineBreak"
 ZIP_MARKERS = {
     "docx": "word/document.xml",
     "pptx": "ppt/presentation.xml",
@@ -89,6 +91,20 @@ def paragraph_text(root):
             for paragraph in root.findall(".//{*}p")]
 
 
+def hwpx_paragraph_lines(root):
+    for paragraph in root.findall(".//{*}p"):
+        line = []
+        for part in paragraph.findall(".//{*}t"):
+            line.append(part.text or "")
+            for token in part:
+                if token.tag == HWPX_LINE_BREAK:
+                    yield "".join(line)
+                    line.clear()
+                # HWPX stores the continuation in the inline element's XML tail.
+                line.append(token.tail or "")
+        yield "".join(line)
+
+
 def ordered_parts(package, name, item_kind, attributes):
     root = read_xml(package, name)
     folder, base = posixpath.split(name)
@@ -111,7 +127,7 @@ def office_lines(extension, data):
             sections = [name for name in package.namelist()
                         if re.fullmatch(r"Contents/section\d+\.xml", name)]
             for name in sorted(sections, key=lambda item: int(re.search(r"\d+", item).group())):
-                yield from paragraph_text(read_xml(package, name))
+                yield from hwpx_paragraph_lines(read_xml(package, name))
         elif extension in ("pptx", "pptm"):
             for number, (_, path) in enumerate(ordered_parts(package, marker, "sldId", ()), 1):
                 yield f"[슬라이드 {number}]"
@@ -429,15 +445,18 @@ def extract(extension, data):
                 command = [str(command)] if command.is_file() else [
                     sys.executable, "-B", "-c", "from hwp5.hwp5txt import main; main()"]
                 try:
-                    result = subprocess.run([*command, str(source)], capture_output=True,
-                                            check=True, timeout=20)
+                    with render_trace.span("hwp_text_converter", backend="pyhwp"):
+                        result = subprocess.run([*command, str(source)], capture_output=True,
+                                                check=True, timeout=20)
                 except (OSError, subprocess.SubprocessError):
                     from preview import rhwp_command, run_converter
 
                     output = folder / "document.hwpx"
-                    run_converter([rhwp_command(), "export-hwpx", str(source), str(output)], folder,
-                                  env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
-                    yield from office_lines("hwpx", output.read_bytes())
+                    with render_trace.span("hwp_text_converter", backend="rhwp"):
+                        run_converter([rhwp_command(), "export-hwpx", str(source), str(output)], folder,
+                                      env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
+                        exported = output.read_bytes()
+                    yield from office_lines("hwpx", exported)
                 else:
                     yield from result.stdout.decode("utf-8").splitlines()
             else:
