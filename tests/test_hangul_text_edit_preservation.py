@@ -211,13 +211,16 @@ def wrapped_suffix_differences(before, after, roi, dx, dy):
     glyph_y = nominal_y
     # Skia samples the glyph baseline and draws the underline separately.
     # Snapping each frame's baseline can produce either adjacent integer
-    # displacement. Use one displacement for all glyphs and keep the
-    # underline on the layout-predicted grid.
+    # displacement. Register all glyphs using ink coverage so the RGB
+    # assertion measures color independently. Keep the underline on the
+    # layout-predicted grid.
     alternate_y = floor(dy) if nominal_y == ceil(dy) else ceil(dy)
     if alternate_y != nominal_y:
         alternate_glyphs, _ = split_colored_ink(crop_at(alternate_y))
         alternate_delta = pixel_differences(old_glyphs, alternate_glyphs)
-        if alternate_delta[0] < glyph_delta[0]:
+        _, nominal_mismatch, nominal_union = glyph_delta
+        _, alternate_mismatch, alternate_union = alternate_delta
+        if alternate_mismatch * nominal_union < nominal_mismatch * alternate_union:
             glyph_delta, glyph_y = alternate_delta, alternate_y
     # Keep the original whole-crop score when both layers share an origin.
     if glyph_y == nominal_y:
@@ -271,6 +274,22 @@ class WrappedSuffixRegistrationTests(unittest.TestCase):
         )
         self.assertGreaterEqual(rgb / old_ink, .20)
         self.assertEqual(mask_delta, 0)
+
+    def test_recoloring_cannot_drive_baseline_registration(self):
+        before = Image.new("RGB", (32, 12), "white")
+        after = Image.new("RGB", (32, 32), "white")
+        old_draw, new_draw = ImageDraw.Draw(before), ImageDraw.Draw(after)
+        for y in range(2, 10):
+            old_color, new_color = ("red", "blue") if y % 2 else ("blue", "red")
+            old_draw.line((2, y, 29, y), fill=old_color)
+            new_draw.line((2, y + 20, 29, y + 20), fill=new_color)
+
+        roi = (0, 0, 32, 12)
+        nominal = pixel_differences(before, after.crop((0, 20, 32, 32)))
+        alternate = pixel_differences(before, after.crop((0, 19, 32, 31)))
+        self.assertLess(alternate[0], nominal[0])
+        self.assertEqual(nominal[1], 0)
+        self.assertEqual(wrapped_suffix_differences(before, after, roi, 0, 19.92), (nominal, 20))
 
 
 class HangulRangePreservationTests(unittest.TestCase):
@@ -352,6 +371,8 @@ class HangulRangePreservationTests(unittest.TestCase):
                 opened = canvas.open(doc, "main", base, 1)
                 item = next(item for item in opened["objects"] if item["text"] == body)
                 target = {"id": item["id"]}
+                if os.environ.get("DOCVERS_REQUIRE_NATIVE_HANGUL") == "1":
+                    self.assertIn("native_frame", opened, opened.get("native_fallback"))
                 before_pixels = native_pixels(opened) if "native_frame" in opened else None
 
                 def verify(target_properties, stage):
@@ -442,7 +463,7 @@ class HangulRangePreservationTests(unittest.TestCase):
                     (rgb, mask_delta, mask_union), glyph_y = wrapped_suffix_differences(
                         old_crop, after, roi, round(dx), dy,
                     )
-                    registration = (f" glyph y={glyph_y}, underline y={round(dy)},"
+                    registration = (f" nominal crop={roi} -> {moved}, glyph dy={glyph_y}, underline dy={round(dy)},"
                                     f" nominal RGB/ink={raw_rgb / old_ink:.6f},")
                 rgb_error = rgb / old_ink
                 mask_error = mask_delta / mask_union
