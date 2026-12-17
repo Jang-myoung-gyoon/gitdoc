@@ -4,7 +4,8 @@ Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
 without a case list selects the PPT and DOCX cases. DOC body comparison and
 native save cases are selected by case ID or group.
-ODT body preview, PPT comparison and PPT fallback output guard are selected by case ID.
+ODT body preview, native DOC reader, PPT comparison and PPT fallback output guard are
+selected by case ID. The DOC reader cases need neither the DOCX helper nor a converter.
 HWP and HWPX paragraph-break cases are selected by case ID and use guest rhwp
 to reconstruct their inputs when needed. The HWP CLI case stages its conversion
 input so export and extraction run during case execution.
@@ -23,6 +24,7 @@ from tempfile import NamedTemporaryFile
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 
+import office_readers
 from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
 from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GROUP as DOC_SAVE_GROUP
 from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER, excluded_actions
@@ -75,13 +77,18 @@ def requested_cases(request):
         if isinstance(entry, dict):
             entry = entry.get("id", entry.get("case_id"))
         if isinstance(entry, str):
-            # Retry lists may append a reason after a colon or a spaced em dash.
-            case_id = re.split(r":|\s+—\s+", entry, maxsplit=1)[0].strip()
+            # Retry lists may append a reason after a colon, a middle dot or a spaced em dash.
+            case_id = re.split(r"[:·]|\s+—\s+", entry, maxsplit=1)[0].strip()
             if case_id:
                 ids.add(case_id)
                 continue
         raise ValueError("Expected a case ID for each requested case")
     return ids
+
+
+def reader_cases(requested):
+    """Return the requested native DOC reader cases; they need no DOCX helper or converter."""
+    return [] if requested is None else [case for case in office_readers.CASE_IDS if case in requested]
 
 
 def select_cases(requested):
@@ -99,7 +106,7 @@ def select_cases(requested):
     doc.extend(doc_save)
     odt = [case for case in ODT_CASES if case in requested]
     hangul = [case for case in HANGUL_CASES if case in requested]
-    if not (ppt or docx or doc or odt or hangul):
+    if not (ppt or docx or doc or odt or hangul or reader_cases(requested)):
         raise ValueError("The QA request contains no supported VM cases")
     return ppt, docx, doc, odt, hangul
 
@@ -174,7 +181,9 @@ def update_workspace(receipt, database):
 
 
 def prepare(job, request, candidate):
-    ppt, docx, doc, odt, hangul = select_cases(requested_cases(request))
+    requested = requested_cases(request)
+    ppt, docx, doc, odt, hangul = select_cases(requested)
+    readers = reader_cases(requested)
     manifest = job_path(job, "evidence/prepared-fixtures.json")
     database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
     identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
@@ -204,7 +213,8 @@ def prepare(job, request, candidate):
     doc = [case for case in doc if case in DOC_CASES]
     odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
     hangul = [case for case in hangul if receipt["cases"].get(case, {}).get("status") not in {"prepared", "passed"}]
-    if not (ppt or pending or doc or doc_save or odt or hangul):
+    readers = [case for case in readers if case not in receipt["cases"]]
+    if not (ppt or pending or doc or doc_save or odt or hangul or readers):
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -253,6 +263,15 @@ def prepare(job, request, candidate):
         for case in hangul:
             receipt["cases"][case] = prepare_hangul_case(store, job, job_path, case, rhwp)
             write_receipt(manifest, receipt)
+    if readers:
+        # The native DOC reader cases register their own files in the guest app; only the schema is needed here.
+        store.initialize()
+        fixtures = job_path(job, "inputs/office-readers")
+        fixtures.mkdir(parents=True, exist_ok=True)
+        receipt["cases"].update(office_readers.prepare_cases(job, fixtures, set(readers)))
+        update_workspace(receipt, database)
+        receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        write_receipt(manifest, receipt)
     if pending:
         prepare_docx(job, receipt, pending)
         update_workspace(receipt, database)

@@ -139,6 +139,27 @@ def deck_text(slides):
         line.strip() for line in odp_lines(slides) if line.strip())})
 
 
+def doc_body_view(doc, version_id):
+    """Show one Word 97–2003 version's main text, read in-process from its stored original."""
+    data = content(doc, version_id)
+    result = {"pages": 0, "body_format": "DOC", "doc_body": ""}
+    qa = native_doc_body.qa_enabled()
+    if qa:
+        # Only the installed-app QA gate reports editability and offers the native editor.
+        # Other runs keep the body read-only and leave the existing edit canvas available.
+        result["doc_body_editable"] = False
+    try:
+        body = native_doc_body.read_body(data)
+    except ValueError as error:
+        return dict(result, doc_body_note=str(error))
+    if len(body) > 500_000:
+        return dict(result, doc_body_note="DOC 본문이 텍스트 표시 한도를 초과했습니다.")
+    render_trace.record("doc_body_opened", 0, version_id=version_id)
+    if qa:
+        result["doc_body_editable"] = native_doc_body.eligible(data, body)
+    return dict(result, doc_body=body)
+
+
 def compare_doc_bodies(doc, records):
     """Compare Word 97–2003 main text read from both stored originals, without a converter."""
     bodies, faults = [], []
@@ -189,24 +210,15 @@ def view(doc, ids, mode="auto", row_key=None):
         pair = {row["extension"] for row in records} if len(records) == 2 else set()
         doc_comparison = pair == {"doc"}
         odt_pair = pair == {"odt"}
-        doc_body_view = (mode == "auto" and len(records) == 1
-                         and selected["extension"] == "doc" and native_doc_body.qa_enabled())
-        if not (doc_body_view or doc_comparison or (odt_pair and mode == "auto")):
+        single_doc = mode == "auto" and len(records) == 1 and selected["extension"] == "doc"
+        if not (single_doc or doc_comparison or (odt_pair and mode == "auto")):
             left, right = (comparison_text(require(read_comparison_version(db, doc, row["id"]), "버전"))
                            for row in (before, selected))
     result = {"versions": [row["version_label"] for row in records], "filename": selected["filename"],
               "save_as": export_formats(selected["extension"]),
               "workbook": selected["extension"] in WORKBOOK_EXTENSIONS}
-    if doc_body_view:
-        data = content(doc, selected["id"])
-        try:
-            body = native_doc_body.read_body(data)
-        except ValueError as error:
-            return dict(result, pages=0, doc_body_note=str(error))
-        if len(body) > 500000:
-            return dict(result, pages=0, doc_body_note="DOC 본문이 표시 한도를 초과했습니다.")
-        render_trace.record("doc_body_opened", 0, version_id=selected["id"])
-        return dict(result, pages=0, doc_body=body, doc_body_editable=native_doc_body.eligible(data, body))
+    if single_doc:
+        return result | doc_body_view(doc, selected["id"])
     if doc_comparison:
         result.update(doc_comparison=True, diff="")
         if mode == "auto":
