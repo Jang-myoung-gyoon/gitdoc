@@ -1,4 +1,4 @@
-"""Content-free timing events for the document edit -> frame path.
+"""Content-free timing events and a verifier for native display evidence.
 
 Every event carries only a request ID, an event name, a duration in
 milliseconds, a wall-clock end time and small scalar fields such as the file
@@ -9,11 +9,14 @@ Events are kept in a bounded in-memory log. When ``GITDOC_RENDER_TRACE`` names
 a file, each event is also appended there as one JSON line, so the desktop
 shell (which writes to the same file) and the Python bridge share one
 timeline keyed by ``request`` and ``version``.
+
+The opt-in macOS Hangul QA renderer writes a separate drawable observation.
 """
 
 import contextvars
 import itertools
 import json
+import math
 import os
 import time
 from collections import deque
@@ -87,3 +90,156 @@ def events(clear=False):
         if clear:
             EVENTS.clear()
     return entries
+
+
+def _positive_integer(value):
+    return type(value) is int and value > 0
+
+
+def _display_pair(event):
+    body, cursor = event["body_revision"], event["cursor_revision"]
+    if body is None and cursor is None:
+        return None, None
+    if not _positive_integer(body) or (cursor is not None and not _positive_integer(cursor)):
+        raise ValueError("invalid display revision")
+    return body, cursor
+
+
+def _display_result(event):
+    timestamp = event["presented_time"]
+    if event["result"] == "presented":
+        if type(timestamp) in (int, float) and 0 < timestamp < math.inf:
+            return "presented"
+    if event["result"] == "failed" and timestamp is None:
+        return "failed"
+    raise ValueError("invalid platform display result")
+
+
+_DISPLAY_FIELDS = {"name", "surface"}
+_DISPLAY_FRAME_FIELDS = _DISPLAY_FIELDS | {"frame", "body_revision", "cursor_revision"}
+_DISPLAY_SCHEMAS = {
+    "hangul_display_attempt": _DISPLAY_FRAME_FIELDS,
+    "hangul_display_result": _DISPLAY_FRAME_FIELDS | {"result", "presented_time"},
+    "hangul_display_end": _DISPLAY_FIELDS | {"first_frame", "last_frame"},
+}
+
+
+def hangul_display_verdict(entries, expected):
+    """Verify a closed Metal observation against independently expected pairs.
+
+    ``expected`` maps surface numbers to {frame: (body_revision, cursor_revision)}.
+    A frame may also specify a frozenset of allowed pairs, for example when a
+    caret may blink or either of two complete states can appear during reflow.
+    Cursor revision may be None for a frame with no cursor. The expected pairs
+    are independent of the records being checked. Timing events carry no proof.
+    """
+    if not expected or any(not _positive_integer(surface) or not frames for surface, frames in expected.items()):
+        raise ValueError("expected display evidence is empty or has an invalid surface")
+    allowed = {}
+    for surface, frames in expected.items():
+        if any(not _positive_integer(frame) for frame in frames) or sorted(frames) != list(range(1, len(frames) + 1)):
+            raise ValueError("expected frames must be contiguous from 1")
+        for frame, pairs in frames.items():
+            if not isinstance(pairs, frozenset):
+                pairs = frozenset([tuple(pairs)])
+            if not pairs or any(
+                _display_pair({"body_revision": body, "cursor_revision": cursor})[0] is None
+                for body, cursor in pairs
+            ):
+                raise ValueError("expected frame must have a tracked body revision")
+            allowed[surface, frame] = pairs
+
+    attempts, results, ends, last_attempt = {}, {}, {}, {}
+    errors = []
+    invalid_frames = set()
+
+    def issue(reason, surface=None, frame=None):
+        errors.append({"reason": reason, "surface": surface, "frame": frame})
+        if frame is not None:
+            invalid_frames.add((surface, frame))
+
+    for event in entries:
+        if not isinstance(event, dict):
+            issue("invalid-event")
+            continue
+        name = event.get("name")
+        if not isinstance(name, str):
+            issue("invalid-event")
+            continue
+        if name not in _DISPLAY_SCHEMAS:
+            continue
+        surface = event.get("surface")
+        if set(event) != _DISPLAY_SCHEMAS[name] or not _positive_integer(surface):
+            issue("invalid-event")
+            continue
+        if surface in ends:
+            frame = event.get("frame")
+            issue("event-after-end", surface, frame if _positive_integer(frame) else None)
+            continue
+        if name == "hangul_display_end":
+            first, last = event["first_frame"], event["last_frame"]
+            if not _positive_integer(first) or first != 1 or not _positive_integer(last):
+                issue("invalid-bounds", surface)
+            else:
+                ends[surface] = last
+            continue
+        frame = event["frame"]
+        if not _positive_integer(frame):
+            issue("invalid-event", surface)
+            continue
+        key = surface, frame
+        try:
+            pair = _display_pair(event)
+            if pair[0] is None:
+                issue("untracked-frame", surface, frame)
+            if name == "hangul_display_attempt":
+                if frame <= last_attempt.get(surface, 0) and key not in attempts:
+                    issue("attempt-out-of-order", surface, frame)
+                last_attempt[surface] = max(frame, last_attempt.get(surface, 0))
+                attempts.setdefault(key, []).append(pair)
+            else:
+                if key not in attempts:
+                    issue("result-before-attempt", surface, frame)
+                results.setdefault(key, []).append((pair, _display_result(event)))
+        except ValueError:
+            issue("invalid-event", surface, frame)
+
+    keys = allowed.keys()
+    for surface, frame in sorted((attempts.keys() | results.keys()) - keys):
+        issue("unexpected-frame", surface, frame)
+    for surface, last in sorted(ends.items()):
+        if surface not in expected:
+            issue("unexpected-surface", surface)
+        elif last != len(expected[surface]):
+            issue("bounds-mismatch", surface)
+    for surface in sorted(expected.keys() - ends.keys()):
+        issue("missing-end", surface)
+
+    presented = 0
+    for surface, frame in sorted(keys):
+        key = surface, frame
+        want = allowed[key]
+        submitted = attempts.get(key, [])
+        observed = results.get(key, [])
+        if not submitted:
+            issue("missing-attempt", surface, frame)
+        elif len(submitted) != 1:
+            issue("duplicate-attempt", surface, frame)
+        if any(pair not in want for pair in submitted):
+            issue("unexpected-attempt-revisions", surface, frame)
+        if not observed:
+            reason = "missing-final-result" if frame == ends.get(surface) else "missing-result"
+            issue(reason, surface, frame)
+        elif len(observed) != 1:
+            issue("duplicate-result", surface, frame)
+        for pair, outcome in observed:
+            if pair not in want:
+                issue("unexpected-presented-revisions", surface, frame)
+            if submitted and pair != submitted[0]:
+                issue("result-revisions-mismatch", surface, frame)
+            if outcome == "failed":
+                issue("display-failed", surface, frame)
+        if key not in invalid_frames:
+            presented += 1
+
+    return {"status": "pass" if not errors else "fail", "presented": presented, "errors": errors}
