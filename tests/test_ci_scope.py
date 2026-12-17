@@ -64,6 +64,9 @@ class CIScopeTests(unittest.TestCase):
             ({"desktop/bug_report.py"}, {"core"}),
             ({"desktop/hangul_cells.py"}, {"hangul"}),
             ({"tests/test_docx_tracked_changes.py"}, {"office"}),
+            ({"tests/test_document_read_boundaries.py"}, {"pdf", "office"}),
+            ({"tests/test_legacy_ppt.py"}, {"office"}),
+            ({"tests/test_paged_editor_rendering.py"}, {"office", "native_pdf"}),
             ({"desktop/document_objects.py"}, {"office", "hangul"}),
             ({"pdf_objects.py"}, {"pdf", "native_pdf"}),
             ({"requirements.txt"}, set(scope.CHECKS)),
@@ -239,6 +242,8 @@ class CIScopeTests(unittest.TestCase):
             "-k '*WordRangePreservationTests.*rendered_and_reopened' -v",
             "discover -s tests -p test_docx_editor_selection.py "
             "-k test_multiblock_font_and_size_save_and_render_reopened_docx -v",
+            "discover -s tests -p test_paged_editor_rendering.py "
+            "-k test_word_format_preserves_other_page_and_persists -v",
         ]
         self.assertCountEqual(word, expected)
         self.assertEqual(len(word), len(set(word)))
@@ -250,6 +255,7 @@ class CIScopeTests(unittest.TestCase):
         for group in ("slides", "spreadsheet", "shared"):
             self.assertTrue(arms[group])
             self.assertFalse(any("test_docx_" in command or "Word" in command for command in arms[group]))
+        self.assertIn("discover -s tests -p test_legacy_ppt.py -v", arms["slides"])
 
     def test_word_jobs_keep_isolation_unique_artifacts_and_single_cache_writer(self):
         self.assertIn("fail-fast: false", WORKFLOW.split("  document-objects:\n", 1)[1].split("    steps:", 1)[0])
@@ -379,6 +385,9 @@ class CIScopeTests(unittest.TestCase):
     def test_office_groups_preserve_shared_consumers(self):
         for paths, expected in (
             ({"desktop/presentation.py"}, ("slides",)),
+            ({"tests/test_legacy_ppt.py"}, ("slides",)),
+            ({"tests/test_paged_editor_rendering.py"}, ("word",)),
+            ({"tests/test_document_read_boundaries.py"}, scope.OFFICE_GROUPS),
             ({"tests/test_docx_tracked_changes.py", "desktop/presentation.py", "README.md"}, ("word", "slides")),
             ({"workbook.py", "src/gitdoc/entrypoints/web/static/viewer.js"}, ("spreadsheet", "shared")),
             ({"tests/test_hangul_cells.py"}, ()),

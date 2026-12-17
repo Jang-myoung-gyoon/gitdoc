@@ -40,9 +40,14 @@ case "$suite" in
       -k '*WordRangePreservationTests.*rendered_and_reopened' -v || failed=1
     python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_docx_editor_selection.py \
       -k test_multiblock_font_and_size_save_and_render_reopened_docx -v || failed=1
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_paged_editor_rendering.py \
+      -k test_word_format_preserves_other_page_and_persists -v || failed=1
     exit "$failed"
     ;;
-  slides) python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_presentation_edit.py -v ;;
+  slides)
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_presentation_edit.py -v
+    python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_legacy_ppt.py -v
+    ;;
   spreadsheet) python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_additional_formats.py -k workbook -v ;;
   shared)
     python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_blank_documents.py -v

@@ -31,6 +31,7 @@ CLI_FLAGS = ISOLATED + (["-X", "utf8"] if os.name == "nt" else [])
 
 READ_ONLY_TOOLS = {
     "prepare_bug_report", "search_documents", "list_branches", "list_versions", "read_version",
+    "read_document", "read_document_delta", "read_document_image",
     "get_document_capabilities", "get_preview_info", "render_document_page", "list_visual_changes",
     "get_pdf_notes", "inspect_workbook", "compare_versions", "compare_branches", "list_editable_blocks",
     "list_docx_tracked_changes", "list_pdf_text_targets",
@@ -141,7 +142,7 @@ class EngineContractTests(unittest.IsolatedAsyncioTestCase):
         for tool in tools.values():
             self.assertTrue(tool.annotations.readOnlyHint, tool.name)
             self.assertFalse(tool.annotations.destructiveHint, tool.name)
-            if tool.name == "render_document_page":
+            if tool.name in ("render_document_page", "read_document_image"):
                 self.assertIsNone(tool.outputSchema)
             else:
                 self.assertIsNotNone(tool.outputSchema, tool.name)
@@ -195,6 +196,24 @@ class EngineContractTests(unittest.IsolatedAsyncioTestCase):
         self.assert_cli(read, 0, stderr="")
         self.assertEqual(json.loads(read.stdout), text)
         self.assert_cli(self.cli(self.workspace_a, "list", "contract"), 0, "1 · Contract A · main v1.0.0\n", "")
+
+    async def test_original_version_reads_use_the_published_stdio_entrypoint(self):
+        async def body(client, _init):
+            arguments = {"document_id": 1, "version_id": 1}
+            snapshot = await self.call(client, "read_document", {**arguments, "mode": "text"})
+            self.assertFalse(snapshot.isError, self.error_text(snapshot))
+            self.assertEqual(snapshot.structuredContent["schema_version"], 1)
+            self.assertEqual(snapshot.structuredContent["text"], "name\tscore\nalpha\t1\nbeta\t2")
+            delta = await self.call(client, "read_document_delta", {
+                "document_id": 1, "base_version_id": 1, "target_version_id": 1,
+            })
+            self.assertFalse(delta.isError, self.error_text(delta))
+            self.assertEqual(delta.structuredContent["operations"], [])
+            image = await self.call(client, "read_document_image", {**arguments, "image_ref": "missing"})
+            self.assertTrue(image.isError)
+            self.assertFalse(image.structuredContent)
+
+        await self.session(self.workspace_a, body)
 
     async def test_invalid_input_and_missing_records_report_errors(self):
         missing = {"document_id": 1, "version_id": 999}

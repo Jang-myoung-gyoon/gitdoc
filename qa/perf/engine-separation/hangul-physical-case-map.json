@@ -168,6 +168,14 @@
     "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_clipboard_roundtrip.py::HangulTableClipboardTests.test_protected_cells_are_not_copied_as_tables"
   },
   {
+    "baseline": "tests/test_paged_editor_rendering.py::PageRasterTests.test_hangul_pdf_fallback_reflow_saves_and_reopens",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paged_rendering.py::HangulPageRasterTests.test_hangul_pdf_fallback_reflow_saves_and_reopens"
+  },
+  {
+    "baseline": "tests/test_paged_editor_rendering.py::PageRasterTests.test_hangul_bridge_follows_wrapped_body_across_four_pages",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paged_rendering.py::HangulPageRasterTests.test_hangul_bridge_follows_wrapped_body_across_four_pages"
+  },
+  {
     "baseline": "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages",
     "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages"
   },

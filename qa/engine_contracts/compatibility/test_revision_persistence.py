@@ -1,5 +1,6 @@
 """Physical SQLite counterparts of the product save and review regressions."""
 
+import hashlib
 import os
 import sqlite3
 import tempfile
@@ -10,8 +11,10 @@ from unittest.mock import patch
 import store
 import version_objects
 from delimited import TABLE_NAME
+from desktop import bridge
 from gitdoc import bootstrap
 from qa.engine_contracts.sqlite_cases import upload
+from test_legacy_ppt import ENABLED, deck
 from uploads import prepare_upload
 
 ORIGINAL = b"name,score\r\nalpha,1\r\n"
@@ -104,6 +107,37 @@ class RevisionPersistenceTests(unittest.TestCase):
             self.assertEqual((row["status"], row["review_note"], row["base_id"]),
                              ("rejected", "Stale proposal", self.base))
             self.assertEqual(store.read_version_content(db, rejected), rejected_data)
+
+
+class LegacyPptPersistenceTests(unittest.TestCase):
+    def test_failed_version_insert_rolls_back_the_native_edit(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        database = folder / "revisions.sqlite3"
+        self.enterContext(patch.object(store, "DATABASE", database))
+        self.enterContext(patch.dict(os.environ, {
+            **ENABLED, "DOCVERS_DB": str(database), "GITDOC_SNAPSHOT_CODEC": "python",
+        }))
+        store.initialize()
+        source = deck()
+        original = folder / "synthetic.ppt"
+        original.write_bytes(source)
+        document = bridge.register(str(original), "Synthetic PPT")
+        with store.database(write=True) as db:
+            base = store.find_branch(db, document, "main")["head_id"]
+            db.execute("""CREATE TRIGGER reject_ppt_version AFTER INSERT ON versions
+                          BEGIN SELECT RAISE(ABORT, 'synthetic version insert failure'); END""")
+        block = next(block for block in bridge.edit_contents(document, base) if block["text"] == "Body line A")
+        fields = {"operation": "edit_blocks", "changes": [{"id": block["id"], "text": "Body line Z"}]}
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic version insert failure"):
+            bridge.edit(document, "main", base, fields, "PPT 직접 저장")
+        with store.database(readonly=True) as db:
+            self.assertEqual(store.find_branch(db, document, "main")["head_id"], base)
+            self.assertEqual(store.find_document(db, document)["current_id"], base)
+            rows = db.execute("SELECT id, sha256 FROM versions WHERE document_id = ?", (document,))
+            self.assertEqual([tuple(row) for row in rows], [(base, hashlib.sha256(source).hexdigest())])
+            self.assertEqual(store.read_version_content(db, base), source)
+        self.assertEqual(store.storage_stats()["objects"], 1)
+        self.assertEqual(original.read_bytes(), source)
 
 
 if __name__ == "__main__":

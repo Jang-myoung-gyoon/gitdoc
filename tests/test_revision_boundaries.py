@@ -18,7 +18,10 @@ from test_revision_use_cases import Revisions
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src"
 # Inner layers may only use these standard-library modules: no I/O, processes or frameworks.
-PURE_MODULES = {"__future__", "collections", "dataclasses", "datetime", "difflib", "enum", "re", "typing"}
+PURE_MODULES = {"__future__", "bisect", "collections", "dataclasses", "datetime", "difflib", "enum",
+                "itertools", "re", "typing"}
+# Allow in-memory operations from modules that also expose file or stream operations.
+PURE_IMPORTS = {"hashlib.sha256", "json.dumps"}
 # Packages each layer may import from inside gitdoc; anything else in gitdoc is an outward edge.
 INWARD = {
     "": set(),
@@ -68,7 +71,7 @@ def dependency_violations(root=SOURCE, additional_sources=None):
                 elif layer == "adapters":
                     # Adapters may use any library, but never interfaces or the composition root.
                     continue
-                elif first in PURE_MODULES:
+                elif first in PURE_MODULES or target in PURE_IMPORTS:
                     continue
                 violations.append((str(path), node.lineno, target))
     return sorted(violations)
@@ -79,7 +82,8 @@ class RevisionBoundaryTests(unittest.TestCase):
         self.assertEqual(dependency_violations(), [])
         forbidden = {
             Path("gitdoc/__init__.py"): "from . import bootstrap",
-            Path("gitdoc/domain/bad.py"): "from ..application import ports\nimport sqlite3",
+            Path("gitdoc/domain/bad.py"): ("from ..application import ports\nimport sqlite3\n"
+                                          "from hashlib import file_digest\nfrom json import dump"),
             Path("gitdoc/application/use_cases/bad.py"): (
                 "from ...adapters.documents import editor\nimport flask\nimport rhwp\n"
                 "from gitdoc.entrypoints import cli\nimport subprocess"),
@@ -100,6 +104,8 @@ class RevisionBoundaryTests(unittest.TestCase):
                 (Path("gitdoc/application/use_cases/bad.py"), 5, "subprocess"),
                 (Path("gitdoc/domain/bad.py"), 1, "gitdoc.application.ports"),
                 (Path("gitdoc/domain/bad.py"), 2, "sqlite3"),
+                (Path("gitdoc/domain/bad.py"), 3, "hashlib.file_digest"),
+                (Path("gitdoc/domain/bad.py"), 4, "json.dump"),
             ]
         ]))
 

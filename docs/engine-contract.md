@@ -29,8 +29,8 @@ python -m unittest discover -s qa/engine_contracts/compatibility -p test_engine_
 | --- | --- |
 | 실행 | `python -E -s -B mcp_server.py --read-only`, 환경 변수 `DOCVERS_DB=<저장소>` (에이전트 설치 방식과 같음) |
 | 초기화 | `serverInfo.name = "document-versions"`, 협상 버전은 클라이언트 SDK 지원 목록 안, `capabilities.tools` 있음, instructions에 GitDoc 포함 |
-| 목록 | 읽기 전용 도구 16개만 노출: `prepare_bug_report`, `search_documents`, `list_branches`, `list_versions`, `read_version`, `get_document_capabilities`, `get_preview_info`, `render_document_page`, `list_visual_changes`, `get_pdf_notes`, `inspect_workbook`, `compare_versions`, `compare_branches`, `list_editable_blocks`, `list_docx_tracked_changes`, `list_pdf_text_targets` |
-| 주석 및 출력 스키마 | 모든 도구가 `readOnlyHint=true`, `destructiveHint=false`. `render_document_page`는 PNG와 JSON 메타데이터를 콘텐츠 블록으로 반환하며 `outputSchema`를 생략한다. 나머지 도구는 객체형 `outputSchema`를 제공한다. |
+| 목록 | 읽기 전용 도구 19개를 노출한다. `prepare_bug_report`, `search_documents`, `list_branches`, `list_versions`, `read_version`, `read_document`, `read_document_delta`, `read_document_image`, `get_document_capabilities`, `get_preview_info`, `render_document_page`, `list_visual_changes`, `get_pdf_notes`, `inspect_workbook`, `compare_versions`, `compare_branches`, `list_editable_blocks`, `list_docx_tracked_changes`, `list_pdf_text_targets` |
+| 주석 및 출력 스키마 | 모든 도구가 `readOnlyHint=true`, `destructiveHint=false`를 표시한다. `render_document_page`와 `read_document_image`는 이미지와 JSON 메타데이터를 콘텐츠 블록으로 반환하며 `outputSchema`를 생략한다. 다른 조회 도구는 객체형 `outputSchema`를 제공한다. |
 | `search_documents` 입력 | `query`(기본 ""), `limit` 1–100, `offset` ≥ 0, 필수 항목 없음 |
 | `search_documents` 출력 | `documents[]` 항목 키 `id,title,filename,version,version_label,version_id`, `next_offset` |
 | `read_version` 입력 | `document_id`, `version_id` 필수, `length` 최대 20000 |

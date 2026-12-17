@@ -14,8 +14,8 @@ WORD_GROUPS = (
     "word-objects-tables-shapes", "word-objects-bridge", "word-docx", "word-formats", "word-pixels",
 )
 OFFICE_EXCLUSIVE_PATHS = {
-    "word": ("tests/test_docx_*.py", "tests/test_office_blocks.py"),
-    "slides": ("desktop/presentation.py", "tests/test_presentation_edit.py"),
+    "word": ("tests/test_docx_*.py", "tests/test_office_blocks.py", "tests/test_paged_editor_rendering.py"),
+    "slides": ("desktop/presentation.py", "tests/test_presentation_edit.py", "tests/test_legacy_ppt.py"),
     "spreadsheet": ("workbook.py", "delimited.py"),
 }
 BROWSER_IMAGE_ONLY_FILES = (
@@ -41,9 +41,11 @@ AREA_PATHS = {
     "desktop": ("apps/desktop/*",),
     "native_pdf": ("apps/desktop/native/Cargo.*", "apps/desktop/native/build.rs",
                    "engines/pdf-tools/*", "apps/desktop/native/src/pdf*.rs", "desktop/docx_layout.py",
-                   "pdf_*.py", "tests/test_mcp_document_tools.py", "tests/test_docx_rust_layout.py"),
+                   "pdf_*.py", "tests/test_mcp_document_tools.py", "tests/test_docx_rust_layout.py",
+                   "tests/test_paged_editor_rendering.py"),
     "pdf": ("pdf_*.py", "tests/test_pdf_*.py", "tests/test_page_*.py",
-            "tests/test_recorded_insertions.py", "tests/test_mcp_document_tools.py"),
+            "tests/test_recorded_insertions.py", "tests/test_mcp_document_tools.py",
+            "tests/test_document_read_boundaries.py"),
     "hangul": ("desktop/document_objects.py", "desktop/exporting.py", "desktop/hangul_*.py",
                "engines/hangul-native/*",
                "tests/test_document_objects.py", "tests/test_hangul_*.py", "tests/test_blank_documents.py"),
@@ -51,7 +53,8 @@ AREA_PATHS = {
                "desktop/presentation.py", "delimited.py", "workbook.py",
                "tests/test_document_objects.py", "tests/test_blank_documents.py",
                "tests/test_additional_formats.py", "tests/test_docx_*.py", "tests/test_office_*.py",
-               "tests/test_presentation_edit.py"),
+               "tests/test_presentation_edit.py", "tests/test_legacy_ppt.py",
+               "tests/test_document_read_boundaries.py", "tests/test_paged_editor_rendering.py"),
     "core": ("desktop/agent_setup.py", "desktop/bug_report.py", "tests/test_branch_*.py",
              "tests/test_agent_setup.py", "tests/test_bug_report.py", "tests/test_desktop_review.py",
              "tests/test_font_policy.py", ".agents/skills/*",

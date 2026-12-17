@@ -214,3 +214,16 @@ python -B qa/perf/measure_engine_separation.py --output /tmp/gitdoc-engine-separ
 | `test_version_reader.RustParityTests`, `test_hangul_native_draft.NativeDraftFrames`, `test_revision_transactions`의 `test_experimental_rust_snapshots_reopen_in_both_readers` | 실제 엔진을 사용하는 검사로, `tests/`에서 격리 계약으로 옮겼다. 첨부된 실행 로그에는 이 세 항목의 실행이나 오류 출력이 없고, 수집된 검사는 모두 `OK`로 끝났다. | [Python 검사 ID 대조](../../qa/perf/engine-separation/python-case-inventory.json)의 새 경로에서 실행해야 한다. Rust 읽기 엔진 또는 rhwp와 네이티브 워커가 없으면 클래스 전체를 건너뛰므로, 건너뜀은 통과 근거가 아니다. |
 
 `test_hangul_paragraph_break.py`의 구조 검사는 제품 검사에 남아 있다. 저장·재열기 검사는 `hangul_regressions/test_hangul_paragraph_roundtrip.py`로 옮겼다. main에서 바뀐 `final_data()` 비교와 실행 취소·다시 실행의 캐럿 하위 검사가 새 파일에 포함된 것을 확인했다. 두 파일의 차이는 import 정리와 저장소 더블 적용이다.
+
+## main a182744 통합
+
+검증 후보 `9365984e31ca51efb35ed882f2d0097501fadc3f`와 대상 `a182744323691655cddb3759b5f87d65c9af1341`의 테스트 계약을 대조했다. 후보는 제품 검사의 SQLite·rhwp 접근을 가드로 차단하고 물리 동작을 별도 계약에서 확인한다. main은 정확한 버전의 문서 구조·변경분·이미지를 읽는 MCP 도구와 바이너리 DOC 비교, ODT 본문 보기, 바이너리 PPT 원본 형식 저장을 추가한다. 두 요구는 함께 유지할 수 있다.
+
+| 동작과 계약 | 이어서 확인할 진입점 |
+| --- | --- |
+| 저장·브랜치·검토 동작, 빈 한글 문서 등록과 어댑터 응답, PDF와 기존 MCP 도구 | 기존 감사 로그를 남기는 core·hangul·pdf 제품 검사. 실제 SQLite 호환성은 격리 `compatibility/`, HWP/HWPX 개체와 편집·재열기는 격리 `hangul_regressions/`에서 확인한다. |
+| MCP 구조·텍스트의 정확한 버전·범위·커서, 델타 재생과 재적용, 이미지 참조·PNG 응답, PDF 배치와 BIFF 읽기 | PDF와 Office 스프레드시트 CI는 메모리 저장소를 붙인 MCP 서버에 실제 SDK 요청을 보낸다. 별도 SQLite 호환성 CI는 공개 stdio 명령에서 읽기 전용 목록 19개, 출력 스키마, 저장 원본 조회, 동일 버전 델타와 잘못된 이미지 참조를 확인한다. |
+| 데스크톱 DOC 원본 비교와 추출 실패 응답, ODT 본문·인쇄 보기 전환, PPT 원본 형식 저장·재열기 및 실패 시 상태 보존 | DOC는 브리지 JSON 요청, ODT는 브리지 보기와 Word 형식 그룹, PPT는 브리지 저장과 Office 슬라이드 그룹을 메모리 저장소에서 확인한다. PPT 삽입 후 SQLite 제약 오류와 객체·head 롤백은 격리 호환성 CI에서 확인한다. |
+| DOCX 서식 편집 후 대상 페이지 렌더링과 보호 페이지·재열기 유지, 한글 PDF 대체 경로와 4쪽 탐색·저장 | DOCX는 Office 픽셀 그룹과 macOS Rust DOCX 작업에 연결했다. 실제 rhwp가 필요한 한글 페이지 회귀 두 건의 단언은 격리 한글 검사로 옮겼다. [한글 사례 대조](../../qa/perf/engine-separation/hangul-physical-case-map.json) |
+
+합성 DOCX로 MCP 스냅샷·델타·PNG 응답, 버전이 다른 이미지 참조의 거부와 이력·브랜치 조회를 확인했다. 브리지에서 합성 DOC 비교의 변경 문단과 PPT의 삽입 실패 후 롤백·재저장도 확인했다. 두 진단에서 가드는 활성 상태였고 차단 시도는 각각 0건이었다. 전체 제품 회귀와 엔진 계약의 실엔진 결과, 전체 p50/p95는 그래프 검증 대상이다. 이전 macOS VM 후보의 DOCX 100% 비교 화면과 HWP/HWPX 저장 텍스트 불일치 세 건은 이번 테스트 통합에서 재검증하지 않았다.
