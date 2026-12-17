@@ -125,6 +125,19 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("runs-on: windows-latest", windows_probe)
         self.assertIn("-m unittest qa.engine_contracts.test_product_guard", windows_probe)
 
+    def test_full_product_timing_is_opt_in_and_keeps_separate_evidence(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        dispatch = workflow.split("  workflow_dispatch:\n", 1)[1].split("  pull_request:", 1)[0]
+        self.assertIn("measure_product:", dispatch)
+        self.assertIn("default: false", dispatch)
+        timing_step = "Measure full Python product discovery before and after separation"
+        timing = workflow.split(f"      - name: {timing_step}\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("if: ${{ !cancelled() && inputs.measure_product && steps.converters.outcome == 'success' }}", timing)
+        self.assertIn('qa/perf/measure_engine_separation.py --repeats 9 --output "$evidence/timings.json"',
+                      workflow_step_script(workflow, timing_step))
+        self.assertIn("name: product-discovery-timing", workflow)
+        self.assertIn("path: ${{ runner.temp }}/product-timing/", workflow)
+
     def test_graph_project_checks_follow_the_moved_layout(self):
         import tomllib
 
