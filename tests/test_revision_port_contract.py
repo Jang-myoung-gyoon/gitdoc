@@ -1,5 +1,6 @@
 """Use the shared SQLite contract to check the product revision double."""
 
+import json
 import unittest
 from contextlib import contextmanager
 
@@ -18,8 +19,11 @@ class RevisionPortContractTests(unittest.TestCase):
         spec = load_contract()
         for case in spec["cases"]:
             with self.subTest(case=case):
-                check_case(self, MemoryRevisions(), spec, case)
+                observed = check_case(self, MemoryRevisions(), spec, case)
+                print(json.dumps({"case": case, "backend": "double", "observed": observed}), flush=True)
 
     def test_mutated_double_fails_commit_rollback_contract(self):
         with self.assertRaisesRegex(AssertionError, "write_rollback"):
             check_case(self, ForgetRollback(), load_contract(), "write_rollback")
+        print(json.dumps({"case": "write_rollback", "backend": "double",
+                          "mutation": "omit rollback", "result": "rejected"}), flush=True)

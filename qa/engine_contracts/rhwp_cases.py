@@ -35,7 +35,6 @@ class Observations:
         self.folder = folder
         self.physical_inputs = physical_inputs
         self.inputs = {}
-        self.exit_code = None
         self.commands = []
 
     def invoke(self, argv, cwd, **options):
@@ -102,9 +101,8 @@ class Observations:
                 if isinstance(process_error, subprocess.TimeoutExpired):
                     result["cause"] = "timeout"
                 if isinstance(process_error, subprocess.CalledProcessError):
-                    self.exit_code = process_error.returncode
                     result["cause"] = "nonzero_exit"
-                    result["exit_code"] = self.exit_code
+                    result["exit_code"] = process_error.returncode
             else:
                 result = self.inspect(extension, edited)
         if not temporary_folders or any(path.exists() for path in temporary_folders):
@@ -125,3 +123,4 @@ def check_case(test, backend, spec, name):
     if actual != fixture["expected"]:
         test.assertEqual(actual, fixture["expected"],
                          f"{name}: observed {actual!r}, expected {fixture['expected']!r}")
+    return actual

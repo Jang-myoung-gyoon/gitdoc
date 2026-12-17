@@ -227,3 +227,16 @@ python -B qa/perf/measure_engine_separation.py --output /tmp/gitdoc-engine-separ
 | DOCX 서식 편집 후 대상 페이지 렌더링과 보호 페이지·재열기 유지, 한글 PDF 대체 경로와 4쪽 탐색·저장 | DOCX는 Office 픽셀 그룹과 macOS Rust DOCX 작업에 연결했다. 실제 rhwp가 필요한 한글 페이지 회귀 두 건의 단언은 격리 한글 검사로 옮겼다. [한글 사례 대조](../../qa/perf/engine-separation/hangul-physical-case-map.json) |
 
 합성 DOCX로 MCP 스냅샷·델타·PNG 응답, 버전이 다른 이미지 참조의 거부와 이력·브랜치 조회를 확인했다. 브리지에서 합성 DOC 비교의 변경 문단과 PPT의 삽입 실패 후 롤백·재저장도 확인했다. 두 진단에서 가드는 활성 상태였고 차단 시도는 각각 0건이었다. 전체 제품 회귀와 엔진 계약의 실엔진 결과, 전체 p50/p95는 그래프 검증 대상이다. 이전 macOS VM 후보의 DOCX 100% 비교 화면과 HWP/HWPX 저장 텍스트 불일치 세 건은 이번 테스트 통합에서 재검증하지 않았다.
+
+## 검증 인계 자료
+
+macOS VM이 실행한 후보는 `9365984e31ca51efb35ed882f2d0097501fadc3f`다. Safari의 DOCX 비교는 통과했다. 데스크톱 DOCX는 100%에서 비교 본문이 사라졌고, HWP와 HWPX는 원본 형식으로 재열었을 때 보이는 한글 또는 접미사가 저장 버전의 추출 텍스트에서 누락됐다. 세 건의 재현 결과는 해당 후보에 귀속한다. 제품 가드, SQLite와 rhwp 공통 계약, 전체 전후 시간 측정은 그 VM 실행에서 미실행이다.
+
+| 검증 항목 | 현재 작업 트리에서 실행할 검사와 증거 |
+| --- | --- |
+| `engine-separation.guard-zero` | 전체 제품 검색과 데스크톱·웹·Hub의 등록된 제품 진입점에서 가드를 실행한다. Python 감사 JSON의 `guard_active=true` 및 `blocked_attempts=0`, Rust 링크 검사·PATH 가드와 Hub 가드 결과를 대조한다. 별도 음성 대조에서는 차단 기록과 실패 종료를 확인한다. |
+| `engine-separation.sqlite-parity` | 격리 계약 CI의 `sqlite-reference.jsonl`과 가드를 적용한 `sqlite-double.jsonl`에서 각 공통 사례 ID의 `observed`를 대조한다. 롤백을 생략한 더블과 기대 head를 바꾼 계약은 각각 지정한 사례에서 실패해야 한다. 실제 엔진의 버전·source ID, 합성 입력과 스키마의 SHA-256, 실엔진 unittest 시간은 SQLite 아티팩트에서 확인한다. |
+| `engine-separation.rhwp-parity` | 격리 계약 CI의 `rhwp-reference.jsonl`과 가드를 적용한 `rhwp-double.jsonl`에서 같은 사례 ID의 명령 및 `observed`를 대조한다. 두 파일에는 실제 형식 입력과 더블의 합성 표현에 해당하는 각 해시가 기록된다. 실엔진의 고정 아카이브 SHA-256, 지원 버전 및 unittest 시간은 rhwp 아티팩트에서 확인한다. 시간초과와 상주 네이티브 워커는 각각 주입 대조와 설치본 어댑터 경계의 범위로 구분한다. |
+| `engine-separation.full-timing` | 동일 기기에서 `qa/perf/measure_engine_separation.py`의 전체 전후 검색을 실행한다. 원자료는 보고서 옆 전용 로그 폴더에 실행별로 남으며 보고서가 각 파일명을 가리킨다. 전체 표본이 통과한 프로필만 p50/p95를 계산한다. 격리 엔진 시간은 각 계약 로그에서 별도로 읽는다. |
+
+이번 인계에서는 변경한 Python과 워크플로 문법을 확인했다. 합성 자식 프로세스 대조에서 실행별 원본 로그 보존과 실패 표본의 백분위 제외를 확인했다. 현재 작업 트리의 전체 제품 검색, 핀으로 고정한 실엔진 계약, 설치본 실행과 전후 p50/p95 측정은 그래프 검증에서 확인한다.

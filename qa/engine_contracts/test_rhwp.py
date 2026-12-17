@@ -48,10 +48,9 @@ class RhwpContractTests(unittest.TestCase):
                 continue
             with self.subTest(case=name):
                 backend = self.backend()
-                check_case(self, backend, self.spec, name)
-                print(json.dumps({"case": name, "commands": backend.commands,
-                                  "inputs": backend.inputs, "exit": backend.exit_code,
-                                  "result": "agreed"}), flush=True)
+                observed = check_case(self, backend, self.spec, name)
+                print(json.dumps({"case": name, "backend": "rhwp", "commands": backend.commands,
+                                  "inputs": backend.inputs, "observed": observed}), flush=True)
 
     def test_mutated_layout_expectation_fails_against_real_rhwp(self):
         spec = load_contract()
@@ -60,5 +59,5 @@ class RhwpContractTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, r"observed .*'pages': 1.*expected .*'pages': 2") as rejected:
             check_case(self, backend, spec, "hwpx_reopen")
         self.assertIn("hwpx_reopen", str(rejected.exception))
-        print(json.dumps({"case": "hwpx_reopen", "inputs": backend.inputs,
+        print(json.dumps({"case": "hwpx_reopen", "backend": "rhwp", "inputs": backend.inputs,
                           "mutation": "pages=2", "result": "rejected"}), flush=True)

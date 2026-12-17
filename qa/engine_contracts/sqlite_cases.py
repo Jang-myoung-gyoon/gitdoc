@@ -137,4 +137,6 @@ CASES = {
 def check_case(test, backend, spec, case):
     with backend.transaction(write=True) as repo:
         test.assertEqual(register_initial(repo, "Synthetic", upload(spec["original"])), (1, 1), case)
-    test.assertEqual(CASES[case](backend, spec), spec["cases"][case], case)
+    observed = CASES[case](backend, spec)
+    test.assertEqual(observed, spec["cases"][case], case)
+    return observed

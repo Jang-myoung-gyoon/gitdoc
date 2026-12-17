@@ -90,6 +90,7 @@ class CIScopeTests(unittest.TestCase):
             "engines/hangul-native/src/adapters/draft.rs",
             "packaging/bundle-rhwp.py",
             ".github/actions/macos-hangul-worker/action.yml",
+            ".github/scripts/install_converter_packages.sh",
             "src/gitdoc/adapters/storage/sqlite_repository.py",
             "src/gitdoc/adapters/documents/rhwp.py",
             "apps/desktop/native/src/bridge.rs",
@@ -108,6 +109,18 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("qa.engine_contracts.test_sqlite", workflow_step_script(
             workflow, "Run the SQLite reference, mutation and guard probes"))
         self.assertIn("qa.engine_contracts.test_rhwp", workflow_step_script(workflow, "Run the pinned rhwp contract"))
+        for engine, double_test in (("SQLite", "test_revision_port_contract.py"),
+                                    ("rhwp", "test_hangul_port_contract.py")):
+            with self.subTest(engine=engine):
+                key = engine.lower()
+                double = workflow_step_script(workflow, f"Run the guarded {engine} contract double")
+                self.assertIn("-m qa.engine_contracts.product_tests", double)
+                self.assertIn(double_test, double)
+                self.assertIn(f'--evidence "$RUNNER_TEMP/{key}-double-audit.json"', double)
+                for artifact in ("reference.jsonl", "reference.log", "double.jsonl", "double-audit.json"):
+                    self.assertIn(f"${{{{ runner.temp }}}}/{key}-{artifact}", workflow)
+        self.assertLess(workflow.index("- name: Run the guarded rhwp contract double"),
+                        workflow.index("- name: Prepare the pinned rhwp"))
         windows_probe = workflow.split("  windows-guard:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("runs-on: windows-latest", windows_probe)
         self.assertIn("-m unittest qa.engine_contracts.test_product_guard", windows_probe)

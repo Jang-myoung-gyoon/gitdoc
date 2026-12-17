@@ -46,7 +46,7 @@ class SQLiteContractTests(unittest.TestCase):
                 connection.close()
         if {"version": version, "source_id": source_id} != cls.spec["engine"]:
             raise AssertionError(f"SQLite version/source SHA mismatch: {version} {source_id}")
-        print(f"SQLite {version} {source_id}", flush=True)
+        print(json.dumps({"backend": "sqlite", "version": version, "source_id": source_id}), flush=True)
 
     def backend(self, directory):
         self.enterContext(patch.object(store, "DATABASE", directory / "synthetic.sqlite3"))
@@ -62,9 +62,9 @@ class SQLiteContractTests(unittest.TestCase):
     def test_declared_cases(self):
         for case in self.spec["cases"]:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
-                check_case(self, self.backend(Path(directory)), self.spec, case)
-                print(json.dumps({"case": case, "schema_sha256": self.spec["schema_sha256"],
-                                  "inputs": self.spec["input_sha256"], "result": "agreed"}), flush=True)
+                observed = check_case(self, self.backend(Path(directory)), self.spec, case)
+                print(json.dumps({"case": case, "backend": "sqlite", "schema_sha256": self.spec["schema_sha256"],
+                                  "inputs": self.spec["input_sha256"], "observed": observed}), flush=True)
                 self.doCleanups()
 
     def test_mutated_expectation_fails_against_real_sqlite(self):
@@ -73,3 +73,5 @@ class SQLiteContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(AssertionError, "review_commit"):
                 check_case(self, self.backend(Path(directory)), spec, "review_commit")
+        print(json.dumps({"case": "review_commit", "backend": "sqlite",
+                          "mutation": "branch_head=999", "result": "rejected"}), flush=True)

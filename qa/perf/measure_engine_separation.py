@@ -25,7 +25,7 @@ CUSTOM_FIXTURES = (
 )
 
 
-def trial(profile, source, workspace, selection):
+def trial(profile, source, workspace, selection, log):
     home = workspace / "home"
     home.mkdir(parents=True)
     data = workspace / "data"
@@ -47,8 +47,7 @@ def trial(profile, source, workspace, selection):
         command += ["-m", "unittest"]
     else:
         command += ["-m", "qa.engine_contracts.product_tests", "--evidence", str(evidence), "--"]
-    command += ["discover", "-s", "tests", *selection]
-    log = workspace / "test.log"
+    command += ["discover", "-s", "tests", "-v", *selection]
     started = time.perf_counter()
     with log.open("w", encoding="utf-8") as stream:
         status = subprocess.run(command, cwd=source, env=env, stdout=stream,
@@ -60,12 +59,12 @@ def trial(profile, source, workspace, selection):
     tests_ran = any(line.startswith("Ran ") and not line.startswith("Ran 0 ") for line in summary)
     guard_passed = bool(audit and audit["guard_active"] and audit["blocked_attempts"] == 0)
     passed = status == 0 and tests_ran and (profile == "before" or guard_passed)
-    return {"seconds": elapsed, "exit": status, "passed": bool(passed), "audit": audit,
+    return {"seconds": elapsed, "exit": status, "passed": bool(passed), "audit": audit, "log": log.name,
             "summary": summary, "failures": [line for line in lines if line.startswith(("ERROR:", "FAIL:"))]}
 
 
 def aggregate(samples):
-    if not all(sample["passed"] for sample in samples):
+    if not samples or not all(sample["passed"] for sample in samples):
         return {"p50": None, "p95": None}
     values = sorted(sample["seconds"] for sample in samples)
     return {f"p{percentile}": values[math.ceil(len(values) * percentile / 100) - 1]
@@ -87,12 +86,14 @@ def main():
         "candidate_base": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "python": platform.python_version(),
         "platform": platform.platform(),
-        "selection": ["discover", "-s", "tests", *selection],
+        "selection": ["discover", "-s", "tests", "-v", *selection],
         "repeats": args.repeats,
         "cache": "Fresh Python bytecode, home, application cache and synthetic DB paths per trial. OS file cache retained.",
         "measurement": "Sequential alternating trial order. Process start through exit. Nearest-rank percentiles in seconds.",
         "profiles": profiles,
     }
+    logs = Path(tempfile.mkdtemp(prefix=f"{args.output.stem}-logs-", dir=args.output.parent))
+    report["logs_directory"] = logs.name
     with tempfile.TemporaryDirectory(prefix="gitdoc-perf-") as directory:
         root = Path(directory).resolve()
         baseline = root / "baseline"
@@ -105,7 +106,8 @@ def main():
             order = ("before", "after") if index % 2 == 0 else ("after", "before")
             for profile in order:
                 source = baseline if profile == "before" else ROOT
-                sample = trial(profile, source, root / f"{profile}-{index + 1}", selection)
+                run = f"{profile}-{index + 1}"
+                sample = trial(profile, source, root / run, selection, logs / f"{run}.log")
                 profiles[profile].append({"trial": index + 1, **sample})
                 print(f"{profile} trial {index + 1}: {sample['seconds']:.3f}s, exit {sample['exit']}", flush=True)
                 report["percentiles"] = {name: aggregate(samples) for name, samples in profiles.items()
