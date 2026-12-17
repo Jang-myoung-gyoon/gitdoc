@@ -231,19 +231,20 @@ def wrapped_suffix_differences(before, after, roi, dx, dy):
 
 class WrappedSuffixRegistrationTests(unittest.TestCase):
     def test_only_a_shared_baseline_snap_is_corrected(self):
-        def raster(glyph_y, underline_y, *, second_offset=0, color="#AF2030"):
-            image = Image.new("RGB", (64, 64), "white")
+        def raster(glyph_y, underline_y, *, x=4, second_offset=0, color="#AF2030"):
+            image = Image.new("RGB", (96, 64), "white")
             draw = ImageDraw.Draw(image)
             for y in (glyph_y, glyph_y + 4, glyph_y + 8):
-                draw.rectangle((4, y, 13, y + 1), fill=color)
+                draw.rectangle((x, y, x + 9, y + 1), fill=color)
                 second_y = y + second_offset
-                draw.rectangle((19, second_y, 28, second_y + 1), fill=color)
+                draw.rectangle((x + 15, second_y, x + 24, second_y + 1), fill=color)
             if underline_y is not None:
-                draw.rectangle((4, underline_y, 38, underline_y + 1), fill="black")
+                draw.rectangle((x, underline_y, x + 34, underline_y + 1), fill="black")
             return image
 
-        roi = (0, 0, 48, 24)
-        before = raster(4, 19).crop(roi)
+        roi = (40, 0, 88, 24)
+        dx = -40
+        before = raster(4, 19, x=44).crop(roi)
         old_ink = sum(765 - sum(rgb) for rgb in before.get_flattened_data())
         for dy, glyph_y, underline_y in ((19.92, 23, 39), (19.08, 24, 38)):
             with self.subTest(dy=dy):
@@ -251,26 +252,27 @@ class WrappedSuffixRegistrationTests(unittest.TestCase):
                 offset = round(dy)
                 rigid_crop = after.crop((0, offset, 48, offset + 24))
                 self.assertGreater(pixel_differences(before, rigid_crop)[0] / old_ink, .20)
-                (rgb, mask_delta, mask_union), applied_y = wrapped_suffix_differences(before, after, roi, 0, dy)
+                (rgb, mask_delta, mask_union), applied_y = wrapped_suffix_differences(before, after, roi, dx, dy)
                 self.assertEqual((rgb, mask_delta, applied_y), (0, 0, glyph_y - 4))
                 self.assertGreater(mask_union, 0)
 
         nominal = raster(24, 39, color="#30AF20")
-        self.assertEqual(wrapped_suffix_differences(before, nominal, roi, 0, 19.92),
+        self.assertEqual(wrapped_suffix_differences(before, nominal, roi, dx, 19.92),
                          (pixel_differences(before, nominal.crop((0, 20, 48, 44))), 20))
 
         for label, changed in (
             ("one glyph moves independently", raster(23, 39, second_offset=3)),
             ("all glyphs move beyond the snap", raster(22, 39)),
+            ("suffix shifts horizontally", raster(23, 39, x=6)),
             ("underline moves with the snapped glyphs", raster(23, 38)),
             ("underline disappears", raster(23, None)),
         ):
             with self.subTest(case=label):
-                (rgb, mask_delta, mask_union), _ = wrapped_suffix_differences(before, changed, roi, 0, 19.92)
+                (rgb, mask_delta, mask_union), _ = wrapped_suffix_differences(before, changed, roi, dx, 19.92)
                 self.assertTrue(rgb / old_ink >= .20 or mask_delta / mask_union >= .12)
 
         (rgb, mask_delta, _), _ = wrapped_suffix_differences(
-            before, raster(23, 39, color="#30AF20"), roi, 0, 19.92,
+            before, raster(23, 39, color="#30AF20"), roi, dx, 19.92,
         )
         self.assertGreaterEqual(rgb / old_ink, .20)
         self.assertEqual(mask_delta, 0)
@@ -416,6 +418,7 @@ class HangulRangePreservationTests(unittest.TestCase):
 
     def check_moved_effect_pixels(self, extension, original, edited, before, after):
         text = original["text"]
+        self.assertEqual(edited["text"], text)
         wrapped = text.index("이동") + 1
         newline = text.index("\n")
         old_boxes, new_boxes = (dict(item["glyph_boxes"]) for item in (original, edited))
@@ -436,19 +439,21 @@ class HangulRangePreservationTests(unittest.TestCase):
                     starts = list(lines)
                     return lines[starts[bisect_right(starts, first) - 1]]
 
+                indices = [i for i in range(first, last) if not text[i].isspace()]
+                for glyph_boxes in (old_boxes, new_boxes):
+                    self.assertEqual([i for i in range(first, last) if i in glyph_boxes], indices)
                 dx = (new_boxes[first][0] - old_boxes[first][0]) * width
                 dy = (baseline(new_lines) - baseline(old_lines)) * height
                 self.assertGreater(dy, 1)
-                boxes = [old_boxes[i] for i in range(first, last) if i in old_boxes]
-                for i in range(first, last):
-                    if i in old_boxes:
-                        for edge in (0, 2):
-                            self.assertAlmostEqual((new_boxes[i][edge] - old_boxes[i][edge]) * width,
-                                                   dx, delta=.2)
-                        if first:
-                            for edge in (1, 3):
-                                self.assertAlmostEqual((new_boxes[i][edge] - old_boxes[i][edge]) * height,
-                                                       dy, delta=.2)
+                boxes = [old_boxes[i] for i in indices]
+                for i in indices:
+                    for edge in (0, 2):
+                        self.assertAlmostEqual((new_boxes[i][edge] - old_boxes[i][edge]) * width,
+                                               dx, delta=.2)
+                    if first:
+                        for edge in (1, 3):
+                            self.assertAlmostEqual((new_boxes[i][edge] - old_boxes[i][edge]) * height,
+                                                   dy, delta=.2)
                 roi = (round(boxes[0][0] * width) - left_padding,
                        round(min(box[1] for box in boxes) * height) - 4,
                        round(boxes[-1][2] * width) + 4,
