@@ -22,7 +22,7 @@ sys.dont_write_bytecode = True
 
 from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
 from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GROUP as DOC_SAVE_GROUP
-from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER
+from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER, excluded_actions
 from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
 from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
@@ -191,6 +191,11 @@ def prepare(job, request, candidate):
             if (previous_case.get("status") != "prepared"
                     or (case == DOC_SAVE_EXCLUDED and previous_case.get("runner") != EXCLUDED_RUNNER)):
                 doc_save.append(case)
+            elif case == DOC_SAVE_EXCLUDED:
+                actions = excluded_actions(job)
+                if any(previous_case.get(key) != value for key, value in actions.items()):
+                    previous_case.update(actions)
+                    write_receipt(manifest, receipt)
     doc = [case for case in doc if case in DOC_CASES]
     odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
     if not (ppt or pending or doc or doc_save or odt):

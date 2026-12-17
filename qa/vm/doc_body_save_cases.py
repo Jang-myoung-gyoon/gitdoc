@@ -16,7 +16,30 @@ FOLDER = "inputs/doc-body-save"
 FIELD_PREFIX = "BeforeField"
 CONTROL_NAMES = ("plain", "review", "form", "review_form")
 SHARED_SECTOR = "shared-sector"
+STAGED_BUNDLE = "GitDoc VM QA.app"
 EXCLUDED_RUNNER = {"script": "qa/vm/doc_body_save_excluded.py", "case_id": EXCLUDED}
+
+
+def excluded_audit_markers(job):
+    prefix = f"gitdoc-doc-case:{job.name}:{EXCLUDED}"
+    return {"begin": f"{prefix}:begin", "end": f"{prefix}:end"}
+
+
+def excluded_actions(job):
+    resources = f"{STAGED_BUNDLE}/Contents/Resources"
+    return {
+        "audit_markers": excluded_audit_markers(job),
+        "actions": [
+            "Reuse the same-candidate GUI evidence of read-only DOC input.",
+            "Under the registered OS audit, run once from the guest job directory: "
+            f'"{resources}/python/bin/python3" -B "{resources}/app/{EXCLUDED_RUNNER["script"]}" '
+            f". product-qa-request.json {EXCLUDED}",
+            "Collect evidence/doc-body-save-excluded.json and the referenced render trace and DOC exports "
+            "for save rejection, history, HEAD and original byte equality.",
+            "The runner emits the case begin and end markers around the bridge actions. "
+            "Check the registered audit receipt for the completed case interval and zero converter executions.",
+        ],
+    }
 
 
 def seed(store, job, job_path, filename, data, body):
@@ -166,12 +189,7 @@ def excluded(store, job, job_path):
         "expected_save_error": native_doc_body.UNSUPPORTED,
         "expected_converter_calls": 0,
         "runner": EXCLUDED_RUNNER,
-        "actions": [
-            "Reuse same-candidate read-only screens. For missing screens, open the prepared title in single-version view and capture the body and absence of DOC QA edit controls.",
-            f"In the guest, run python -B {EXCLUDED_RUNNER['script']} JOB_DIR PRODUCT_QA_REQUEST_JSON {EXCLUDED} after fixture preparation.",
-            "Collect evidence/doc-body-save-excluded.json and its referenced trace and DOC exports. The runner records the rejected saves, history, HEAD and byte equality with the prepared original.",
-            "Use the registered guest OS execution audit for converter child-process evidence during the installed-app actions.",
-        ],
+        **excluded_actions(job),
     }
     if preflight:
         case["preflight"] = preflight
