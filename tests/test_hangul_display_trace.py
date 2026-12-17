@@ -61,6 +61,20 @@ class HangulDisplayTraceTest(unittest.TestCase):
                 trace[3]["presented_time"] = time
                 self.assert_issue(trace, "invalid-event", 2)
 
+    def test_failure_reason_distinguishes_acquisition_and_callback(self):
+        for reason in ("drawable-unavailable", "presentation-time-unavailable"):
+            with self.subTest(reason=reason):
+                trace = complete()
+                trace[3]["failure_reason"] = reason
+                self.assert_issue(trace, "invalid-event", 2)
+                trace[3].update(result="failed", presented_time=None)
+                self.assert_issue(trace, reason, 2)
+        trace = complete()
+        trace[3].update(result="failed", presented_time=None, failure_reason="unexpected")
+        self.assert_issue(trace, "invalid-event", 2)
+        trace[3].update(result="presented", presented_time=1.25, failure_reason=None)
+        self.assertEqual(hangul_display_verdict(trace, EXPECTED)["status"], "pass")
+
     def test_surface_b_result_cannot_cover_surface_a(self):
         trace = complete()
         surface_b = [*frame_events(2, 1, 11, 21), *frame_events(2, 2, 11, 21),

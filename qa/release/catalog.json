@@ -2489,12 +2489,12 @@
       "fixture": "기존 한글 Enter 검증 카드의 HWP·HWPX 합성 입력과 조작 명세",
       "steps": [
         "후보 SHA의 QA 빌드와 새 합성 저장소로 형식별 네이티브 편집 창을 연다.",
-        "F8로 관측을 시작하고 기존 카드의 Apple 2-Set 조합과 Enter 입력을 재현한다.",
-        "F9로 구간을 닫고 독립 기대 쌍으로 모든 시도와 drawable 결과를 검사한다."
+        "F8로 관측을 시작하고 기존 카드의 Apple 2-Set 조합과 Enter 입력을 문단 중간과 끝에서 재현한다.",
+        "F9로 구간을 닫고 빈 문단 커서를 포함한 독립 기대 쌍으로 모든 시도와 drawable 결과를 검사한다."
       ],
       "expected_target": "Enter 뒤 기대 본문과 커서가 실제로 표시되고 관측 구간에 누락, 혼합 리비전, 표시 실패가 없음",
       "expected_unchanged_neighbor": "일반 실행의 편집 동작과 기존 저장·재열기·보호 페이지 증거",
-      "evidence": ["후보 SHA와 Mac 실행 정보", "형식별 닫힌 drawable 관측 파일과 판정"],
+      "evidence": ["후보 SHA와 Mac 실행 정보", "형식별 닫힌 drawable 관측 파일과 판정", "drawable 획득 실패, 무효 표시 시각, 누락 구분"],
       "source_evidence": [
         "apps/desktop/native/src/hangul_display_qa.m",
         "apps/desktop/native/src/presentation.rs",

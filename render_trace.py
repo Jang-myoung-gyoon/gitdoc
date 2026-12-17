@@ -108,10 +108,15 @@ def _display_pair(event):
 def _display_result(event):
     timestamp = event["presented_time"]
     if event["result"] == "presented":
-        if type(timestamp) in (int, float) and 0 < timestamp < math.inf:
+        if (type(timestamp) in (int, float) and 0 < timestamp < math.inf
+                and event.get("failure_reason") is None):
             return "presented"
     if event["result"] == "failed" and timestamp is None:
-        return "failed"
+        if "failure_reason" not in event:
+            return "display-failed"
+        reason = event["failure_reason"]
+        if reason in ("drawable-unavailable", "presentation-time-unavailable"):
+            return reason
     raise ValueError("invalid platform display result")
 
 
@@ -169,7 +174,10 @@ def hangul_display_verdict(entries, expected):
         if name not in _DISPLAY_SCHEMAS:
             continue
         surface = event.get("surface")
-        if set(event) != _DISPLAY_SCHEMAS[name] or not _positive_integer(surface):
+        fields = set(event)
+        if name == "hangul_display_result":
+            fields.discard("failure_reason")
+        if fields != _DISPLAY_SCHEMAS[name] or not _positive_integer(surface):
             issue("invalid-event")
             continue
         if surface in ends:
@@ -237,8 +245,8 @@ def hangul_display_verdict(entries, expected):
                 issue("unexpected-presented-revisions", surface, frame)
             if submitted and pair != submitted[0]:
                 issue("result-revisions-mismatch", surface, frame)
-            if outcome == "failed":
-                issue("display-failed", surface, frame)
+            if outcome != "presented":
+                issue(outcome, surface, frame)
         if key not in invalid_frames:
             presented += 1
 

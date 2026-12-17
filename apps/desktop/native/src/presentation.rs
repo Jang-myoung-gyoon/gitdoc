@@ -2758,6 +2758,11 @@ impl Editor {
         if let Some(edit) = &mut self.text
             && let Some(object) = self.objects.iter().find(|item| item.target == edit.target)
         {
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            let display_cursor = display_evidence.as_ref().and_then(|evidence| {
+                let slot = self.objects.iter().position(|item| std::ptr::eq(item, object))?;
+                Some((evidence, self.display_epoch, slot))
+            });
             let localized = self.patched.contains(&object.target);
             let (edit_box, ink_area, font_size) =
                 editing_rect(canvas, object, self.width, localized);
@@ -2883,10 +2888,6 @@ impl Editor {
             });
             let native_input = !localized && preview.is_none()
                 && hangul_input_frame::NativeInputFrame::accepts(edit, object);
-            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
-            if !native_input && let Some(evidence) = &display_evidence {
-                evidence.unsupported();
-            }
             let typing_size = edit.typing_size;
             let sized_draft = !edit.sizes.is_empty();
             let last_sizes = &edit.sizes;
@@ -3130,6 +3131,16 @@ impl Editor {
                 }
                 edit.rendered_range = Some(range);
             }
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            let blank_raster_caret = !native_input && object.blank_caret
+                && object.font_reference.is_empty() && edit.value.is_empty() && !edit.changed()
+                && !localized && preview.is_none() && edit.sizes.is_empty() && edit.typing_size.is_none();
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            if !native_input && !blank_raster_caret
+                && let Some(evidence) = &display_evidence
+            {
+                evidence.unsupported();
+            }
             if native_input {
                 let elapsed = focused.then_some(now - edit.caret_since);
                 let reveal = std::mem::take(&mut self.hangul_reveal_caret)
@@ -3138,9 +3149,7 @@ impl Editor {
                     self.native_input_frame.paint(ui, canvas, texture, self.page, &self.edit_digest,
                         edit, object, elapsed, reveal, self.show_paragraph_marks,
                         #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
-                        display_evidence.as_ref().zip(self.objects.iter().position(|item| {
-                            std::ptr::eq(item, object)
-                        })).map(|(evidence, slot)| (evidence, self.display_epoch, slot)),
+                        display_cursor,
                     );
                 }
                 if !self.waiting && !self.saving && !self.closing && !edit.history.composing()
@@ -3363,8 +3372,20 @@ impl Editor {
                         }).rows[..]
                     };
                     if let Some(range) = edit.rendered_range.or(rendered.cursor_range) {
-                        docx_selection::Row::paint(rows, ui, &ui.painter().with_clip_rect(editor_visible),
-                                                  canvas, range, caret_elapsed, raster.then_some(texture));
+                        let painter = ui.painter().with_clip_rect(editor_visible);
+                        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                        let caret_evidence = display_cursor.filter(|_| blank_raster_caret && raster)
+                            .map(|evidence| (evidence, crate::hangul_display_qa::shape_boundary(&painter)));
+                        docx_selection::Row::paint(rows, ui, &painter, canvas, range, caret_elapsed,
+                                                  raster.then_some(texture));
+                        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                        if let Some(((evidence, epoch, slot), start)) = caret_evidence
+                            && crate::hangul_display_qa::has_visible_shape(&painter, start)
+                        {
+                            // Empty paragraphs use the installed page geometry for their caret.
+                            let source = crate::hangul_display_qa::body_revision(epoch, 0);
+                            evidence.cursor(source, slot, range, edit.history.composing());
+                        }
                     }
                 } else if exact_geometry && !edit.changed() {
                     if let Some(range) = edit.rendered_range {

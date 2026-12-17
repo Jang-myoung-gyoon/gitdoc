@@ -1,6 +1,6 @@
 # macOS 한글 편집 표시 완료 관측
 
-검사 이름은 `editor.hangul.macos-display-completion`이다. 한글 Enter 검증 카드 `d8c4adb1-ef65-5bcf-84d9-734aebef5939`의 프레임 전제에 연결한다. 기준 제품 SHA는 `f267438e64d3f12b10bcf1fee92f799f2b26abd9`이며 선행 VM 근거는 `78fafbc8295396eadf2f4d33af6ccb03b50c8ae1`이다. 관측 결과에는 별도 검토 후보 SHA를 추가한다. PR #185와 기존 저장·재열기·보호 페이지 증거는 원래 카드에서 관리한다.
+검사 이름은 `editor.hangul.macos-display-completion`이다. 한글 Enter 검증 카드 `d8c4adb1-ef65-5bcf-84d9-734aebef5939`의 프레임 전제에 연결한다. 최신 수정의 기준 제품 SHA는 `69714e1737de093ea085df792f5ba837a0a9c3be`이며 선행 VM 근거는 `78fafbc8295396eadf2f4d33af6ccb03b50c8ae1`이다. 관측 결과에는 별도 검토 후보 SHA를 추가한다. PR #185와 기존 저장·재열기·보호 페이지 증거는 원래 카드에서 관리한다.
 
 ## QA 준비 저장소의 입력과 실행
 
@@ -28,17 +28,21 @@ cursor = (
 )
 ```
 
-좌표 원천은 본문 원천과 독립적으로 고른다. 커서가 깜박임·클리핑·대기 상태로 그려지지 않으면 `cursor_revision`은 `null`이다. 합성 검사의 인코딩 한계는 epoch 1023, generation 1023, 개체 순번 255, 인덱스 65535다. 추적한 네이티브 영상 밖의 경로 또는 한계 초과는 해당 프레임의 유효한 리비전 증거를 만들지 않는다. 정수는 64비트 정밀도를 보존하는 판독기로 읽는다.
+좌표 원천은 본문 원천과 독립적으로 고른다. 문단 끝에서 Enter로 만든 빈 문단은 설치된 페이지의 빈 문단 좌표로 커서를 그릴 수 있다. 이때 본문은 사용한 텍스처에서, 커서는 설치된 페이지 좌표에서 리비전을 얻는다. 커서가 깜박임·클리핑·대기 상태로 그려지지 않으면 `cursor_revision`은 `null`이다. 합성 검사의 인코딩 한계는 epoch 1023, generation 1023, 개체 순번 255, 인덱스 65535다. 추적한 네이티브 영상 밖의 경로 또는 한계 초과는 해당 프레임의 유효한 리비전 증거를 만들지 않는다. 정수는 64비트 정밀도를 보존하는 판독기로 읽는다.
+
+Affinity 비트는 실제 커서 그리기 경로가 받은 값을 보존한다. QA 준비 단계에서는 행 끝과 행 내부, 키 이동과 클릭 배치, IME의 두 선택 끝과 Enter 후 재개된 위젯을 구분해 독립 기대값을 계산한다. 예를 들어 한 행의 끝은 위젯에서 범위를 다시 제한할 때 `prefer_next_row=false`가 될 수 있다. Enter가 문단 중간을 나누면 새 문단의 인덱스 0은 비어 있지 않은 행의 시작이고, 문단 끝을 나누면 빈 행의 끝이기도 하다. 합성 명세와 후보의 좌표 선택 규칙을 대조해 기대 쌍을 작성한다.
 
 ## 파일과 판정
 
 | 이벤트 `name` | 나머지 필드 |
 | --- | --- |
 | `hangul_display_attempt` | `surface`, `frame`, `body_revision`, `cursor_revision` |
-| `hangul_display_result` | 시도와 같은 필드, `result`, `presented_time` |
+| `hangul_display_result` | 시도와 같은 필드, `result`, `presented_time`, `failure_reason` |
 | `hangul_display_end` | `surface`, `first_frame`, `last_frame` |
 
-콜백에서 확인한 경우 `result=presented`와 플랫폼 시각을 기록한다. drawable을 얻지 못했거나 플랫폼 콜백이 양의 유한한 시각을 주지 않았으면 `result=failed`와 `null`을 기록한다. 종료 경계까지 결과가 도착하지 않은 시도의 결과는 비어 있다. 관측 종료 레코드는 표면별 마지막 시도를 포함한다. 타이머, VNC 표본, GPU 명령 완료, 큐 제출, CPU paint 및 기존 `*_next_frame` 타이밍 이벤트는 판정에 사용하지 않는다.
+콜백에서 확인한 경우 `result=presented`, 플랫폼 시각, `failure_reason=null`을 기록한다. drawable을 얻지 못하면 `drawable-unavailable`, 콜백이 양의 유한한 시각을 주지 않으면 `presentation-time-unavailable`을 기록한다. 두 경우 모두 `result=failed`이고 시각은 `null`이다. 실패 원인 필드가 없는 기존 기록은 `display-failed`로 판정한다. 종료 경계까지 결과가 도착하지 않은 시도의 결과는 비어 있다. 관측 종료 레코드는 표면별 마지막 시도를 포함한다. 타이머, VNC 표본, GPU 명령 완료, 큐 제출, CPU paint 및 기존 `*_next_frame` 타이밍 이벤트는 판정에 사용하지 않는다.
+
+후보 `6416e71fd59f74015b72f105f2d4966161911829`의 임대 VM에서 414건 모두 실패로 기록됐다. 당시 스키마는 실패 원인을 구분하지 않았다. 재검증에서는 합성 문서를 연 실제 편집 창의 각 결과를 새 실패 원인으로 집계한다. 콜백에 유효 시각이 계속 없으면 그래프의 승인된 실제 디스플레이 macOS 세션에서 같은 후보와 합성 입력으로 재현 여부를 대조하고 실행 환경별 원본 기록을 보존한다. 양의 유한한 시각과 독립 기대 쌍이 없는 실행은 프레임 전제 미충족으로 남긴다.
 
 QA 준비 저장소의 관측 스크립트는 `qa/vm/hangul_display_check.py TRACE.jsonl PHASES.json`을 실행한다. `PHASES.json`의 `surfaces`는 표면 번호 문자열을 조작 구간 목록에 매핑한다. 구간마다 `first_frame`, `last_frame`, `allowed`를 주고, 실제 표시가 필수인 쌍은 `required`에 적는다. 같은 표면에서 Enter 앞뒤의 필수 조작 구간에 각각 `stage: "before-enter"`, `stage: "after-enter"`를 지정한다. 두 구간에 실제 커서가 있고 필수 본문 리비전도 달라야 한다. 예를 들어 첫 본문 리비전이 1024이고, 첫 문단의 위치 0에서 두 affinity 플래그가 꺼져 있다면 다음처럼 계획의 한 구간을 적을 수 있다.
 

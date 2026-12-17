@@ -1,5 +1,6 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct {
@@ -10,7 +11,8 @@ typedef struct {
 extern uint64_t gitdoc_hangul_display_surface(void);
 extern uint64_t gitdoc_hangul_display_attempt(uint64_t surface, GitDocPaintRevisions *revisions);
 extern void gitdoc_hangul_display_result(uint64_t surface, uint64_t frame,
-                                         GitDocPaintRevisions revisions, double presented_time);
+                                         GitDocPaintRevisions revisions, bool from_callback,
+                                         double presented_time);
 
 @interface GitDocQAMetalLayer : CAMetalLayer
 @property(nonatomic) uint64_t qaSurface;
@@ -24,12 +26,12 @@ extern void gitdoc_hangul_display_result(uint64_t surface, uint64_t frame,
     id<CAMetalDrawable> drawable = [super nextDrawable];
     if (frame != 0) {
         if (drawable == nil) {
-            gitdoc_hangul_display_result(surface, frame, revisions, 0.0);
+            gitdoc_hangul_display_result(surface, frame, revisions, false, 0.0);
         } else {
             // Return the same drawable to wgpu for rendering and presentation.
             // The block owns only this attempt's immutable metadata.
             [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
-                gitdoc_hangul_display_result(surface, frame, revisions, presented.presentedTime);
+                gitdoc_hangul_display_result(surface, frame, revisions, true, presented.presentedTime);
             }];
         }
     }
