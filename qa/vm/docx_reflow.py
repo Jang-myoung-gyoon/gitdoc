@@ -1,12 +1,13 @@
 """Synthetic inputs and guest actions for the DOCX insert-reflow GUI cases."""
 
-from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import sys
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZipInfo
+
+from fixture_seed import seed_versions, stage_fixture
 
 NATIVE = "compare.docx.insert-reflow.native"
 BROWSER = "compare.docx.insert-reflow.web"
@@ -59,32 +60,21 @@ def body_elements(data):
     return [ET.tostring(element) for element in root.find(f"{{{WORD_NS}}}body")]
 
 
-def fixture_record(job, path):
-    data = path.read_bytes()
-    return {"path": path.relative_to(job).as_posix(), "sha256": sha256(data).hexdigest(), "size": len(data)}
+def fixture_insertion(original):
+    from desktop.docx_commands import insert_text_break
+    from editing import XML_SPACE, open_package, parse_part, rewrite_package
+
+    split = insert_text_break(original, 0, [len(ANCHOR)] * 2, soft=False)
+    with open_package(split) as archive:
+        root = parse_part(archive, WORD_PART)
+        word = f"{{{WORD_NS}}}"
+        text = root.find(f"{word}body/{word}p[2]/{word}r/{word}t")
+        text.set(XML_SPACE, "preserve")
+        text.text = ADDITION
+        return rewrite_package(archive, {WORD_PART: root})
 
 
-def save_insertion(doc, base):
-    from desktop import bridge
-
-    canvas = bridge.CanvasSession()
-    try:
-        before = canvas.open(doc, "main", base, 1)
-        anchors = [item["id"] for item in before["objects"] if item["text"] == ANCHOR]
-        require(len(anchors) == 1, "Expected one DOCX insertion anchor")
-        broken = canvas.page(
-            number=1, operation="docx_text_break", target={"id": anchors[0]},
-            selection=[len(ANCHOR)] * 2, value={"digest": before["edit_digest"], "soft": False},
-        )
-        empty = [item["id"] for item in broken["objects"] if item["text"] == ""]
-        require(len(empty) == 1, "Expected one new DOCX paragraph")
-        canvas.page(number=1, text_edit={"target": {"id": empty[0]}, "text": ADDITION})
-        return canvas.save("Synthetic DOCX paragraph insertion", 1)["id"]
-    finally:
-        canvas.shutdown()
-
-
-def check_reflow(original, updated, same_page):
+def check_reflow(original, updated):
     from desktop.paged_editor import PagedEditor
 
     editor = PagedEditor("docx", original)
@@ -95,62 +85,26 @@ def check_reflow(original, updated, same_page):
     editor = PagedEditor("docx", updated)
     try:
         reopened = editor.page(1)
-        protected = WRAPPED if same_page else PROTECTED
         before_objects = {item["text"]: item for item in before["objects"]}
         after_objects = {item["text"]: item for item in reopened["objects"]}
-        require(protected in before_objects and ADDITION in after_objects,
+        require(PROTECTED in before_objects and ADDITION in after_objects,
                 "Expected the original protected text and reopened PARAADD on page 1")
-        if same_page:
-            require(before["count"] == reopened["count"] == 1, "Expected same-page DOCX line reflow")
-            for key in (protected, TAIL):
-                old = [row[1] for row in before_objects[key]["word_rows"]]
-                new = [row[1] for row in after_objects[key]["word_rows"]]
-                require(len(old) == len(new) >= (2 if key == protected else 1)
-                        and all(after > prior for prior, after in zip(old, new)),
-                        f"Expected every row of {key} to move down")
-        else:
-            require(before["count"] == reopened["count"] == 2, "Expected the short DOCX to stay at two pages")
-            page_two = {item["text"] for item in editor.page(2)["objects"]}
-            require(protected not in after_objects and {protected, TAIL} <= page_two,
-                    "Expected protected DOCX paragraphs to move to page 2")
+        require(before["count"] == reopened["count"] == 2, "Expected the short DOCX to stay at two pages")
+        page_two = {item["text"] for item in editor.page(2)["objects"]}
+        require(PROTECTED not in after_objects and {PROTECTED, TAIL} <= page_two,
+                "Expected protected DOCX paragraphs to move to page 2")
     finally:
         editor.close()
 
 
-def insert_and_export(source, target, title, *, same_page=False):
+def check_browser_seed(job, revision):
     from desktop import bridge
 
-    matches = [item["id"] for item in bridge.library(title) if item["title"] == title]
-    require(len(matches) <= 1, f"Duplicate synthetic DOCX document: {title}")
-    doc = matches[0] if matches else bridge.register(str(source), title)
-    history = sorted(bridge.detail(doc, "main")["versions"], key=lambda row: row["number"])
-    require(1 <= len(history) <= 2, f"Unexpected synthetic DOCX history: {title}")
-    base = history[0]["id"]
-    original_data = source.read_bytes()
-    require(history[0]["extension"] == "docx" and history[0]["base_id"] is None
-            and bridge.content(doc, base) == original_data, f"Unexpected original DOCX: {title}")
-
-    revised = history[1]["id"] if len(history) == 2 else save_insertion(doc, base)
-    target_data = bridge.content(doc, revised)
-    original_body, target_body = body_elements(original_data), body_elements(target_data)
-    require(target_body[:1] + target_body[2:] == original_body
-            and "".join(ET.fromstring(target_body[1]).itertext()) == ADDITION,
-            "The saved DOCX changed content outside the inserted paragraph")
-    saved = bridge.versions(doc, [revised])[0]
-    require(saved["base_id"] == base and saved["extension"] == "docx", f"Unexpected saved DOCX: {title}")
-    if saved["status"] == "pending":
-        bridge.review(doc, revised, "approve", base, "Synthetic DOCX fixture preparation")
-    require(bridge.detail(doc, "main")["branch"]["head_id"] == revised,
-            "Expected the saved DOCX to be the approved branch head")
-
-    if not target.exists():
-        bridge.save_file(doc, revised, str(target), "docx", overwrite=False)
-    exported = target.read_bytes()
-    require(exported == target_data, "The exported DOCX differs from its stored version")
-    check_reflow(original_data, exported, same_page)
-
+    check_reflow(*[(job / fixture["path"]).read_bytes() for fixture in revision["fixtures"]])
+    doc = revision["document_id"]
+    base, revised = revision["base_version_id"], revision["target_version_id"]
     view = bridge.view(doc, [base, revised])
-    pairs = [[1, 1]] if same_page else [[1, 1], [2, 2]]
+    pairs = [[1, 1], [2, 2]]
     require(not any(view["faults"]) and view["pairs"] == pairs, "Unexpected DOCX comparison pages")
     page_changes = []
     for left, right in pairs:
@@ -165,10 +119,7 @@ def insert_and_export(source, target, title, *, same_page=False):
                     "The DOCX highlight must cover only PARAADD")
         else:
             require(changes["marks"] == changes["regions"] == [], "Unexpected changes on DOCX page 2")
-    revision = {"document_id": doc, "title": title, "branch": "main",
-                "base_version_id": base, "base_version_label": history[0]["version_label"],
-                "target_version_id": revised, "target_version_label": saved["version_label"]}
-    return revision, page_changes
+    return page_changes
 
 
 def check_browser(revision, changes):
@@ -197,29 +148,39 @@ def check_browser(revision, changes):
     return route
 
 
-def comparison_fixture(job, fixtures, *, same_page=False):
-    base = fixtures / (LINE_FILE if same_page else BASE_FILE)
-    target = fixtures / (LINE_TARGET_FILE if same_page else TARGET_FILE)
+def comparison_fixture(job, job_path, *, same_page=False):
+    from uploads import prepare_upload
+
+    base, target = [
+        job_path(job, f"inputs/docx-insert-reflow/{name}")
+        for name in ((LINE_FILE, LINE_TARGET_FILE) if same_page else (BASE_FILE, TARGET_FILE))
+    ]
     title = "Synthetic DOCX line insert reflow" if same_page else "Synthetic DOCX browser insert reflow"
-    binary = base_fixture(same_page=same_page)
-    if base.exists():
-        require(base.read_bytes() == binary, f"Existing synthetic DOCX differs: {base.name}")
-    else:
-        with base.open("xb") as output:
-            output.write(binary)
-    revision, changes = insert_and_export(base, target, title, same_page=same_page)
+    original = base_fixture(same_page=same_page)
+    revised = target.read_bytes() if target.exists() else fixture_insertion(original)
+    original_body, target_body = body_elements(original), body_elements(revised)
+    require(target_body[:1] + target_body[2:] == original_body
+            and "".join(ET.fromstring(target_body[1]).itertext()) == ADDITION,
+            "The synthetic DOCX revision changed content outside the inserted paragraph")
+    original_fixture = stage_fixture(job, base, original)
+    revised_fixture = stage_fixture(job, target, revised)
+    doc, (base_id, target_id), (base_label, target_label) = seed_versions(title, (
+        prepare_upload(base.name, original), prepare_upload(base.name, revised),
+    ))
     return {
-        **revision,
+        "document_id": doc, "title": title, "branch": "main",
+        "base_version_id": base_id, "base_version_label": base_label,
+        "target_version_id": target_id, "target_version_label": target_label,
         "fixtures": [
-            dict(fixture_record(job, base), version_id=revision["base_version_id"],
+            dict(original_fixture, version_id=base_id,
                  protected_text=WRAPPED if same_page else PROTECTED, protected_pages=[1, 1 if same_page else 2]),
-            dict(fixture_record(job, target), version_id=revision["target_version_id"]),
+            dict(revised_fixture, version_id=target_id),
         ],
-    }, changes
+    }
 
 
-def prepare_cases(job, fixtures, selected):
-    page, changes = comparison_fixture(job, fixtures)
+def prepare_cases(job, job_path, selected):
+    page = comparison_fixture(job, job_path)
     expected = {
         "highlight_count": 1, "navigation_stop_count": 1, "page_2_highlight_count": 0,
         "clipboard": {
@@ -230,27 +191,28 @@ def prepare_cases(job, fixtures, selected):
     }
     cases = {}
     if NATIVE in selected:
-        line, _ = comparison_fixture(job, fixtures, same_page=True)
+        line = comparison_fixture(job, job_path, same_page=True)
         cases[NATIVE] = {
             "fixtures": page["fixtures"] + line["fixtures"],
             "comparisons": {"page_reflow": page, "line_reflow": line},
             "edit": {"anchor": ANCHOR, "offset_utf16": len(ANCHOR), "key": "Return", "text": ADDITION},
-            "expected": dict(expected, copied_link_query={"page": "1", "change": "1"}),
+            "expected": dict(expected, copied_link_query={"page": "1", "change": "1"},
+                             line_reflow_zoom_percent=[100, 50, 100]),
             "actions": [
                 "Launch the candidate desktop with launch_environment. Match the label in 문서함 to workspace.desktop_label.",
                 "Open each seeded comparison by its exact title. Select the target in version history, select the base in 기준 버전, and click 두 버전 비교.",
                 "For page_reflow verify one target-only highlight on page 1. Go to page 2 and verify Protected below and Protected tail have no marks. Use 이전 변경 to focus PARAADD on page 1 and verify 다음 변경 finds no further stop.",
-                "Use 웹 링크 복사 while the page_reflow change is focused. Check page=1, change=1 and the two recorded version IDs. Open that exact URL in the isolated recipe browser and use 더보기 → 수정 위치 복사 to verify the target version and UTF-16 offsets 0–7 of PARAADD.",
-                "For line_reflow verify PARAADD is the only highlight on page 1 and the wrapped protected rows and tail moved down. Check 전체 변경 shows one location in both comparisons.",
+                "Use 웹 링크 복사 while the page_reflow change is focused. Check page=1, change=1 and the two recorded version IDs in the guest clipboard.",
+                "For line_reflow compare at 100%, 50%, then 100%. At each zoom verify both rendered bodies are visible, PARAADD is the only highlight, and the wrapped protected rows and tail moved down. Check 전체 변경 shows one location in both comparisons.",
                 "For each native save and reopen, register its base fixture under a new scratch title so the original is the editable head.",
                 "Open the original with 본문 편집. Place the caret after Target 123, press Return, and type PARAADD.",
                 "Save a DOCX revision and approve it if workspace review is enabled. Close and reopen the saved version. Under 저장 choose 원본 (DOCX), write a new scratch file, and reopen that export in the scratch workspace.",
-                "Verify the original and latest versions, including the unchanged original SHA-256. Compare the GUI-saved revision to its original and confirm the same page or line reflow and sole highlight as in the corresponding seeded comparison.",
+                "Verify the original and latest versions, including the unchanged original SHA-256. Compare the GUI-saved revision to its original. For the narrow layout repeat the 100%, 50%, 100% sequence and verify both rendered bodies and the sole highlight.",
                 "Capture the before, reopened and comparison screenshots, copied URL and location, version IDs and original and exported DOCX hashes.",
             ],
         }
     if BROWSER in selected:
-        route = check_browser(page, changes)
+        route = check_browser(page, check_browser_seed(job, page))
         cases[BROWSER] = {
             **page,
             "compare_path": route,
