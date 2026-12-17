@@ -66,10 +66,14 @@ def prepare(job, request):
     ):
         if case_id in cases:
             script = Path(__file__).with_name("odt_service_audit.py").resolve(strict=True)
-            cases[case_id][name]["service_recipe"] = {
+            recipe = {
                 "argv": [sys.executable, "-B", str(script), str(job)],
                 "receipt": f"evidence/{output}",
             }
+            if name == CONVERTER_AUDIT:
+                verifier = script.with_name("odt_service_evidence.py").resolve(strict=True)
+                recipe["verify_argv"] = [sys.executable, "-B", str(verifier), str(job)]
+            cases[case_id][name]["service_recipe"] = recipe
     workspace = workspace_info()
     workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
     write_receipt(manifest, {

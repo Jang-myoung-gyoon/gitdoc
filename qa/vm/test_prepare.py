@@ -52,7 +52,7 @@ class PrepareOdtTests(unittest.TestCase):
         (app / "desktop").mkdir()
         for file in (root / "desktop").glob("*.py"):
             copy2(file, app / "desktop")
-        for name in ("prepare.py", "odt_cases.py", "odt_service_audit.py"):
+        for name in ("prepare.py", "odt_cases.py", "odt_service_audit.py", "odt_service_evidence.py"):
             copy2(root / "qa/vm" / name, hook_folder)
         return hook_folder / "prepare.py"
 
@@ -182,8 +182,9 @@ class PrepareOdtTests(unittest.TestCase):
 
     def test_converter_audit_resume_prepares_both_versions_without_rendering(self):
         case_id = AUDIT_CASE
+        hook = self.staged_hook()
         receipt = self.prepare([f"{case_id}: Audit only the open and saved version reopen."],
-                               request_field="missing_cases")
+                               request_field="missing_cases", hook_path=hook)
         self.assertEqual(set(receipt["cases"]), {case_id})
         selected = receipt["cases"][case_id]
         self.assertEqual(set(selected), {CONVERTER_AUDIT})
@@ -194,6 +195,11 @@ class PrepareOdtTests(unittest.TestCase):
                          [f"{case_id}/{DOCX_CONTROL}", f"{case_id}/{SERVICE_CONTROL}"])
         self.assertEqual(case["service_positive_control_required"], f"{case_id}/{SERVICE_CONTROL}")
         self.assertEqual(case["service_recipe"]["receipt"], "evidence/odt-service-access.json")
+        verify_argv = case["service_recipe"]["verify_argv"]
+        self.assertEqual(verify_argv, [sys.executable, "-B", str(hook.with_name("odt_service_evidence.py")), str(self.job)])
+        verification = subprocess.run(verify_argv, cwd=self.job, capture_output=True, text=True, timeout=10)
+        self.assertEqual(verification.returncode, 1)
+        self.assertIn("Missing or unreadable current-job evidence: evidence/odt-service-access.json", verification.stderr)
         self.assertEqual(case["expected"]["converter_execs"], 0)
         self.assertNotIn("output", case)
         fixture, = case["fixtures"]

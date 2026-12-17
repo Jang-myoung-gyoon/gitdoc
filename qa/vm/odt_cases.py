@@ -180,11 +180,16 @@ def converter_audit(case):
         "actions": [
             "영수증의 후보 SHA, 작업 공간, 두 버전 ID와 SHA-256을 기록한다. 작업 디렉터리 기준 database와 render_trace를 "
             "DOCVERS_DB와 GITDOC_RENDER_TRACE에 지정하고 launch_env를 적용한다. 두 버전의 미리보기 캐시가 비어 있는지 확인한다.",
-            "service_recipe.argv를 실행하고 ready가 표시될 때까지 기다린다. 앱과 기록기의 DOCVERS_PORT 설정이 일치해야 한다. "
-            f"문서함에서 ‘{case['title']}’을 처음 선택한다. "
+            "이번 임대의 게스트 Terminal에서 service_recipe.argv를 실행하고 ready가 표시될 때까지 기다린다. "
+            "앱과 기록기의 DOCVERS_PORT 설정을 일치시키고 기록기를 실행 상태로 유지한다. "
+            "시작에 실패하면 ODT를 열기 전에 오류를 기록한다.",
+            f"ready 확인 후 문서함에서 ‘{case['title']}’을 처음 선택한다. "
             f"버전 이력에서 기준본 {case['base_version_label']} (ID {base})과 저장본 {case['saved_version_label']} (ID {current})을 "
             "각각 열고 저장본을 다시 연다. 문서 선택 시 자동으로 생성되는 미리보기도 측정에 포함한다. "
-            "마지막 읽기 화면이 표시되면 테스트 앱을 종료하고 기록기에서 Enter를 눌러 service_recipe.receipt를 수집한다.",
+            "마지막 읽기 화면이 표시되면 테스트 앱을 종료하고, 기록기를 실행한 Terminal에서 Enter를 한 번 누른다. "
+            "기록기가 종료되고 셸 프롬프트가 돌아오면 같은 게스트에서 service_recipe.verify_argv를 실행한다.",
+            "결과를 보고하기 전에 이번 작업의 service_recipe.receipt와 render_trace가 수집 가능한지 확인한다. "
+            "확인에 실패하면 실패한 단계와 오류를 검증 복구로 보낸다. 이전 임대의 음성 감사 결과는 참고 증거로 남긴다.",
             "두 버전의 캐시 미적중 odt_native_preview(ok, converter none)를 조작 시각과 "
             "previews-v2/odt-native의 해시별 파일로 대조한다. 측정 구간의 convert 이벤트, 외부 변환기 실행과 "
             "변환 서비스 요청이 각각 0건인지 확인한다. 편집·저장·패키지 증거는 기존 검증에서 가져온다.",
