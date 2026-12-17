@@ -33,6 +33,7 @@ import store
 
 
 SECTION = "Contents/section0.xml"
+INK_MASK_LIMIT = .12
 
 
 def hwpx_sample(separator):
@@ -207,26 +208,22 @@ def wrapped_suffix_differences(before, after, roi, dx, dy):
     nominal_y = round(dy)
     nominal_crop = crop_at(nominal_y)
     new_glyphs, new_underline = split_colored_ink(nominal_crop)
-    glyph_delta = pixel_differences(old_glyphs, new_glyphs)
-    glyph_y = nominal_y
+    _, nominal_mismatch, nominal_union = pixel_differences(old_glyphs, new_glyphs)
+    alternate_y = floor(dy) if nominal_y == ceil(dy) else ceil(dy)
+    if alternate_y == nominal_y or nominal_mismatch <= INK_MASK_LIMIT * nominal_union:
+        return pixel_differences(before, nominal_crop), nominal_y
+
     # Skia samples the glyph baseline and draws the underline separately.
     # Snapping each frame's baseline can produce either adjacent integer
-    # displacement. Register all glyphs using ink coverage so the RGB
-    # assertion measures color independently. Keep the underline on the
-    # layout-predicted grid.
-    alternate_y = floor(dy) if nominal_y == ceil(dy) else ceil(dy)
-    if alternate_y != nominal_y:
-        alternate_glyphs, _ = split_colored_ink(crop_at(alternate_y))
-        alternate_delta = pixel_differences(old_glyphs, alternate_glyphs)
-        _, nominal_mismatch, nominal_union = glyph_delta
-        _, alternate_mismatch, alternate_union = alternate_delta
-        if alternate_mismatch * nominal_union < nominal_mismatch * alternate_union:
-            glyph_delta, glyph_y = alternate_delta, alternate_y
-    # Keep the original whole-crop score when both layers share an origin.
-    if glyph_y == nominal_y:
-        return pixel_differences(before, nominal_crop), glyph_y
+    # displacement. Require the alternate alignment to explain the glyph
+    # coverage on its own. The underline stays on the layout-predicted grid.
+    alternate_glyphs, _ = split_colored_ink(crop_at(alternate_y))
+    glyph_delta = pixel_differences(old_glyphs, alternate_glyphs)
+    _, alternate_mismatch, alternate_union = glyph_delta
+    if alternate_mismatch >= INK_MASK_LIMIT * alternate_union:
+        return pixel_differences(before, nominal_crop), nominal_y
     underline_delta = pixel_differences(old_underline, new_underline)
-    return tuple(a + b for a, b in zip(glyph_delta, underline_delta, strict=True)), glyph_y
+    return tuple(a + b for a, b in zip(glyph_delta, underline_delta, strict=True)), alternate_y
 
 
 class WrappedSuffixRegistrationTests(unittest.TestCase):
@@ -291,6 +288,19 @@ class WrappedSuffixRegistrationTests(unittest.TestCase):
         alternate = pixel_differences(before, after.crop((0, 19, 32, 31)))
         self.assertLess(alternate[0], nominal[0])
         self.assertEqual(nominal[1], 0)
+        self.assertEqual(wrapped_suffix_differences(before, after, roi, 0, 19.92), (nominal, 20))
+
+    def test_acceptable_nominal_coverage_keeps_layout_translation(self):
+        roi = (0, 0, 32, 24)
+        before = Image.new("RGB", (32, 24), "white")
+        after = Image.new("RGB", (32, 48), "white")
+        ImageDraw.Draw(before).rectangle((3, 3, 28, 18), fill="#AF2030")
+        ImageDraw.Draw(after).rectangle((3, 22, 28, 37), fill="#AF2030")
+
+        nominal = pixel_differences(before, after.crop((0, 20, 32, 44)))
+        _, mismatch, union = nominal
+        self.assertGreater(mismatch, 0)
+        self.assertLess(mismatch / union, INK_MASK_LIMIT)
         self.assertEqual(wrapped_suffix_differences(before, after, roi, 0, 19.92), (nominal, 20))
 
 
@@ -475,7 +485,7 @@ class HangulRangePreservationTests(unittest.TestCase):
                 print(f"{extension}: {label} translation=({dx:.2f},{dy:.2f}){registration}"
                       f" RGB/ink difference={rgb_error:.6f}, mask difference={mask_error:.6f}")
                 self.assertLess(rgb_error, max_rgb_error)
-                self.assertLess(mask_error, .12)
+                self.assertLess(mask_error, INK_MASK_LIMIT)
                 # The continuous underline must survive independently of the letter pixels.
                 def underline(crop):
                     pixels = crop.load()
