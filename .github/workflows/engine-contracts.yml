@@ -91,6 +91,12 @@ jobs:
           test "$status" -eq 0
           .contract-env/bin/python -B -m unittest qa.engine_contracts.test_product_guard -v \
             2>&1 | tee "$RUNNER_TEMP/sqlite-guard.log"
+      - name: Compare SQLite reference and double observations
+        run: |
+          set -o pipefail
+          .contract-env/bin/python -B -m qa.engine_contracts.compare_observations sqlite \
+            "$RUNNER_TEMP/sqlite-reference.jsonl" "$RUNNER_TEMP/sqlite-double.jsonl" \
+            | tee "$RUNNER_TEMP/sqlite-parity.json"
       - name: Verify Python and Rust compatibility with synthetic repositories
         run: |
           set -o pipefail
@@ -111,6 +117,7 @@ jobs:
             ${{ runner.temp }}/sqlite-guard.log
             ${{ runner.temp }}/sqlite-double.jsonl
             ${{ runner.temp }}/sqlite-double-audit.json
+            ${{ runner.temp }}/sqlite-parity.json
             ${{ runner.temp }}/sqlite-compatibility.log
 
   rhwp:
@@ -149,6 +156,12 @@ jobs:
             > "$RUNNER_TEMP/rhwp-reference.jsonl" 2> "$RUNNER_TEMP/rhwp-reference.log" || status=$?
           cat "$RUNNER_TEMP/rhwp-reference.log"
           exit "$status"
+      - name: Compare rhwp reference and double observations
+        run: |
+          set -o pipefail
+          python -B -m qa.engine_contracts.compare_observations rhwp \
+            "$RUNNER_TEMP/rhwp-reference.jsonl" "$RUNNER_TEMP/rhwp-double.jsonl" \
+            | tee "$RUNNER_TEMP/rhwp-parity.json"
       - name: Install converters for the physical document regressions
         run: |
           .github/scripts/install_converter_packages.sh update office
@@ -177,6 +190,7 @@ jobs:
             ${{ runner.temp }}/rhwp-reference.log
             ${{ runner.temp }}/rhwp-double.jsonl
             ${{ runner.temp }}/rhwp-double-audit.json
+            ${{ runner.temp }}/rhwp-parity.json
             ${{ runner.temp }}/rhwp-regressions.log
             ${{ runner.temp }}/format-regression.log
             ${{ runner.temp }}/rhwp-evidence

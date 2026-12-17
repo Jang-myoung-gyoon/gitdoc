@@ -235,8 +235,8 @@ macOS VM이 실행한 후보는 `9365984e31ca51efb35ed882f2d0097501fadc3f`다. S
 | 검증 항목 | 현재 작업 트리에서 실행할 검사와 증거 |
 | --- | --- |
 | `engine-separation.guard-zero` | 전체 제품 검색과 데스크톱·웹·Hub의 등록된 제품 진입점에서 가드를 실행한다. Python 감사 JSON의 `guard_active=true` 및 `blocked_attempts=0`, Rust 링크 검사·PATH 가드와 Hub 가드 결과를 대조한다. 별도 음성 대조에서는 차단 기록과 실패 종료를 확인한다. |
-| `engine-separation.sqlite-parity` | 격리 계약 CI의 `sqlite-reference.jsonl`과 가드를 적용한 `sqlite-double.jsonl`에서 각 공통 사례 ID의 `observed`를 대조한다. 롤백을 생략한 더블과 기대 head를 바꾼 계약은 각각 지정한 사례에서 실패해야 한다. 실제 엔진의 버전·source ID, 합성 입력과 스키마의 SHA-256, 실엔진 unittest 시간은 SQLite 아티팩트에서 확인한다. |
-| `engine-separation.rhwp-parity` | 격리 계약 CI의 `rhwp-reference.jsonl`과 가드를 적용한 `rhwp-double.jsonl`에서 같은 사례 ID의 명령 및 `observed`를 대조한다. 두 파일에는 실제 형식 입력과 더블의 합성 표현에 해당하는 각 해시가 기록된다. 실엔진의 고정 아카이브 SHA-256, 지원 버전 및 unittest 시간은 rhwp 아티팩트에서 확인한다. 시간초과와 상주 네이티브 워커는 각각 주입 대조와 설치본 어댑터 경계의 범위로 구분한다. |
+| `engine-separation.sqlite-parity` | 격리 계약 CI에서 `sqlite-reference.jsonl`과 가드를 적용한 `sqlite-double.jsonl`의 공통 사례 `observed`를 직접 비교하고 `sqlite-parity.json`을 남긴다. 사례 누락·중복·불일치는 실패한다. 롤백을 생략한 더블과 기대 head를 바꾼 계약은 각각 지정한 사례에서 실패해야 한다. 실제 엔진의 버전·source ID, 합성 입력과 스키마의 SHA-256, 실엔진 unittest 시간은 SQLite 아티팩트에서 확인한다. |
+| `engine-separation.rhwp-parity` | 격리 계약 CI에서 `rhwp-reference.jsonl`과 가드를 적용한 `rhwp-double.jsonl`의 공통 사례 명령 및 `observed`를 직접 비교하고 `rhwp-parity.json`을 남긴다. 두 원본에는 실제 형식 입력과 더블의 합성 표현에 해당하는 각 해시가 기록된다. 시간초과는 선언에 따라 대조 결과에서 `double_only`로 표시한다. 고정 아카이브 SHA-256, 지원 버전 및 unittest 시간은 rhwp 아티팩트에서 확인하고 상주 네이티브 워커는 설치본 어댑터 계약에서 확인한다. |
 | `engine-separation.full-timing` | 동일 기기에서 `qa/perf/measure_engine_separation.py`의 전체 전후 검색을 실행한다. 원자료는 보고서 옆 전용 로그 폴더에 실행별로 남으며 보고서가 각 파일명을 가리킨다. 전체 표본이 통과한 프로필만 p50/p95를 계산한다. 격리 엔진 시간은 각 계약 로그에서 별도로 읽는다. |
 
 이번 인계에서는 변경한 Python과 워크플로 문법을 확인했다. 합성 자식 프로세스 대조에서 실행별 원본 로그 보존과 실패 표본의 백분위 제외를 확인했다. 현재 작업 트리의 전체 제품 검색, 핀으로 고정한 실엔진 계약, 설치본 실행과 전후 p50/p95 측정은 그래프 검증에서 확인한다.
@@ -252,3 +252,9 @@ VM의 `review.json`은 후보를 `e4ca927661781c5269a5536ef163f73f8bee6e1b`로 �
 | `editor.hangul.paragraph-break.hwp.native` | 저장·재열기 화면과 저장 버전의 추출 텍스트가 위 HWPX와 같은 차이를 보였다. | HWP 추출은 `hwp5txt`를 먼저 호출하고 실패하면 rhwp로 HWPX로 변환해 추출한다. VM이 사용한 HWP 추출 경로와 바이너리 저장본의 원인은 확인하지 않았다. [HWP 본문 추출](../../extract.py) |
 
 로컬 진단은 합성 글리프와 메모리 ZIP에 두 트리의 비교·추출 함수를 각각 적용했다. 동일한 국소 동작을 확인했으며 `origin/main` 설치본에서 세 VM 사례를 재실행한 결과는 없다. VM의 실패 판정은 유지한다. 제품 가드의 호출 0건 증명, SQLite·rhwp 계약 동등성 및 변이, 전체 전후 p50/p95와 격리 계약 시간은 이 VM 실행에서 확인하지 않았다. 위 검증 인계 표의 명령과 증거 항목은 그대로 적용한다.
+
+## 후보 d52bf06 macOS VM 재검증
+
+검증팀이 전달한 후보 `d52bf0681af1dd0e7db75a1b92847ff48cef46aa`의 VM 결과에서도 위 세 사례가 실패했다. DOCX는 저장 및 재열기에 성공했으나 세 배율에서 강조 위치가 두 곳이었다. HWP와 HWPX는 재열기 화면에서 첫 페이지 `Z89`가 보였으나 저장 버전의 추출과 앱 차이에서 빠졌다. 관련 런타임 소스 여섯 파일은 이 후보와 로컬 `origin/main` `a182744323691655cddb3759b5f87d65c9af1341`에서 동일함을 소스 대조로 확인했다. 해당 main의 설치본 동작과 바이너리 HWP의 실제 추출 경로는 확인이 남아 있다. 세 사례는 제품 동작 실패로 유지하며, 제품 가드·엔진 계약·성능 결과에는 별도의 실행 증거가 필요하다.
+
+새 대조 명령에는 합성 JSONL을 전달했다. SQLite 7건과 rhwp 5건이 일치로 집계됐고 rhwp 시간초과는 `double_only`로 남았다. SQLite 상태 또는 rhwp 명령을 변경하거나 사례를 누락·중복시킨 음성 대조는 실패로 종료했다. 이번 진단은 대조 명령과 CI 연결을 확인했다. 실엔진 계약, 제품 전체 검사, 설치본 재실행과 전체 전후 p50/p95는 그래프 검증에서 확인한다.
