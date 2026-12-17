@@ -205,10 +205,10 @@ def prepare_cases(job, job_path, selected):
                 "Use 웹 링크 복사 while the page_reflow change is focused. Check page=1, change=1 and the two recorded version IDs in the guest clipboard.",
                 "For line_reflow compare at 100%, 50%, then 100%. At each zoom verify both rendered bodies are visible, PARAADD is the only highlight, and the wrapped protected rows and tail moved down. Check 전체 변경 shows one location in both comparisons.",
                 "For each native save and reopen, register its base fixture under a new scratch title so the original is the editable head.",
-                "Open the original with 본문 편집. Place the caret after Target 123, press Return, and type PARAADD.",
+                "Open the original with 본문 편집. Place the caret after Target 123 and press Return. Capture the empty paragraph and caret, including any warning, before typing PARAADD. Verify the text is visible before saving.",
                 "Save a DOCX revision and approve it if workspace review is enabled. Close and reopen the saved version. Under 저장 choose 원본 (DOCX), write a new scratch file, and reopen that export in the scratch workspace.",
                 "Verify the original and latest versions, including the unchanged original SHA-256. Compare the GUI-saved revision to its original. For the narrow layout repeat the 100%, 50%, 100% sequence and verify both rendered bodies and the sole highlight.",
-                "Capture the before, reopened and comparison screenshots, copied URL and location, version IDs and original and exported DOCX hashes.",
+                "Capture the before, reopened and comparison screenshots, copied URL and location, version IDs and original and exported DOCX hashes. Keep evidence/render.jsonl with the Return frame backend and include the two preview cache directories from the synthetic comparison's view response.",
             ],
         }
     if BROWSER in selected:

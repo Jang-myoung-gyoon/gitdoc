@@ -91,11 +91,13 @@ def prepare_case(store, job, job_path, case_id, configure_rhwp):
     source = dict(source, title=title, document_id=doc, branch="main",
                   initial_version_id=initial, initial_version_label=label)
     right = COMMITTED + BODY[SPLIT:SOFT] + "\n" + BODY[SOFT:]
+    paragraphs = [ORIGINAL[0], BODY[:SPLIT], right, *ORIGINAL[2:]]
     return {
         "case_id": case_id, "status": "prepared", "source": source,
         "expected": {
             "original_paragraphs": list(ORIGINAL),
-            "saved_paragraphs": [ORIGINAL[0], BODY[:SPLIT], right, *ORIGINAL[2:]],
+            "saved_paragraphs": paragraphs,
+            "saved_extracted_lines": [line.strip() for paragraph in paragraphs for line in paragraph.splitlines()],
             "saved_body_paragraph_count": 5, "saved_in_paragraph_break_count": 1,
             "committed_text": COMMITTED, "original_format": extension,
         },
@@ -114,7 +116,7 @@ def prepare_case(store, job, job_path, case_id, configure_rhwp):
             f"Save a revision in {extension.upper()} and approve it if review is enabled. Reopen the saved revision "
             "and verify the expected paragraphs, one soft break, the original mixed styles and the unchanged second page.",
             "Compare the exact saved revision to the original in 추출 텍스트 차이. Verify the first-page addition "
-            "한mixed and that Z89 survives on both pages. Record version IDs and the extracted text. "
+            "한mixed and that Z89 survives on both pages. Record version IDs and the stored extraction as separate evidence from the canvas. Compare its lines to expected.saved_extracted_lines. "
             "Compare the source file and stored original SHA-256 to source.sha256.",
         ],
     }

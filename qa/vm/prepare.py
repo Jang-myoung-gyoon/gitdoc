@@ -8,10 +8,12 @@ The PPT comparison and fallback output guard are selected by case ID.
 ODT body preview cases are selected by case ID.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 The DOCX browser preflight needs the staged candidate gitdoc-pdf helper.
+The native DOCX recipe also uses that helper when it is available.
 Hangul paragraph-break cases reuse the guest originals or generate them with rhwp.
 """
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -134,11 +136,12 @@ def guest_executable(job, name, *overrides):
 
 def prepare_docx(job, receipt, pending):
     browser = BROWSER in pending.values()
-    overrides = ("DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR") if browser else ()
-    helper = guest_executable(job, "gitdoc-pdf", *overrides)
+    helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
     launch_environment = dict(receipt.get("launch_environment", {}))
     launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+    layout_helper = None
     if helper:
+        layout_helper = {"path": helper, "sha256": sha256(Path(helper).read_bytes()).hexdigest()}
         launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
     if browser:
         if not helper:
@@ -153,7 +156,8 @@ def prepare_docx(job, receipt, pending):
 
     store.initialize()
     prepared = prepare_docx_cases(job, job_path, pending.values())
-    receipt["cases"].update({case: dict(prepared[recipe], case_id=case, status="prepared")
+    receipt["cases"].update({case: dict(prepared[recipe], case_id=case, status="prepared",
+                                        docx_layout_helper=layout_helper)
                              for case, recipe in pending.items()})
     receipt["launch_environment"] = launch_environment
 

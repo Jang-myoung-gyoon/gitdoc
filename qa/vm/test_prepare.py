@@ -62,12 +62,14 @@ class PrepareTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def run_hook(self, database=None):
+    def run_hook(self, database=None, *, docx_layout=None):
         env = {**os.environ, "DOCVERS_SOFFICE": str(self.job / "missing-soffice")}
         for key in ("DOCVERS_DB", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR"):
             env.pop(key, None)
         if database is not None:
             env["DOCVERS_DB"] = str(database)
+        if docx_layout is not None:
+            env["DOCVERS_DOCX_LAYOUT"] = str(docx_layout)
         return subprocess.run(
             [sys.executable, "-B", str(HOOK), str(self.job), str(self.request)],
             env=env, check=False, capture_output=True, text=True,
@@ -348,8 +350,11 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("no supported VM cases", result.stderr)
         self.assertFalse((self.job / "evidence/prepared-fixtures.json").exists())
 
-    def test_native_docx_and_guest_hwpx_prepare_with_no_renderer_or_converter(self):
+    def test_native_docx_records_staged_layout_and_hangul_reuses_guest_original(self):
         hwpx = "editor.hangul.paragraph-break.hwpx.native"
+        helper = self.job / "staged-docx-layout"
+        helper.write_bytes(b"synthetic layout helper, must not run during preparation")
+        helper.chmod(0o700)
         with open_package(hangul_package([("0", [("0", None)])])) as blank:
             seed = rewrite_package(blank, {}, additions={"Contents/content.hpf": b"<package/>"})
         data = mixed_hwpx(seed)
@@ -364,19 +369,27 @@ class PrepareTests(unittest.TestCase):
             f"{DOCX_NATIVE} | failed_step: Compare at 100%.",
             f"{hwpx} | failed_step: Save after Shift+Enter.",
         ]}))
-        result = self.run_hook()
+        result = self.run_hook(docx_layout=helper)
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = self.read_receipt()
         self.assertEqual(set(receipt["cases"]), {DOCX_NATIVE, hwpx})
         self.assertEqual(receipt["launch_env"], {})
         docx = receipt["cases"][DOCX_NATIVE]
+        self.assertEqual(receipt["launch_environment"]["DOCVERS_DOCX_LAYOUT"], str(helper))
+        self.assertEqual(docx["docx_layout_helper"], {
+            "path": str(helper), "sha256": sha256(helper.read_bytes()).hexdigest(),
+        })
         self.assertEqual(docx["expected"]["line_reflow_zoom_percent"], [100, 50, 100])
         for pair in docx["comparisons"].values():
             for fixture in pair["fixtures"]:
                 content = bridge.content(pair["document_id"], fixture["version_id"])
                 self.assertEqual(content, (self.job / fixture["path"]).read_bytes())
                 self.assertEqual(sha256(content).hexdigest(), fixture["sha256"])
-        source = receipt["cases"][hwpx]["source"]
+        hangul = receipt["cases"][hwpx]
+        self.assertEqual(hangul["expected"]["saved_extracted_lines"], [
+            "Upper guard 012", "가A12", "한mixed 한글", "Z89", "Lower guard 890", "가A12 mixed 한글 Z89",
+        ])
+        source = hangul["source"]
         self.assertEqual((source["document_id"], source["initial_version_id"]), (document, version))
         self.assert_original(source)
         self.assert_head(source, 1, version)
