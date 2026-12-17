@@ -19,6 +19,7 @@ from desktop.paged_editor import PagedEditor, docx_navigation_blocks
 import preview
 import render_trace
 import store
+from gitdoc.adapters.documents import external_tools
 
 ROOT = Path(__file__).resolve().parents[1]
 PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"
@@ -41,6 +42,16 @@ def source_page(editor, data, number, **_):
 class RenderTraceTest(unittest.TestCase):
     def setUp(self):
         render_trace.events(clear=True)
+
+    def test_office_converter_boundary_records_the_attempt_without_paths(self):
+        profile = ROOT / "synthetic-profile"
+        with patch.object(external_tools, "run_converter", return_value=b"synthetic") as run:
+            external_tools.run_office_converter("synthetic-soffice", ["--headless"], profile, ROOT)
+        run.assert_called_once()
+        event, = render_trace.events(clear=True)
+        self.assertEqual(event["name"], "office_converter_called")
+        self.assertEqual(event["converter"], "soffice")
+        self.assertEqual(set(event), {"request", "name", "ms", "end_wall_ms", "converter"})
 
     def test_events_keep_scalars_and_append_json_lines(self):
         with TemporaryDirectory() as directory:

@@ -992,6 +992,11 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
 NATIVE_HANGUL_REQUIRED = "한글 문서를 편집하려면 macOS 네이티브 렌더러가 필요합니다. GitDoc을 다시 시작하거나 설치하세요."
 
 
+def hangul_history_key(state):
+    # Resident typing wraps the split package as a checkpoint with no edits.
+    return id(state.source if isinstance(state, ResidentRevision) and not state.edits else state)
+
+
 class PagedEditor:
     def __init__(self, extension, data):
         self.extension = extension
@@ -1236,6 +1241,13 @@ class PagedEditor:
             resident=(state, (frame, catalog, pixels)),
         )
 
+    def hangul_history_caret(self, index):
+        if index == self.position:
+            return None
+        key = hangul_history_key(self.states[max(index, self.position)])
+        change = self.hangul_break_history.get(key)
+        return change[index > self.position] if change is not None else None
+
     def resident_hangul_page(self, number, operation, text_edit, target, value, selection, viewport):
         state = self.states[self.position]
         resident = isinstance(state, ResidentRevision)
@@ -1244,7 +1256,8 @@ class PagedEditor:
         if operation in ("undo", "redo") and not text_edit:
             index = max(0, min(len(self.states) - 1, self.position + (1 if operation == "redo" else -1)))
             next_state = self.states[index]
-            if isinstance(next_state, ResidentRevision) and next_state.source is self.data:
+            if (isinstance(next_state, ResidentRevision) and next_state.source is self.data
+                    and self.hangul_history_caret(index) is None):
                 result = self.show_resident_hangul(next_state, number, viewport=viewport)
                 self.position = index
                 return dict(result, undo=index > 0, redo=index + 1 < len(self.states), dirty=index > 0)
@@ -2505,10 +2518,8 @@ class PagedEditor:
                     and editable_office_blocks("docx", source) == editable_office_blocks("docx", updated)):
                 follow_word = identity
                 found = {"selected": target, "text_selection": selection, "text_selection_focus": True}
-        if self.extension in HANGUL_EXTENSIONS and operation in ("undo", "redo") and index != self.position:
-            change = self.hangul_break_history.get(id(self.states[max(index, self.position)]))
-            if change is not None:
-                follow_hangul = change[operation == "redo"]
+        if self.extension in HANGUL_EXTENSIONS and operation in ("undo", "redo"):
+            follow_hangul = self.hangul_history_caret(index)
         selected_shape = None
         if operation in ("shape_up", "shape_down", "shape_size") and len(value["address"]) == 3:
             selected_shape = value["address"]
@@ -2604,9 +2615,9 @@ class PagedEditor:
                 retained = {id(state) for state in self.states}
                 self.docx_break_history = {key: val for key, val in self.docx_break_history.items() if key in retained}
             if hangul_break is not None:
-                self.hangul_break_history[id(updated)] = hangul_break
+                self.hangul_break_history[hangul_history_key(updated)] = hangul_break
             if self.hangul_break_history:
-                retained = {id(state) for state in self.states}
+                retained = {hangul_history_key(state) for state in self.states}
                 self.hangul_break_history = {key: val for key, val in self.hangul_break_history.items()
                                              if key in retained}
             if structured_export is not None:
