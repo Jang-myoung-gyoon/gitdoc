@@ -39,8 +39,8 @@ def requested_cases(request):
     ids = [entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry for entry in entries]
     if any(not isinstance(case, str) or not case.strip() for case in ids):
         raise ValueError("Expected a case ID for each requested case")
-    # Verification resume entries can append a description to the case ID.
-    ids = [case.partition(":")[0].strip() for case in ids]
+    # Verification resume entries separate the case ID from its description with a colon or spaced em dash.
+    ids = [case.partition(" — ")[0].partition(":")[0].strip() for case in ids]
     supported = {suite: tuple(SCENARIOS) for suite in SUITES}
     supported.update({f"{suite}/{name}": (name,) for suite in SUITES for name in SCENARIOS})
     # Bookmark navigation is checked in both versions of the saved body edit.

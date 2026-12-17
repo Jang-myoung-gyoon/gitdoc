@@ -217,7 +217,7 @@ class PrepareOdtTests(unittest.TestCase):
 
     def test_docx_control_prepares_only_the_saved_version_export_request(self):
         case_id = f"{AUDIT_CASE}/{DOCX_CONTROL}"
-        receipt = self.prepare([case_id])
+        receipt = self.prepare([f"{case_id} — Resume DOCX export in a separate lease."])
         self.assertEqual(set(receipt["cases"]), {case_id})
         case = receipt["cases"][case_id][DOCX_CONTROL]
         self.assertEqual(case["audit_scope"]["case_id"], case_id)
@@ -230,7 +230,7 @@ class PrepareOdtTests(unittest.TestCase):
 
     def test_service_control_prepares_only_the_saved_version_pdf_request(self):
         case_id = f"{AUDIT_CASE}/{SERVICE_CONTROL}"
-        receipt = self.prepare([case_id])
+        receipt = self.prepare([f"{case_id} — Resume loopback PDF export."], request_field="missing_cases")
         self.assertEqual(set(receipt["cases"]), {case_id})
         case = receipt["cases"][case_id][SERVICE_CONTROL]
         self.assertEqual(case["audit_scope"]["case_id"], case_id)
@@ -242,7 +242,7 @@ class PrepareOdtTests(unittest.TestCase):
         self.assertFalse((self.job / case["output"]).exists())
 
     def test_converter_audit_rejects_mixed_cases_before_seeding(self):
-        result = self.hook([AUDIT_CASE, f"{AUDIT_CASE}/{DOCX_CONTROL}"])
+        result = self.hook([AUDIT_CASE, f"{AUDIT_CASE}/{DOCX_CONTROL} — Resume DOCX export."])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("own VM lease", result.stderr)
         self.assertFalse((self.job / "inputs").exists())
