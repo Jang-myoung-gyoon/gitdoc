@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import runpy
 import shutil
+from struct import pack_into
 from subprocess import CalledProcessError
 
 GROUP = "editor.doc.native-body-save"
@@ -13,6 +14,9 @@ CASES = (ROUNDTRIP, EXCLUDED)
 ENV = "DOCVERS_NATIVE_DOC_SAVE_QA"
 FOLDER = "inputs/doc-body-save"
 FIELD_PREFIX = "BeforeField"
+CONTROL_NAMES = ("plain", "review", "form", "review_form")
+SHARED_SECTOR = "shared-sector"
+EXCLUDED_RUNNER = {"script": "qa/vm/doc_body_save_excluded.py", "case_id": EXCLUDED}
 
 
 def seed(store, job, job_path, filename, data, body):
@@ -96,21 +100,44 @@ def control_sources():
         yield name, data, recipe["verify_doc_control"]
 
 
+def shared_sector_doc():
+    from test_native_doc_body import BODY_OFFSET, WORD, synthetic_doc
+
+    data = bytearray(synthetic_doc(["ALPHA"]))
+    sector_size, word_size = 512, 4096
+    # Extend the directory chain into the final WordDocument sector. Place the
+    # readable body inside the unused part of a directory entry in that sector.
+    start = word_size - sector_size + 68
+    body = "ALPHA\r".encode("utf-16le")
+    pack_into("<I", data, sector_size + 4, 9)  # FAT link from directory sector 1
+    pack_into("<II", data, WORD + 24, start, start + len(body))  # FIB fcMin/fcMac
+    pack_into("<I", data, WORD + word_size + 15, start)  # CLX piece offset
+    data[BODY_OFFSET:BODY_OFFSET + len(body)] = bytes(len(body))
+    data[WORD + start:WORD + start + len(body)] = body
+    return bytes(data)
+
+
 def excluded(store, job, job_path):
     from gitdoc.adapters.documents.external_tools import BUNDLED_BIN, PreviewError, executable
+    from gitdoc.adapters.documents import native_doc_body
+
+    shared = shared_sector_doc()
+    if native_doc_body.read_body(shared) != "ALPHA" or native_doc_body.eligible(shared, "ALPHA"):
+        raise ValueError("Expected a readable, ineligible DOC with a shared directory sector")
 
     stage = "find-soffice"
     prepared = []
+    preflight = None
     try:
         command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
         if not shutil.which(command):
             raise PreviewError("The configured LibreOffice soffice is unavailable")
         from desktop.exporting import convert_format
-        from gitdoc.adapters.documents import native_doc_body
 
         stage = "build-controls"
         for name, authoring, verify_control in control_sources():
-            data = convert_format("docx", "doc", authoring)
+            staged = job_path(job, Path(FOLDER) / f"{name}.doc")
+            data = staged.read_bytes() if staged.is_file() else convert_format("docx", "doc", authoring)
             verify_control(name, data)
             body = native_doc_body.read_body(data)
             if body.count("ALPHA") != 1 or native_doc_body.eligible(data, body):
@@ -129,21 +156,26 @@ def excluded(store, job, job_path):
             preflight["converter_exit"] = cause.returncode
             if b"sandbox_apply: Operation not permitted" in (cause.stderr or b""):
                 preflight["sandbox_error"] = "sandbox_apply: Operation not permitted"
-        return {"status": "blocked", "preflight": preflight}
 
-    return {
-        "status": "prepared",
-        "sources": {name: dict(seed(store, job, job_path, f"{name}.doc", data, body), rejected_edits=edits)
+    prepared.append((SHARED_SECTOR, shared, "ALPHA", {"outside_controls": "OMEGA"}))
+    case = {
+        "status": "blocked" if preflight else "prepared",
+        "sources": {name: dict(seed(store, job, job_path, f"{name}.doc", data, body),
+                               expected_body=body, rejected_edits=edits)
                     for name, data, body, edits in prepared},
+        "expected_save_error": native_doc_body.UNSUPPORTED,
         "expected_converter_calls": 0,
+        "runner": EXCLUDED_RUNNER,
         "actions": [
-            "Start child-process capture after fixture preparation. Open each prepared title and select its initial version.",
-            "Capture the read-only body and confirm that DOC 본문 바꾸기 (QA) and DOC 새 버전 저장 are unavailable.",
-            "Use the rejected editor inputs in the receipt to check the save gate through the candidate bridge if the UI cannot submit them.",
-            "Reopen and export each original DOC. Check version counts, branch heads and exported and stored original SHA-256 values against the receipt.",
-            "Record the read-only screens, rejection results and zero converter calls and converter child launches for the installed-app actions.",
+            "Reuse same-candidate read-only screens. For missing screens, open the prepared title in single-version view and capture the body and absence of DOC QA edit controls.",
+            f"In the guest, run python -B {EXCLUDED_RUNNER['script']} JOB_DIR PRODUCT_QA_REQUEST_JSON {EXCLUDED} after fixture preparation.",
+            "Collect evidence/doc-body-save-excluded.json and its referenced trace and DOC exports. The runner records the rejected saves, history, HEAD and byte equality with the prepared original.",
+            "Use the registered guest OS execution audit for converter child-process evidence during the installed-app actions.",
         ],
     }
+    if preflight:
+        case["preflight"] = preflight
+    return case
 
 
 def prepare_cases(store, job, job_path, selected):

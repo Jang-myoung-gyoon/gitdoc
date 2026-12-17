@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from doc_compare_cases import CASES as DOC_CASES
 from doc_body_save_cases import ENV as DOC_SAVE_ENV, EXCLUDED as DOC_SAVE_EXCLUDED, GROUP as DOC_SAVE_GROUP
-from doc_body_save_cases import ROUNDTRIP as DOC_SAVE_ROUNDTRIP
+from doc_body_save_cases import EXCLUDED_RUNNER, ROUNDTRIP as DOC_SAVE_ROUNDTRIP, SHARED_SECTOR
 from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
 from odt_body_cases import CASES as ODT_CASES
 from prepare import PPT_CASES, ROOT, requested_cases, select_cases
@@ -352,14 +352,21 @@ class PrepareTests(unittest.TestCase):
         result = self.run_hook()
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = self.read_receipt()
+        self.assertEqual(receipt["launch_env"], {DOC_SAVE_ENV: "1"})
         self.assertEqual(receipt["launch_environment"], {
             DOC_SAVE_ENV: "1", "DOCVERS_DB": str(self.database),
             "GITDOC_RENDER_TRACE": str(self.job / "evidence/render.jsonl"),
         })
         cases = receipt["cases"]
         self.assertEqual(set(cases), {DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED})
-        self.assertEqual(cases[DOC_SAVE_EXCLUDED]["status"], "blocked")
-        self.assertEqual(cases[DOC_SAVE_EXCLUDED]["preflight"]["stage"], "find-soffice")
+        excluded = cases[DOC_SAVE_EXCLUDED]
+        self.assertEqual(excluded["status"], "blocked")
+        self.assertEqual(excluded["preflight"]["stage"], "find-soffice")
+        self.assertEqual(excluded["runner"], EXCLUDED_RUNNER)
+        self.assertEqual(set(excluded["sources"]), {SHARED_SECTOR})
+        shared = excluded["sources"][SHARED_SECTOR]
+        self.assert_original(shared)
+        self.assert_head(shared, 1, shared["initial_version_id"])
         native = cases[DOC_SAVE_ROUNDTRIP]
         source = native["source"]
         doc, base = source["document_id"], source["initial_version_id"]

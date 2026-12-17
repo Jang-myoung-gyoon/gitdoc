@@ -22,6 +22,7 @@ sys.dont_write_bytecode = True
 
 from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
 from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GROUP as DOC_SAVE_GROUP
+from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER
 from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
 from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
@@ -183,8 +184,13 @@ def prepare(job, request, candidate):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
-    doc_save = [case for case in doc if case in DOC_SAVE_CASES
-                and receipt["cases"].get(case, {}).get("status") != "prepared"]
+    doc_save = []
+    for case in doc:
+        if case in DOC_SAVE_CASES:
+            previous_case = receipt["cases"].get(case, {})
+            if (previous_case.get("status") != "prepared"
+                    or (case == DOC_SAVE_EXCLUDED and previous_case.get("runner") != EXCLUDED_RUNNER)):
+                doc_save.append(case)
     doc = [case for case in doc if case in DOC_CASES]
     odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
     if not (ppt or pending or doc or doc_save or odt):
@@ -218,6 +224,7 @@ def prepare(job, request, candidate):
         launch_environment = receipt["launch_environment"]
         launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
         launch_environment[DOC_SAVE_ENV] = "1"
+        receipt["launch_env"][DOC_SAVE_ENV] = "1"
         write_receipt(manifest, receipt)
     if odt:
         store.initialize()
