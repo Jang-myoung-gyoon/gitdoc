@@ -1,11 +1,13 @@
 """Prepare synthetic document inputs in a disposable GitDoc VM job."""
 
 import argparse
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
@@ -27,6 +29,10 @@ DOCM_BASELINE = "writer.docm.pinned-baseline-parity"
 DOCM_DESKTOP = "desktop.docm.saved-preview-print"
 DOCM_WEB = "web.docm.saved-preview-download"
 DOCM_PREVIEW_CASES = (DOCM_BASELINE, DOCM_DESKTOP, DOCM_WEB)
+PINNED_WRITER_VERSION = "LibreOfficeDev 26.8.0.0.alpha0"
+PINNED_WRITER_BUILD = "2c87e51eeaa2b413ff4ae097b2705eea1995d8e5"
+ORIGINAL_DOCM_SHA256 = "2af245d1e7a348b0d5620c061d4034caca7e627e31e4afc32b098ca0504ebcde"
+DEFAULT_OPC_DOCM_SHA256 = "9565fbf86d57a03bec4358d244d02c1af3660bc76812a807375dc06bdb96cb01"
 PHYSICAL_IME = "desktop.hangul.ime-physical-mac-500ms"
 
 
@@ -264,6 +270,92 @@ def docm_with_default_opc_namespaces(data):
     return fixed_package(parts)
 
 
+def preflight_pinned_writer(job):
+    from preview import BUNDLED_BIN, PreviewError, executable, office_profile, run_office_converter
+
+    report = {"check": "pinned_writer_artifact_preflight", "platform": sys.platform,
+              "machine": platform.machine()}
+
+    def unavailable(step, diagnostic):
+        return {**report, "status": "unavailable", "requirement": "pinned_writer_unavailable",
+                "failed_step": step, "diagnostic": diagnostic}
+
+    if (report["platform"], report["machine"]) != ("darwin", "arm64"):
+        return unavailable("guest platform", "The pinned Writer requires a macOS arm64 guest")
+
+    try:
+        command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+    except PreviewError as error:
+        return unavailable("artifact discovery", str(error))
+    report["source"] = "DOCVERS_SOFFICE" if os.environ.get("DOCVERS_SOFFICE") else "GitDoc converter discovery"
+    try:
+        binary = Path(command).resolve(strict=True)
+        report["binary"] = str(binary)
+        if not binary.is_file():
+            return unavailable("artifact read", "The converter path must refer to an executable file")
+        with binary.open("rb") as stream:
+            report["binary_sha256"] = file_digest(stream, "sha256").hexdigest()
+    except (OSError, RuntimeError) as error:
+        return unavailable("artifact read", str(error))
+
+    with TemporaryDirectory(prefix="writer-preflight-", dir=job) as directory:
+        scratch = Path(directory)
+        try:
+            output = run_office_converter(str(binary), ["--headless", "--version"],
+                                          office_profile(scratch), scratch, timeout=10)
+        except PreviewError as error:
+            cause = error.__cause__
+            report["exit_code"] = getattr(cause, "returncode", None)
+            report["stderr"] = (getattr(cause, "stderr", None) or b"").decode("utf-8", "replace").strip()
+            return unavailable("converter start", str(cause or error))
+
+    version_output = output.decode("utf-8", "replace").strip()
+    report["version_output"] = version_output
+    match = re.search(r"^(LibreOffice(?:Dev)?[ \t]+\S+)(?:[ \t]+|\nBuild ID:[ \t]*)"
+                      r"([0-9a-f]{40})(?=\s|$)", version_output, re.MULTILINE)
+    report["observed_version"], report["observed_build"] = match.groups() if match else (None, None)
+    if (report["observed_version"], report["observed_build"]) != (PINNED_WRITER_VERSION, PINNED_WRITER_BUILD):
+        return unavailable("version check", "The guest converter did not identify itself as the pinned Writer build")
+
+    try:
+        result = subprocess.run(["/usr/bin/file", "-b", str(binary)], capture_output=True, text=True,
+                                check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as error:
+        return unavailable("binary architecture check", str(error))
+    report["binary_type"] = result.stdout.strip()
+    if "Mach-O" not in report["binary_type"] or not re.search(r"\barm64\b", report["binary_type"]):
+        return unavailable("binary architecture check", "The pinned Writer executable needs a native arm64 slice")
+    return {**report, "status": "ready"}
+
+
+def prepare_docm_baseline(job, plain, macro):
+    from test_docx_rust_layout import TYPES, fixed_package, members
+
+    default_opc = docm_with_default_opc_namespaces(macro)
+    if sha256(default_opc).hexdigest() != DEFAULT_OPC_DOCM_SHA256:
+        raise ValueError("The default OPC control no longer matches the recorded Writer evidence")
+
+    # Preserve the XML declaration, whitespace and other package parts from the original.
+    parts = members(macro)
+    parts[TYPES] = re.sub(rb"(</?)ns0:", rb"\1", parts[TYPES]).replace(b"xmlns:ns0=", b"xmlns=", 1)
+    namespace_only = fixed_package(parts)
+
+    control = stage_source(job, "inputs/docm-preview/plain.docx", plain)
+    opc = register_original(job, "inputs/docm-preview/default-opc.docm", "DOCM Preview QA · default OPC", default_opc)
+    types = register_original(job, "inputs/docm-preview/types-default-namespace.docm",
+                              "DOCM Preview QA · content types namespace", namespace_only)
+    return {
+        "docx_control": {"file": control.relative_to(job).as_posix(), "sha256": sha256(plain).hexdigest()},
+        "docm_opc_control": opc,
+        "docm_types_namespace_control": types,
+        "writer_version": PINNED_WRITER_VERSION,
+        "writer_build": PINNED_WRITER_BUILD,
+        "writer_preflight": preflight_pinned_writer(job),
+        "samples": 3,
+        "input_recipe": "qa/vm/README.md#docm-pinned-writer-baseline",
+    }
+
+
 def prepare_docm(job, requested):
     from desktop_link import desktop_url, document_path
     from test_docx_rust_layout import (
@@ -272,6 +364,8 @@ def prepare_docm(job, requested):
 
     plain = keep_next_fixture()
     macro = macro_document(plain)
+    if DOCM_BASELINE in requested and sha256(macro).hexdigest() != ORIGINAL_DOCM_SHA256:
+        raise ValueError("The original DOCM no longer matches the recorded Writer evidence")
     initial = register_original(job, "inputs/docm-preview/macro.docm", "DOCM Preview QA · macro", macro)
     doc, base = initial["document_id"], initial["base_version_id"]
     version_path = document_path(doc, branch="main", version=base)
@@ -311,17 +405,9 @@ def prepare_docm(job, requested):
                              "download_screenshot": f"{output}/browser-download.png",
                              "input_recipe": "qa/vm/README.md#docm-browser-preview-and-download"}
     if DOCM_BASELINE in requested:
-        control = stage_source(job, "inputs/docm-preview/plain.docx", plain)
-        opc = register_original(job, "inputs/docm-preview/default-opc.docm", "DOCM Preview QA · default OPC",
-                                docm_with_default_opc_namespaces(macro))
         entries[DOCM_BASELINE] = {
-            **shared, "expected_page_lines": page_lines,
-            "docx_control": {"file": control.relative_to(job).as_posix(), "sha256": sha256(plain).hexdigest()},
-            "docm_opc_control": opc,
-            "writer_version": "LibreOfficeDev 26.8.0.0.alpha0",
-            "writer_build": "2c87e51eeaa2b413ff4ae097b2705eea1995d8e5", "samples": 3,
+            **shared, **prepare_docm_baseline(job, plain, macro), "expected_page_lines": page_lines,
             "evidence": f"{output}/writer-baseline.json",
-            "input_recipe": "qa/vm/README.md#docm-pinned-writer-baseline",
         }
     return entries
 
@@ -436,7 +522,7 @@ def main():
     from store import initialize
 
     initialize()
-    cases = prepare_tracking(job)
+    cases = {} if requested == {DOCM_BASELINE} else prepare_tracking(job)
     if not requested or requested.intersection(SHARED_CASES):
         cases.update(prepare_shared(job, requested))
     if not requested or TABLE_EXPORT in requested:
