@@ -453,7 +453,8 @@ class HangulRangePreservationTests(unittest.TestCase):
                 for glyph_boxes in (old_boxes, new_boxes):
                     self.assertEqual([i for i in range(first, last) if i in glyph_boxes], indices)
                 dx = (new_boxes[first][0] - old_boxes[first][0]) * width
-                dy = (baseline(new_lines) - baseline(old_lines)) * height
+                old_baseline, new_baseline = map(baseline, (old_lines, new_lines))
+                dy = (new_baseline - old_baseline) * height
                 self.assertGreater(dy, 1)
                 boxes = [old_boxes[i] for i in indices]
                 for i in indices:
@@ -478,7 +479,8 @@ class HangulRangePreservationTests(unittest.TestCase):
                     (rgb, mask_delta, mask_union), glyph_y = wrapped_suffix_differences(
                         old_crop, after, roi, round(dx), dy,
                     )
-                    registration = (f" nominal crop={roi} -> {moved}, glyph dy={glyph_y}, underline dy={round(dy)},"
+                    registration = (f" baseline y={old_baseline * height:.2f}->{new_baseline * height:.2f},"
+                                    f" nominal crop={roi} -> {moved}, glyph dy={glyph_y}, underline dy={round(dy)},"
                                     f" nominal RGB/ink={raw_rgb / old_ink:.6f},")
                 rgb_error = rgb / old_ink
                 mask_error = mask_delta / mask_union
