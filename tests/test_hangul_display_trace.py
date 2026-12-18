@@ -64,7 +64,7 @@ class HangulDisplayTraceTest(unittest.TestCase):
 
     def test_failure_reason_distinguishes_acquisition_and_callback(self):
         for reason in (
-            "drawable-unavailable", "drawable-mismatch", "drawable-not-presented",
+            "drawable-unavailable", "drawable-mismatch", "render-pass-unconfirmed", "drawable-not-presented",
             "invalid-presentation-time", "invalid-drawable-result", "presentation-time-unavailable",
         ):
             with self.subTest(reason=reason):

@@ -2498,9 +2498,10 @@
       ],
       "expected_target": "Enter 뒤 기대 본문과 커서가 실제로 표시되고 관측 구간에 누락, 혼합 리비전, 표시 실패가 없음",
       "expected_unchanged_neighbor": "일반 실행의 편집 동작과 기존 저장·재열기·보호 페이지 증거",
-      "evidence": ["후보 SHA와 Mac 실행 정보", "형식별 닫힌 drawable 관측 파일과 판정", "drawable 획득·식별 실패, 미표시, 무효·역전 시각, 누락 구분"],
+      "evidence": ["후보 SHA와 Mac 실행 정보", "형식별 닫힌 drawable 관측 파일과 판정", "drawable 획득·식별 실패, 렌더 패스 확인 실패, Metal 시각 0, 무효·역전 시각, 누락 구분"],
       "source_evidence": [
         "apps/desktop/native/src/hangul_display_qa.m",
+        "apps/desktop/native/src/hangul_display_qa.rs",
         "apps/desktop/native/src/presentation.rs",
         "docs/qa/hangul-display-completion.md"
       ],

@@ -3,14 +3,17 @@
 use eframe::{egui, egui_wgpu};
 use serde_json::{Value, json};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     env,
     ffi::c_void,
     fs::File,
     io::{self, Write},
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const ENV: &str = "GITDOC_HANGUL_DISPLAY_QA";
@@ -22,6 +25,12 @@ const MAX_BODY_REVISION: u64 = (1 << 20) - 1;
 struct Revisions {
     body: u64,
     cursor: u64,
+}
+
+#[derive(Default)]
+struct PreparedFrame {
+    revisions: Revisions,
+    pass_seen: Option<Arc<AtomicBool>>,
 }
 
 // Matches GitDocDrawableResult in hangul_display_qa.m.
@@ -43,6 +52,7 @@ struct Session {
     observation: Observation,
     // Every layer has its own counter, including layers that haven't painted yet.
     surfaces: BTreeMap<u64, u64>,
+    pending_paints: BTreeMap<(u64, u64), Arc<AtomicBool>>,
 }
 
 impl Session {
@@ -57,6 +67,7 @@ impl Session {
             return;
         }
         self.observation = Observation::Ended;
+        self.pending_paints.clear();
         let surfaces = self.surfaces.clone();
         for (surface, last_frame) in surfaces.into_iter().filter(|&(_, last)| last > 0) {
             self.write(json!({
@@ -71,7 +82,7 @@ static SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
 
 thread_local! {
     static COLLECT_PAINT: Cell<bool> = const { Cell::new(false) };
-    static PREPARED: Cell<Option<Revisions>> = const { Cell::new(None) };
+    static PREPARED: RefCell<Option<PreparedFrame>> = const { RefCell::new(None) };
 }
 
 unsafe extern "C" {
@@ -109,6 +120,7 @@ pub(crate) fn configure(
             document,
             observation: Observation::Waiting,
             surfaces: BTreeMap::new(),
+            pending_paints: BTreeMap::new(),
         }))
         .map_err(|_| io::Error::other("Hangul display QA already configured"))?;
 
@@ -141,7 +153,7 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn begin_pass(ctx: &egui::Context, document: i64) {
-    PREPARED.set(None);
+    PREPARED.with(|prepared| *prepared.borrow_mut() = None);
     COLLECT_PAINT.set(false);
     let Some(session) = SESSION.get() else { return };
     let mut session = session.lock().unwrap();
@@ -189,7 +201,10 @@ impl FramePaint {
         let revisions = Arc::new(Mutex::new(Revisions { body, cursor: 0 }));
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            PreparedPaint(Arc::clone(&revisions)),
+            PreparedPaint {
+                revisions: Arc::clone(&revisions),
+                pass_seen: Mutex::new(None),
+            },
         ));
         Some(Self(revisions))
     }
@@ -255,7 +270,10 @@ pub(crate) fn has_visible_shape(painter: &egui::Painter, start: usize) -> bool {
     })
 }
 
-struct PreparedPaint(Arc<Mutex<Revisions>>);
+struct PreparedPaint {
+    revisions: Arc<Mutex<Revisions>>,
+    pass_seen: Mutex<Option<Arc<AtomicBool>>>,
+}
 
 impl egui_wgpu::CallbackTrait for PreparedPaint {
     fn prepare(
@@ -268,12 +286,19 @@ impl egui_wgpu::CallbackTrait for PreparedPaint {
     ) -> Vec<wgpu::CommandBuffer> {
         // egui-wgpu prepares the final tessellated primitives before acquiring
         // their surface texture. A discarded layout pass cannot reach here.
-        let revisions = *self.0.lock().unwrap();
+        let revisions = *self.revisions.lock().unwrap();
+        let pass_seen = Arc::new(AtomicBool::new(false));
+        *self.pass_seen.lock().unwrap() = Some(Arc::clone(&pass_seen));
         PREPARED.with(|prepared| {
-            let previous = prepared.replace(Some(revisions));
-            if previous.is_some() {
+            let mut prepared = prepared.borrow_mut();
+            if prepared.is_some() {
                 // The synthetic case expects one active body canvas per drawable.
-                prepared.set(Some(Revisions::default()));
+                *prepared = Some(PreparedFrame::default());
+            } else {
+                *prepared = Some(PreparedFrame {
+                    revisions,
+                    pass_seen: Some(pass_seen),
+                });
             }
         });
         Vec::new()
@@ -285,6 +310,11 @@ impl egui_wgpu::CallbackTrait for PreparedPaint {
         _render_pass: &mut wgpu::RenderPass<'static>,
         _resources: &egui_wgpu::CallbackResources,
     ) {
+        // This marker runs inside the render pass, after drawable acquisition.
+        // The drawable callback still determines whether the frame was shown.
+        if let Some(pass_seen) = self.pass_seen.lock().unwrap().take() {
+            pass_seen.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -305,7 +335,8 @@ fn revisions_json(revisions: Revisions) -> (Option<u64>, Option<u64>) {
 
 #[unsafe(no_mangle)]
 extern "C" fn gitdoc_hangul_display_attempt(surface: u64, revisions: &mut Revisions) -> u64 {
-    *revisions = PREPARED.take().unwrap_or_default();
+    let prepared = PREPARED.with(RefCell::take).unwrap_or_default();
+    *revisions = prepared.revisions;
     let mut session = SESSION.get().unwrap().lock().unwrap();
     if session.observation != Observation::Recording {
         return 0;
@@ -313,6 +344,9 @@ extern "C" fn gitdoc_hangul_display_attempt(surface: u64, revisions: &mut Revisi
     let last = session.surfaces.get_mut(&surface).unwrap();
     *last += 1;
     let frame = *last;
+    if let Some(pass_seen) = prepared.pass_seen {
+        session.pending_paints.insert((surface, frame), pass_seen);
+    }
     let (body, cursor) = revisions_json(*revisions);
     session.write(json!({
         "name": "hangul_display_attempt", "surface": surface, "frame": frame,
@@ -333,13 +367,20 @@ extern "C" fn gitdoc_hangul_display_result(
     if session.observation != Observation::Recording {
         return;
     }
+    let pass_seen = session
+        .pending_paints
+        .remove(&(surface, frame))
+        .is_some_and(|pass_seen| pass_seen.load(Ordering::Acquire));
     let (timestamp, failure_reason) = match (drawable_result, presented_time) {
         (DRAWABLE_UNAVAILABLE, _) => (None, Some("drawable-unavailable")),
         (DRAWABLE_MISMATCH, _) => (None, Some("drawable-mismatch")),
+        (DRAWABLE_CALLBACK, time) if !time.is_finite() || time < 0.0 => {
+            (None, Some("invalid-presentation-time"))
+        }
+        (DRAWABLE_CALLBACK, _) if !pass_seen => (None, Some("render-pass-unconfirmed")),
         // Metal uses zero for a drawable that has not been presented or was dropped.
         (DRAWABLE_CALLBACK, time) if time == 0.0 => (None, Some("drawable-not-presented")),
-        (DRAWABLE_CALLBACK, time) if time.is_finite() && time > 0.0 => (Some(time), None),
-        (DRAWABLE_CALLBACK, _) => (None, Some("invalid-presentation-time")),
+        (DRAWABLE_CALLBACK, time) => (Some(time), None),
         _ => (None, Some("invalid-drawable-result")),
     };
     let (body, cursor) = revisions_json(revisions);

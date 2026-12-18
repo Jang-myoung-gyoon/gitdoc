@@ -15,6 +15,8 @@
 
 합성 QA에서만 winit의 실제 AppKit 편집 뷰에 `CAMetalLayer` 하위 클래스를 설치한다. wgpu Metal 백엔드는 NSView에 명시된 이 backing layer를 사용한다. 최종 egui paint job 준비 단계에서 본문과 커서 리비전을 넘기고, 레이어의 `nextDrawable` 호출에서 표면마다 시도 번호를 먼저 발급한다. 레이어는 wgpu가 그대로 렌더·표시할 drawable에 `addPresentedHandler`를 등록한 뒤 반환한다. 획득한 drawable의 레이어와 콜백의 객체 주소·`drawableID`로 해당 시도를 확인한다. 주소와 drawable ID는 파일에 기록하지 않는다. 콜백의 양의 유한한 `presentedTime`은 화면에 표시된 호스트 시각(초)이다. 문서 상태는 콜백에서 다시 읽지 않는다. [Apple 표시 핸들러](https://developer.apple.com/documentation/metal/mtldrawable/addpresentedhandler(_:)), [Apple 표시 시각](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime?changes=_5)
 
+준비한 paint job의 진단 콜백이 drawable을 획득한 뒤 같은 egui 렌더 패스 안에서 실행됐는지도 시도별로 확인한다. 표시 콜백은 준비 단계에서 고정한 리비전과 이 렌더 패스 확인을 사용한다. 렌더 패스 확인은 리비전과 drawable의 연결을 검증한다. 화면 표시 증거는 해당 drawable의 Metal 시각에서 얻는다.
+
 `body_revision`은 편집기에서 설치한 네이티브 본문 영상의 순번 `epoch`와, 실제 화면 텍스처를 만든 draft request의 `generation`을 `(epoch << 10) | generation`으로 묶는다. 페이지 설치 순번은 1부터 시작한다. 해당 페이지의 기준 영상이면 generation은 0이다. 초안 generation은 편집기의 요청 순번이며 superseded 요청으로 인해 건너뛸 수 있다. QA는 후보 소스의 페이지·초안 전이와 합성 입력 순서를 대조해 예상 원천을 정한다.
 
 `cursor_revision`은 실제 커서·선택을 그린 좌표 원천과 화면에 매핑한 입력 범위에서 계산한다.
@@ -40,19 +42,22 @@ Affinity 비트는 실제 커서 그리기 경로가 받은 값을 보존한다.
 | `hangul_display_result` | 시도와 같은 필드, `result`, `presented_time`, `failure_reason` |
 | `hangul_display_end` | `surface`, `first_frame`, `last_frame` |
 
-콜백에서 확인한 경우 `result=presented`, 플랫폼 시각, `failure_reason=null`을 기록한다. 실패는 `result=failed`이고 시각은 `null`이다. 판독기는 다음 실패 원인을 구분한다.
+해당 렌더 패스를 확인했고 같은 drawable의 콜백에서 양의 유한한 시각을 받은 경우 `result=presented`, 플랫폼 시각, `failure_reason=null`을 기록한다. 실패는 `result=failed`이고 시각은 `null`이다. 판독기는 다음 실패 원인을 구분한다.
 
 | `failure_reason` | Metal 관측 |
 | --- | --- |
 | `drawable-unavailable` | 레이어가 drawable을 반환하지 않음 |
 | `drawable-mismatch` | drawable의 레이어 또는 콜백 객체가 해당 시도의 drawable과 다름 |
-| `drawable-not-presented` | Metal의 시각이 0으로 표시되지 않았거나 건너뛴 프레임 |
+| `render-pass-unconfirmed` | Metal 콜백 시점에 해당 시도의 편집기 렌더 패스 확인이 없음 |
+| `drawable-not-presented` | 렌더 패스를 확인했고 Metal 시각이 0임. Metal은 미표시나 건너뛴 프레임에 0을 반환함 |
 | `invalid-presentation-time` | 시각이 음수이거나 유한하지 않음 |
 | `invalid-drawable-result` | 지원하지 않는 네이티브 결과 코드 |
 
 판독기는 이전 후보의 `presentation-time-unavailable`을 그대로 읽고, 실패 원인 필드가 없는 이전 기록에는 `display-failed`를 적용한다. 종료 경계까지 결과가 도착하지 않은 시도는 누락으로 분류한다. 관측 종료 레코드는 표면별 마지막 시도를 포함한다. 타이머, VNC 표본, GPU 명령 완료, 큐 제출, CPU paint 및 기존 `*_next_frame` 타이밍 이벤트는 판정에 사용하지 않는다.
 
-후보 `6416e71fd59f74015b72f105f2d4966161911829`의 임대 VM에서 414건 모두 실패로 기록됐다. 후보 `d6c96818cd308f741d076eeb6ad86d3ec1352f9f`의 임대 VM에서는 5회에 걸친 322건이 모두 `presentation-time-unavailable`이었다. 당시 기록에서는 Metal의 0과 잘못된 시각 값을 구분할 수 없다. 재검증에서는 먼저 새 실패 원인을 집계한다. 같은 결과가 이어지면 그래프의 승인된 실제 디스플레이 macOS 세션에서 같은 후보와 합성 입력을 실행해 대조한다. 양의 유한한 시각과 독립 기대 쌍을 모두 확인한 실행만 프레임 전제 충족으로 기록한다.
+후보 `6416e71fd59f74015b72f105f2d4966161911829`의 임대 VM에서 414건 모두 실패로 기록됐다. 후보 `d6c96818cd308f741d076eeb6ad86d3ec1352f9f`에서는 322건이 모두 `presentation-time-unavailable`이었다. 후보 `6aea93848ce1eb9a4c6346d81a73de131f59e08b`에서는 8회에 걸쳐 같은 drawable의 Metal 콜백 547건을 모두 받았고 시각은 전부 0이었다. 이 후보까지의 기록에는 렌더 패스 확인이 없었다.
+
+QA 준비 저장소에서는 새 결과와 함께 호스트·게스트 macOS 버전, 실제 또는 가상 디스플레이, 앱의 전면·가시 상태를 실행 메타데이터에 남긴다. 승인된 실제 디스플레이 macOS 세션에서 동일 후보와 합성 입력을 실행해 VM 결과와 대조한다. 환경 자체의 표시 시각을 진단할 때는 문서를 열지 않는 작은 AppKit/Metal 창에 합성 색상을 그리고, 같은 큐에서 렌더 커밋 뒤 별도 명령 버퍼로 같은 drawable을 표시하는 대조 실험을 한다. 이 실험의 콜백 수와 양의 시각 수는 환경 진단으로 기록한다. 편집 창 수용 판정에는 닫힌 편집 창 JSONL과 독립 기대 쌍을 사용한다.
 
 QA 준비 저장소의 관측 스크립트는 `qa/vm/hangul_display_check.py TRACE.jsonl PHASES.json`을 실행한다. `PHASES.json`의 `surfaces`는 표면 번호 문자열을 조작 구간 목록에 매핑한다. 구간마다 `first_frame`, `last_frame`, `allowed`를 주고, 실제 표시가 필수인 쌍은 `required`에 적는다. 같은 표면에서 Enter 앞뒤의 필수 조작 구간에 각각 `stage: "before-enter"`, `stage: "after-enter"`를 지정한다. 두 구간에 실제 커서가 있고 필수 본문 리비전도 달라야 한다. 예를 들어 첫 본문 리비전이 1024이고, 첫 문단의 위치 0에서 두 affinity 플래그가 꺼져 있다면 다음처럼 계획의 한 구간을 적을 수 있다.
 

@@ -116,7 +116,7 @@ def _display_result(event):
             return "display-failed"
         reason = event["failure_reason"]
         if reason in (
-            "drawable-unavailable", "drawable-mismatch", "drawable-not-presented",
+            "drawable-unavailable", "drawable-mismatch", "render-pass-unconfirmed", "drawable-not-presented",
             "invalid-presentation-time", "invalid-drawable-result", "presentation-time-unavailable",
         ):
             return reason
