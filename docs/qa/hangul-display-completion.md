@@ -1,6 +1,6 @@
 # macOS 한글 편집 표시 완료 관측
 
-검사 이름은 `editor.hangul.macos-display-completion`이다. 한글 Enter 검증 카드 `d8c4adb1-ef65-5bcf-84d9-734aebef5939`의 프레임 전제에 연결한다. 이번 검토의 기준 제품 SHA는 `025c823fc923518562f0d7898012ef00cf337f9c`이며 선행 VM 근거는 `78fafbc8295396eadf2f4d33af6ccb03b50c8ae1`이다. 관측 결과에는 별도 검토 후보 SHA를 추가한다. PR #185와 기존 저장·재열기·보호 페이지 증거는 원래 카드에서 관리한다.
+검사 이름은 `editor.hangul.macos-display-completion`이다. 한글 Enter 검증 카드 `d8c4adb1-ef65-5bcf-84d9-734aebef5939`의 프레임 전제에 연결한다. 설계 단계에서 제공된 origin/main SHA는 `f267438e64d3f12b10bcf1fee92f799f2b26abd9`였다. 이 후보는 구현 브랜치에 병합된 origin/main `025c823fc923518562f0d7898012ef00cf337f9c`를 기준으로 한다. 두 SHA의 조상 관계와 영향 범위는 그래프 검증에서 대조한다. 선행 VM 근거는 `78fafbc8295396eadf2f4d33af6ccb03b50c8ae1`이다. 관측 결과에는 별도 검토 후보 SHA를 추가한다. PR #185와 기존 저장·재열기·보호 페이지 증거는 원래 카드에서 관리한다.
 
 ## QA 준비 저장소의 입력과 실행
 
