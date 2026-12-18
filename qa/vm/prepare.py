@@ -1,10 +1,13 @@
-"""Prepare synthetic PPT, DOCX, DOC and ODT inputs for a disposable VM job.
+"""Prepare synthetic document inputs for a disposable VM job.
 
 Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
 without a case list selects the PPT and DOCX cases. DOC body comparison and
 native save cases are selected by case ID or group.
 ODT body preview, PPT comparison and PPT fallback output guard are selected by case ID.
+HWP and HWPX paragraph-break cases are selected by case ID and use guest rhwp
+to reconstruct their inputs when needed. The HWP CLI case stages its conversion
+input so export and extraction run during case execution.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
 """
@@ -25,6 +28,7 @@ from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GR
 from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER, excluded_actions
 from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
+from hangul_paragraph_cases import CASES as HANGUL_CASES, prepare_case as prepare_hangul_case
 from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
 
 DOCX_CASES = {
@@ -81,9 +85,9 @@ def requested_cases(request):
 
 
 def select_cases(requested):
-    """Return the selected PPT, DOCX, DOC and ODT recipes in that order."""
+    """Return the selected PPT, DOCX, DOC, ODT and Hangul recipes."""
     if requested is None:
-        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], []
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], [], []
     ppt = requested.intersection(PPT_VM_CASES)
     docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
     doc = [case for case in DOC_CASES if case in requested]
@@ -94,9 +98,10 @@ def select_cases(requested):
         doc_save = list(DOC_SAVE_CASES)
     doc.extend(doc_save)
     odt = [case for case in ODT_CASES if case in requested]
-    if not (ppt or docx or doc or odt):
-        raise ValueError("The QA request contains no supported PPT, DOCX, DOC or ODT VM cases")
-    return ppt, docx, doc, odt
+    hangul = [case for case in HANGUL_CASES if case in requested]
+    if not (ppt or docx or doc or odt or hangul):
+        raise ValueError("The QA request contains no supported VM cases")
+    return ppt, docx, doc, odt, hangul
 
 
 def read_request(path):
@@ -169,7 +174,7 @@ def update_workspace(receipt, database):
 
 
 def prepare(job, request, candidate):
-    ppt, docx, doc, odt = select_cases(requested_cases(request))
+    ppt, docx, doc, odt, hangul = select_cases(requested_cases(request))
     manifest = job_path(job, "evidence/prepared-fixtures.json")
     database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
     identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
@@ -198,7 +203,8 @@ def prepare(job, request, candidate):
                     write_receipt(manifest, receipt)
     doc = [case for case in doc if case in DOC_CASES]
     odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
-    if not (ppt or pending or doc or doc_save or odt):
+    hangul = [case for case in hangul if receipt["cases"].get(case, {}).get("status") not in {"prepared", "passed"}]
+    if not (ppt or pending or doc or doc_save or odt or hangul):
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -237,6 +243,16 @@ def prepare(job, request, candidate):
         update_workspace(receipt, database)
         receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
         write_receipt(manifest, receipt)
+    if hangul:
+        store.initialize()
+        update_workspace(receipt, database)
+        receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        rhwp = guest_executable(job, "rhwp", "DOCVERS_RHWP")
+        if rhwp:
+            os.environ["DOCVERS_RHWP"] = rhwp
+        for case in hangul:
+            receipt["cases"][case] = prepare_hangul_case(store, job, job_path, case, rhwp)
+            write_receipt(manifest, receipt)
     if pending:
         prepare_docx(job, receipt, pending)
         update_workspace(receipt, database)
