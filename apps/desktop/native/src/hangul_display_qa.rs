@@ -24,6 +24,11 @@ struct Revisions {
     cursor: u64,
 }
 
+// Matches GitDocDrawableResult in hangul_display_qa.m.
+const DRAWABLE_UNAVAILABLE: u8 = 0;
+const DRAWABLE_MISMATCH: u8 = 1;
+const DRAWABLE_CALLBACK: u8 = 2;
+
 #[derive(PartialEq, Eq)]
 enum Observation {
     Waiting,
@@ -321,25 +326,28 @@ extern "C" fn gitdoc_hangul_display_result(
     surface: u64,
     frame: u64,
     revisions: Revisions,
-    from_callback: bool,
+    drawable_result: u8,
     presented_time: f64,
 ) {
     let mut session = SESSION.get().unwrap().lock().unwrap();
     if session.observation != Observation::Recording {
         return;
     }
-    let timestamp = (from_callback && presented_time.is_finite() && presented_time > 0.0)
-        .then_some(presented_time);
+    let (timestamp, failure_reason) = match (drawable_result, presented_time) {
+        (DRAWABLE_UNAVAILABLE, _) => (None, Some("drawable-unavailable")),
+        (DRAWABLE_MISMATCH, _) => (None, Some("drawable-mismatch")),
+        // Metal uses zero for a drawable that has not been presented or was dropped.
+        (DRAWABLE_CALLBACK, time) if time == 0.0 => (None, Some("drawable-not-presented")),
+        (DRAWABLE_CALLBACK, time) if time.is_finite() && time > 0.0 => (Some(time), None),
+        (DRAWABLE_CALLBACK, _) => (None, Some("invalid-presentation-time")),
+        _ => (None, Some("invalid-drawable-result")),
+    };
     let (body, cursor) = revisions_json(revisions);
     session.write(json!({
         "name": "hangul_display_result", "surface": surface, "frame": frame,
         "body_revision": body, "cursor_revision": cursor,
         "result": if timestamp.is_some() { "presented" } else { "failed" },
         "presented_time": timestamp,
-        "failure_reason": match (from_callback, timestamp) {
-            (_, Some(_)) => None,
-            (false, None) => Some("drawable-unavailable"),
-            (true, None) => Some("presentation-time-unavailable"),
-        },
+        "failure_reason": failure_reason,
     }));
 }

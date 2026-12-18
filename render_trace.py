@@ -115,7 +115,10 @@ def _display_result(event):
         if "failure_reason" not in event:
             return "display-failed"
         reason = event["failure_reason"]
-        if reason in ("drawable-unavailable", "presentation-time-unavailable"):
+        if reason in (
+            "drawable-unavailable", "drawable-mismatch", "drawable-not-presented",
+            "invalid-presentation-time", "invalid-drawable-result", "presentation-time-unavailable",
+        ):
             return reason
     raise ValueError("invalid platform display result")
 
@@ -208,7 +211,7 @@ def hangul_display_verdict(entries, expected):
             else:
                 if key not in attempts:
                     issue("result-before-attempt", surface, frame)
-                results.setdefault(key, []).append((pair, _display_result(event)))
+                results.setdefault(key, []).append((pair, _display_result(event), event["presented_time"]))
         except ValueError:
             issue("invalid-event", surface, frame)
 
@@ -224,6 +227,7 @@ def hangul_display_verdict(entries, expected):
         issue("missing-end", surface)
 
     presented = 0
+    last_presented_time = {}
     for surface, frame in sorted(keys):
         key = surface, frame
         want = allowed[key]
@@ -240,7 +244,7 @@ def hangul_display_verdict(entries, expected):
             issue(reason, surface, frame)
         elif len(observed) != 1:
             issue("duplicate-result", surface, frame)
-        for pair, outcome in observed:
+        for pair, outcome, _ in observed:
             if pair not in want:
                 issue("unexpected-presented-revisions", surface, frame)
             if submitted and pair != submitted[0]:
@@ -248,6 +252,13 @@ def hangul_display_verdict(entries, expected):
             if outcome != "presented":
                 issue(outcome, surface, frame)
         if key not in invalid_frames:
-            presented += 1
+            timestamp = observed[0][2]
+            # Callback delivery can be reordered. The platform's actual display
+            # times must still establish frame order on each surface.
+            if timestamp <= last_presented_time.get(surface, 0):
+                issue("presentation-time-out-of-order", surface, frame)
+            else:
+                last_presented_time[surface] = timestamp
+                presented += 1
 
     return {"status": "pass" if not errors else "fail", "presented": presented, "errors": errors}

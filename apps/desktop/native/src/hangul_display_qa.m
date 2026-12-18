@@ -1,6 +1,5 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
-#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct {
@@ -8,10 +7,16 @@ typedef struct {
     uint64_t cursor;
 } GitDocPaintRevisions;
 
+typedef NS_ENUM(uint8_t, GitDocDrawableResult) {
+    GitDocDrawableUnavailable = 0,
+    GitDocDrawableMismatch = 1,
+    GitDocDrawableCallback = 2,
+};
+
 extern uint64_t gitdoc_hangul_display_surface(void);
 extern uint64_t gitdoc_hangul_display_attempt(uint64_t surface, GitDocPaintRevisions *revisions);
 extern void gitdoc_hangul_display_result(uint64_t surface, uint64_t frame,
-                                         GitDocPaintRevisions revisions, bool from_callback,
+                                         GitDocPaintRevisions revisions, GitDocDrawableResult result,
                                          double presented_time);
 
 @interface GitDocQAMetalLayer : CAMetalLayer
@@ -26,12 +31,22 @@ extern void gitdoc_hangul_display_result(uint64_t surface, uint64_t frame,
     id<CAMetalDrawable> drawable = [super nextDrawable];
     if (frame != 0) {
         if (drawable == nil) {
-            gitdoc_hangul_display_result(surface, frame, revisions, false, 0.0);
+            gitdoc_hangul_display_result(surface, frame, revisions, GitDocDrawableUnavailable, 0.0);
+        } else if (drawable.layer != self) {
+            gitdoc_hangul_display_result(surface, frame, revisions, GitDocDrawableMismatch, 0.0);
         } else {
             // Return the same drawable to wgpu for rendering and presentation.
-            // The block owns only this attempt's immutable metadata.
+            // Capture identity without keeping the drawable alive in its own block.
+            const uintptr_t address = (uintptr_t)(__bridge const void *)drawable;
+            const NSUInteger drawableID = drawable.drawableID;
             [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
-                gitdoc_hangul_display_result(surface, frame, revisions, true, presented.presentedTime);
+                if ((uintptr_t)(__bridge const void *)presented != address
+                    || presented.drawableID != drawableID) {
+                    gitdoc_hangul_display_result(surface, frame, revisions, GitDocDrawableMismatch, 0.0);
+                    return;
+                }
+                gitdoc_hangul_display_result(surface, frame, revisions, GitDocDrawableCallback,
+                                             presented.presentedTime);
             }];
         }
     }

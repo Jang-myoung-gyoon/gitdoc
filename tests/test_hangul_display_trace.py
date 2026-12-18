@@ -12,7 +12,8 @@ END = "hangul_display_end"
 
 def frame_events(surface, frame, body, cursor):
     shared = dict(surface=surface, frame=frame, body_revision=body, cursor_revision=cursor)
-    return [dict(name=ATTEMPT, **shared), dict(name=RESULT, result="presented", presented_time=1.25, **shared)]
+    return [dict(name=ATTEMPT, **shared),
+            dict(name=RESULT, result="presented", presented_time=frame + 0.25, **shared)]
 
 
 def complete():
@@ -62,7 +63,10 @@ class HangulDisplayTraceTest(unittest.TestCase):
                 self.assert_issue(trace, "invalid-event", 2)
 
     def test_failure_reason_distinguishes_acquisition_and_callback(self):
-        for reason in ("drawable-unavailable", "presentation-time-unavailable"):
+        for reason in (
+            "drawable-unavailable", "drawable-mismatch", "drawable-not-presented",
+            "invalid-presentation-time", "invalid-drawable-result", "presentation-time-unavailable",
+        ):
             with self.subTest(reason=reason):
                 trace = complete()
                 trace[3]["failure_reason"] = reason
@@ -72,8 +76,15 @@ class HangulDisplayTraceTest(unittest.TestCase):
         trace = complete()
         trace[3].update(result="failed", presented_time=None, failure_reason="unexpected")
         self.assert_issue(trace, "invalid-event", 2)
-        trace[3].update(result="presented", presented_time=1.25, failure_reason=None)
+        trace[3].update(result="presented", presented_time=2.25, failure_reason=None)
         self.assertEqual(hangul_display_verdict(trace, EXPECTED)["status"], "pass")
+
+    def test_platform_times_must_order_frames_on_the_same_surface(self):
+        for timestamp in (1.25, 1.0):
+            with self.subTest(timestamp=timestamp):
+                trace = complete()
+                trace[3]["presented_time"] = timestamp
+                self.assert_issue(trace, "presentation-time-out-of-order", 2)
 
     def test_surface_b_result_cannot_cover_surface_a(self):
         trace = complete()
