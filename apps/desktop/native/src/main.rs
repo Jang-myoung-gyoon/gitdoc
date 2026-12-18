@@ -307,6 +307,12 @@ fn main() -> eframe::Result {
         let error = bridge::engine_command(&root, python, shared.as_deref()).exec();
         return Err(eframe::Error::AppCreation(Box::new(error)));
     }
+    // Synthetic QA control for Metal presentation times; it opens no document.
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    if env::args().nth(1).as_deref() == Some("--hangul-display-probe") {
+        return hangul_display_qa::probe()
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)));
+    }
     let setup = env::args()
         .nth(1)
         .map_or_else(|| Ok(Destination::default()), |arg| destination(&arg));

@@ -85,8 +85,59 @@ thread_local! {
     static PREPARED: RefCell<Option<PreparedFrame>> = const { RefCell::new(None) };
 }
 
+const PROBE_ENV: &str = "GITDOC_HANGUL_DISPLAY_PROBE";
+const PROBE_FRAMES: u32 = 120;
+
+// Matches GitDocProbeSummary in hangul_display_qa.m.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ProbeSummary {
+    frames: u32,
+    device: u32,
+    unavailable: u32,
+    callbacks: u32,
+    positive: u32,
+    zero: u32,
+    invalid: u32,
+    ordered: u32,
+    visible: u32,
+}
+
 unsafe extern "C" {
     fn gitdoc_hangul_display_new_layer() -> *mut c_void;
+    fn gitdoc_hangul_display_probe(frames: u32) -> ProbeSummary;
+}
+
+/// Runs the document-free Metal presentation control and writes one JSON line.
+/// The record holds only counts, so it can't carry document text or paths.
+pub(crate) fn probe() -> io::Result<()> {
+    let path = env::var_os(PROBE_ENV)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other(format!("{PROBE_ENV} must be an absolute JSONL path")))?;
+    let mut file = File::create_new(path)?;
+    let summary = unsafe { gitdoc_hangul_display_probe(PROBE_FRAMES) };
+    let passed = summary.device == 1
+        && summary.unavailable == 0
+        && summary.callbacks == summary.frames
+        && summary.positive == summary.frames
+        && summary.ordered == 1;
+    let event = json!({
+        "name": "hangul_display_probe",
+        "check": "editor.hangul.macos-display-completion",
+        "frames": summary.frames,
+        "metal_device": summary.device == 1,
+        "drawable_unavailable": summary.unavailable,
+        "presented_callbacks": summary.callbacks,
+        "positive_presented_time": summary.positive,
+        "zero_presented_time": summary.zero,
+        "invalid_presented_time": summary.invalid,
+        "strictly_increasing": summary.ordered == 1,
+        "window_visible": summary.visible == 1,
+        "result": if passed { "presented" } else { "failed" },
+    });
+    file.write_all(format!("{event}\n").as_bytes())?;
+    file.sync_all()
 }
 
 extern "C" fn new_layer() -> *mut c_void {

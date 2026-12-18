@@ -10,7 +10,7 @@ fn main() {
         && std::env::var_os("CARGO_FEATURE_HANGUL_DISPLAY_QA").is_some()
     {
         println!("cargo:rerun-if-changed=src/hangul_display_qa.m");
-        for framework in ["Metal", "QuartzCore"] {
+        for framework in ["AppKit", "Metal", "QuartzCore"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
         cc::Build::new()

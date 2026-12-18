@@ -55,9 +55,20 @@ Affinity 비트는 실제 커서 그리기 경로가 받은 값을 보존한다.
 
 판독기는 이전 후보의 `presentation-time-unavailable`을 그대로 읽고, 실패 원인 필드가 없는 이전 기록에는 `display-failed`를 적용한다. 종료 경계까지 결과가 도착하지 않은 시도는 누락으로 분류한다. 관측 종료 레코드는 표면별 마지막 시도를 포함한다. 타이머, VNC 표본, GPU 명령 완료, 큐 제출, CPU paint 및 기존 `*_next_frame` 타이밍 이벤트는 판정에 사용하지 않는다.
 
-후보 `6416e71fd59f74015b72f105f2d4966161911829`의 임대 VM에서 414건 모두 실패로 기록됐다. 후보 `d6c96818cd308f741d076eeb6ad86d3ec1352f9f`에서는 322건이 모두 `presentation-time-unavailable`이었다. 후보 `6aea93848ce1eb9a4c6346d81a73de131f59e08b`에서는 8회에 걸쳐 같은 drawable의 Metal 콜백 547건을 모두 받았고 시각은 전부 0이었다. 이 후보까지의 기록에는 렌더 패스 확인이 없었다.
+후보 `6416e71fd59f74015b72f105f2d4966161911829`의 임대 VM에서 414건 모두 실패로 기록됐다. 후보 `d6c96818cd308f741d076eeb6ad86d3ec1352f9f`에서는 322건이 모두 `presentation-time-unavailable`이었다. 후보 `6aea93848ce1eb9a4c6346d81a73de131f59e08b`에서는 8회에 걸쳐 같은 drawable의 Metal 콜백 547건을 모두 받았고 시각은 전부 0이었다. 이 후보까지의 기록에는 렌더 패스 확인이 없었다. 후보 `b8370139fb21e183ce66937dbddb4e84a5b9d22c`에서는 8회 모두 렌더 패스를 확인했고 Enter 전후 기대 리비전 쌍이 시도에 있었으며 F9 종료 경계도 갖춰졌다. 그러나 결과 476건이 모두 `drawable-not-presented`였다. 따라서 프레임 전제는 아직 충족되지 않았다.
 
-QA 준비 저장소에서는 새 결과와 함께 호스트·게스트 macOS 버전, 실제 또는 가상 디스플레이, 앱의 전면·가시 상태를 실행 메타데이터에 남긴다. 승인된 실제 디스플레이 macOS 세션에서 동일 후보와 합성 입력을 실행해 VM 결과와 대조한다. 환경 자체의 표시 시각을 진단할 때는 문서를 열지 않는 작은 AppKit/Metal 창에 합성 색상을 그리고, 같은 큐에서 렌더 커밋 뒤 별도 명령 버퍼로 같은 drawable을 표시하는 대조 실험을 한다. 이 실험의 콜백 수와 양의 시각 수는 환경 진단으로 기록한다. 편집 창 수용 판정에는 닫힌 편집 창 JSONL과 독립 기대 쌍을 사용한다.
+## 환경 대조 실험
+
+같은 QA 빌드는 문서를 열지 않는 대조 실험을 제공한다. `GITDOC_HANGUL_DISPLAY_PROBE`에 아직 없는 JSONL 절대 경로를 넣고 `gitdoc-desktop --hangul-display-probe`를 실행한다. 이 모드는 DB, 브리지, 문서를 사용하지 않는다. 편집 창처럼 layer-backed AppKit 뷰의 backing layer로 `CAMetalLayer`를 만들고, 합성 색상 120프레임을 그린다. 렌더 명령 버퍼를 커밋한 뒤 wgpu처럼 별도 명령 버퍼로 같은 drawable을 표시하고, 표시 전에 `addPresentedHandler`를 등록한다. 수집 기한은 대기 시간의 상한일 뿐이며, 도착하지 않은 콜백은 성공으로 세지 않는다.
+
+결과는 `name=hangul_display_probe` 한 줄이다. 필드는 `check`, `frames`, `metal_device`, `drawable_unavailable`, `presented_callbacks`, `positive_presented_time`, `zero_presented_time`, `invalid_presented_time`, `strictly_increasing`, `window_visible`, `result`다. 모든 프레임에 콜백이 오고, 시각이 모두 양수이며 엄격히 증가할 때만 `result=presented`다. 해석은 다음과 같다.
+
+- 대조 실험이 `failed`이고 양의 시각이 0건이면, 그 macOS 세션은 창 표시 시각을 보고하지 않는 환경이다. 편집 창의 `drawable-not-presented`도 제품 결함으로 판정하지 않고 환경 미검증으로 기록한다. 이때는 수용 조건을 낮추거나 다른 신호로 대체하지 않는다. 승인된 실제 디스플레이 macOS 세션에서 대조 실험과 편집 창 수용 검사를 다시 실행한다.
+- 대조 실험이 `presented`인데 편집 창 결과가 `drawable-not-presented`이면, 같은 세션에서 eframe·wgpu 표시 경로의 결함이다. 제품 결함으로 보고한다.
+
+대조 실험 결과는 편집 창 수용 판정에 쓰지 않는다. 환경 진단으로만 기록하며, 편집 창 JSONL과 같은 실행 묶음에 넣는다.
+
+QA 준비 저장소에서는 새 결과와 함께 호스트·게스트 macOS 버전, 실제 또는 가상 디스플레이, 앱의 전면·가시 상태를 실행 메타데이터에 남긴다. 편집 창 검사 직전과 직후에 같은 세션에서 대조 실험을 실행한다. 편집 창 수용 판정에는 닫힌 편집 창 JSONL과 독립 기대 쌍을 사용한다.
 
 QA 준비 저장소의 관측 스크립트는 `qa/vm/hangul_display_check.py TRACE.jsonl PHASES.json`을 실행한다. `PHASES.json`의 `surfaces`는 표면 번호 문자열을 조작 구간 목록에 매핑한다. 구간마다 `first_frame`, `last_frame`, `allowed`를 주고, 실제 표시가 필수인 쌍은 `required`에 적는다. 같은 표면에서 Enter 앞뒤의 필수 조작 구간에 각각 `stage: "before-enter"`, `stage: "after-enter"`를 지정한다. 두 구간에 실제 커서가 있고 필수 본문 리비전도 달라야 한다. 예를 들어 첫 본문 리비전이 1024이고, 첫 문단의 위치 0에서 두 affinity 플래그가 꺼져 있다면 다음처럼 계획의 한 구간을 적을 수 있다.
 
