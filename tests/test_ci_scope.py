@@ -158,8 +158,9 @@ class CIScopeTests(unittest.TestCase):
         timing_step = "Measure full Python product discovery before and after separation"
         timing = job.split(f"      - name: {timing_step}\n", 1)[1].split("      - name:", 1)[0]
         self.assertIn("id: product-timing", timing)
-        self.assertIn('qa/perf/measure_engine_separation.py --repeats 9 --output "$evidence/timings.json"',
-                      workflow_step_script(job, timing_step))
+        timing_command = workflow_step_script(job, timing_step)
+        self.assertIn("qa/perf/measure_engine_separation.py --prepare-pdf-helper", timing_command)
+        self.assertIn('--repeats 9 --output "$evidence/timings.json"', timing_command)
         self.assertIn("if: ${{ always() && steps.product-timing.outcome != 'skipped' }}", job)
         self.assertIn("name: product-discovery-timing", job)
         self.assertIn("path: ${{ runner.temp }}/product-timing/", job)

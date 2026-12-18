@@ -226,7 +226,8 @@ jobs:
           # Keep the same installed interpreter and converters for both trees.
           # Only the archived historical suite can invoke rhwp and SQLite.
           export DOCVERS_SOFFICE=/usr/bin/soffice
-          python -B qa/perf/measure_engine_separation.py --repeats 9 --output "$evidence/timings.json"
+          python -B qa/perf/measure_engine_separation.py --prepare-pdf-helper \
+            --repeats 9 --output "$evidence/timings.json"
       - name: Upload product discovery timing and raw logs
         if: ${{ always() && steps.product-timing.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4

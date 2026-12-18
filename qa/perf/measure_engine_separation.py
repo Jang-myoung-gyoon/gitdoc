@@ -1,6 +1,7 @@
 """Measure the historical and guarded Python suites on the same machine."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -23,9 +24,23 @@ CUSTOM_FIXTURES = (
     "GITDOC_CONTRACT_ENGINE", "GITDOC_CONTRACT_PYTHON", "GITDOC_CONTRACT_RECORD",
     "GITDOC_FORMAT_BASELINE", "GITDOC_REVISION_BASELINE",
 )
+PDF_HELPER_MANIFEST = Path("apps/desktop/native/Cargo.toml")
+PDF_HELPER_OVERRIDES = ("CARGO_TARGET_DIR", "DOCVERS_PDF_EDITOR", "DOCVERS_DOCX_LAYOUT")
 
 
-def trial(profile, source, workspace, selection, log):
+def prepare_pdf_helper(source, log):
+    manifest = source / PDF_HELPER_MANIFEST
+    target = manifest.parent / "target"
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
+    binary = target / "debug" / ("gitdoc-pdf.exe" if os.name == "nt" else "gitdoc-pdf")
+    with log.open("w", encoding="utf-8") as stream:
+        subprocess.run(["cargo", "build", "--locked", "--manifest-path", str(manifest), "--bin", "gitdoc-pdf"],
+                       cwd=source, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
+    with binary.open("rb") as stream:
+        return {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(), "log": log.name}
+
+
+def trial(profile, source, workspace, selection, log, prepared_pdf=False):
     home = workspace / "home"
     home.mkdir(parents=True)
     data = workspace / "data"
@@ -40,6 +55,9 @@ def trial(profile, source, workspace, selection, log):
                DOCVERS_DB=str(data / "synthetic.sqlite3"), DOCVERS_QA_ARTIFACTS=str(workspace / "artifacts"))
     for variable in CUSTOM_FIXTURES:
         env.pop(variable, None)
+    if prepared_pdf:
+        for variable in PDF_HELPER_OVERRIDES:
+            env.pop(variable, None)
     (workspace / "artifacts").mkdir()
     evidence = workspace / "audit.json"
     command = [sys.executable, "-B"]
@@ -75,6 +93,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=9)
+    parser.add_argument("--prepare-pdf-helper", action="store_true",
+                        help="build each revision's locked PDF/DOCX helper before timing")
     parser.add_argument("selection", nargs=argparse.REMAINDER, help="optional unittest discovery filters after --")
     args = parser.parse_args()
     if args.repeats < 1:
@@ -90,10 +110,18 @@ def main():
         "repeats": args.repeats,
         "cache": "Fresh Python bytecode, home, application cache and synthetic DB paths per trial. OS file cache retained.",
         "measurement": "Sequential alternating trial order. Process start through exit. Nearest-rank percentiles in seconds.",
+        "suite_scope": {"before": "Historical discovery includes its SQLite and rhwp calls.",
+                        "after": "Guarded product discovery. Isolated engine contracts run separately."},
+        "pdf_helpers": {},
         "profiles": profiles,
     }
     logs = Path(tempfile.mkdtemp(prefix=f"{args.output.stem}-logs-", dir=args.output.parent))
     report["logs_directory"] = logs.name
+
+    def write_report():
+        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    write_report()
     with tempfile.TemporaryDirectory(prefix="gitdoc-perf-") as directory:
         root = Path(directory).resolve()
         baseline = root / "baseline"
@@ -102,17 +130,29 @@ def main():
         subprocess.run(["git", "archive", "--output", str(archive), BASELINE], cwd=ROOT, check=True)
         with tarfile.open(archive) as packed:
             packed.extractall(baseline, filter="data")
+        sources = {"before": baseline, "after": ROOT}
+        if args.prepare_pdf_helper:
+            for profile, source in sources.items():
+                log = logs / f"{profile}-pdf-helper.log"
+                try:
+                    report["pdf_helpers"][profile] = prepare_pdf_helper(source, log)
+                except (OSError, subprocess.CalledProcessError) as error:
+                    report["pdf_helpers"][profile] = {"log": log.name, "error": str(error)}
+                    write_report()
+                    print(f"{profile} PDF helper preparation failed. See {log}", file=sys.stderr)
+                    return 1
+                write_report()
         for index in range(args.repeats):
             order = ("before", "after") if index % 2 == 0 else ("after", "before")
             for profile in order:
-                source = baseline if profile == "before" else ROOT
                 run = f"{profile}-{index + 1}"
-                sample = trial(profile, source, root / run, selection, logs / f"{run}.log")
+                sample = trial(profile, sources[profile], root / run, selection, logs / f"{run}.log",
+                               prepared_pdf=args.prepare_pdf_helper)
                 profiles[profile].append({"trial": index + 1, **sample})
                 print(f"{profile} trial {index + 1}: {sample['seconds']:.3f}s, exit {sample['exit']}", flush=True)
                 report["percentiles"] = {name: aggregate(samples) for name, samples in profiles.items()
                                          if len(samples) == args.repeats}
-                args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                write_report()
     return int(not all(sample["passed"] for samples in profiles.values() for sample in samples))
 
 
