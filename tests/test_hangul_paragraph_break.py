@@ -3,6 +3,7 @@
 import io
 from pathlib import Path
 from subprocess import CalledProcessError
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -23,7 +24,7 @@ SECTION = "Contents/section0.xml"
 SECTION_TAG = "{http://www.hancom.co.kr/hwpml/2011/section}sec"
 
 
-def package(paragraphs, *, para_styles=("0",)):
+def package(paragraphs, *, para_styles=("0",), following_sections=()):
     """Synthetic HWPX: each paragraph is (paraPrIDRef, [(charPrIDRef, text-with-\\n), ...])."""
     header = etree.Element(HH + "head")
     references = etree.SubElement(header, HH + "refList")
@@ -37,18 +38,21 @@ def package(paragraphs, *, para_styles=("0",)):
     for ident in para_styles:
         style = etree.SubElement(paragraph_styles, HH + "paraPr", id=ident)
         etree.SubElement(style, HH + "align", horizontal="CENTER" if ident == "1" else "LEFT")
-    root = etree.Element(SECTION_TAG)
-    for index, (para_style, runs) in enumerate(paragraphs):
-        paragraph = etree.SubElement(root, HANGUL + "p", id=str(index), paraPrIDRef=para_style, styleIDRef="0")
-        for char_style, value in runs:
-            run = etree.SubElement(paragraph, HANGUL + "run", charPrIDRef=char_style)
-            if value is not None:
-                set_text_with_breaks(etree.SubElement(run, HANGUL + "t"), value)
     output = io.BytesIO()
     with ZipFile(output, "w") as archive:
         archive.writestr("mimetype", "application/hwp+zip")
+        archive.writestr("Contents/content.hpf", "<package/>")
         archive.writestr(HEADER, etree.tostring(header))
-        archive.writestr(SECTION, etree.tostring(root))
+        for section_number, contents in enumerate((paragraphs, *following_sections)):
+            root = etree.Element(SECTION_TAG)
+            for index, (para_style, runs) in enumerate(contents):
+                paragraph = etree.SubElement(root, HANGUL + "p", id=str(index), paraPrIDRef=para_style,
+                                             styleIDRef="0")
+                for char_style, value in runs:
+                    run = etree.SubElement(paragraph, HANGUL + "run", charPrIDRef=char_style)
+                    if value is not None:
+                        set_text_with_breaks(etree.SubElement(run, HANGUL + "t"), value)
+            archive.writestr(f"Contents/section{section_number}.xml", etree.tostring(root))
     return output.getvalue()
 
 
@@ -129,6 +133,63 @@ class SplitStructureTests(unittest.TestCase):
 
 
 class ParagraphExtractionTests(unittest.TestCase):
+    def test_saved_versions_and_desktop_diff_keep_both_markers(self):
+        from desktop import bridge
+        from qa.engine_contracts.document_repository import document_repository
+        from test_legacy_slides import compound_file
+
+        upper = ("0", [("0", "Upper guard 012")])
+        lower = ("0", [("0", "Lower guard 890")])
+        mixed = ("0", [("0", "가A12 mixed 한글 "), ("1", "Z89")])
+        edited = ("0", [("0", "한mixed 한글 "), ("1", "\nZ89")])
+        original = package([upper, mixed, lower], following_sections=([mixed],))
+        saved = package([upper, ("0", [("0", "가A12")]), edited, lower], following_sections=([mixed],))
+        expected_original = "Upper guard 012\n가A12 mixed 한글 Z89\nLower guard 890\n가A12 mixed 한글 Z89"
+        expected_saved = "Upper guard 012\n가A12\n한mixed 한글\nZ89\nLower guard 890\n가A12 mixed 한글 Z89"
+
+        # Accept each envelope through the HWP upload signature check and let the converter double supply its body.
+        hwp_files = tuple(compound_file({"FileHeader": b"HWP Document File", "SyntheticRevision": marker})
+                          for marker in (b"original", b"saved"))
+        converted = dict(zip(hwp_files, (original, saved), strict=True))
+
+        def export_hwpx(command, folder, *, env):
+            self.assertEqual(command, ["synthetic-rhwp", "export-hwpx", str(folder / "document.hwp"),
+                                       str(folder / "document.hwpx")])
+            self.assertEqual(env["RHWP_WEBFONT_OFFLINE"], "1")
+            (folder / "document.hwpx").write_bytes(converted[(folder / "document.hwp").read_bytes()])
+
+        for extension, files in (("hwpx", (original, saved)), ("hwp", hwp_files)):
+            with (
+                self.subTest(extension=extension),
+                TemporaryDirectory() as directory,
+                document_repository(),
+                patch("extract.subprocess.run", side_effect=CalledProcessError(1, "hwp5txt")) as pyhwp,
+                patch.object(preview, "rhwp_command", return_value="synthetic-rhwp"),
+                patch.object(preview, "run_converter", side_effect=export_hwpx) as convert,
+                patch.object(bridge, "inspect_preview", return_value=(2, None, None, 1.0, None)),
+            ):
+                initial_path = Path(directory) / f"original.{extension}"
+                saved_path = Path(directory) / f"saved.{extension}"
+                for path, data in zip((initial_path, saved_path), files, strict=True):
+                    path.write_bytes(data)
+
+                doc = bridge.OPERATIONS["register"](file=str(initial_path), title="Synthetic Hangul extraction")
+                base = bridge.OPERATIONS["detail"](doc=doc, branch="main")["branch"]["head_id"]
+                version = bridge.OPERATIONS["submit"](
+                    doc=doc, branch="main", base=base, file=str(saved_path), reason="Synthetic Enter and Shift+Enter",
+                )["id"]
+                ids = [base, version]
+                self.assertEqual([bridge.content(doc, version_id) for version_id in ids], list(files))
+                self.assertEqual([row["extracted"] for row in bridge.versions(doc, ids, text=True)],
+                                 [expected_original, expected_saved])
+                result = bridge.OPERATIONS["view"](doc=doc, ids=ids)
+                self.assertEqual(result["diff"].splitlines(), [
+                    "@@ -1,4 +1,6 @@", " Upper guard 012", "-가A12 mixed 한글 Z89", "+가A12",
+                    "+한mixed 한글", "+Z89", " Lower guard 890", " 가A12 mixed 한글 Z89",
+                ])
+                expected_calls = 2 if extension == "hwp" else 0
+                self.assertEqual((pyhwp.call_count, convert.call_count), (expected_calls, expected_calls))
+
     def test_shift_enter_text_diff_keeps_both_markers(self):
         upper = ("0", [("0", "Upper guard 012")])
         lower = ("0", [("0", "Lower guard 890")])

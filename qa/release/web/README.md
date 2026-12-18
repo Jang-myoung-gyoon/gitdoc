@@ -23,7 +23,7 @@ A browser pass requires PNG screenshots of the desktop comparison, version links
 
 Release Actions sets up Node 22.21.1 on both runner platforms. The controller installs Playwright 1.63.0 and its Chromium in the runner's disposable workspace and passes the absolute Node executable, `NODE_PATH` and `PLAYWRIGHT_BROWSERS_PATH` to the isolated browser run. Setup failures block the web gate and appear in `browser-setup.log`. A successful launch records the runtime versions in `web-driver/playwright.log`. When LibreOffice is unavailable or macOS rejects the installed engine's converter sandbox, the runner attaches `preview-preflight.log` and records the preview as blocked. It still runs browser navigation, downloads and responsive controls if the viewer can bind loopback.
 
-The development graph's separate `browser` profile runs `tests/test_browser_scroll.cjs` against source and also needs Python with the repository dependencies and a compatible `rhwp` on its worker. Run that profile on a worker that can bind loopback, launch Chromium and execute the viewer's converter sandbox.
+The development graph's separate `browser` profile runs `tests/test_browser_scroll.cjs` against the source viewer with the product guard, in-memory versions and synthetic Hangul previews. The worker needs the repository's Python dependencies, Playwright with Chromium and a loopback listener. Physical Hangul rendering runs in the isolated engine contracts.
 
 ## Source local listener contract
 
