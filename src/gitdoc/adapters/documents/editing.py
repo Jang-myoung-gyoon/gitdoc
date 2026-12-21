@@ -30,7 +30,7 @@ from gitdoc.adapters.documents.legacy_word import (
     OPERATION as LEGACY_WORD_OPERATION, edit_doc, open_doc, verified_roundtrip,
 )
 from gitdoc.adapters.documents.odp import replace_odp_text
-from gitdoc.adapters.documents.odt import edit_odt, inspect_odt
+from gitdoc.adapters.documents.odt import NATIVE_TEXT_EDIT, edit_odt, inspect_odt
 from gitdoc.adapters.documents.oxide import replace_package, worksheet_package
 from gitdoc.adapters.documents.pdf import edit_pdf, read_pdf_notes
 from gitdoc.application.use_cases.formats import edit
@@ -1732,7 +1732,7 @@ def modify_document(extension, data, fields, max_file, *, worksheet_pilot=False,
         if operation == "add_sheet" and extension not in ("xlsx", "xlsm"):
             raise ValueError("시트 추가는 XLSX·XLSM에서 지원합니다.")
         if extension != "odt":
-            if operation == "edit_odt":
+            if operation in ("edit_odt", NATIVE_TEXT_EDIT):
                 raise ValueError("ODT 문서를 선택하세요.")
             if operation == LEGACY_WORD_OPERATION and extension != "doc":
                 raise ValueError("Word 97–2003 DOC 문서를 선택하세요.")

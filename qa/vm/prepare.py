@@ -4,7 +4,8 @@ Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
 The guest app must use the same job-local DOCVERS_DB as this hook. A request
 without a case list selects the PPT and DOCX cases. DOC body comparison and
 native save cases are selected by case ID or group.
-ODT body preview, PPT comparison and PPT fallback output guard are selected by case ID.
+ODT body preview and styled save, PPT comparison and PPT fallback output guard are selected by case ID.
+ODT converter audit inputs can be prepared in a batch. Each audit runs in its own VM lease.
 HWP and HWPX paragraph-break cases are selected by case ID and use guest rhwp
 to reconstruct their inputs when needed. The HWP CLI case stages its conversion
 input so export and extraction run during case execution.
@@ -30,6 +31,8 @@ from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
 from hangul_paragraph_cases import CASES as HANGUL_CASES, prepare_case as prepare_hangul_case
 from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
+from odt_cases import AUDIT_CASE, AUDIT_CASE_IDS, CONVERTER_AUDIT, SERVICE_CONTROL
+from odt_cases import prepare_cases as prepare_styled_odt_cases, select_cases as select_styled_odt_cases
 
 DOCX_CASES = {
     NATIVE: NATIVE,
@@ -65,7 +68,7 @@ def scratch_database(job, path):
 
 def requested_cases(request):
     """Return the requested case IDs, or None when the request has no case list."""
-    entries = request.get("case_ids", request.get("cases"))
+    entries = request.get("case_ids", request.get("cases", request.get("missing_cases")))
     if entries is None:
         return None
     if not isinstance(entries, list):
@@ -85,9 +88,9 @@ def requested_cases(request):
 
 
 def select_cases(requested):
-    """Return the selected PPT, DOCX, DOC, ODT and Hangul recipes."""
+    """Return the selected PPT, DOCX, DOC, ODT body, Hangul and styled ODT recipes."""
     if requested is None:
-        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], [], []
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], [], [], {}
     ppt = requested.intersection(PPT_VM_CASES)
     docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
     doc = [case for case in DOC_CASES if case in requested]
@@ -99,9 +102,10 @@ def select_cases(requested):
     doc.extend(doc_save)
     odt = [case for case in ODT_CASES if case in requested]
     hangul = [case for case in HANGUL_CASES if case in requested]
-    if not (ppt or docx or doc or odt or hangul):
+    styled_odt = select_styled_odt_cases(requested)
+    if not (ppt or docx or doc or odt or hangul or styled_odt):
         raise ValueError("The QA request contains no supported VM cases")
-    return ppt, docx, doc, odt, hangul
+    return ppt, docx, doc, odt, hangul, styled_odt
 
 
 def read_request(path):
@@ -173,8 +177,38 @@ def update_workspace(receipt, database):
     receipt.update(launch_environment=launch_environment, workspace=workspace)
 
 
+def prepare_styled_odt(job, receipt, selected):
+    from desktop import bridge
+    from odt_edit import NATIVE_TEXT_QA_FIXTURE
+
+    fixture = job_path(job, "inputs/styled-linked-image.odt")
+    trace = job_path(job, "evidence/render.jsonl")
+    fixture.parent.mkdir(parents=True, exist_ok=True)
+    digest, cases = prepare_styled_odt_cases(job, fixture, selected, bridge)
+    for case_id, name, output in (
+        (AUDIT_CASE, CONVERTER_AUDIT, "odt-service-access.json"),
+        (f"{AUDIT_CASE}/{SERVICE_CONTROL}", SERVICE_CONTROL, "odt-service-positive-control.json"),
+    ):
+        if case_id in cases:
+            script = Path(__file__).with_name("odt_service_audit.py").resolve(strict=True)
+            recipe = {
+                "argv": [sys.executable, "-B", str(script), str(job)],
+                "receipt": f"evidence/{output}",
+            }
+            if name == CONVERTER_AUDIT:
+                verifier = script.with_name("odt_service_evidence.py").resolve(strict=True)
+                recipe["verify_argv"] = [sys.executable, "-B", str(verifier), str(job)]
+            cases[case_id][name]["service_recipe"] = recipe
+    receipt["cases"].update(cases)
+    receipt["render_trace"] = trace.relative_to(job).as_posix()
+    receipt["launch_environment"]["GITDOC_RENDER_TRACE"] = str(trace)
+    if any(name != "unqualified" for names in selected.values() for name in names):
+        receipt["launch_env"][NATIVE_TEXT_QA_FIXTURE] = digest
+        receipt["launch_environment"][NATIVE_TEXT_QA_FIXTURE] = digest
+
+
 def prepare(job, request, candidate):
-    ppt, docx, doc, odt, hangul = select_cases(requested_cases(request))
+    ppt, docx, doc, odt, hangul, styled_odt = select_cases(requested_cases(request))
     manifest = job_path(job, "evidence/prepared-fixtures.json")
     database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
     identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
@@ -188,6 +222,14 @@ def prepare(job, request, candidate):
         if isinstance(receipt["cases"], list):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
+    all_cases = set(receipt["cases"]).union(ppt, docx, doc, odt, hangul, styled_odt)
+    if len(all_cases) > 1 and all_cases.intersection(AUDIT_CASE_IDS):
+        # The guest OS audit covers the whole lease. Hand off fresh requests
+        # even though the synthetic audit inputs can be seeded together.
+        receipt["dedicated_lease_requests"] = [
+            {"candidate": candidate, "case_ids": [case_id]}
+            for case_id in AUDIT_CASE_IDS if case_id in all_cases
+        ]
     pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
     doc_save = []
     for case in doc:
@@ -204,7 +246,8 @@ def prepare(job, request, candidate):
     doc = [case for case in doc if case in DOC_CASES]
     odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
     hangul = [case for case in hangul if receipt["cases"].get(case, {}).get("status") not in {"prepared", "passed"}]
-    if not (ppt or pending or doc or doc_save or odt or hangul):
+    styled_odt = {case: names for case, names in styled_odt.items() if case not in receipt["cases"]}
+    if not (ppt or pending or doc or doc_save or odt or hangul or styled_odt):
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -253,6 +296,11 @@ def prepare(job, request, candidate):
         for case in hangul:
             receipt["cases"][case] = prepare_hangul_case(store, job, job_path, case, rhwp)
             write_receipt(manifest, receipt)
+    if styled_odt:
+        store.initialize()
+        update_workspace(receipt, database)
+        prepare_styled_odt(job, receipt, styled_odt)
+        write_receipt(manifest, receipt)
     if pending:
         prepare_docx(job, receipt, pending)
         update_workspace(receipt, database)

@@ -53,6 +53,18 @@ impl Editor {
         !self.changes.is_empty() || !self.formatting.is_empty() || !self.commands.is_empty()
     }
 
+    fn is_odt(&self) -> bool {
+        self.blocks.first().is_some_and(|block| block.odt)
+    }
+
+    pub fn replacement_fields(&self, find: &str, replacement: &str) -> Value {
+        if self.is_odt() {
+            json!({"operation": "edit_odt_native_text", "find": find, "replacement": replacement})
+        } else {
+            json!({"find": find, "replacement": replacement})
+        }
+    }
+
     pub fn fields(&self) -> Value {
         let changes: Vec<_> = self
             .blocks
@@ -74,12 +86,19 @@ impl Editor {
                 Some(change)
             })
             .collect();
-        if self.commands.is_empty() {
-            json!({"operation": "edit_blocks", "changes": changes})
-        } else if changes.is_empty() {
-            json!({"operation": "edit_odt", "commands": self.commands})
+        let operation = if self.is_odt() && !self.changes.is_empty() {
+            "edit_odt_native_text"
+        } else if self.commands.is_empty() {
+            "edit_blocks"
         } else {
-            json!({"operation": "edit_odt", "changes": changes, "commands": self.commands})
+            "edit_odt"
+        };
+        if self.commands.is_empty() {
+            json!({"operation": operation, "changes": changes})
+        } else if changes.is_empty() {
+            json!({"operation": operation, "commands": self.commands})
+        } else {
+            json!({"operation": operation, "changes": changes, "commands": self.commands})
         }
     }
 
@@ -285,12 +304,25 @@ impl Editor {
             .or_insert_with(|| block.text.clone());
         ui.separator();
         let text = ui.label("본문");
+        // An outside press starts moving focus to another control. Stop taking
+        // body input at that press, including while the save button is held.
+        let previous_focus_policy = block.odt.then(|| {
+            ui.memory_mut(|memory| {
+                std::mem::replace(
+                    &mut memory.options.input_options.surrender_focus_on,
+                    SurrenderFocusOn::Presses,
+                )
+            })
+        });
         let output = TextEdit::multiline(update)
             .id_salt(("office-body", block.id))
             .desired_rows(4)
             .desired_width(f32::INFINITY)
             .return_key(None)
             .show(ui);
+        if let Some(previous) = previous_focus_policy {
+            ui.memory_mut(|memory| memory.options.input_options.surrender_focus_on = previous);
+        }
         if output.response.labelled_by(text.id).changed() {
             if block.odt {
                 // Formatting range offsets refer to the text at the time of formatting.
@@ -335,6 +367,33 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odt_body_text_uses_the_preservation_gate() {
+        let mut editor = Editor::new(&json!([{
+            "id": 2, "section": "본문", "text": "수량 12개", "format": "odt", "top_level": true
+        }]));
+        editor.changes.insert(2, "수량 18개".into());
+        assert_eq!(
+            editor.fields(),
+            json!({"operation": "edit_odt_native_text", "changes": [{"id": 2, "text": "수량 18개"}]})
+        );
+        assert_eq!(
+            editor.replacement_fields("12", "18"),
+            json!({"operation": "edit_odt_native_text", "find": "12", "replacement": "18"})
+        );
+        editor
+            .formatting
+            .insert(2, json!({"style":{"bold":true},"paragraph":{}}));
+        assert_eq!(editor.fields()["operation"], "edit_odt_native_text");
+        assert_eq!(editor.fields()["changes"][0]["style"]["bold"], true);
+        editor.formatting.clear();
+        editor
+            .commands
+            .push(json!({"operation":"insert_table","block":2,"rows":2,"columns":2}));
+        assert_eq!(editor.fields()["operation"], "edit_odt_native_text");
+        assert_eq!(editor.fields()["commands"][0]["operation"], "insert_table");
+    }
 
     #[test]
     fn odt_editor_controls_submit_native_formatting_and_objects() {
