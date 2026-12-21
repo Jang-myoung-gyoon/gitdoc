@@ -20,7 +20,9 @@ def main():
     env = run.fixture_env(out, db)
     env["GITDOC_ODT_NATIVE_TEXT_QA_SHA256"] = odt.AUDIT_ORIGINAL_SHA256
     sample = out / "quantity.odt"
-    sample.write_bytes(odt.fixture_data())
+    subprocess.run([str(app/"python/python.exe"),"-E","-s","-B","-c",
+        "import sys;sys.path[:0]=sys.argv[1:3];from odt_cases import fixture_data;open(sys.argv[3],'wb').write(fixture_data())",
+        str(app/"app"),str(root/"qa/vm"),str(sample)],env=env,check=True)
     assert run.digest(sample) == odt.AUDIT_ORIGINAL_SHA256
     def inspect(mode):
         code = """
@@ -29,7 +31,7 @@ sys.path.insert(0,sys.argv[1])
 from desktop import bridge
 doc = bridge.register(sys.argv[2], 'ODT QA') if sys.argv[3]=='seed' else int(sys.argv[3])
 detail=bridge.detail(doc,'main')
-print(json.dumps([doc,detail['branch']['version_label'],[hashlib.sha256(bridge.content(doc,v['id'])).hexdigest() for v in detail['versions']]]))
+print(json.dumps([doc,detail['versions'][0]['version_label'],[hashlib.sha256(bridge.content(doc,v['id'])).hexdigest() for v in detail['versions']]]))
 """
         return json.loads(subprocess.check_output([str(app/"python/python.exe"), "-E", "-s", "-B", "-c",
             code,str(app/"app"),str(sample),str(mode)],env=env))
