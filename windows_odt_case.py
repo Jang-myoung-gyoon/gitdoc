@@ -29,6 +29,7 @@ def main():
 import sys,json,hashlib
 sys.path.insert(0,sys.argv[1])
 from desktop import bridge
+bridge.initialize()
 doc = bridge.register(sys.argv[2], 'ODT QA') if sys.argv[3]=='seed' else int(sys.argv[3])
 detail=bridge.detail(doc,'main')
 print(json.dumps([doc,detail['versions'][0]['version_label'],[hashlib.sha256(bridge.content(doc,v['id'])).hexdigest() for v in detail['versions']]]))

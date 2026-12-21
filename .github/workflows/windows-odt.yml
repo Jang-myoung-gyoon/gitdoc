@@ -22,13 +22,17 @@ jobs:
           python-version: '3.12'
       - name: Check candidate and desktop
         run: |
-          if ((git rev-parse HEAD~2) -ne $env:ODT_SOURCE) { throw 'Candidate mismatch' }
-          git diff --exit-code HEAD~2 HEAD -- . ':!.github/workflows/windows-odt.yml' ':!windows_odt_case.py'
+          git merge-base --is-ancestor $env:ODT_SOURCE HEAD
+          if ($LASTEXITCODE) { throw "Candidate mismatch" }
+          git diff --exit-code $env:ODT_SOURCE HEAD -- . ':!.github/workflows/windows-odt.yml' ':!windows_odt_case.py'
           if ($LASTEXITCODE) { throw 'Modified product' }
           Add-Type -AssemblyName System.Windows.Forms
           if (!( [Environment]::UserInteractive ) -or ![Windows.Forms.Screen]::PrimaryScreen) { throw 'GUI unavailable' }
           [Windows.Forms.Screen]::PrimaryScreen.Bounds
           python -m pip install -r qa/release/desktop/requirements.txt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/native
       - name: Build and install
         run: |
           if (!(Get-Command iscc -ErrorAction SilentlyContinue) -and !(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
