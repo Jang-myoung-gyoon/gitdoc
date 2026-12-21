@@ -56,8 +56,17 @@ print(json.dumps([doc,detail['versions'][0]['version_label'],[hashlib.sha256(bri
                     ui.text(odt.AFTER)
                     ui.shot("changed.png")
                     ui.click(ui.button("수정안 저장").center)
-                    ui.submit_save_modal()
+                    outcome = ui.find("save dialog or newly registered version", lambda node:
+                        ui.usable(node,ui.FIELD,"변경 사유 (선택)") or ui.usable(node,ui.BUTTON,"ODT QA  v1.0.1"))
+                    if ui.labeled(outcome,"변경 사유 (선택)"):
+                        ui.submit_save_modal()
+                    ui.button("ODT QA  v1.0.1")
                     ui.button("본문 편집")
+                    current,version,stored = inspect(doc)
+                    if current!=doc or version!="v1.0.1" or label==version or sorted(stored)!=sorted(
+                            [odt.AUDIT_ORIGINAL_SHA256,odt.AUDIT_SAVED_SHA256]):
+                        raise ValueError("Save did not preserve the original and add the expected ODT")
+                    ui.shot("saved.png")
             except Exception:
                 ui.shot("failed.png")
                 raise
