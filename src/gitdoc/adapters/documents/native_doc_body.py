@@ -35,7 +35,7 @@ def read_body(data):
     """Read the original DOC with the in-process Office reader."""
     try:
         return doc_body_text(data).removesuffix("\n")
-    except OfficeOxideError as error:
+    except (OfficeOxideError, OSError, LookupError, RuntimeError, ValueError) as error:
         raise ValueError(READ_FAILED) from error
 
 

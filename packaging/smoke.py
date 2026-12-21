@@ -100,7 +100,7 @@ def check_pdf_reflow(call, folder):
     pdf_reflow_fixture(fixture, anchor + [("A genuinely new reference", 656)] + moved)
     target = call("submit", doc=doc, branch="main", base=base, file=str(fixture), reason="Insert a reference")["id"]
     shown = call("view", doc=doc, ids=[base, target])
-    check(shown["pdf_comparison"] and shown["pairs"] == [[1, 1]], "PDF pages are not paired")
+    check(shown["text_comparison"] and shown["pairs"] == [[1, 1]], "PDF pages are not paired")
     delta = call("pdf_changes", paths=shown["paths"], pages=[1, 1])
     regions = delta["regions"]
     check(regions and all(0.14 < box[1] < box[3] < 0.21 for box in regions),
