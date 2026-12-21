@@ -126,7 +126,7 @@ from odt_cases import seed_saved_revision, AUDIT_ORIGINAL_SHA256
 bridge.initialize()
 doc=int(sys.argv[3])
 base=bridge.detail(doc,"main")["branch"]["head_id"]
-record=seed_saved_revision(dict(fixtures=[dict(sha256=AUDIT_ORIGINAL_SHA256)],document_id=doc,
+record=seed_saved_revision(dict(fixtures=[dict(sha256=AUDIT_ORIGINAL_SHA256)],document_id=doc,branch="main",
     base_version_id=base,initial_blocks=bridge.edit_contents(doc,base)),bridge)
 print(json.dumps([base,record["saved_version_id"]]))
 """
