@@ -47,11 +47,28 @@ def bookmark(ui, label):
             marker=geometry(img)
             if zoomed(marker):
                 break
-            if not marker or not (37<=marker[2]<=42):
+            if not marker:
                 continue
-            # At 100% the slider and spin box live on the row immediately after page navigation.
-            ui.click((x+631,y+181))
-            ui.keys(["{END}"])
+            # A short click focused the slider without changing its value in the Windows runner.
+            # Keep the mouse down over several egui frames and drag to the clamped maximum.
+            if attempt==1:
+                ui.click((x+661,y+181))
+                ui.keys(["^a", "2", "0", "0", "{ENTER}"])
+                continue
+            start=(x+568,y+181)
+            end=(x+637,y+181)
+            ui.guard()
+            mouse=ui.api.mouse
+            mouse.move(coords=start)
+            time.sleep(.2)
+            mouse.press(coords=start)
+            try:
+                for offset in (575,595,615,630,637):
+                    ui.guard()
+                    mouse.move(coords=(x+offset,y+181))
+                    time.sleep(.12)
+            finally:
+                mouse.release(coords=end)
         else:
             raise RuntimeError("200% zoom not confirmed by embedded image size")
         # 200% page width 1372px. Title ends 101px above link, which is just left of the marker.
@@ -72,6 +89,9 @@ def bookmark(ui, label):
         pixels=img.crop((link_x-40,link_y-9,link_x+40,link_y+10))
         if sum(1 for r,g,b in pixels.getdata() if b>r+60 and b>g+50)<25:
             raise RuntimeError("link ink missing")
+        ui.guard()
+        ui.api.mouse.move(coords=(x+link_x,y+link_y))
+        time.sleep(.3)
         ui.click((x+link_x,y+link_y))
         for phase in ("after","settled"):
             current,_,_=snap(version+"-"+phase)
