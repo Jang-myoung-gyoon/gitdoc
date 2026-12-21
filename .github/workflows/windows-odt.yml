@@ -1,0 +1,47 @@
+name: GitDoc isolated ODT Windows QA
+on:
+  push:
+    branches: ['codex/qa-windows-odt-335a5fac']
+permissions:
+  contents: read
+jobs:
+  installed-odt:
+    runs-on: windows-2022
+    env:
+      ODT_SOURCE: 335a5fac203569618c2fc387c3fd1893edaf5f9e
+      GITDOC_WINDOWS_RELEASE_SIGNING: unsigned
+      GITDOC_DISTRIBUTION: 'false'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check candidate and desktop
+        run: |
+          if ((git rev-parse HEAD^) -ne $env:ODT_SOURCE) { throw 'Candidate mismatch' }
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/windows-odt.yml' ':!windows_odt_case.py'
+          if ($LASTEXITCODE) { throw 'Modified product' }
+          Add-Type -AssemblyName System.Windows.Forms
+          if (!( [Environment]::UserInteractive ) -or ![Windows.Forms.Screen]::PrimaryScreen) { throw 'GUI unavailable' }
+          [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          python -m pip install -r qa/release/desktop/requirements.txt
+      - name: Build and install
+        run: |
+          if (!(Get-Command iscc -ErrorAction SilentlyContinue) -and !(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+          ./packaging/windows.ps1
+          $setup = (Get-Item dist\GitDoc-*-windows-x64-setup.exe).FullName
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$env:RUNNER_TEMP\GitDocQA`"" -Wait -PassThru
+          if ($p.ExitCode) { throw 'Install failed' }
+      - run: python windows_odt_case.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: odt-gui-${{ github.sha }}
+          retention-days: 3
+          path: |
+            odt-evidence/*.png
+            odt-evidence/passed.json
