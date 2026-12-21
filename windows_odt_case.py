@@ -47,12 +47,32 @@ print(json.dumps([doc,detail['versions'][0]['version_label'],[hashlib.sha256(bri
                 ui.click(ui.button("본문 편집").center)
                 row=ui.find("quantity paragraph",lambda n:any(value in s and "·" in s for s in n.labels))
                 ui.click(row.center)
-                ui.click(ui.text(value).center)
+                def focus_body():
+                    for attempt in range(2):
+                        ui.click(ui.text(value).center)
+                        try:
+                            run.wait_for("focused ODT body",lambda: ui.unique(api.controls(ui.window),
+                                lambda n:n.role in ui.EDIT and n.value==value and n.keyboard_focused),timeout=4)
+                            return
+                        except run.WaitTimeout:
+                            if attempt:
+                                raise
+                focus_body()
                 ui.shot(name+".png")
                 if name=="edit":
-                    ui.keys(["{HOME}", "right","right","right","right","right"])
-                    ui.keys(["left"],shift=True)
-                    ui.keys("8")
+                    for attempt in range(2):
+                        ui.keys(["{HOME}", "right","right","right","right","right"])
+                        ui.keys(["left"],shift=True)
+                        ui.keys("8")
+                        try:
+                            run.wait_for("edited ODT body",lambda: ui.unique(api.controls(ui.window),
+                                lambda n:n.role in ui.EDIT and n.value==odt.AFTER),timeout=5)
+                            break
+                        except run.WaitTimeout:
+                            if attempt or not any(n.value==odt.BEFORE and n.role in ui.EDIT
+                                                  for n in api.controls(ui.window)):
+                                raise
+                            focus_body()
                     ui.text(odt.AFTER)
                     ui.shot("changed.png")
                     ui.click(ui.button("수정안 저장").center)
