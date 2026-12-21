@@ -801,6 +801,41 @@
       }
     },
     {
+      "id": "reader.doc.native-body",
+      "surface": ["desktop"],
+      "platforms": ["macos", "windows"],
+      "formats": ["doc", "odt"],
+      "entry_point": "문서함 → 문서 등록 → DOC 단일 버전 본문 보기",
+      "fixture": "한글 문단 세 개가 든 합성 Word 97 DOC, 일반 문단만 있는 합성 ODT, 일반 ZIP과 임의 바이트, 확장자를 바꾼 DOC·ODT, 손상된 piece table이 든 DOC",
+      "steps": [
+        "합성 DOC와 ODT의 형식 판별과 등록 경로를 대조하고 DOC는 바이너리 DOC 판독기, ODT는 기존 ODT 본문 판독기로 전달되는지 확인한다.",
+        "합성 DOC를 등록하고 DOC 본문 · 읽기 전용 표시와 세 문단의 순서를 확인한다.",
+        "같은 버전을 다시 열어 초기 화면과 비교하고 디스크와 SQLite의 원본 바이트를 대조한다.",
+        "등록과 기본 본문 보기에서 외부 변환기 호출이 없는지 확인한다.",
+        "일반 ZIP, 임의 바이트와 확장자를 바꾼 파일은 등록 오류를, 손상된 DOC 본문은 읽기 오류 안내를 표시하고 다음 정상 DOC가 열리는지 확인한다."
+      ],
+      "expected_target": "Word 97–2003 본문을 외부 변환기 호출 없이 문서 순서대로 읽기 전용으로 표시한다.",
+      "expected_unchanged_neighbor": "디스크 파일과 저장소의 원본 바이트가 재열기 뒤에도 같고, 설치본 QA 게이트 밖에서는 기존 본문 편집 진입점이 유지된다.",
+      "evidence": ["DOC·ODT 판별 및 등록 결과", "읽기 전용 화면의 문단과 안내", "변환 호출 기록과 원본 바이트 대조"],
+      "source_evidence": [
+        "src/gitdoc/adapters/documents/native_doc_body.py#read_body",
+        "src/gitdoc/adapters/documents/oxide.py#doc_body_lines",
+        "extract.py#extract",
+        "src/gitdoc/entrypoints/desktop_bridge/server.py#doc_body_view",
+        "apps/desktop/native/src/screen.rs#doc_body",
+        "qa/vm/office_readers.py"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_doc_body_reader.py", "apps/desktop/native/src/screen.rs", "qa/vm/test_prepare.py"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "macOS와 Windows 설치본에서 합성 DOC의 읽기 전용 화면, 재열기, 원본 보존을 확인한다."
+      }
+    },
+    {
       "id": "compare.odp-native",
       "surface": [
         "desktop"

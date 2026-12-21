@@ -18,7 +18,8 @@ from doc_body_save_cases import EXCLUDED_RUNNER, ROUNDTRIP as DOC_SAVE_ROUNDTRIP
 from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
 from hangul_paragraph_cases import mixed_hwpx
 from odt_body_cases import CASES as ODT_CASES
-from prepare import PPT_CASES, ROOT, requested_cases, select_cases
+from office_readers import CASE_IDS as READER_CASES, ORDER as READER_ORDER, REOPEN, ROUTES, UNSUPPORTED
+from prepare import PPT_CASES, ROOT, reader_cases, requested_cases, select_cases
 
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
@@ -495,6 +496,78 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(len(opens), 2)
         self.assertTrue(all(event["ok"] and event["supported"] for event in opens))
         self.assertNotIn("office_converter_called", {event["name"] for event in events})
+
+
+class OfficeReaderPreparationTest(unittest.TestCase):
+    def test_reader_requests_select_only_reader_cases(self):
+        described = [f"{case} · 문서함 → 문서 등록" for case in READER_CASES]
+        requested = requested_cases({"cases": described})
+        self.assertEqual(reader_cases(requested), list(READER_CASES))
+        self.assertEqual(select_cases(requested), (set(), {}, [], [], []))
+        self.assertEqual(reader_cases(None), [])
+        with self.assertRaisesRegex(ValueError, "no supported VM cases"):
+            select_cases(requested_cases({"cases": ["other-case"]}))
+
+    def test_reader_fixtures_reach_their_product_readers(self):
+        import office_readers
+        from gitdoc.adapters.documents import native_doc_body
+
+        self.assertEqual(native_doc_body.read_body(office_readers.synthetic_doc()), office_readers.DOC_BODY)
+        with self.assertRaisesRegex(ValueError, office_readers.BODY_ERROR):
+            native_doc_body.read_body(office_readers.synthetic_doc(damaged=True))
+        self.assertEqual(odt_body_paragraphs(office_readers.synthetic_odt()), office_readers.ODT_PARAGRAPHS)
+        with TemporaryDirectory(prefix="gitdoc-reader-cases-") as temporary:
+            job = Path(temporary).resolve()
+            fixtures = job / "inputs"
+            fixtures.mkdir()
+            cases = office_readers.prepare_cases(job, fixtures, {READER_ORDER, UNSUPPORTED})
+        self.assertEqual(cases[READER_ORDER]["expected"], {"body": office_readers.DOC_BODY,
+                                                           "label": "DOC 본문 · 읽기 전용"})
+        self.assertEqual([Path(fixture["path"]).name for fixture in cases[UNSUPPORTED]["fixtures"]],
+                         [*office_readers.INVALID_NAMES, "damaged.doc", "valid.doc"])
+
+    def test_verification_request_prepares_only_reader_inputs_without_docx_helper(self):
+        with TemporaryDirectory(prefix="gitdoc-reader-fixture-test-") as temporary:
+            job = Path(temporary).resolve()
+            request = job / "product-qa-request.json"
+            candidate = "b" * 40
+
+            def prepare(cases):
+                request.write_text(json.dumps({"candidate": candidate, "cases": cases}), encoding="utf-8")
+                subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("prepare.py")), job, request],
+                               cwd=job, env=dict(os.environ, DOCVERS_DB=str(job / "workspace.sqlite"),
+                                                 DOCVERS_DOCX_LAYOUT=str(job / "missing-gitdoc-pdf")),
+                               check=True, timeout=30)
+                return json.loads((job / "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))
+
+            reader_request = [f"{case} · 문서함 → 문서 등록" for case in READER_CASES]
+            receipt = prepare(reader_request)
+            self.assertEqual((receipt["candidate"], receipt["status"]), (candidate, "prepared"))
+            self.assertEqual(set(receipt["cases"]), set(READER_CASES))
+            self.assertEqual(receipt["launch_env"], {})
+            self.assertNotIn("DOCVERS_DOCX_LAYOUT", receipt["launch_environment"])
+            cases = receipt["cases"]
+            self.assertEqual([Path(fixture["path"]).name for fixture in cases[ROUTES]["fixtures"]],
+                             ["synthetic.doc", "synthetic.odt"])
+            self.assertTrue(cases[REOPEN]["original_check_argv"])
+            self.assertIn("--combined", cases[ROUTES]["original_check_argv"])
+            for case in cases.values():
+                for fixture in case["fixtures"]:
+                    self.assertEqual(sha256((job / fixture["path"]).read_bytes()).hexdigest(), fixture["sha256"])
+            with sqlite3.connect((job / receipt["database"]).as_uri() + "?mode=ro", uri=True) as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM versions").fetchone(), (0,))
+
+            mixed = prepare([*reader_request, "compare.doc-body.native — Prepare the comparison pairs."])
+            self.assertEqual(set(mixed["cases"]), set(READER_CASES) | DOC_CASES.keys())
+            self.assertEqual({case: mixed["cases"][case] for case in READER_CASES}, cases)
+            self.assertNotIn("DOCVERS_DOCX_LAYOUT", mixed["launch_environment"])
+            with sqlite3.connect((job / mixed["database"]).as_uri() + "?mode=ro", uri=True) as connection:
+                for case in DOC_CASES:
+                    for fixture in mixed["cases"][case]["versions"]:
+                        stored, = connection.execute("SELECT content FROM versions WHERE id = ?",
+                                                     (fixture["version_id"],)).fetchone()
+                        self.assertEqual((job / fixture["path"]).read_bytes(), stored)
+                self.assertEqual(connection.execute("SELECT count(*) FROM versions").fetchone(), (4,))
 
 
 class DocxPreparationTest(unittest.TestCase):
