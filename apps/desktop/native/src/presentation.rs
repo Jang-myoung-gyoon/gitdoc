@@ -370,7 +370,7 @@ pub struct Editor {
     saving: bool,
     focus_reason: bool,
     closing: bool,
-    /// Trace event to write when the next frame starts, after the traced frame was painted.
+    /// Timing event emitted on the next egui frame.
     frame_trace: Option<(u64, Value)>,
     draft_trace: Option<(u64, Value)>,
     native_draft_trace: Option<(u64, Value)>,
@@ -380,6 +380,10 @@ pub struct Editor {
     edit_sequence: u64,
     hangul_draft_layout: Option<HangulDraftLayout>,
     native_input_frame: hangul_input_frame::NativeInputFrame,
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    display_epoch: u64,
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    display_native_page: bool,
     hangul_requested_page: Option<usize>,
     preview_snapshot: Option<Value>,
 }
@@ -488,6 +492,10 @@ impl Editor {
             edit_sequence: 0,
             hangul_draft_layout: None,
             native_input_frame: Default::default(),
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            display_epoch: 0,
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            display_native_page: false,
             hangul_requested_page: None,
             preview_snapshot: None,
         }
@@ -661,8 +669,8 @@ impl Editor {
         }
         self.pixels = Some(pixels);
         if let Some(current) = trace_frame {
-            // egui uploads the queued texture while painting this frame; the next
-            // frame start is the first observable point after it reached the screen.
+            // The next egui frame is a timing milestone. Drawable presentation
+            // is observed separately in the macOS display QA mode.
             let frame = json!({"edit_digest": result["edit_digest"], "page": result["page"], "trace": result["trace"]});
             crate::bridge::trace_frame("shell_texture_queued", &frame, 0.0);
             self.frame_trace = Some((current, frame));
@@ -689,6 +697,11 @@ impl Editor {
         self.height = result["height"].as_f64().unwrap_or(405.0) as f32;
         self.hangul_body_bottom = result["hangul_body_bottom"].as_f64().map(|y| y as f32);
         self.native_input_frame.reset_for_page(result);
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        if self.format == Format::Hangul && crate::hangul_display_qa::enabled() {
+            self.display_epoch += 1;
+            self.display_native_page = result["native_frame"].is_object();
+        }
         self.objects = objects;
         self.rust_docx = result["docx_layout_backend"] == "rust";
         self.docx_layout_fallback = result["docx_layout_fallback"].as_str().map(str::to_owned);
@@ -2472,6 +2485,14 @@ impl Editor {
 
     fn canvas_at(&mut self, ui: &mut Ui, canvas: Rect) -> Option<Command> {
         let texture = self.canvas_texture()?;
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        let display_evidence = if self.format == Format::Hangul && self.display_native_page {
+            let draft = self.native_input_frame.draft_generation(texture).unwrap_or(0);
+            let body = crate::hangul_display_qa::body_revision(self.display_epoch, draft);
+            crate::hangul_display_qa::FramePaint::begin(ui, canvas, body)
+        } else {
+            None
+        };
         if ui.is_rect_visible(canvas)
             && let Some(trace) = self.native_input_frame.trace_display(texture)
         {
@@ -2686,6 +2707,10 @@ impl Editor {
             let text = previous.filter(|edit| edit.target == object.target)
                 .map(|edit| edit.value.as_str()).or(object.text.as_deref());
             if let (Some(text), Some(pixels)) = (text, &self.pixels) {
+                #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                if let Some(evidence) = &display_evidence {
+                    evidence.unsupported();
+                }
                 let (area, ink, size) = editing_rect(canvas, object, self.width, true);
                 let background = backdrop(pixels, canvas, ink);
                 ui.painter().rect_filled(ink, 0.0, background);
@@ -2733,6 +2758,11 @@ impl Editor {
         if let Some(edit) = &mut self.text
             && let Some(object) = self.objects.iter().find(|item| item.target == edit.target)
         {
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            let display_cursor = display_evidence.as_ref().and_then(|evidence| {
+                let slot = self.objects.iter().position(|item| std::ptr::eq(item, object))?;
+                Some((evidence, self.display_epoch, slot))
+            });
             let localized = self.patched.contains(&object.target);
             let (edit_box, ink_area, font_size) =
                 editing_rect(canvas, object, self.width, localized);
@@ -3101,13 +3131,26 @@ impl Editor {
                 }
                 edit.rendered_range = Some(range);
             }
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            let blank_raster_caret = !native_input && object.blank_caret
+                && object.font_reference.is_empty() && edit.value.is_empty() && !edit.changed()
+                && !localized && preview.is_none() && edit.sizes.is_empty() && edit.typing_size.is_none();
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            if !native_input && !blank_raster_caret
+                && let Some(evidence) = &display_evidence
+            {
+                evidence.unsupported();
+            }
             if native_input {
                 let elapsed = focused.then_some(now - edit.caret_since);
                 let reveal = std::mem::take(&mut self.hangul_reveal_caret)
                     && !ctx.input(|input| input.raw_scroll_delta.y != 0.0);
                 if self.pending_paragraph.is_none() {
                     self.native_input_frame.paint(ui, canvas, texture, self.page, &self.edit_digest,
-                        edit, object, elapsed, reveal, self.show_paragraph_marks);
+                        edit, object, elapsed, reveal, self.show_paragraph_marks,
+                        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                        display_cursor,
+                    );
                 }
                 if !self.waiting && !self.saving && !self.closing && !edit.history.composing()
                     && edit.changed()
@@ -3329,8 +3372,20 @@ impl Editor {
                         }).rows[..]
                     };
                     if let Some(range) = edit.rendered_range.or(rendered.cursor_range) {
-                        docx_selection::Row::paint(rows, ui, &ui.painter().with_clip_rect(editor_visible),
-                                                  canvas, range, caret_elapsed, raster.then_some(texture));
+                        let painter = ui.painter().with_clip_rect(editor_visible);
+                        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                        let caret_evidence = display_cursor.filter(|_| blank_raster_caret && raster)
+                            .map(|evidence| (evidence, crate::hangul_display_qa::shape_boundary(&painter)));
+                        docx_selection::Row::paint(rows, ui, &painter, canvas, range, caret_elapsed,
+                                                  raster.then_some(texture));
+                        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                        if let Some(((evidence, epoch, slot), start)) = caret_evidence
+                            && crate::hangul_display_qa::has_visible_shape(&painter, start)
+                        {
+                            // Empty paragraphs use the installed page geometry for their caret.
+                            let source = crate::hangul_display_qa::body_revision(epoch, 0);
+                            evidence.cursor(source, slot, range, edit.history.composing());
+                        }
                     }
                 } else if exact_geometry && !edit.changed() {
                     if let Some(range) = edit.rendered_range {
