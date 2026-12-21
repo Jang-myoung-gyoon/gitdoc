@@ -16,6 +16,7 @@ from doc_compare_cases import CASES as DOC_CASES
 from doc_body_save_cases import ENV as DOC_SAVE_ENV, EXCLUDED as DOC_SAVE_EXCLUDED, GROUP as DOC_SAVE_GROUP
 from doc_body_save_cases import EXCLUDED_RUNNER, ROUNDTRIP as DOC_SAVE_ROUNDTRIP, SHARED_SECTOR
 from docx_reflow import BROWSER as DOCX_BROWSER, NATIVE as DOCX_NATIVE
+from hangul_paragraph_break import CASE_IDS as HANGUL_CASES, CONVERTER, FRAMES, INPUT, SOFT_BREAK
 from hangul_paragraph_cases import mixed_hwpx
 from odt_body_cases import CASES as ODT_CASES
 from office_readers import CASE_IDS as READER_CASES, ORDER as READER_ORDER, REOPEN, ROUTES, UNSUPPORTED
@@ -350,6 +351,68 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("no supported VM cases", result.stderr)
         self.assertFalse((self.job / "evidence/prepared-fixtures.json").exists())
 
+    def test_hangul_resume_preserves_other_formats_and_passed_evidence(self):
+        doc = next(iter(DOC_CASES))
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [NATIVE, doc]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        manifest = self.job / "evidence/prepared-fixtures.json"
+        fixture = {"path": "inputs/hangul-paragraph-break/pending.hwp"}
+        receipt["cases"].update({
+            SOFT_BREAK: {"status": "passed", "fixtures": [fixture], "evidence": ["soft-break.json"]},
+            FRAMES: {"fixtures": [fixture], "evidence": ["protected-pages.json"]},
+            CONVERTER: {"fixtures": [fixture], "evidence": ["roundtrip.json"]},
+        })
+        receipt["launch_environment"]["DOCVERS_RHWP"] = str(self.job / "artifacts/rhwp")
+        manifest.write_text(json.dumps(receipt), encoding="utf-8")
+        self.request.write_text(json.dumps({"candidate_sha": CANDIDATE, "case_ids": [
+            f"{SOFT_BREAK} — keep prior evidence", f"{FRAMES}: inspect protected pages",
+            {"case_id": CONVERTER}, "CI release-catalog — confirm dependency boundaries",
+        ]}), encoding="utf-8")
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = self.read_receipt()
+        frames = updated["cases"][FRAMES]
+        converter = updated["cases"][CONVERTER]
+        self.assertEqual(frames["presentation_trace"]["status"], "unavailable")
+        self.assertIn("protected-pages.json", frames["resume_actions"][0])
+        self.assertIn("converter-restart", converter["resume_actions"][0])
+        self.assertIn("--sha256 RECORDED_SHA256", converter["resume_actions"][1])
+        receipt["cases"][FRAMES].update(resume_actions=frames["resume_actions"],
+                                       presentation_trace=frames["presentation_trace"])
+        receipt["cases"][CONVERTER]["resume_actions"] = converter["resume_actions"]
+        self.assertEqual(updated, receipt)
+
+        published = manifest.stat().st_mtime_ns
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_receipt(), receipt)
+        self.assertEqual(manifest.stat().st_mtime_ns, published)
+
+    @unittest.skipUnless(os.environ.get("DOCVERS_RHWP"), "Set DOCVERS_RHWP to the candidate helper")
+    def test_mixed_job_prepares_hangul_originals_with_ppt_and_doc(self):
+        doc = next(iter(DOC_CASES))
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [NATIVE, doc, INPUT]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(set(receipt["cases"]), {NATIVE, doc, INPUT})
+        self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
+        self.assertEqual(receipt["launch_environment"], {
+            "DOCVERS_DB": str(self.database),
+            "DOCVERS_RHWP": str(Path(os.environ["DOCVERS_RHWP"]).resolve()),
+            "GITDOC_RENDER_TRACE": str(self.job / "evidence/render.jsonl"),
+        })
+        self.assertEqual(receipt["workspace"]["workspace_name"], self.database.stem)
+        fixtures = receipt["cases"][INPUT]["fixtures"]
+        self.assertCountEqual([fixture["format"] for fixture in fixtures], ["hwp", "hwpx"])
+        for fixture in fixtures:
+            source = dict(fixture, initial_version_id=fixture["base_version_id"])
+            self.assertEqual(fixture["page_count"], 1)
+            self.assert_original(source)
+            self.assert_head(source, 1, source["initial_version_id"])
+
     def test_guest_hook_registers_staged_hangul_original_and_reuses_receipt(self):
         hwpx = "editor.hangul.paragraph-break.hwpx.native"
         self.request.write_text(json.dumps({"candidate": CANDIDATE, "case_ids": [hwpx]}), encoding="utf-8")
@@ -503,10 +566,18 @@ class OfficeReaderPreparationTest(unittest.TestCase):
         described = [f"{case} · 문서함 → 문서 등록" for case in READER_CASES]
         requested = requested_cases({"cases": described})
         self.assertEqual(reader_cases(requested), list(READER_CASES))
-        self.assertEqual(select_cases(requested), (set(), {}, [], [], []))
+        self.assertEqual(select_cases(requested), (set(), {}, [], [], [], set()))
         self.assertEqual(reader_cases(None), [])
         with self.assertRaisesRegex(ValueError, "no supported VM cases"):
             select_cases(requested_cases({"cases": ["other-case"]}))
+
+    def test_reader_and_hangul_enter_requests_select_independently(self):
+        requested = requested_cases({"cases": [f"{READER_ORDER} · 문서함 → 문서 등록", f"{FRAMES} · 한글 Enter"]})
+        self.assertEqual(reader_cases(requested), [READER_ORDER])
+        self.assertEqual(select_cases(requested), (set(), {}, [], [], [], {FRAMES}))
+        enter_only = requested_cases({"cases": [FRAMES]})
+        self.assertEqual(reader_cases(enter_only), [])
+        self.assertEqual(select_cases(enter_only), (set(), {}, [], [], [], {FRAMES}))
 
     def test_reader_fixtures_reach_their_product_readers(self):
         import office_readers
@@ -563,11 +634,22 @@ class OfficeReaderPreparationTest(unittest.TestCase):
             self.assertNotIn("DOCVERS_DOCX_LAYOUT", mixed["launch_environment"])
             with sqlite3.connect((job / mixed["database"]).as_uri() + "?mode=ro", uri=True) as connection:
                 for case in DOC_CASES:
+                    document_id = mixed["cases"][case]["document_id"]
                     for fixture in mixed["cases"][case]["versions"]:
-                        stored, = connection.execute("SELECT content FROM versions WHERE id = ?",
-                                                     (fixture["version_id"],)).fetchone()
+                        stored, = store.find_version(connection, document_id, fixture["version_id"], "content")
                         self.assertEqual((job / fixture["path"]).read_bytes(), stored)
                 self.assertEqual(connection.execute("SELECT count(*) FROM versions").fetchone(), (4,))
+
+            # A pending Hangul Enter case resumes in the same job while new reader inputs are prepared.
+            manifest = job / "evidence/prepared-fixtures.json"
+            pending = {"fixtures": [{"path": "inputs/hangul-paragraph-break/pending.hwp"}]}
+            del mixed["cases"][UNSUPPORTED]
+            mixed["cases"][FRAMES] = pending
+            manifest.write_text(json.dumps(mixed), encoding="utf-8")
+            resumed = prepare([f"{UNSUPPORTED} · 문서함 → 문서 등록", f"{FRAMES} — Resume Return coverage"])["cases"]
+            self.assertEqual(resumed[UNSUPPORTED], cases[UNSUPPORTED])
+            self.assertEqual(resumed[FRAMES]["fixtures"], pending["fixtures"])
+            self.assertTrue(resumed[FRAMES]["resume_actions"])
 
 
 class DocxPreparationTest(unittest.TestCase):
@@ -576,11 +658,11 @@ class DocxPreparationTest(unittest.TestCase):
 
     def test_case_ids_and_recipe_aliases(self):
         both = {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}
-        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, [], [], []))
-        self.assertEqual(self.selected(), (set(PPT_CASES), both, [], [], []))
+        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, [], [], [], set()))
+        self.assertEqual(self.selected(), (set(PPT_CASES), both, [], [], [], set()))
         alias = "docx.compare.insert-reflow.browser-gui"
         self.assertEqual(self.selected(cases=[{"case_id": alias}, {"id": "other-case"}]),
-                         (set(), {alias: DOCX_BROWSER}, [], [], []))
+                         (set(), {alias: DOCX_BROWSER}, [], [], [], set()))
 
     def test_described_cases_use_case_ids(self):
         self.assertEqual(self.selected(required=True, cases=[
@@ -588,17 +670,22 @@ class DocxPreparationTest(unittest.TestCase):
             f"{DOCX_BROWSER}: Verify the browser comparison.",
             f"{NATIVE}: Seed the PPT deck.",
             f"other-case: See also {ROUNDTRIP}.",
-        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, [], [], []))
+        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, [], [], [], set()))
 
     def test_hangul_retry_request_selects_only_the_two_native_recipes(self):
         native = ["editor.hangul.paragraph-break.hwpx.native", "editor.hangul.paragraph-break.hwp.native"]
         self.assertEqual(self.selected(cases=[f"{case}: Missing synthetic original" for case in native]),
-                         (set(), {}, [], [], native))
+                         (set(), {}, [], [], native, set()))
 
     def test_hwp_cli_retry_selects_its_case_without_native_actions(self):
         case = "editor.hangul.paragraph-break.hwp.cli-extraction"
         self.assertEqual(self.selected(cases=[f"{case} — Retry HWP conversion and extraction."]),
-                         (set(), {}, [], [], [case]))
+                         (set(), {}, [], [], [case], set()))
+
+    def test_hangul_shift_return_and_enter_recipes_select_independently(self):
+        native = "editor.hangul.paragraph-break.hwpx.native"
+        self.assertEqual(self.selected(cases=[native, f"{FRAMES} — Return frame coverage"]),
+                         (set(), {}, [], [], [native], {FRAMES}))
 
     def test_mixed_request_expands_doc_group_alongside_docx_alias(self):
         repeated = "compare.doc-body.native.repeated-paragraph"
@@ -606,18 +693,25 @@ class DocxPreparationTest(unittest.TestCase):
         alias = "docx.compare.insert-reflow.browser-gui"
         group_request = "compare.doc-body.macos.native-display — Show the binary DOC comparison."
         self.assertEqual(self.selected(cases=[alias, group_request]),
-                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged], [], []))
+                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged], [], [], set()))
         self.assertEqual(self.selected(cases=[alias, group_request, {"id": damaged}]),
-                         (set(), {alias: DOCX_BROWSER}, [damaged], [], []))
+                         (set(), {alias: DOCX_BROWSER}, [damaged], [], [], set()))
+
+    def test_hangul_verification_handoff_uses_only_fixture_case_ids(self):
+        self.assertEqual(self.selected(cases=[
+            *(f"{case} — macOS QA VM 준비: 합성 HWP 및 HWPX" for case in sorted(HANGUL_CASES)),
+            "CI release-catalog · 기존 작업 152406670376 — Run dependency checks",
+            "CI document-objects (core) · 기존 작업 152406808262 — Run editor regressions",
+        ]), (set(), {}, [], [], [], HANGUL_CASES))
 
     def test_doc_save_group_and_comparison_select_independently(self):
         self.assertEqual(self.selected(cases=[DOC_SAVE_GROUP]),
-                         (set(), {}, [DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED], [], []))
+                         (set(), {}, [DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED], [], [], set()))
         comparison = next(iter(DOC_CASES))
         odt = next(iter(ODT_CASES))
         hangul = "editor.hangul.paragraph-break.hwpx.native"
         self.assertEqual(self.selected(cases=[comparison, DOC_SAVE_GROUP, DOC_SAVE_EXCLUDED, odt, hangul]),
-                         (set(), {}, [comparison, DOC_SAVE_EXCLUDED], [odt], [hangul]))
+                         (set(), {}, [comparison, DOC_SAVE_EXCLUDED], [odt], [hangul], set()))
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):

@@ -11,6 +11,7 @@ to reconstruct their inputs when needed. The HWP CLI case stages its conversion
 input so export and extraction run during case execution.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
 DOCX cases need the staged candidate gitdoc-pdf helper.
+Explicit Hangul case IDs select paired HWP/HWPX inputs using the candidate rhwp helper.
 """
 
 import argparse
@@ -30,6 +31,9 @@ from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GR
 from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER, excluded_actions
 from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
 from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
+from hangul_paragraph_break import (
+    CASE_IDS as HANGUL_BREAK_CASES, add_resume_actions, prepare_cases as prepare_hangul_break_cases,
+)
 from hangul_paragraph_cases import CASES as HANGUL_CASES, prepare_case as prepare_hangul_case
 from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
 
@@ -92,9 +96,9 @@ def reader_cases(requested):
 
 
 def select_cases(requested):
-    """Return the selected PPT, DOCX, DOC, ODT and Hangul recipes."""
+    """Return the selected PPT, DOCX, DOC, ODT, Hangul Shift+Return and Hangul Enter recipes."""
     if requested is None:
-        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], [], []
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], [], [], set()
     ppt = requested.intersection(PPT_VM_CASES)
     docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
     doc = [case for case in DOC_CASES if case in requested]
@@ -106,9 +110,10 @@ def select_cases(requested):
     doc.extend(doc_save)
     odt = [case for case in ODT_CASES if case in requested]
     hangul = [case for case in HANGUL_CASES if case in requested]
-    if not (ppt or docx or doc or odt or hangul or reader_cases(requested)):
+    hangul_break = requested.intersection(HANGUL_BREAK_CASES)
+    if not (ppt or docx or doc or odt or hangul or hangul_break or reader_cases(requested)):
         raise ValueError("The QA request contains no supported VM cases")
-    return ppt, docx, doc, odt, hangul
+    return ppt, docx, doc, odt, hangul, hangul_break
 
 
 def read_request(path):
@@ -171,6 +176,24 @@ def prepare_docx(job, receipt, pending):
     receipt["launch_environment"] = launch_environment
 
 
+def prepare_hangul_break(job, receipt, pending):
+    converter = guest_executable(job, "rhwp", "DOCVERS_RHWP")
+    if not converter:
+        raise ValueError("The Hangul fixtures require the staged candidate rhwp helper")
+    launch_environment = dict(receipt.get("launch_environment", {}), DOCVERS_RHWP=converter)
+    launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+    trace = job_path(job, "evidence/hangul-paragraph-break-preparation.jsonl")
+    os.environ.update(DOCVERS_RHWP=converter, GITDOC_RENDER_TRACE=str(trace))
+
+    import store
+
+    fixtures = job_path(job, "inputs/hangul-paragraph-break")
+    fixtures.mkdir(parents=True, exist_ok=True)
+    store.initialize()
+    receipt["cases"].update(prepare_hangul_break_cases(job, fixtures, pending))
+    receipt["launch_environment"] = launch_environment
+
+
 def update_workspace(receipt, database):
     from browser_viewer import workspace_info
 
@@ -182,7 +205,7 @@ def update_workspace(receipt, database):
 
 def prepare(job, request, candidate):
     requested = requested_cases(request)
-    ppt, docx, doc, odt, hangul = select_cases(requested)
+    ppt, docx, doc, odt, hangul, hangul_break = select_cases(requested)
     readers = reader_cases(requested)
     manifest = job_path(job, "evidence/prepared-fixtures.json")
     database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
@@ -197,7 +220,8 @@ def prepare(job, request, candidate):
         if isinstance(receipt["cases"], list):
             # Older guest receipts listed completed fixtures by title.
             receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
-    pending = {case: recipe for case, recipe in docx.items() if case not in receipt["cases"]}
+    cases = receipt["cases"]
+    pending = {case: recipe for case, recipe in docx.items() if case not in cases}
     doc_save = []
     for case in doc:
         if case in DOC_SAVE_CASES:
@@ -213,8 +237,11 @@ def prepare(job, request, candidate):
     doc = [case for case in doc if case in DOC_CASES]
     odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
     hangul = [case for case in hangul if receipt["cases"].get(case, {}).get("status") not in {"prepared", "passed"}]
-    readers = [case for case in readers if case not in receipt["cases"]]
-    if not (ppt or pending or doc or doc_save or odt or hangul or readers):
+    pending_break = hangul_break.difference(cases)
+    readers = [case for case in readers if case not in cases]
+    if not (ppt or pending or doc or doc_save or odt or hangul or pending_break or readers):
+        if add_resume_actions(job, cases, hangul_break):
+            write_receipt(manifest, receipt)
         return
 
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -275,6 +302,11 @@ def prepare(job, request, candidate):
     if pending:
         prepare_docx(job, receipt, pending)
         update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
+    if pending_break:
+        prepare_hangul_break(job, receipt, pending_break)
+        update_workspace(receipt, database)
+    if add_resume_actions(job, cases, hangul_break) or pending_break:
         write_receipt(manifest, receipt)
 
 

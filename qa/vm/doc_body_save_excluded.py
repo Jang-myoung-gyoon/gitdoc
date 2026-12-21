@@ -147,7 +147,7 @@ def exercise(job, output, database, command, engine, env, name, source, expected
 
 def run(job, request_path, case_id):
     request, candidate = read_request(job_path(job, request_path))
-    _, _, doc_cases, _, _ = select_cases(requested_cases(request))
+    doc_cases = select_cases(requested_cases(request))[2]
     if case_id != EXCLUDED or case_id not in doc_cases:
         raise ValueError(f"The request does not select the DOC exclusion case: {case_id}")
     receipt = json.loads(job_path(job, "evidence/prepared-fixtures.json").read_text(encoding="utf-8"))

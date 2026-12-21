@@ -16,6 +16,8 @@ The macOS and Windows desktop window uses Rust and [eframe](https://github.com/e
 
 On Windows, the desktop window uses Direct3D 12, with a system software adapter when available on a machine without a compatible GPU.
 
+The macOS desktop uses OpenGL by default. The optional [synthetic Hangul display QA mode](docs/qa/hangul-display-completion.md) observes presentation on the native editor's Metal surface.
+
 ### Download
 
 Experimental packages are attached to each release on the [Releases page](../../releases). They include the Python engine and PDFium, so no Python or Rust installation is needed.
@@ -279,6 +281,8 @@ In a mapped DOCX body paragraph, use ↑ and ↓ to move by visual line. Hold Sh
 In DOCX, press Enter to start a separate paragraph or Shift+Enter to start a new line within the current paragraph. Both keys work with change tracking off in editable plain-text body paragraphs and regular table cells with identifiable positions. Each paragraph has its own alignment and spacing. Fields, links, embedded objects, and unresolved revisions restrict paragraph splitting.
 
 In HWP and HWPX body text, Enter likewise saves a separate paragraph with the same paragraph and character formatting and puts the caret at its start, and Shift+Enter adds a line break inside the paragraph. Automatic wrapping never adds a line break to the file. Table cells keep their current line-break behavior.
+
+On macOS, the native Hangul editor can keep earlier pages in a single-column document when explicit page breaks isolate the edited text. It reflows the affected pages, including any new page created by Enter.
 
 In DOCX, HWP, and HWPX, click inside a supported table cell to place the caret and type on the page, including in empty cells. Use the arrow keys to move the caret and hold Shift to extend the selection. In the single-line cell editor, Tab or Shift+Tab moves to the next or previous editable cell in the same table. Navigation stops at the table edge or an unsupported neighbor. In HWP and HWPX, Enter applies the current cell. Esc cancels pending input, and Undo and Redo are available before saving. Protected, merged, nested, or ambiguous cells show an explanation. **수정안 저장** creates a new version in the original format.
 

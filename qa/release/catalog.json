@@ -2382,28 +2382,37 @@
       "platforms": ["macos", "windows"],
       "formats": ["hwp", "hwpx"],
       "entry_point": "본문 편집 → 한글 문단에서 Enter·Shift+Enter → 수정안 저장",
-      "fixture": "혼합 글자 서식 문단, 빈 문단, 표·도형 앞뒤 문단과 쪽 끝 문단이 있는 합성 HWP/HWPX 및 두 쪽에 각각 Z89가 있는 합성 HWP/HWPX",
+      "fixture": "혼합 글자 서식 문단, 빈 문단, 표·도형 앞뒤 문단과 쪽 끝 문단이 있는 합성 HWP/HWPX, 4쪽 편집을 위한 6쪽 합성 문서 및 두 쪽에 각각 Z89가 있는 합성 HWP/HWPX",
       "steps": [
         "문단 시작·중간·끝과 빈 문단에서 Enter를 누르고 새 문단 첫 위치에 바로 입력",
-        "한글 IME 확정 직후 Enter와 빠른 연속 Enter·입력에서 문단이 한 번씩만 나뉘는지 확인",
+        "두벌식으로 ‘한’을 조합하고 Right로 확정한 직후 Enter와 다음 한글 입력을 연달아 실행해 새 문단 첫 위치에 입력되는지 확인하고, 빠른 연속 Enter도 한 번씩만 문단을 나누는지 확인",
         "Shift+Enter는 같은 문단의 줄바꿈이고 자동 줄바꿈은 원본 줄바꿈을 만들지 않는지 확인",
         "표·도형 앞뒤 문단과 쪽 끝 문단에서 Enter를 눌러 쪽 증가와 새 문단 커서 확인",
+        "같은 미리보기 SHA에서 상주 워커 연결 전후에 실제로 선택된 편집·렌더 경로 확인",
+        "단일 쪽과 6쪽 문서의 줄 끝·문단 중간에서 Enter부터 같은 리비전의 새 줄과 커서가 함께 보이는 첫 프레임까지 계측",
+        "혼합 한글·영문·숫자의 크기·굵기·기울임·밑줄·색·대체 글꼴을 Enter 직전, 대기 중, 조판 완료와 재열기에서 비교",
+        "누적 줄 좌표와 명시적 쪽 나누기가 있는 합성 HWP·HWPX에서 4쪽 문단의 중간과 끝에 Enter를 입력하고 전체 재조판 결과와 비교",
+        "앞 3쪽의 조판·픽셀·좌표를 재사용해 렌더 트리 생성과 래스터화가 각각 0회인지 확인하고, 쪽 넘김이 없으면 1쪽, 넘치면 2쪽을 다시 조판하는지 확인",
         "문단 나누기를 실행 취소·다시 실행하고 커서 위치 확인",
         "원래 형식으로 저장하고 다시 열어 화면과 원본 구조 확인",
         "첫 Z89 바로 앞에 Shift+Enter를 한 번 입력해 저장·재열기한 뒤 두 Z89의 문맥과 순서 및 줄바꿈을 추출 텍스트와 diff에서 확인",
         "재열기 후 별도 초안에서 첫 Z89 바로 뒤에 한 번 이어 쓰고 두 번째 Z89와 기준본의 버전 ID 및 SHA-256 확인"
       ],
-      "expected_target": "Enter 한 번마다 hp:p가 하나 늘고 hp:lineBreak는 생기지 않음. 두 문단은 같은 쪽에서 서로 다른 문단 주소로 표시되고 다음 입력은 새 문단 첫 위치에 들어감. HWP는 파서에서 본문 문단 둘로 구분됨. Shift+Enter 저장본의 추출 텍스트는 두 Z89와 그 순서를 보존하고 diff에는 첫 Z89 앞의 줄바꿈만 반영됨",
-      "expected_unchanged_neighbor": "글자별 서식, 문단 서식, 주변 문단과 표·도형 위치, 기준본",
+      "expected_target": "Enter 한 번마다 hp:p가 하나 늘고 hp:lineBreak는 생기지 않음. 두 문단은 서로 다른 주소로 표시되고 쪽 경계를 넘으면 새 쪽에서 편집을 계속함. 다음 입력은 새 문단 첫 위치에 들어감. HWP는 파서에서 본문 문단 둘로 구분됨. Shift+Enter 저장본의 추출 텍스트는 두 Z89와 그 순서를 보존하고 diff에는 첫 Z89 앞의 줄바꿈만 반영됨",
+      "expected_unchanged_neighbor": "글자별 서식과 줄 안 상대 배치, 문단 서식, 앞쪽 페이지와 영향 없는 영역의 픽셀·좌표, 주변 표·도형과 기준본",
       "evidence": [
         "후보 SHA, 플랫폼, 포맷과 조작 로그",
         "저장·재열기한 HWPX XML과 HWP 변환 결과의 문단·줄바꿈 수",
-        "Enter 전후와 재열기 화면",
+        "Enter 직전·대기 중·조판 완료·재열기 화면과 차이 이미지, 커서·선택을 제외한 보호 영역의 변경 픽셀 수, 이동한 줄의 좌표 보정 후 글리프 비교",
+        "빌드·글꼴·엔진 경로를 고정한 포맷별 첫 입력, 반복 p50·p95·최대와 화면 캡처",
+        "리비전별 편집·조판·렌더·디코딩 시간, 조판·재사용 쪽 수와 전체 재조판 픽셀·좌표 대조",
         "Shift+Enter 저장본의 추출 문맥, 텍스트 diff, 재열기 글리프와 이어쓰기 위치, 기준본 해시 및 HWP 추출기 추적"
       ],
       "source_evidence": [
         "desktop/hangul_paragraphs.py",
         "desktop/paged_editor.py",
+        "engines/hangul-native/editor-paragraph-break.rs",
+        "engines/hangul-native/src/adapters/mod.rs",
         "extract.py",
         "apps/desktop/native/src/presentation.rs",
         "apps/desktop/native/src/presentation/docx_selection.rs",
@@ -2517,6 +2526,38 @@
       "backlog": {
         "owner": "logic",
         "automation_task": "격리된 데스크톱에서 HWP와 HWPX의 렌더링 전후, 페이지 이동, 저장·재열기를 확인한다."
+      }
+    },
+    {
+      "id": "editor.hangul.macos-display-completion",
+      "surface": ["desktop"],
+      "platforms": ["macos"],
+      "formats": ["hwp", "hwpx"],
+      "entry_point": "네이티브 편집 창의 합성 QA 표시 관측",
+      "fixture": "기존 한글 Enter 검증 카드의 HWP·HWPX 합성 입력과 조작 명세",
+      "steps": [
+        "후보 SHA의 QA 빌드와 새 합성 저장소로 형식별 네이티브 편집 창을 연다.",
+        "F8로 관측을 시작하고 기존 카드의 Apple 2-Set 조합과 Enter 입력을 문단 중간과 끝에서 재현한다.",
+        "F9로 구간을 닫고 빈 문단 커서를 포함한 독립 기대 쌍으로 모든 시도와 drawable 결과를 검사한다.",
+        "같은 세션에서 편집 창 검사 전후에 문서 없는 --hangul-display-probe 대조 실험을 실행해 환경의 Metal 표시 시각 보고 여부를 기록한다."
+      ],
+      "expected_target": "Enter 뒤 기대 본문과 커서가 실제로 표시되고 관측 구간에 누락, 혼합 리비전, 표시 실패가 없음",
+      "expected_unchanged_neighbor": "일반 실행의 편집 동작과 기존 저장·재열기·보호 페이지 증거",
+      "evidence": ["후보 SHA와 Mac 실행 정보", "형식별 닫힌 drawable 관측 파일과 판정", "drawable 획득·식별 실패, 렌더 패스 확인 실패, Metal 시각 0, 무효·역전 시각, 누락 구분", "같은 세션의 문서 없는 Metal 대조 실험 결과(환경 진단 전용)"],
+      "source_evidence": [
+        "apps/desktop/native/src/hangul_display_qa.m",
+        "apps/desktop/native/src/hangul_display_qa.rs",
+        "apps/desktop/native/src/presentation.rs",
+        "docs/qa/hangul-display-completion.md"
+      ],
+      "automation": "source_regression",
+      "current_execution": "unverified",
+      "required_targets": [],
+      "coverage": {},
+      "regression_sources": ["tests/test_hangul_display_trace.py", "qa/vm/hangul_display_check.py"],
+      "backlog": {
+        "owner": "logic",
+        "automation_task": "승인된 macOS QA 경로에서 HWP·HWPX의 실제 Metal 표시 완료를 관측한다."
       }
     },
     {
