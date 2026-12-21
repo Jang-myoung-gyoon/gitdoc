@@ -1,0 +1,52 @@
+name: GitDoc isolated ODT Windows QA
+on:
+  push:
+    branches: ['codex/qa-windows-odt-17a7d971']
+permissions:
+  contents: read
+jobs:
+  installed-odt:
+    runs-on: windows-2022
+    env:
+      ODT_SOURCE: 17a7d97196bdca3d6c12f7f438355ab57badf7ff
+      GITDOC_WINDOWS_RELEASE_SIGNING: unsigned
+      GITDOC_DISTRIBUTION: 'false'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check candidate and desktop
+        run: |
+          git merge-base --is-ancestor $env:ODT_SOURCE HEAD
+          if ($LASTEXITCODE) { throw "Candidate mismatch" }
+          git diff --exit-code $env:ODT_SOURCE HEAD -- . ':!.github/workflows/windows-odt.yml' ':!windows_odt_case.py'
+          if ($LASTEXITCODE) { throw 'Modified product' }
+          Add-Type -AssemblyName System.Windows.Forms
+          if (!( [Environment]::UserInteractive ) -or ![Windows.Forms.Screen]::PrimaryScreen) { throw 'GUI unavailable' }
+          [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          python -m pip install -r qa/release/desktop/requirements.txt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/native
+      - name: Build and install
+        run: |
+          if (!(Get-Command iscc -ErrorAction SilentlyContinue) -and !(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+          Move-Item windows_odt_case.py qa/
+          ./packaging/windows.ps1
+          $setup = (Get-Item dist\GitDoc-*-windows-x64-setup.exe).FullName
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$env:RUNNER_TEMP\GitDocQA`"" -Wait -PassThru
+          if ($p.ExitCode) { throw 'Install failed' }
+      - run: python qa/windows_odt_case.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: odt-gui-${{ github.sha }}
+          retention-days: 3
+          path: |
+            odt-evidence/**/*.png
+            odt-evidence/results.json
