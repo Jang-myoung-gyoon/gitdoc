@@ -4,6 +4,7 @@ on:
     branches: ['codex/qa-windows-odt-17a7d971']
 permissions:
   contents: read
+  actions: read
 jobs:
   installed-odt:
     runs-on: windows-2022
@@ -41,6 +42,12 @@ jobs:
           $setup = (Get-Item dist\GitDoc-*-windows-x64-setup.exe).FullName
           $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$env:RUNNER_TEMP\GitDocQA`"" -Wait -PassThru
           if ($p.ExitCode) { throw 'Install failed' }
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50739517041
+          name: odt-gui-a80ff9cbf6e003bcc437bf04818aad1d2cade7f1
+          path: prior
       - run: python qa/windows_odt_case.py
       - uses: actions/upload-artifact@v4
         if: always()
