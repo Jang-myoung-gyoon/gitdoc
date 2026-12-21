@@ -47,6 +47,15 @@ def table_layout_state(path, index):
 
 
 class HangulTableCellTests(unittest.TestCase):
+    def snapshot_pixels(self, snapshot):
+        if frame := snapshot.get("native_frame"):
+            self.assertEqual((frame["revision"], frame["page"]),
+                             (snapshot["edit_digest"], snapshot["page"]))
+            return Image.frombytes("RGBA", (frame["width"], frame["height"]),
+                                   Path(frame["path"]).read_bytes()).convert("RGB")
+        with Image.open(snapshot["image"]) as image:
+            return image.convert("RGB")
+
     def test_range_format_and_table_page_mode_save_and_reopen_in_both_formats(self):
         try:
             rhwp_command()
@@ -262,15 +271,6 @@ class HangulTableCellTests(unittest.TestCase):
         cells = {tuple(cell["coordinate"]): cell for cell in table["cells"]}
         self.assertEqual(cells[(1, 0)]["text"], cells[(1, 1)]["text"])
         self.assertLess(cells[(1, 0)]["box"][0], cells[(1, 1)]["box"][0])
-        def pixels(snapshot):
-            if frame := snapshot.get("native_frame"):
-                self.assertEqual((frame["revision"], frame["page"]),
-                                 (snapshot["edit_digest"], snapshot["page"]))
-                return Image.frombytes("RGBA", (frame["width"], frame["height"]),
-                                       Path(frame["path"]).read_bytes()).convert("RGB")
-            with Image.open(snapshot["image"]) as image:
-                return image.convert("RGB")
-
         if opened.get("native_frame"):
             for coordinate in [(1, 0), (1, 1)]:
                 cell = cells[coordinate]
@@ -280,7 +280,7 @@ class HangulTableCellTests(unittest.TestCase):
                     self.assertGreater(rows[0][3], 0)
                     self.assertEqual(rows[-1][0] + len(rows[-1][2]) - 1, len(cell["text"]))
                     self.assertTrue(all(a < b for _, _, xs, _ in rows for a, b in zip(xs, xs[1:])))
-        first = pixels(opened)
+        first = self.snapshot_pixels(opened)
         protected = [cells[(1, 0)]["box"]]
         target_box = [cells[(1, 1)]["box"]]
         action = {"address": address, "coordinate": [1, 1],
@@ -291,7 +291,7 @@ class HangulTableCellTests(unittest.TestCase):
             current = {tuple(cell["coordinate"]): cell["text"] for cell in current_table["cells"]}
             self.assertEqual(current, {key: expected_text if key == (1, 1) else cell["text"]
                                        for key, cell in cells.items()})
-            frame = pixels(snapshot)
+            frame = self.snapshot_pixels(snapshot)
             if stage in ("rendered", "reopened") and (directory := os.environ.get("DOCVERS_QA_ARTIFACTS")):
                 artifacts = Path(directory)
                 artifacts.mkdir(parents=True, exist_ok=True)
@@ -395,7 +395,7 @@ class HangulTableCellTests(unittest.TestCase):
         canvas = CanvasSession()
         self.addCleanup(canvas.close)
         opened = canvas.open(doc, "main", base, 1)
-        before_image = Image.open(opened["image"]).convert("RGB")
+        before_image = self.snapshot_pixels(opened)
         address = opened["tables"][1]["address"]
         self.assertEqual(opened["tables"][1]["layout_grid"], not merged)
 
@@ -436,9 +436,9 @@ class HangulTableCellTests(unittest.TestCase):
             tall = edit(wide, "height", 16, [1, 1])
             self.assertGreater(visible_size(tall, [1, 2], 1), visible_size(wide, [1, 2], 1))
             horizontal = edit(tall, "horizontal", "center", [1, 1], [1, 0])
-            horizontal_image = Image.open(horizontal["image"]).convert("RGB")
+            horizontal_image = self.snapshot_pixels(horizontal)
             edited = edit(horizontal, "vertical", "BOTTOM", [1, 1], [1, 0])
-            self.assertIsNotNone(ImageChops.difference(horizontal_image, Image.open(edited["image"]).convert("RGB")).getbbox())
+            self.assertIsNotNone(ImageChops.difference(horizontal_image, self.snapshot_pixels(edited)).getbbox())
             self.assertEqual(edited["table_selection"]["end"], [1, 0])
             for (row, col), cell in before.items():
                 if col in (0, 1):
@@ -449,7 +449,7 @@ class HangulTableCellTests(unittest.TestCase):
                         cell["horizontal"] = ["CENTER"] * len(cell["horizontal"])
                         cell["vertical"] = "BOTTOM"
 
-        self.assertIsNotNone(ImageChops.difference(before_image, Image.open(edited["image"]).convert("RGB")).getbbox())
+        self.assertIsNotNone(ImageChops.difference(before_image, self.snapshot_pixels(edited)).getbbox())
         finished = canvas.working.data
         self.assertTrue(canvas.page(number=1, operation="undo")["redo"])
         self.assertNotEqual(canvas.working.data, finished)
@@ -544,20 +544,20 @@ class HangulTableCellTests(unittest.TestCase):
                 edit(opened, "border", value=dict(border, **invalid))
         self.assertEqual(canvas.working.data, original)
         self.assertEqual(canvas.working.position, 0)
-        raster = Image.open(opened["image"]).convert("RGB")
+        raster = self.snapshot_pixels(opened)
         bordered = edit(opened, "border", value=border)
-        bordered_raster = Image.open(bordered["image"]).convert("RGB")
+        bordered_raster = self.snapshot_pixels(bordered)
         bounds = ImageChops.difference(raster, bordered_raster).getbbox()
         self.assertIsNotNone(bounds)
         self.assertLess(bounds[2]-bounds[0], 12)
         unlined = edit(bordered, "border", value=dict(border, style="none"))
-        self.assertIsNotNone(ImageChops.difference(bordered_raster, Image.open(unlined["image"]).convert("RGB")).getbbox())
+        self.assertIsNotNone(ImageChops.difference(bordered_raster, self.snapshot_pixels(unlined)).getbbox())
         bordered = canvas.page(number=1, operation="undo")
 
         filled = edit(bordered, "background", value="#FCE8AF", end=[0, 0])
         self.assertEqual(filled["table_selection"]["end"], [0, 0])
         cleared = edit(filled, "background", coordinate=(0, 0), value=None)
-        final_raster = Image.open(cleared["image"]).convert("RGB")
+        final_raster = self.snapshot_pixels(cleared)
         self.assertIsNotNone(ImageChops.difference(bordered_raster, final_raster).getbbox())
         final = canvas.working.data
         self.assertTrue(canvas.page(number=1, operation="undo")["redo"])
@@ -593,7 +593,7 @@ class HangulTableCellTests(unittest.TestCase):
                     self.assertEqual(xml_signature(before.find(line)), xml_signature(after.find(line)))
         review_revision(doc, proposal["id"], "approve", base)
         reopened = canvas.open(doc, "main", proposal["id"], 1)
-        self.assertIsNone(ImageChops.difference(final_raster, Image.open(reopened["image"]).convert("RGB")).getbbox())
+        self.assertIsNone(ImageChops.difference(final_raster, self.snapshot_pixels(reopened)).getbbox())
         self.assertEqual(get_preview_info(doc, proposal["id"], base)["page_counts"], [1, 1])
         _, image = render_document_page(doc, proposal["id"])
         self.assertTrue(image.data.startswith(b"\x89PNG"))
@@ -635,7 +635,7 @@ class HangulTableCellTests(unittest.TestCase):
         canvas = CanvasSession()
         self.addCleanup(canvas.close)
         opened = canvas.open(doc, "main", base, 1)
-        before_raster = Image.open(opened["image"]).convert("RGB")
+        before_raster = self.snapshot_pixels(opened)
         table = opened["tables"][1]
         self.assertTrue(table["subdivision"])
         address = table["address"]
@@ -660,7 +660,7 @@ class HangulTableCellTests(unittest.TestCase):
             result = edited["tables"][1]
             self.assertEqual((result["rows"], result["columns"]), (rows + 1, cols + 2))
             self.assertFalse(result["subdivision"])
-            self.assertIsNotNone(ImageChops.difference(before_raster, Image.open(edited["image"]).convert("RGB")).getbbox())
+            self.assertIsNotNone(ImageChops.difference(before_raster, self.snapshot_pixels(edited)).getbbox())
             with self.assertRaisesRegex(ValueError, "병합·보호"):
                 split(digest=edited["edit_digest"], coordinate=[0, 1])
             self.assertFalse(canvas.page(number=1, operation="undo")["dirty"])
@@ -761,10 +761,10 @@ class HangulTableCellTests(unittest.TestCase):
                 if motion == -1:
                     with self.assertRaisesRegex(ValueError, "확인하세요"):
                         page()
-                before_image = Image.open(opened["image"]).convert("RGB")
+                before_image = self.snapshot_pixels(opened)
                 result = page(confirmed=True)
                 self.assertTrue(result["dirty"])
-                self.assertIsNotNone(ImageChops.difference(before_image, Image.open(result["image"]).convert("RGB")).getbbox())
+                self.assertIsNotNone(ImageChops.difference(before_image, self.snapshot_pixels(result)).getbbox())
                 with self.assertRaises(ValueError):
                     page(confirmed=True)
                 proposed.write_bytes(canvas.working.data)
@@ -946,9 +946,9 @@ class HangulTableCellTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 edit(page, "merge", [1, 0], end=bad)
         self.assertEqual(canvas.working.data, original)
-        before = Image.open(page["image"]).convert("RGB")
+        before = self.snapshot_pixels(page)
         merged = edit(page, "merge", [2, 1], end=[1, 0])
-        self.assertIsNotNone(ImageChops.difference(before, Image.open(merged["image"]).convert("RGB")).getbbox())
+        self.assertIsNotNone(ImageChops.difference(before, self.snapshot_pixels(merged)).getbbox())
         self.assertIn([2, 2], [item.get("span") for item in merged["tables"][1]["cells"]])
         with self.assertRaises(ValueError):
             edit(page, "merge", [2, 1], end=[1, 0])

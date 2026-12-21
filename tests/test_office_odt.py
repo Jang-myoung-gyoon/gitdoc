@@ -16,9 +16,10 @@ from PIL import Image
 
 import store
 from blank_documents import blank_bytes, create_blank
+from desktop import bridge
 from desktop.bridge import OPERATIONS, edit
 from editing import modify_document, odt_edit_targets, open_package, parse_part, rewrite_package
-from extract import extract_for_version
+from extract import extract, extract_for_version, odt_body_paragraphs
 from odt_edit import CONTENT, MANIFEST, NS, STYLES, element, q
 from uploads import MAX_FILE, prepare_upload
 
@@ -43,6 +44,43 @@ def png():
 
 
 class NativeODTTests(unittest.TestCase):
+    def test_single_version_body_read_uses_original_without_page_preview(self):
+        paragraphs = ["첫 문단", "Second paragraph 02", "마지막 문단."]
+        source = odt(blank_bytes("odt"), changes=[{"id": 1, "text": paragraphs[0]}])
+        for block, value in enumerate(paragraphs[1:], 1):
+            source = odt(source, commands=[command("insert_paragraph", block=block, text=value)])
+        self.assertEqual(list(extract("odt", source)), paragraphs)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(store, "DATABASE", Path(tmp) / "read.sqlite3"):
+            store.initialize()
+            original = Path(tmp) / "simple-body.odt"
+            original.write_bytes(source)
+            doc = bridge.register(str(original), "Synthetic Writer")
+            head = bridge.detail(doc)["branch"]["head_id"]
+            with patch.object(bridge, "inspect_preview", side_effect=AssertionError("unexpected page preview")):
+                for _ in range(2):
+                    view = bridge.view(doc, [head])
+                    self.assertEqual(view["odt_body"], paragraphs)
+                    self.assertEqual(view["pages"], 0)
+                    self.assertEqual(bridge.content(doc, head), source)
+            self.assertEqual(original.read_bytes(), source)
+
+            with patch.object(bridge, "inspect_preview", side_effect=ValueError("page preview selected")):
+                for ids, mode in (([head], "pages"), ([head, head], "pages")):
+                    with self.assertRaisesRegex(ValueError, "page preview selected"):
+                        bridge.view(doc, ids, mode)
+                # Two selected ODT versions keep the body comparison rather than the single-version reader.
+                compared = bridge.view(doc, [head, head], "auto")
+                self.assertTrue(compared["odt_comparison"])
+                self.assertNotIn("odt_body", compared)
+                self.assertEqual(compared["diff_faults"], [])
+
+    def test_body_reader_leaves_structured_writer_content_to_page_preview(self):
+        source = odt(blank_bytes("odt"), commands=[
+            command("insert_table", block=1, rows=1, columns=1, values=[["Cell"]]),
+        ])
+        self.assertIsNone(odt_body_paragraphs(source))
+
     def test_version_comparison_extracts_original_odt_packages_without_conversion(self):
         with open_package(blank_bytes("odt")) as package:
             root = parse_part(package, CONTENT)

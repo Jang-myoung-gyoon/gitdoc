@@ -87,6 +87,18 @@ fn cell_editable(extension: &str) -> bool {
     matches!(extension, "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv")
 }
 
+fn odt_body_view(ui: &mut Ui, paragraphs: &[Value]) {
+    ui.weak("ODT 본문 · 읽기 전용");
+    ScrollArea::vertical().id_salt("odt-body").show(ui, |ui| {
+        if paragraphs.iter().all(|paragraph| text(paragraph).trim().is_empty()) {
+            ui.weak("표시할 본문 텍스트가 없습니다.");
+        } else {
+            let body = paragraphs.iter().map(text).collect::<Vec<_>>().join("\n\n");
+            ui.add(Label::new(body).wrap().selectable(true));
+        }
+    });
+}
+
 fn blank_format(ui: &mut Ui, format: &mut String) {
     ui.label("파일 형식");
     ComboBox::from_id_salt("blank-format")
@@ -237,6 +249,7 @@ struct PagePreview {
 #[derive(Default)]
 struct Pane {
     data: Value,
+    doc_body_draft: Option<String>,
     ratios: Vec<Vec<f32>>,
     page_pairs: Vec<Vec<Option<usize>>>,
     previews: HashMap<usize, Option<PagePreview>>,
@@ -366,7 +379,7 @@ impl GitDoc {
     }
     fn request(&mut self, op: &'static str, scope: u64, params: Value) -> bool {
         // Editors report their own failures, so an earlier result must not stay beside them.
-        if matches!(op, "edit_contents" | "edit" | "deck_save" | "sheet_save") {
+        if matches!(op, "edit_contents" | "edit" | "deck_save" | "sheet_save" | "doc_body_save") {
             self.notify("", false);
         }
         if self.bridge.send.send(Message { op, scope, params }).is_ok() {
@@ -753,7 +766,7 @@ impl GitDoc {
             "deck_close" => return,
             "page" | "detail" | "view" | "changes" | "page_text" | "branch_compare"
             | "edit_contents" | "pdf_text_targets" | "docx_revision_targets"
-            | "sheet_open" | "sheet_paste" | "sheet_preview" | "sheet_save" => {
+            | "sheet_open" | "sheet_paste" | "sheet_preview" | "sheet_save" | "doc_body_save" => {
                 reply.scope == self.epoch
             }
             _ => true,
@@ -985,6 +998,18 @@ impl GitDoc {
                 } else {
                     self.open_view(ids, place);
                 }
+            }
+            "doc_body_save" => {
+                self.refresh();
+                self.open_doc(
+                    self.doc,
+                    Destination {
+                        ids: vec![id(&result["id"])],
+                        branch: Some(self.branch.clone()),
+                        ..Default::default()
+                    },
+                );
+                self.notify(saved_message(&result), false);
             }
             "view" => {
                 self.pane.data = result;
@@ -1600,6 +1625,8 @@ impl GitDoc {
                     "pages":self.selection.pages, "open_tab":open_web}));
             }
             let edit_label = match extension.as_str() {
+                "doc" if self.pane.data.is_null() || self.pane.data["doc_body"].is_string()
+                    || self.pane.data["doc_body_note"].is_string() => None,
                 "pptx" => Some("슬라이드 편집"),
                 "ppt" | "pptm" | "odp" => Some("슬라이드 텍스트 편집"),
                 "doc" | "docx" | "docm" | "odt" | "hwp" | "hwpx" => Some("본문 편집"),
@@ -1715,6 +1742,53 @@ impl GitDoc {
         }
         ui.separator();
     }
+    fn doc_body(&mut self, ui: &mut Ui) {
+        let original = text(&self.pane.data["doc_body"]);
+        let note = text(&self.pane.data["doc_body_note"]);
+        let base = self.head();
+        let can_edit = self.pane.data["doc_body_editable"] == true && self.ids == [base];
+        if let Some(draft) = &mut self.pane.doc_body_draft {
+            let mut save = false;
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                save = ui
+                    .add_enabled(
+                        can_edit && self.busy == 0 && original != draft,
+                        Button::new("DOC 새 버전 저장"),
+                    )
+                    .clicked();
+                cancel = ui.add_enabled(self.busy == 0, Button::new("취소")).clicked();
+            });
+            ui.label("한 곳의 영문·숫자만 같은 길이로 바꾸세요.");
+            ScrollArea::both().id_salt("doc-body-edit").show(ui, |ui| {
+                ui.add_enabled(self.busy == 0, TextEdit::multiline(draft).code_editor());
+            });
+            if save {
+                let args = json!({"doc":self.doc, "branch":self.branch, "base":base, "body":draft});
+                self.request("doc_body_save", self.epoch, args);
+            } else if cancel {
+                self.pane.doc_body_draft = None;
+            }
+        } else {
+            if can_edit
+                && ui
+                    .add_enabled(self.busy == 0, Button::new("DOC 본문 바꾸기 (QA)"))
+                    .clicked()
+            {
+                self.pane.doc_body_draft = Some(original.to_owned());
+            } else if !can_edit {
+                ui.weak("DOC 본문 · 읽기 전용");
+            }
+            ScrollArea::both().id_salt("doc-body-preview").show(ui, |ui| {
+                if !note.is_empty() {
+                    ui.label(note);
+                } else {
+                    ui.add(Label::new(RichText::new(original).monospace()).extend().selectable(true));
+                }
+            });
+        }
+    }
+
     /// Slides the bridge read without a converter. They carry text and no page images.
     fn slides(&self, ui: &mut Ui) {
         let data = &self.pane.data;
@@ -1773,6 +1847,10 @@ impl GitDoc {
     }
 
     fn pager(&mut self, ui: &mut Ui) {
+        if self.pane.data["doc_body"].is_string() || self.pane.data["doc_body_note"].is_string() {
+            self.doc_body(ui);
+            return;
+        }
         let pages = count(&self.pane.data["pages"]);
         if pages == 0 {
             self.show_committed_canvas(ui);
@@ -2641,15 +2719,21 @@ impl GitDoc {
             // ODT and binary DOC pairs open as a body comparison with a print-layout toggle.
             let body_comparison = odt_comparison || doc_comparison;
             ui.horizontal(|ui| {
-                if self.pane.data["workbook"] == true || body_comparison {
-                    let pages = !self.selection.pages;
+                let odt_body = self.pane.data["odt_body"].is_array();
+                let odt_pages = self.selection.pages
+                    && self.ids.len() == 1
+                    && self.record(self.ids[0]).is_some_and(|row| row["extension"] == "odt");
+                if self.pane.data["workbook"] == true || odt_body || odt_pages || body_comparison {
+                    let show_pages = !self.selection.pages;
                     if ui
-                        .button(if pages {
+                        .button(if show_pages {
                             "인쇄 레이아웃"
                         } else if doc_comparison {
                             "본문 비교"
                         } else if odt_comparison {
                             "추출 텍스트 차이"
+                        } else if odt_pages {
+                            "본문 보기"
                         } else {
                             "시트 보기"
                         })
@@ -2658,7 +2742,7 @@ impl GitDoc {
                         self.open_view(
                             self.ids.clone(),
                             Destination {
-                                pages,
+                                pages: show_pages,
                                 row_key: self.selection.row_key.clone(),
                                 ..Default::default()
                             },
@@ -2694,6 +2778,8 @@ impl GitDoc {
                 self.sheets(ui);
             } else if self.pane.data["slides"].is_array() {
                 self.slides(ui);
+            } else if let Some(paragraphs) = self.pane.data["odt_body"].as_array() {
+                odt_body_view(ui, paragraphs);
             } else {
                 self.pager(ui);
             }
@@ -3392,6 +3478,10 @@ fn sheet_changes(books: &[Value], names: &[String]) -> Vec<(String, String)> {
     }
     output
 }
+
+#[cfg(test)]
+#[path = "doc_body_qa.rs"]
+mod doc_body_qa;
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "worksheet_roundtrip_qa.rs"]
