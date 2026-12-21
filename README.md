@@ -16,6 +16,8 @@ The macOS and Windows desktop window uses Rust and [eframe](https://github.com/e
 
 On Windows, the desktop window uses Direct3D 12, with a system software adapter when available on a machine without a compatible GPU.
 
+The macOS desktop uses OpenGL by default. The optional [synthetic Hangul display QA mode](docs/qa/hangul-display-completion.md) observes presentation on the native editor's Metal surface.
+
 ### Download
 
 Experimental packages are attached to each release on the [Releases page](../../releases). They include the Python engine and PDFium, so no Python or Rust installation is needed.

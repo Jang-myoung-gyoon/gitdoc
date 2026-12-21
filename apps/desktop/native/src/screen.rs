@@ -2632,6 +2632,8 @@ impl GitDoc {
                 return;
             }
             if let Some(deck) = &mut self.deck {
+                #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                crate::hangul_display_qa::select_editor(self.doc);
                 let title = text(&self.detail["title"]);
                 let version = rows(&self.detail["versions"])
                     .iter()
@@ -3342,6 +3344,8 @@ impl eframe::App for GitDoc {
         while let Ok(reply) = self.bridge.read.try_recv() {
             self.receive(ctx, Some(frame), reply);
         }
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        crate::hangul_display_qa::begin_pass(ctx, self.doc);
         self.updates.tick(
             ctx,
             self.form.is_none() && self.deck.is_none() && self.opening_canvas.is_none()

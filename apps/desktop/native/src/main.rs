@@ -5,6 +5,8 @@ mod bridge;
 mod bug_report;
 mod editor_fonts;
 mod frame_identity;
+#[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+mod hangul_display_qa;
 #[cfg(all(test, target_os = "macos"))]
 mod hangul_saved_qa;
 mod ime_reset;
@@ -258,6 +260,8 @@ fn configure(ctx: &egui::Context) {
 
 fn native_options(icon: std::sync::Arc<egui::IconData>) -> eframe::NativeOptions {
     let options = eframe::NativeOptions {
+        #[cfg(target_os = "macos")]
+        renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon)
             .with_inner_size([1360.0, 920.0])
@@ -303,6 +307,12 @@ fn main() -> eframe::Result {
         let error = bridge::engine_command(&root, python, shared.as_deref()).exec();
         return Err(eframe::Error::AppCreation(Box::new(error)));
     }
+    // Synthetic QA control for Metal presentation times; it opens no document.
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    if env::args().nth(1).as_deref() == Some("--hangul-display-probe") {
+        return hangul_display_qa::probe()
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)));
+    }
     let setup = env::args()
         .nth(1)
         .map_or_else(|| Ok(Destination::default()), |arg| destination(&arg));
@@ -310,9 +320,18 @@ fn main() -> eframe::Result {
         eframe::icon_data::from_png_bytes(include_bytes!("../../icons/gitdoc-64.png"))
             .expect("GitDoc icon must be a valid PNG"),
     );
-    eframe::run_native(
+    let options = native_options(icon.clone());
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    let options = {
+        let mut options = options;
+        let document = setup.as_ref().ok().and_then(|destination| destination.doc);
+        hangul_display_qa::configure(&mut options, document)
+            .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+        options
+    };
+    let result = eframe::run_native(
         "GitDoc",
-        native_options(icon.clone()),
+        options,
         Box::new(move |creation| {
             #[cfg(windows)]
             if let Some(render_state) = &creation.wgpu_render_state {
@@ -335,5 +354,8 @@ fn main() -> eframe::Result {
             );
             Ok(Box::new(GitDoc::new(bridge, setup, updates, brand_icon)))
         }),
-    )
+    );
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    hangul_display_qa::finish().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    result
 }
