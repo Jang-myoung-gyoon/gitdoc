@@ -30,6 +30,7 @@ from gitdoc.domain.document_blocks import Block, Extraction, canonical_blocks, c
 from gitdoc.domain.formats import EXTENSIONS, MACRO_CONTENT_TYPES, ODF_MIMETYPES
 from gitdoc.entrypoints.mcp.server import server
 from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.pdf_decoder import in_process_pdf_decoder
 from test_legacy_slides import VERSION_1, compound_file, deck
 from uploads import prepare_upload
 
@@ -382,6 +383,8 @@ class Consumer:
 class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(document_repository())
+        # The bounded decoder child is checked by qa.engine_contracts.test_pdf_decoder.
+        self.pdf_decodes = self.enterContext(in_process_pdf_decoder())
 
     def save(self, extension, before, *others):
         upload = lambda data: prepare_upload(f"synthetic.{extension}", data)
@@ -606,8 +609,8 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
         reopened = PdfReader(io.BytesIO(pdf))
         self.assertIn(a, reopened.pages[0].extract_text())
         self.assertEqual(len(reopened.outline), 1)
-        doc, base, reflow, reordered = self.save("pdf", pdf, make_pdf([[a], [b, c], []]),
-                                                  make_pdf([[c, a, b], []]))
+        sources = (pdf, make_pdf([[a], [b, c], []]), make_pdf([[c, a, b], []]))
+        doc, base, reflow, reordered = self.save("pdf", *sources)
         async with self.connect() as client:
             _, delta, _ = await self.replay(client, doc, base, reflow)
             self.assertTrue(any(item.get("placement_changed") for item in delta["operations"]))
@@ -630,6 +633,7 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
             with Image.open(io.BytesIO(base64.b64decode(image[-1].data, validate=True))) as raster:
                 self.assertEqual(raster.size, (scan["blocks"][1]["data"]["width"],
                                                scan["blocks"][1]["data"]["height"]))
+        self.assertEqual(set(self.pdf_decodes), {hashlib.sha256(data).hexdigest() for data in sources})
 
     def test_pdf_placement_can_cross_text_without_a_reading_order_move(self):
         def pdf_block(kind, page, text, evidence):

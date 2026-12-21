@@ -97,6 +97,8 @@ class CIScopeTests(unittest.TestCase):
             "hub/sqlite-d1.mjs",
             "qa/engine_contracts/sqlite-v1.json",
             "qa/engine_contracts/rhwp-v1.json",
+            "src/gitdoc/adapters/documents/structure_pdf.py",
+            "qa/engine_contracts/pdf-decoder-v1.json",
         )
         for event in ("pull_request", "push"):
             block = re.search(rf"^  {event}:\n((?:    .+\n)+)", workflow, re.MULTILINE)
@@ -109,6 +111,9 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("qa.engine_contracts.test_sqlite", workflow_step_script(
             workflow, "Run the SQLite reference, mutation and guard probes"))
         self.assertIn("qa.engine_contracts.test_rhwp", workflow_step_script(workflow, "Run the pinned rhwp contract"))
+        self.assertIn("qa.engine_contracts.test_pdf_decoder", workflow_step_script(
+            workflow, "Run the PDF decoder child contract against its product double"))
+        self.assertIn("${{ runner.temp }}/pdf-decoder-contract.log", workflow)
         for engine, double_test in (("SQLite", "test_revision_port_contract.py"),
                                     ("rhwp", "test_hangul_port_contract.py")):
             with self.subTest(engine=engine):

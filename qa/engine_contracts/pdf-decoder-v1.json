@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "adapter": "gitdoc.adapters.documents.structure_pdf.run_decoder",
+  "wire": "JSON {blocks, assets} or {limit}; a non-zero child exit maps to ValueError and the wall-clock limit to ExtractionLimit",
+  "inputs": "qa/engine_contracts/pdf_decoder.py INPUTS; deterministic synthetic bytes whose SHA-256 is recorded on every run",
+  "cases": {
+    "text_layer": {
+      "expect": {
+        "outcome": "ok",
+        "blocks": [
+          {"kind": "paragraph", "page": 1, "text": "Alpha 7", "evidence": "pdf_text_layer"},
+          {"kind": "paragraph", "page": 1, "text": "Beta 007", "evidence": "pdf_text_layer"}
+        ],
+        "asset_count": 0
+      }
+    },
+    "graphic_without_text": {
+      "expect": {
+        "outcome": "ok",
+        "blocks": [
+          {"kind": "unreadable", "page": 1, "reason": "ocr_not_performed", "evidence": "pdf_text_layer"},
+          {"kind": "image", "page": 1, "evidence": "pdf_page_render"}
+        ],
+        "asset_count": 1
+      }
+    },
+    "blank_page": {
+      "expect": {
+        "outcome": "ok",
+        "blocks": [
+          {"kind": "unreadable", "page": 1, "reason": "no_extractable_text_layer", "evidence": "pdf_text_layer"}
+        ],
+        "asset_count": 0
+      }
+    },
+    "page_limit": {
+      "expect": {"outcome": "error", "error": "ExtractionLimit", "message": "PDF exceeds the page limit."}
+    },
+    "malformed": {
+      "expect": {"outcome": "error", "error": "ValueError", "message": "PDF decoder could not read the source."}
+    },
+    "timeout": {
+      "expect": {"outcome": "error", "error": "ExtractionLimit", "message": "PDF decoding exceeded the time limit."}
+    }
+  },
+  "real_only": {
+    "timeout": "The product double decodes in process without a wall-clock bound. Equivalence is unconfirmed; only the isolated child is checked."
+  }
+}

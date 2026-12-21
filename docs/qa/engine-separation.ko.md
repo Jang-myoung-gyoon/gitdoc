@@ -344,3 +344,17 @@ Office 여덟 그룹의 검사 선택이 이전 후보와 일치함을 소스에
 전체 전후 측정은 같은 기기에서 각 리비전의 잠금 파일로 PDF·DOCX 보조 도구를 미리 빌드한 뒤 9회씩 실행한다. 각 빌드의 로그와 바이너리 SHA-256을 보존한다. 이 준비는 첫 표본에 Cargo 빌드 시간이 섞이거나 뒤 표본에서 조판 도구 발견 여부가 달라지는 문제를 막는다. 표본마다 새 합성 홈·DB·캐시를 사용한다. 기준의 전체 검색에는 기존 SQLite·rhwp 호출 시간이 포함되며 후보의 전체 검색에는 제품 가드가 적용된다. 고정 엔진 계약은 별도 작업에서 실행하고 각각의 로그에 시간을 남긴다. [성능 측정 코드](../../qa/perf/measure_engine_separation.py) · [격리 계약 워크플로](../../.github/workflows/engine-contracts.yml)
 
 합성 진단에서 두 보조 도구 준비가 모든 표본보다 먼저 끝나고 빌드가 실패하면 표본 없이 원본 로그와 실패 원인이 남는 것을 확인했다. 측정 워크플로 연결과 셸 문법도 확인했다. VM 보고서에서 확인한 것은 위 편집 두 사례다. 전체 제품 가드 0회, 고정 엔진 공통 사례와 변이의 실행 결과, 전체 전후 p50/p95는 그래프의 해당 작업에서 확인할 증거로 남아 있다.
+
+### PDF 구조 디코더 자식 프로세스 분리
+
+`ccee23d`의 전체 측정 `after-1`에서 `DocumentReadTests.test_pdf_evidence_reflow`가 MCP `Connection closed`로 실패했다. `structure_pdf.read_pdf`는 PDFium 디코딩을 `python -I -B -c` 자식으로 실행한다. 제품 가드는 `-I`로 가드 경로를 버리는 Python 자식을 `unguarded-python-child`로 차단하고, 이 차단이 `BaseException`이라 메모리 MCP 서버가 종료됐다. 가드는 그대로 둔다.
+
+| 구분 | 경로와 판정 기준 |
+| --- | --- |
+| 제품 런타임 | `run_decoder`가 기존과 같은 명령·시간 제한·오류 매핑으로 자식을 실행한다. 자식은 자원 제한을 건 뒤 새 순수 함수 `decode`를 호출한다. 응답 형식은 바뀌지 않았다. |
+| 제품 검사 | `DocumentReadTests`는 `qa/engine_contracts/pdf_decoder.py`의 `in_process_pdf_decoder`로 `run_decoder`만 교체한다. 같은 `decode`와 JSON 응답을 프로세스 안에서 사용하고, 디코더 예외는 자식의 비정상 종료와 같은 `ValueError`로 매핑한다. 재흐름 검사는 저장한 세 PDF의 SHA-256이 모두 더블을 거쳤음을 단언한다. |
+| 격리 계약 | `qa.engine_contracts.test_pdf_decoder`가 `pdf-decoder-v1.json`의 사례(텍스트 층, 텍스트 없는 그래픽, 빈 쪽, 쪽 수 제한, 손상 입력)를 실제 자식과 더블에 각각 적용한다. 선언한 의미와 전체 블록·자산 해시가 일치해야 한다. 시간 초과는 실제 자식에서만 확인하며 더블과의 동등성은 미확인으로 표시했다. |
+| 변이 | 디코더 실패를 성공으로 반환하는 더블은 `malformed`에서만, 텍스트 기대값을 바꾼 계약은 실제 자식의 `text_layer`에서만 실패해야 한다. |
+| CI | `engine-contracts.yml`의 SQLite 작업(macOS, 고정 Python)에서 실행하고 `pdf-decoder-contract.log`를 보존한다. `structure_pdf.py`와 계약 파일 변경은 기존 경로 조건으로 이 작업을 선택하며 `test_ci_scope`가 이를 확인한다. |
+
+이 작업기에서는 Python 실행 권한이 없어 위 검사를 직접 실행하지 못했다. 합성 입력은 코드에서 결정적으로 만들고 실행마다 SHA-256을 로그에 남긴다. 기대 블록은 디코더 소스에서 도출했다. 고정 해시 값, 실제 자식의 기대 블록 일치, 변이 실패와 대상 제품 검사의 재실행 결과는 그래프 검증에서 확인해야 한다.

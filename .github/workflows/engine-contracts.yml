@@ -103,6 +103,11 @@ jobs:
           .contract-env/bin/python -B -m qa.engine_contracts.compare_observations sqlite \
             "$RUNNER_TEMP/sqlite-reference.jsonl" "$RUNNER_TEMP/sqlite-double.jsonl" \
             | tee "$RUNNER_TEMP/sqlite-parity.json"
+      - name: Run the PDF decoder child contract against its product double
+        run: |
+          set -o pipefail
+          .contract-env/bin/python -B -m unittest qa.engine_contracts.test_pdf_decoder -v \
+            2>&1 | tee "$RUNNER_TEMP/pdf-decoder-contract.log"
       - name: Verify Python and Rust compatibility with synthetic repositories
         run: |
           set -o pipefail
@@ -124,6 +129,7 @@ jobs:
             ${{ runner.temp }}/sqlite-double.jsonl
             ${{ runner.temp }}/sqlite-double-audit.json
             ${{ runner.temp }}/sqlite-parity.json
+            ${{ runner.temp }}/pdf-decoder-contract.log
             ${{ runner.temp }}/sqlite-compatibility.log
 
   rhwp:
