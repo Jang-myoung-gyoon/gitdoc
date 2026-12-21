@@ -42,6 +42,28 @@ def bookmark(ui, label):
             raise AssertionError("bookmark did not restore the title")
 
 
+def select_confirmed(ui, run, label, target, confirmed):
+    # A pending preview can reflow the modal. Never reuse coordinates or replay input/save.
+    import time
+    for attempt in range(3):
+        ui.guard()
+        controls = ui.api.controls(ui.window)
+        if ui.unique(controls, confirmed):
+            return
+        node = ui.find(label, target)
+        time.sleep(.25)
+        fresh = ui.find(label, target)
+        if node.bounds != fresh.bounds:
+            continue
+        ui.click(fresh.center)
+        try:
+            run.wait_for(label, lambda: ui.unique(ui.api.controls(ui.window), confirmed), timeout=3)
+            return
+        except run.WaitTimeout:
+            ui.shot(f"selection-{attempt}.png")
+    raise RuntimeError("Unconfirmed selection: " + label)
+
+
 def trial(scenario):
     root = Path.cwd()
     out = root / "odt-evidence" / scenario
@@ -82,8 +104,7 @@ print(json.dumps([doc,detail['versions'][0]['version_label'],[hashlib.sha256(bri
             try:
                 ui.click(ui.button(f"ODT QA  {label}").center)
                 ui.click(ui.button("본문 편집").center)
-                row=ui.find("quantity paragraph",lambda n:any(value in s and "·" in s for s in n.labels))
-                ui.click(row.center)
+                ui.find("quantity paragraph", lambda n:any(value in s and "·" in s for s in n.labels))
                 def focus_body():
                     for attempt in range(2):
                         ui.click(ui.text(value).center)
@@ -95,14 +116,18 @@ print(json.dumps([doc,detail['versions'][0]['version_label'],[hashlib.sha256(bri
                             if attempt:
                                 raise
                 if name == "edit" and scenario != "body-edit":
-                    ui.click(ui.find("find mode",lambda n:"찾기·바꾸기" in n.labels and n.enabled).center)
+                    select_confirmed(ui,run,"find mode",lambda n:"찾기·바꾸기" in n.labels and n.enabled,
+                                     lambda n:ui.usable(n,ui.FIELD,"찾을 문구"))
                     for field,key in (("찾을 문구","find"),("바꿀 문구","replacement")):
-                        ui.click(ui.find(field,lambda n:ui.usable(n,ui.FIELD,field)).center)
+                        select_confirmed(ui,run,field,lambda n:ui.usable(n,ui.FIELD,field),
+                                         lambda n:ui.usable(n,ui.FIELD,field) and n.keyboard_focused)
                         ui.guard()
                         text=odt.SCENARIOS[scenario][key]
                         api.keyboard.send_keys(text, vk_packet=True)
                         ui.text(text)
                 else:
+                    select_confirmed(ui,run,"select quantity",lambda n:any(value in s and "·" in s for s in n.labels),
+                                     lambda n:n.role in ui.EDIT and n.value==value)
                     focus_body()
                 ui.shot(name+".png")
                 if name=="edit":
@@ -135,18 +160,10 @@ print(json.dumps([doc,detail['versions'][0]['version_label'],[hashlib.sha256(bri
                         ui.click(save)
                     if scenario in ("cross-style","cross-paragraph","unqualified"):
                         expected="검증된 ODT" if scenario=="unqualified" else "서식 구간"
-                        def result(n):
-                            return ui.usable(n,ui.FIELD,"변경 사유 (선택)") or any(expected in t for t in n.labels)
-                        if ui.labeled(ui.find("save or reject",result),"변경 사유 (선택)"):
-                            ui.submit_save_modal()
                         ui.find("rejection",lambda n:any(expected in t for t in n.labels))
                         ui.shot("rejected.png")
                         assert inspect(doc)==[doc,label,[odt.AUDIT_ORIGINAL_SHA256]]
                         return
-                    outcome = ui.find("save dialog or newly registered version", lambda node:
-                        ui.usable(node,ui.FIELD,"변경 사유 (선택)") or ui.usable(node,ui.BUTTON,"ODT QA  v1.0.1"))
-                    if ui.labeled(outcome,"변경 사유 (선택)"):
-                        ui.submit_save_modal()
                     ui.button("ODT QA  v1.0.1")
                     ui.button("본문 편집")
                     current,version,stored = inspect(doc)
