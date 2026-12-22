@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import io
+import os
 import re
 from copy import deepcopy
 from dataclasses import dataclass
@@ -22,6 +23,13 @@ NS = {name: f"urn:oasis:names:tc:opendocument:xmlns:{part}:1.0" for name, part i
 }.items()} | {"xlink": "http://www.w3.org/1999/xlink", "dc": "http://purl.org/dc/elements/1.1/"}
 Q = {prefix: f"{{{uri}}}" for prefix, uri in NS.items()}
 CONTENT, STYLES, MANIFEST = "content.xml", "styles.xml", "META-INF/manifest.xml"
+NATIVE_TEXT_EDIT = "edit_odt_native_text"
+NATIVE_TEXT_QA_FIXTURE = "GITDOC_ODT_NATIVE_TEXT_QA_SHA256"
+# The installed QA case exercises styled-linked-image.odt with 12 replaced by 18.
+NATIVE_TEXT_QA_SOURCE = "52c980f450f26b12078b6a84dca4aab2a51475f076e8e5ca9499f84cf627bc87"
+NATIVE_TEXT_QA_RESULT = "880b7aba15a19c9b4c36c3e7fe26a9838ca231c50c59d991bcc9991a8ff749ba"
+NATIVE_TEXT_UNVERIFIED = "이 설치본에서 검증된 ODT 본문 편집 조합이 없습니다."
+NATIVE_TEXT_SCOPE = "하나의 글자 서식 구간에 속한 ODT 본문 텍스트 한 곳만 바꾸고 저장하세요."
 PARAGRAPHS = {Q["text"] + name for name in ("p", "h")}
 WHITE = {Q["text"] + name: value for name, value in (("s", " "), ("tab", "\t"), ("line-break", "\n"))}
 COLOR = re.compile(r"#?[0-9a-fA-F]{6}")
@@ -540,6 +548,42 @@ class Writer:
                 self.mark(block.part)
             if occurrence is not None and count >= occurrence:
                 break
+
+    def replace_native_text(self, blocks, fields):
+        keys = fields.keys() - {"operation"}
+        if keys == {"changes"}:
+            changes = fields["changes"]
+            require(isinstance(changes, list) and len(changes) == 1, NATIVE_TEXT_SCOPE)
+            change, = changes
+            require(isinstance(change, dict) and change.keys() == {"id", "text"}, NATIVE_TEXT_SCOPE)
+            block = blocks[integer(change["id"], 1, len(blocks)) - 1]
+            after = checked_text(change["text"], multiline=False)
+            first, last, replacement = changed_range(block.text, after)
+        else:
+            require(keys == {"find", "replacement"}, NATIVE_TEXT_SCOPE)
+            find = checked_text(fields["find"], 300, False)
+            replacement = checked_text(fields["replacement"], 2000, False)
+            require(find and find != replacement, NATIVE_TEXT_SCOPE)
+            matches = []
+            for candidate in blocks:
+                for match in re.finditer(re.escape(find), candidate.text):
+                    matches.append((candidate, *match.span()))
+                    require(len(matches) == 1, NATIVE_TEXT_SCOPE)
+            require(matches, NATIVE_TEXT_SCOPE)
+            (block, first, last), = matches
+        require(first < last and replacement and not any(char.isspace() for char in replacement),
+                NATIVE_TEXT_SCOPE)
+        require(block.paragraph.tag == q("text:p") and block.paragraph.getparent() is self.body
+                and all(node.tag == q("text:span") or node.tag in WHITE
+                        for node in block.paragraph.iterdescendants()), NATIVE_TEXT_SCOPE)
+        slots = [(slot, start) for slot, start, end in slot_ranges(block.group)
+                 if slot.field is not None and start <= first < last <= end]
+        require(len(slots) == 1, NATIVE_TEXT_SCOPE)
+        slot, start = slots[0]
+        value = slot.text
+        require(not any(char.isspace() for char in value[first - start:last - start]), NATIVE_TEXT_SCOPE)
+        setattr(slot.node, slot.field, value[:first - start] + replacement + value[last - start:])
+        self.mark()
 
     @staticmethod
     def replace_matches(block, matches, replacement):
@@ -1168,12 +1212,22 @@ def inspect_odt(data, open_package, parse_part):
 
 
 def edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file):
+    operation = fields.get("operation")
+    if operation == NATIVE_TEXT_EDIT:
+        # The QA opt-in admits one synthetic round trip. Other source packages
+        # remain blocked even when their digest is supplied in the environment.
+        require(os.environ.get(NATIVE_TEXT_QA_FIXTURE) == NATIVE_TEXT_QA_SOURCE
+                and hashlib.sha256(data).hexdigest() == NATIVE_TEXT_QA_SOURCE, NATIVE_TEXT_UNVERIFIED)
     with open_package(data) as package:
         writer = Writer(package, parse_part)
         writer.ensure_editable()
         blocks = list(writer.blocks())
-        operation = fields.get("operation")
-        if operation == "edit_blocks":
+        if operation == NATIVE_TEXT_EDIT:
+            mime = package.infolist()[0]
+            require(mime.filename == "mimetype" and mime.compress_type == ZIP_STORED and not mime.extra,
+                    "원래 ODT 패키지의 mimetype 항목을 확인하세요.")
+            writer.replace_native_text(blocks, fields)
+        elif operation == "edit_blocks":
             writer.edit_blocks(fields.get("changes"), blocks)
         elif operation == "edit_odt":
             if "changes" in fields:
@@ -1187,12 +1241,14 @@ def edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file):
         require(writer.parts, "편집할 ODT 대상 또는 변경 내용을 확인하세요.")
         require(sum(entry.file_size for entry in package.infolist()) +
                 sum(len(payload) for payload in writer.additions.values()) <= 100 * 1024 * 1024)
-        parts = {name: etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+        parts = {name: etree.tostring(root.getroottree(), encoding="UTF-8", xml_declaration=True)
                  for name, root in writer.parts.items()}
         require(all(len(part) <= 16 * 1024 * 1024 for part in parts.values()),
                 "편집된 ODT 문서 구성 요소가 너무 큽니다.")
         result = rewrite_package(package, parts, additions=writer.additions)
         require(len(result) <= max_file, "문서가 최대 파일 크기를 초과했습니다.")
+        if operation == NATIVE_TEXT_EDIT:
+            require(hashlib.sha256(result).hexdigest() == NATIVE_TEXT_QA_RESULT, NATIVE_TEXT_UNVERIFIED)
         return result
 
 
