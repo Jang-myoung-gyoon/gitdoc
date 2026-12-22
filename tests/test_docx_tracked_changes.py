@@ -15,7 +15,7 @@ from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession
 from editing import WORD, XML_SPACE, docx_tracked_changes, modify_document, rewrite_package
 from mcp_server import register_document, server
-from preview import BUNDLED_BIN, PreviewError, executable
+from qa.engine_contracts.office_converter import word_page_double
 from workflow import review_revision
 from uploads import MAX_FILE
 
@@ -100,12 +100,12 @@ class DocxTrackedChangeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "변경 번호"):
             modify_document("docx", tracked_document(), {**edit, "change_id": 4}, MAX_FILE)
 
+    def prepare_renderer(self):
+        # qa/engine_contracts/office_regressions overrides this to render with LibreOffice.
+        self.enterContext(word_page_double())
 
     def test_canvas_records_new_revisions_and_reopens_the_same_docx(self):
-        try:
-            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        except PreviewError as error:
-            self.skipTest(str(error))
+        self.prepare_renderer()
         fixture = etree.fromstring(f"""
             <w:document xmlns:w="{WORD}"><w:body>
               <w:p>

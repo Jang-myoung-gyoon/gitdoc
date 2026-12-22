@@ -283,8 +283,7 @@ jobs:
           case " $OFFICE_GROUPS " in
             *" spreadsheet "*)
               run_text_qa workbook-pixels -p test_office_text_edit_data_preservation.py \
-                -k WorkbookTextPreservationTests -k DelimitedTextPreservationTests || failed=1
-              run_text_qa binary-workbook -p test_document_read_boundaries.py -k test_binary_workbook || failed=1 ;;
+                -k WorkbookTextPreservationTests -k DelimitedTextPreservationTests || failed=1 ;;
           esac
           exit "$failed"
 

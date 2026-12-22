@@ -1,6 +1,4 @@
 import io
-import subprocess
-import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -21,9 +19,7 @@ from desktop.bridge import CanvasSession, detail, register
 from desktop.paged_editor import PagedEditor
 from desktop.paged_preview import page_raster_key
 from editing import WORD, open_package, parse_part, rewrite_package
-from preview import (
-    BUNDLED_BIN, PreviewError, docx_layout_worker, executable, preview_path, preview_png, render_docx_layout,
-)
+from preview import docx_layout_worker, preview_path, preview_png, render_docx_layout
 
 
 class PageRasterTests(unittest.TestCase):
@@ -39,23 +35,7 @@ class PageRasterTests(unittest.TestCase):
             with patch.object(buffer, "getvalue", side_effect=AssertionError("cache hit")) as load:
                 self.assertEqual(preview.preview_with_cache_state("pdf", "fixture", load), (path, True))
 
-    def require_converter_sandbox(self):
-        if sys.platform == "darwin":
-            result = subprocess.run(
-                ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", "/usr/bin/true"],
-                capture_output=True, timeout=10,
-            )
-            if result.returncode:
-                self.skipTest("macOS disallows the converter's nested sandbox")
-
-    def test_word_format_preserves_other_page_and_persists(self):
-        self.require_converter_sandbox()
-        try:
-            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        except PreviewError as error:
-            self.skipTest(str(error))
-        self.check_word_formatting(worker=None, backend="libreoffice")
-
+    # The LibreOffice side of check_word_formatting runs in qa/engine_contracts/office_regressions.
     def test_rust_word_format_preserves_other_page_and_persists(self):
         worker = docx_layout_worker()
         if worker is None:

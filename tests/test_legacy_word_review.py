@@ -13,10 +13,13 @@ from pypdf import PdfReader
 import preview
 import store
 from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.office_converter import office_converter_double, word_page_double
 from blank_documents import blank_bytes
 from desktop import bridge
 from desktop.exporting import convert_format
-from desktop.legacy_word import DOCUMENT, SETTINGS, W, element, set_tracking, validate_doc, verified_roundtrip
+from desktop.legacy_word import (
+    DOCUMENT, SETTINGS, W, element, enabled, set_tracking, validate_doc, verified_roundtrip,
+)
 from editing import XML_SPACE, open_package, parse_part, rewrite_package
 
 
@@ -52,12 +55,23 @@ def form_document(working, *, protected=False):
 
 
 class LegacyWordReviewTests(unittest.TestCase):
+    real_renderer = False
+
+    @classmethod
+    def prepare_renderer(cls):
+        # qa/engine_contracts/office_regressions overrides this to use LibreOffice.
+        cls.enterClassContext(word_page_double())
+        converter = cls.enterClassContext(office_converter_double())
+        cls.addClassCleanup(cls.check_converter, converter)
+
+    @staticmethod
+    def check_converter(converter):
+        if converter.unsupported:
+            raise AssertionError(f"Unmodelled Office conversions: {converter.unsupported}")
+
     @classmethod
     def setUpClass(cls):
-        try:
-            preview.executable("soffice", "DOCVERS_SOFFICE", preview.BUNDLED_BIN / "soffice")
-        except preview.PreviewError as error:
-            raise unittest.SkipTest(str(error)) from error
+        cls.prepare_renderer()
         cls.blank_binary = convert_format("docx", "doc", blank_bytes("docx"))
         cls.blank = convert_format("doc", "docx", cls.blank_binary)
 
@@ -144,7 +158,10 @@ class LegacyWordReviewTests(unittest.TestCase):
         validate_doc(binary, exported=True)
         with open_package(convert_format("doc", "docx", binary)) as package:
             root = parse_part(package, DOCUMENT)
-            self.assertIsNone(parse_part(package, SETTINGS).find(W + "trackRevisions"))
+            tracking = parse_part(package, SETTINGS).find(W + "trackRevisions")
+            self.assertFalse(enabled(tracking))
+            if self.real_renderer:
+                self.assertIsNone(tracking)
             paragraphs = ["".join(node.text or "" for node in paragraph.iter(W + "t"))
                           for paragraph in root.iter(W + "p")]
             self.assertEqual(paragraphs, ["Updated value.", "Reviewed form", "Keep bold."])
@@ -154,9 +171,11 @@ class LegacyWordReviewTests(unittest.TestCase):
                                 if run.findtext(W + "t") == "Keep bold."))
         pdf = self.folder / "render.pdf"
         bridge.save_file(doc, saved, str(pdf), "pdf")
-        text = PdfReader(pdf).pages[0].extract_text()
-        for content in ("Updated value.", "Reviewed form", "Keep bold."):
-            self.assertIn(content, text)
+        page, = PdfReader(pdf).pages
+        if self.real_renderer:
+            text = page.extract_text()
+            for content in ("Updated value.", "Reviewed form", "Keep bold."):
+                self.assertIn(content, text)
         self.assertEqual(self.source.read_bytes(), original)
         self.assertEqual(bridge.content(doc, base), original)
 

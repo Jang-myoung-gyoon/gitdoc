@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from office_oxide import XlsxWriter
+
 import gitdoc_src  # noqa: F401
 import store
 from blank_documents import blank_bytes
@@ -111,6 +113,24 @@ class RealOfficeConverterContractTests(unittest.TestCase):
                 cells = read_workbook(extension, data)[0]["cells"]
                 self.assertFalse(cells.get("A1", [""])[0])
                 self.assertEqual(float(cells["A2"][0]), 0)
+
+    def test_binary_workbook_reads_saved_values_and_merges(self):
+        # Moved from tests/test_document_read_boundaries.py: the BIFF input needs a real XLS writer.
+        workbook = XlsxWriter()
+        sheet = workbook.add_sheet("매출")
+        workbook.set_cell(sheet, 0, 0, "항목 Header")
+        workbook.merge_cells(sheet, 0, 0, 1, 2)
+        path = Path(store.DATABASE).parent / "synthetic.xls"
+        path.write_bytes(convert_for_edit("xlsx", "xls", workbook.to_bytes()))
+        doc = register(str(path), "Synthetic binary workbook")
+        with store.database(readonly=True) as db:
+            version = store.find_document(db, doc)["current_id"]
+        response = self.call("read_document", document_id=doc, version_id=version,
+                             scope={"kind": "sheet", "name": "매출"})
+        table, = response["blocks"]
+        self.assertEqual(table["kind"], "table")
+        self.assertEqual(table["data"]["cells"][0]["value"], "항목 Header")
+        self.assertTrue(any(region["range"].startswith("A1:") for region in table["data"]["merges"]))
 
     def test_xls_and_ods_expose_and_preserve_formulas_through_round_trip(self):
         # Moved from tests/test_worksheet_desktop.py, which now runs the flow on the double.

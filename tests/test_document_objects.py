@@ -23,7 +23,7 @@ from desktop.paged_editor import PagedEditor, normalized
 from editing import open_package, parse_part, rewrite_package
 from extract import matches_format
 from mcp_server import get_preview_info, register_document, render_document_page
-from preview import BUNDLED_BIN, PreviewError, executable, office_profile, preview_path, run_office_converter
+from preview import BUNDLED_BIN, executable, office_profile, preview_path, run_office_converter
 from workflow import review_revision
 
 
@@ -767,15 +767,14 @@ class DocumentObjectChecks:
             self.assertIsNone(root.find(f".//{HANGUL}pic"))
 
 
-class WordDocumentObjectTests(DocumentObjectChecks, unittest.TestCase):
+class WordDocumentObjectChecks(DocumentObjectChecks):
+    """Run by qa/engine_contracts/office_regressions on real LibreOffice, outside the product guard."""
+
     extensions = ("doc", "docx")
 
     @staticmethod
     def prepare_samples(folder):
-        try:
-            soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        except PreviewError as error:
-            raise unittest.SkipTest(str(error)) from error
+        soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
         source = folder / "sample.txt"
         source.write_text("GitDoc object demo\nSecond paragraph\n", encoding="utf-8")
         profile = office_profile(folder)

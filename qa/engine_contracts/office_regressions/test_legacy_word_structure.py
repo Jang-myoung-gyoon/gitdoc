@@ -1,10 +1,13 @@
-"""Regression checks exercise real DOC import, export and the desktop save transaction."""
+"""Regression checks exercise real DOC import, export and the desktop save transaction.
+
+Run in the isolated engine job, outside the product guard:
+    python -B -m unittest qa.engine_contracts.office_regressions.test_legacy_word_structure -v
+"""
 
 import contextlib
 import hashlib
 import io
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -26,7 +29,7 @@ from desktop.document_objects import word_table
 from desktop.exporting import convert_format
 from desktop.legacy_word import OPERATION, W, apply_edits
 from editing import open_package, parse_part, rewrite_package
-from preview import BUNDLED_BIN, PreviewError, executable, run_office_converter
+from preview import BUNDLED_BIN, executable, run_office_converter
 
 DOCUMENT = "word/document.xml"
 NS = {"w": W[1:-1]}
@@ -35,12 +38,8 @@ NS = {"w": W[1:-1]}
 class LegacyWordTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        try:
-            cls.soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        except PreviewError as error:
-            if os.environ.get("GITDOC_REQUIRE_WORD_TESTS") == "1":
-                raise
-            raise unittest.SkipTest(str(error)) from error
+        # An isolated engine check must not pass by skipping when LibreOffice is missing.
+        cls.soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
         cls.tmp = tempfile.TemporaryDirectory(prefix="gitdoc-legacy-regression-")
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.folder = Path(cls.tmp.name)
@@ -62,12 +61,7 @@ class LegacyWordTests(unittest.TestCase):
             created.text = "2014-05-16T12:00:00Z"
             source = rewrite_package(archive, {DOCUMENT: xml, "docProps/core.xml": core})
         cls.source_docx = source
-        try:
-            cls.source = convert_format("docx", "doc", cls.source_docx)
-        except PreviewError as error:
-            if os.environ.get("GITDOC_REQUIRE_WORD_TESTS") == "1":
-                raise
-            raise unittest.SkipTest(str(error)) from error
+        cls.source = convert_format("docx", "doc", cls.source_docx)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=self.folder)

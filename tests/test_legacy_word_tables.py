@@ -14,7 +14,7 @@ from desktop.document_objects import word, word_table
 from desktop.exporting import convert_format
 from editing import open_package, parse_part, rewrite_package
 from extract import matches_format
-from preview import BUNDLED_BIN, PreviewError, executable
+from preview import BUNDLED_BIN, executable
 import store
 from qa.engine_contracts.document_repository import document_repository
 
@@ -51,18 +51,9 @@ def grid(data):
 
 
 def binary_fixture(data):
-    try:
-        soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-    except PreviewError as error:
-        raise unittest.SkipTest(str(error)) from error
-    try:
-        return convert_format("docx", "doc", data), soffice
-    except PreviewError as error:
-        cause = error.__cause__
-        if isinstance(cause, subprocess.CalledProcessError) and cause.returncode == 71 \
-                and b"sandbox_apply" in (cause.stderr or b""):
-            raise unittest.SkipTest("LibreOffice cannot start in this environment") from error
-        raise
+    """Write a real DOC. Only the isolated LibreOffice checks call this."""
+    soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+    return convert_format("docx", "doc", data), soffice
 
 
 class TableModelTests(unittest.TestCase):
@@ -114,7 +105,9 @@ class TableModelTests(unittest.TestCase):
             tables.verify(before, sample())
 
 
-class LegacyTableBridgeTests(unittest.TestCase):
+class LegacyTableBridgeChecks:
+    """Run by qa/engine_contracts/office_regressions on real LibreOffice, outside the product guard."""
+
     def test_desktop_bridge_draft_export_and_independent_reopen(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

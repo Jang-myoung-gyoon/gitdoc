@@ -22,7 +22,8 @@ from editing import OPC_REL, OPC_TYPE, WORD, open_package, parse_part, rewrite_p
 from extract import extract
 from gitdoc.adapters.documents import rhwp as rhwp_engine
 from mcp_server import create_blank_document, get_preview_info, list_branches, render_document_page, server
-from preview import BUNDLED_BIN, PreviewError, executable, rhwp_command, rhwp_version
+from preview import PreviewError, rhwp_command, rhwp_version
+from qa.engine_contracts.office_converter import office_converter_double, preview_cache, word_page_double
 
 
 def word_template(data):
@@ -46,7 +47,9 @@ def word_template(data):
         return rewrite_package(package, {types_part: types, body_part: document})
 
 
-class BlankDocumentTests(unittest.TestCase):
+class BlankRenderingChecks:
+    """Rendered flows shared by the product doubles and qa/engine_contracts/office_regressions."""
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -54,6 +57,65 @@ class BlankDocumentTests(unittest.TestCase):
         database.start()
         self.addCleanup(database.stop)
         self.enterContext(document_repository())
+
+    def test_word_template_can_edit_undo_redo_save_and_render(self):
+        self.prepare_renderer()
+        source = store.DATABASE.parent / "Example.dotx"
+        template = word_template(blank_bytes("docx"))
+        source.write_bytes(template)
+        initial = OPERATIONS["create_from_template"]("Created from template", str(source))
+        doc, base = initial["document_id"], initial["version_id"]
+        original = content(doc, base)
+        store.set_desktop_review(False)
+        with closing(CanvasSession()) as canvas:
+            opened = canvas.open(doc, "main", base, 1)
+            target = next(item for item in opened["objects"] if item["text"] == "Template title")
+            canvas.page(number=1, text_edit={"target": {"id": target["id"]}, "text": "New title"})
+            changed = canvas.active().data
+            self.assertNotEqual(changed, original)
+            canvas.page(number=1, operation="undo")
+            self.assertEqual(canvas.active().data, original)
+            canvas.page(number=1, operation="redo")
+            self.assertEqual(canvas.active().data, changed)
+            saved = canvas.save("Edit instantiated template", 1)
+            target_file = source.parent / "reopened.docx"
+            save_file(doc, saved["id"], str(target_file), "docx", overwrite=False)
+            self.assertEqual(target_file.read_bytes(), changed)
+            reopened = canvas.open(doc, "main", saved["id"], 1)
+            self.assertIn("New title", {item["text"] for item in reopened["objects"]})
+            self.assertIn("Adjacent template text", {item["text"] for item in reopened["objects"]})
+        with open_package(changed) as package:
+            self.assertEqual(len(list(parse_part(package, "word/document.xml").iter(f"{{{WORD}}}b"))), 2)
+        self.assertEqual(content(doc, base), original)
+        self.assertEqual(source.read_bytes(), template)
+
+    def test_blank_preview_and_object_insertion(self):
+        self.prepare_renderer()
+        for extension in ("docx","pptx","pdf"):
+            with self.subTest(extension=extension):
+                initial=create_blank("Blank page QA",extension)
+                doc, base=initial["document_id"],initial["version_id"]
+                self.assertEqual(get_preview_info(doc,base)["page_counts"],[1])
+                _, page=render_document_page(doc,base)
+                self.assertEqual(page.to_image_content().mimeType,"image/png")
+                if extension in ("docx","pptx"):
+                    session=CanvasSession()
+                    try:
+                        session.open(doc,"main",base,1)
+                        session.page(number=1,operation="table",value=[1,1])
+                        saved=session.save("Insert first table",1)
+                        self.assertEqual(get_preview_info(doc,saved["id"])["page_counts"],[1])
+                    finally:
+                        session.close()
+
+
+class BlankDocumentTests(BlankRenderingChecks, unittest.TestCase):
+    def prepare_renderer(self):
+        # Real rendering of the same flows runs in the isolated LibreOffice job.
+        self.enterContext(preview_cache(store.DATABASE.parent / "previews"))
+        self.enterContext(word_page_double())
+        converter = self.enterContext(office_converter_double())
+        self.addCleanup(lambda: self.assertEqual(converter.unsupported, []))
 
     def test_both_entry_points_create_real_empty_documents(self):
         self.assertEqual(library(), [])
@@ -145,62 +207,6 @@ class BlankDocumentTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 create(name, path)
         self.assertEqual(library(), [])
-
-    def test_word_template_can_edit_undo_redo_save_and_render(self):
-        try:
-            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN/"soffice")
-        except PreviewError as error:
-            self.skipTest(str(error))
-        source = store.DATABASE.parent / "Example.dotx"
-        template = word_template(blank_bytes("docx"))
-        source.write_bytes(template)
-        initial = OPERATIONS["create_from_template"]("Created from template", str(source))
-        doc, base = initial["document_id"], initial["version_id"]
-        original = content(doc, base)
-        store.set_desktop_review(False)
-        with closing(CanvasSession()) as canvas:
-            opened = canvas.open(doc, "main", base, 1)
-            target = next(item for item in opened["objects"] if item["text"] == "Template title")
-            canvas.page(number=1, text_edit={"target": {"id": target["id"]}, "text": "New title"})
-            changed = canvas.active().data
-            self.assertNotEqual(changed, original)
-            canvas.page(number=1, operation="undo")
-            self.assertEqual(canvas.active().data, original)
-            canvas.page(number=1, operation="redo")
-            self.assertEqual(canvas.active().data, changed)
-            saved = canvas.save("Edit instantiated template", 1)
-            target_file = source.parent / "reopened.docx"
-            save_file(doc, saved["id"], str(target_file), "docx", overwrite=False)
-            self.assertEqual(target_file.read_bytes(), changed)
-            reopened = canvas.open(doc, "main", saved["id"], 1)
-            self.assertIn("New title", {item["text"] for item in reopened["objects"]})
-            self.assertIn("Adjacent template text", {item["text"] for item in reopened["objects"]})
-        with open_package(changed) as package:
-            self.assertEqual(len(list(parse_part(package, "word/document.xml").iter(f"{{{WORD}}}b"))), 2)
-        self.assertEqual(content(doc, base), original)
-        self.assertEqual(source.read_bytes(), template)
-
-    def test_blank_preview_and_object_insertion(self):
-        try:
-            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN/"soffice")
-        except PreviewError as error:
-            self.skipTest(str(error))
-        for extension in ("docx","pptx","pdf"):
-            with self.subTest(extension=extension):
-                initial=create_blank("Blank page QA",extension)
-                doc, base=initial["document_id"],initial["version_id"]
-                self.assertEqual(get_preview_info(doc,base)["page_counts"],[1])
-                _, page=render_document_page(doc,base)
-                self.assertEqual(page.to_image_content().mimeType,"image/png")
-                if extension in ("docx","pptx"):
-                    session=CanvasSession()
-                    try:
-                        session.open(doc,"main",base,1)
-                        session.page(number=1,operation="table",value=[1,1])
-                        saved=session.save("Insert first table",1)
-                        self.assertEqual(get_preview_info(doc,saved["id"])["page_counts"],[1])
-                    finally:
-                        session.close()
 
     def test_invalid_inputs_leave_the_library_empty(self):
         for title, ext in [("", "pdf"), ("../file", "xlsx"), ("CON", "hwp"), ("Demo.", "hwpx"), ("Good", "doc")]:

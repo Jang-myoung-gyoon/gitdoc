@@ -11,9 +11,17 @@
   "not_modelled_by_the_double": [
     "Formula recalculation requested by the OOXMLRecalcMode profile entry",
     "Direct BIFF reading of a converted XLS through xlrd",
-    "Rendering to PDF or PNG"
+    "Text, layout, pagination and pixels of PDF or PNG output (the double writes digest-coloured pages)",
+    "Normalization of a DOCX that Writer imports from DOC"
   ],
   "cases": [
+    {
+      "id": "docx-doc-text",
+      "fixture": "docx",
+      "text": "GitDoc 계약 문단",
+      "steps": [["docx", "doc"], ["doc", "docx"]],
+      "expect": {"outcome": "ok", "formats": [true, true], "content": ["GitDoc 계약 문단"]}
+    },
     {
       "id": "pptx-ppt-text",
       "fixture": "pptx",

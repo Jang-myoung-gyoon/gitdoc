@@ -134,7 +134,7 @@ jobs:
 
   rhwp:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -197,11 +197,15 @@ jobs:
           export DOCVERS_DB="$RUNNER_TEMP/format-regression.sqlite3"
           python -B -m unittest qa.engine_contracts.format_regressions.test_format_replay -v \
             2>&1 | tee "$RUNNER_TEMP/format-regression.log"
-      - name: Run the LibreOffice converter contract and legacy format round trip
+      - name: Run the LibreOffice converter contract and isolated Office regressions
         run: |
           set -o pipefail
           export DOCVERS_DB="$RUNNER_TEMP/office-contract.sqlite3"
-          python -B -m unittest qa.engine_contracts.office_regressions.test_office_formats -v \
+          export PYTHONPATH="$PWD/tests"
+          python -B -m unittest \
+            qa.engine_contracts.office_regressions.test_office_formats \
+            qa.engine_contracts.office_regressions.test_legacy_word_structure \
+            qa.engine_contracts.office_regressions.test_word_and_slide_rendering -v \
             2>&1 | tee "$RUNNER_TEMP/office-contract.log"
       - if: always()
         uses: actions/upload-artifact@v4

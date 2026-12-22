@@ -29,11 +29,11 @@ def office_suite_commands():
         if label:
             current = label.group(1)
             arms[current] = []
-        launch = re.search(r'\bproduct_check (?:\S+) (.+)$', line)
+        launch = re.search(r'\b(?:product_check \S+|isolated_check) (.+)$', line)
         if current and launch:
             command = launch[1].rstrip(" \\")
             arms[current].append(command.split("||")[0].strip())
-        elif current and arms[current] and line.strip().startswith(("-k ", "test_document_objects.")):
+        elif current and arms[current] and line.strip().startswith(("-k ", "qa.engine_contracts.")):
             arms[current][-1] += " " + line.split("||")[0].strip().rstrip(" \\")
     return arms
 
@@ -99,6 +99,7 @@ class CIScopeTests(unittest.TestCase):
             "qa/engine_contracts/rhwp-v1.json",
             "src/gitdoc/adapters/documents/structure_pdf.py",
             "qa/engine_contracts/pdf-decoder-v1.json",
+            "qa/engine_contracts/office-converter-v1.json",
         )
         for event in ("pull_request", "push"):
             block = re.search(rf"^  {event}:\n((?:    .+\n)+)", workflow, re.MULTILINE)
@@ -114,6 +115,12 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("qa.engine_contracts.test_pdf_decoder", workflow_step_script(
             workflow, "Run the PDF decoder child contract against its product double"))
         self.assertIn("${{ runner.temp }}/pdf-decoder-contract.log", workflow)
+        office = workflow_step_script(workflow, "Run the LibreOffice converter contract and isolated Office regressions")
+        self.assertNotIn("product_tests", office)
+        self.assertIn('PYTHONPATH="$PWD/tests"', office)
+        for module in sorted((ROOT / "qa/engine_contracts/office_regressions").glob("test_*.py")):
+            with self.subTest(module=module.stem):
+                self.assertIn(f"qa.engine_contracts.office_regressions.{module.stem}", office)
         for engine, double_test in (("SQLite", "test_revision_port_contract.py"),
                                     ("rhwp", "test_hangul_port_contract.py")):
             with self.subTest(engine=engine):
@@ -249,10 +256,11 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(len(object_groups), 2)
         module = ast.parse((ROOT / "tests/test_document_objects.py").read_text(encoding="utf-8"))
         classes = {node.name: node for node in module.body if isinstance(node, ast.ClassDef)}
-        word_class = classes["WordDocumentObjectTests"]
+        word_class = classes["WordDocumentObjectChecks"]
         sources = [classes[base.id] for base in word_class.bases if isinstance(base, ast.Name)]
+        rendering = "qa.engine_contracts.office_regressions.test_word_and_slide_rendering"
         expected_cases = [
-            f"test_document_objects.{word_class.name}.{method.name}"
+            f"{rendering}.WordDocumentObjectTests.{method.name}"
             for cls in [word_class, *sources] for method in cls.body
             if isinstance(method, ast.FunctionDef) and method.name.startswith("test_")
         ]
@@ -286,11 +294,9 @@ class CIScopeTests(unittest.TestCase):
                     self.assertEqual(failed_tests.returncode, 23)
                     result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=True)
                     arguments = result.stdout.splitlines()
-                    self.assertEqual(arguments[:7], [
-                        "-B", "-m", "qa.engine_contracts.product_tests",
-                        "--evidence", str(Path(folder) / f"{group}-engine-audit.json"), "--", "-v",
-                    ])
-                    cases = arguments[7:]
+                    # These cases start LibreOffice, so they must not run under the product guard.
+                    self.assertEqual(arguments[:4], ["-B", "-m", "unittest", "-v"])
+                    cases = arguments[4:]
                     self.assertTrue(cases)
                     actual_cases.extend(cases)
         self.assertCountEqual(actual_cases, expected_cases)
@@ -304,8 +310,9 @@ class CIScopeTests(unittest.TestCase):
             "-k '*WordRangePreservationTests.*rendered_and_reopened' -v",
             "discover -s tests -p test_docx_editor_selection.py "
             "-k test_multiblock_font_and_size_save_and_render_reopened_docx -v",
-            "discover -s tests -p test_paged_editor_rendering.py "
-            "-k test_word_format_preserves_other_page_and_persists -v",
+            f"-v {rendering}.TrackedCanvasTests.test_canvas_records_new_revisions_and_reopens_the_same_docx "
+            f"{rendering}.DocxBridgeRendererTests",
+            f"-v {rendering}.WordFormattingTests",
         ]
         self.assertCountEqual(word, expected)
         self.assertEqual(len(word), len(set(word)))
@@ -318,6 +325,10 @@ class CIScopeTests(unittest.TestCase):
             self.assertTrue(arms[group])
             self.assertFalse(any("test_docx_" in command or "Word" in command for command in arms[group]))
         self.assertIn("discover -s tests -p test_legacy_ppt.py -v", arms["slides"])
+        self.assertIn(f"-v {rendering}.SlideLifecycleRenderingTests", arms["slides"])
+        self.assertIn(f"-v {rendering}.BlankRenderingTests", arms["shared"])
+        self.assertIn("-v qa.engine_contracts.office_regressions.test_office_formats.RealOfficeConverterContractTests."
+                      "test_binary_workbook_reads_saved_values_and_merges", arms["spreadsheet"])
 
     def test_word_jobs_keep_isolation_unique_artifacts_and_single_cache_writer(self):
         self.assertIn("fail-fast: false", WORKFLOW.split("  document-objects:\n", 1)[1].split("    steps:", 1)[0])

@@ -18,7 +18,7 @@ from desktop import bridge, legacy_word_text
 from desktop.exporting import convert_format
 from desktop.paged_editor import PagedEditor
 from editing import WORD, XML_SPACE, editable_office_blocks, open_package, parse_part, rewrite_package
-from preview import BUNDLED_BIN, PreviewError, executable, office_profile, run_office_converter
+from preview import BUNDLED_BIN, executable, office_profile, run_office_converter
 from qa.engine_contracts.document_repository import document_repository
 
 W =f"{{{WORD}}}"
@@ -82,13 +82,12 @@ def properties(path):
         return parse_part(archive, "word/document.xml")
 
 
-class LegacyWordTextTests(unittest.TestCase):
+class LegacyWordTextChecks:
+    """Run by qa/engine_contracts/office_regressions on real LibreOffice, outside the product guard."""
+
     @classmethod
     def setUpClass(cls):
-        try:
-            cls.soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        except PreviewError as error:
-            raise unittest.SkipTest(str(error)) from error
+        cls.soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
         cls.source = convert_format("docx", "doc", fixture())
 
     def start_bridge(self, original=None):

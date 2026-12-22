@@ -2,8 +2,10 @@
 
 Product checks replace the ``soffice --convert-to`` child with ``OfficeConverterDouble``.
 The double keeps the OOXML source of each legacy or ODF copy it writes, so converting
-that copy back returns the same OOXML. The isolated contract in ``office_regressions``
-runs the same cases against the real LibreOffice child.
+that copy back returns the same OOXML. PDF output has the page count and size of the
+source with one digest-coloured rectangle per page, so a changed revision changes its frame.
+It carries no text and no layout. The isolated contract in ``office_regressions`` runs the
+same conversion cases against the real LibreOffice child and checks real rendering.
 """
 
 import hashlib
@@ -19,9 +21,13 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 import gitdoc_src  # noqa: F401
 from gitdoc.adapters.documents import conversion, preview
 from gitdoc.adapters.documents.external_tools import PreviewError
+from qa.vm.word97_fixture import synthetic_doc
 
 SYNTHETIC_SOFFICE = "synthetic-soffice"
-OOXML = {"pptx": ("ppt", "odp"), "xlsx": ("xls", "ods")}
+OOXML = {"docx": ("doc",), "pptx": ("ppt", "odp"), "xlsx": ("xls", "ods")}
+PAGED = ("doc", "docx", "pptx")
+WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+WORD_SETTINGS = "word/settings.xml"
 OLE_STREAMS = {"ppt": "PowerPoint Document", "xls": "Workbook"}
 ODF_BODIES = {"odp": "presentation", "ods": "spreadsheet"}
 ODF_MIMETYPES = {"odp": b"application/vnd.oasis.opendocument.presentation",
@@ -112,9 +118,77 @@ def odf_package(extension, token):
 def copy_of(target, source_extension, data):
     """A legacy or ODF container that passes matches_format and names its OOXML source."""
     token = MARKER + f"{source_extension} {digest(data)}".encode()
+    if target == "doc":
+        # GitDoc reads the Word 97 FIB and the table stream before it accepts a DOC.
+        return synthetic_doc([token.decode()])
     if target in OLE_STREAMS:
         return cfb({"Current User": token, OLE_STREAMS[target]: token})
     return odf_package(target, token)
+
+
+def with_word_settings(data):
+    """Writer exports a settings part with every document, and GitDoc stores tracking there."""
+    from lxml import etree
+    from editing import OPC_REL, OPC_TYPE, open_package, parse_part, rewrite_package
+
+    types_name, rels_name = "[Content_Types].xml", "word/_rels/document.xml.rels"
+    with open_package(data) as package:
+        if WORD_SETTINGS in package.namelist():
+            return data
+        types, rels = parse_part(package, types_name), parse_part(package, rels_name)
+        etree.SubElement(types, OPC_TYPE + "Override", PartName="/" + WORD_SETTINGS,
+                         ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml")
+        etree.SubElement(rels, OPC_REL + "Relationship", Id="rIdGitDocSettings", Target="settings.xml",
+                         Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings")
+        return rewrite_package(package, {types_name: types, rels_name: rels},
+                               additions={WORD_SETTINGS: etree.Element(WORD_NS + "settings")})
+
+
+def page_sizes(extension, data, options):
+    """Page numbers and sizes in points. A Word source is always one A4 page in the double."""
+    if extension != "pptx":
+        return [(1, (595, 842))]
+    from pptx import Presentation
+
+    deck = Presentation(io.BytesIO(data))
+    size = deck.slide_width / 12700, deck.slide_height / 12700
+    hidden = options.get("ExportHiddenSlides", {}).get("value") == "true"
+    pages = [(number, size) for number, slide in enumerate(deck.slides, 1)
+             if hidden or slide._element.get("show") not in ("0", "false")]
+    if selected := options.get("PageRange", {}).get("value"):
+        pages = [page for page in pages if str(page[0]) == selected]
+    return pages
+
+
+def pdf_copy(extension, data, options):
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, NameObject
+
+    writer = PdfWriter()
+    for number, (width, height) in page_sizes(extension, data, options):
+        page = writer.add_blank_page(width, height)
+        red, green, blue = (value / 255 for value in hashlib.sha256(f"{digest(data)}:{number}".encode()).digest()[:3])
+        stream = DecodedStreamObject()
+        stream.set_data(f"{red:.4f} {green:.4f} {blue:.4f} rg 36 36 {width / 2:.2f} {height / 2:.2f} re f".encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def docx_fixture(text):
+    from lxml import etree
+    from blank_documents import blank_bytes
+    from editing import WORD_PART, open_package, parse_part, rewrite_package
+
+    data = blank_bytes("docx")
+    if not text:
+        return data
+    with open_package(data) as package:
+        root = parse_part(package, WORD_PART)
+        paragraph = root.find(f"{WORD_NS}body/{WORD_NS}p")
+        etree.SubElement(etree.SubElement(paragraph, WORD_NS + "r"), WORD_NS + "t").text = text
+        return rewrite_package(package, {WORD_PART: root})
 
 
 def pptx_fixture(text):
@@ -155,8 +229,19 @@ def xlsx_content(data):
             for sheet in read_workbook("xlsx", data)}
 
 
-FIXTURES = {"pptx": pptx_fixture, "xlsx": xlsx_fixture, "invalid": lambda text: text.encode() + b"\n"}
-READERS = {"pptx": pptx_content, "xlsx": xlsx_content}
+def docx_content(data):
+    from editing import WORD_PART, open_package, parse_part
+
+    with open_package(data) as package:
+        root = parse_part(package, WORD_PART)
+    paragraphs = ("".join(node.text or "" for node in paragraph.iter(WORD_NS + "t"))
+                  for paragraph in root.iter(WORD_NS + "p"))
+    return [text for text in paragraphs if text]
+
+
+FIXTURES = {"docx": docx_fixture, "pptx": pptx_fixture, "xlsx": xlsx_fixture,
+            "invalid": lambda text: text.encode() + b"\n"}
+READERS = {"docx": docx_content, "pptx": pptx_content, "xlsx": xlsx_content}
 
 
 @dataclass(frozen=True)
@@ -178,8 +263,16 @@ class OfficeConverterDouble:
         self.unsupported = []
         self.discoveries = 0
 
-    def convert(self, extension, target, data):
+    def convert(self, extension, target, data, options):
+        if target == "pdf":
+            if extension == "doc":
+                # Like an import failure, an unrecorded DOC leaves no output.
+                recorded = self.copies.get(digest(data))
+                return pdf_copy("docx", recorded[1], options) if recorded else None
+            return pdf_copy(extension, data, options)
         if target in OOXML.get(extension, ()):
+            if target == "doc":
+                data = with_word_settings(data)
             copy = copy_of(target, extension, data)
             self.copies[digest(copy)] = (extension, data)
             return copy
@@ -197,17 +290,68 @@ class OfficeConverterDouble:
         recalculate = settings.is_file() and "OOXMLRecalcMode" in settings.read_text(encoding="utf-8")
         call = ConverterCall(str(command), extension, target, filter_name, recalculate)
         self.calls.append(call)
-        expected_filter = conversion.OFFICE_FORMATS.get(extension, {}).get(target)
-        modelled = target in OOXML.get(extension, ()) or extension in OOXML.get(target, ())
+        options = {}
+        if target == "pdf":
+            filter_name, _, properties = filter_name.partition(":")
+            options = json.loads(properties) if properties else {}
+            expected_filter = preview.OFFICE_FILTERS.get(extension)
+            modelled = extension in PAGED
+        else:
+            expected_filter = conversion.OFFICE_FORMATS.get(extension, {}).get(target)
+            modelled = target in OOXML.get(extension, ()) or extension in OOXML.get(target, ())
         if command != SYNTHETIC_SOFFICE or not modelled or (filter_name and filter_name != expected_filter):
             self.unsupported.append(call)
             raise PreviewError("문서 미리보기를 생성할 수 없습니다. 원본 파일을 확인하세요.")
-        output = self.convert(extension, target, source.read_bytes())
+        output = self.convert(extension, target, source.read_bytes(), options)
         if output is not None:
             (outdir / f"{source.stem}.{target}").write_bytes(output)
         # Without a recorded source the double behaves like LibreOffice on input it
         # cannot import: the process ends and no target file exists.
         return b""
+
+
+@contextmanager
+def word_page_double():
+    """Replace Word page composition with source paragraphs and one digest-coloured frame.
+
+    Real pagination, glyph boxes, table cells and pixels belong to the isolated regressions.
+    """
+    from PIL import Image
+    from desktop.paged_editor import PagedEditor, doc_navigation_blocks, docx_navigation_blocks
+    from editing import editable_office_blocks
+
+    def render(editor, data, number, **_):
+        if editor.extension == "doc":
+            blocks = [block for block in doc_navigation_blocks(data) if block["text"].strip()]
+        elif editor.extension == "docx":
+            blocks = docx_navigation_blocks(data)
+        elif editor.extension == "docm":
+            blocks = editable_office_blocks("docm", data)
+        else:
+            raise AssertionError(f"The Word page double does not model {editor.extension}")
+        key = digest(data)
+        image = Path(editor.directory.name) / f"double-{key}.png"
+        if not image.is_file():
+            Image.new("RGB", (17, 24), "#" + key[:6]).save(image)
+        editor.current_source, editor.current_key = data, key
+        editor.current_page, editor.page_count = 1, 1
+        editor.page_objects, editor.locations = blocks, [blocks]
+        return {"page": 1, "count": 1, "width": 595, "height": 842, "image": str(image), "objects": blocks,
+                "tables": [], "shapes": [], "edit_digest": key}
+
+    with patch.object(PagedEditor, "render", render):
+        yield
+
+
+@contextmanager
+def preview_cache(folder):
+    """Keep PDFs written by the double out of the cache shared with other checks."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        for module in ("preview", "desktop.bridge", "desktop.presentation"):
+            stack.enter_context(patch(f"{module}.CACHE", folder))
+        yield folder
 
 
 @contextmanager

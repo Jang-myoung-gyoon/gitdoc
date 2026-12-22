@@ -15,7 +15,7 @@
 
 ## 합성 DOC 검증 경로
 
-`python -m unittest discover -s tests -p test_legacy_word_text.py -v`로 재현한다. 테스트마다 메모리 저장소, 임시 미리보기 캐시와 합성 원본을 사용한다. 실제 SQLite 저장과 재연결은 `qa/engine_contracts/compatibility`에서 따로 확인한다. 데스크톱 브리지의 `deck_open → deck_page → deck_save → save → deck_open`을 호출한 뒤 새 LibreOffice 프로필에서 DOC를 열어 스타일과 문구를 검사한다. 저장본의 WordDocument FIB와 OLE 테이블 스트림, CLI 체크아웃의 바이트, 디스크와 저장소에 있는 원본의 바이트를 대조한다.
+`PYTHONPATH=tests python -B -m unittest qa.engine_contracts.office_regressions.test_word_and_slide_rendering.LegacyWordTextTests -v`로 재현한다. 테스트마다 메모리 저장소, 임시 미리보기 캐시와 합성 원본을 사용한다. 실제 SQLite 저장과 재연결은 `qa/engine_contracts/compatibility`에서 따로 확인한다. 데스크톱 브리지의 `deck_open → deck_page → deck_save → save → deck_open`을 호출한 뒤 새 LibreOffice 프로필에서 DOC를 열어 스타일과 문구를 검사한다. 저장본의 WordDocument FIB와 OLE 테이블 스트림, CLI 체크아웃의 바이트, 디스크와 저장소에 있는 원본의 바이트를 대조한다.
 
 | 검증 | 저장·재열기에서 검사하는 값 |
 | --- | --- |

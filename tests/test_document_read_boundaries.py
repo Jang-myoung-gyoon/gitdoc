@@ -5,7 +5,6 @@ import base64
 import hashlib
 import io
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -737,23 +736,3 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
                     if extension == "csv":
                         text = await self.call(client, "read_document", document_id=doc, version_id=version, mode="text")
                         self.assertEqual(text["text"], "한글\tEnglish\n\n007\tmulti\nline")
-
-    @unittest.skipUnless(os.environ.get("DOCVERS_SOFFICE") or shutil.which("soffice"),
-                         "The synthetic BIFF input requires the local Office fixture converter.")
-    async def test_binary_workbook(self):
-        from gitdoc.adapters.documents.conversion import convert_format
-        from office_oxide import XlsxWriter
-
-        workbook = XlsxWriter()
-        sheet = workbook.add_sheet("매출")
-        workbook.set_cell(sheet, 0, 0, "항목 Header")
-        workbook.merge_cells(sheet, 0, 0, 1, 2)
-        data = convert_format("xlsx", "xls", workbook.to_bytes())
-        doc, version = self.save("xls", data)
-        async with self.connect() as client:
-            response = await self.call(client, "read_document", document_id=doc, version_id=version,
-                                       scope={"kind": "sheet", "name": "매출"})
-            table, = response["blocks"]
-            self.assertEqual(table["kind"], "table")
-            self.assertEqual(table["data"]["cells"][0]["value"], "항목 Header")
-            self.assertTrue(any(region["range"].startswith("A1:") for region in table["data"]["merges"]))

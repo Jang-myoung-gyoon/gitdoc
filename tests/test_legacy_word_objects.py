@@ -58,7 +58,9 @@ class LegacyObjectModelTests(unittest.TestCase):
             verify_word_shapes(after, data)
 
 
-class LegacyObjectBridgeTests(unittest.TestCase):
+class LegacyObjectBridgeChecks:
+    """Run by qa/engine_contracts/office_regressions on real LibreOffice, outside the product guard."""
+
     def test_picture_and_shape_edits_survive_native_doc_save_and_reopen(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)

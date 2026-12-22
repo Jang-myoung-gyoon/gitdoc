@@ -373,4 +373,33 @@ Office 여덟 그룹의 검사 선택이 이전 후보와 일치함을 소스에
 | 동등성 미확인 | 수식 재계산, 저장된 XLS의 직접 BIFF 읽기, PDF·PNG 렌더링은 더블이 모델링하지 않는다. 이 항목은 격리 모듈에서만 확인한다. |
 | CI | `engine-contracts.yml`의 rhwp 작업이 변환기를 설치한 뒤 격리 모듈을 실행하고 `office-contract.log`를 보존한다. `qa/engine_contracts/**`, `src/gitdoc/**`, `tests/**` 변경이 이 작업을 선택한다. |
 
-이 작업기에서는 Python과 LibreOffice를 실행할 수 없어 위 검사를 직접 실행하지 못했다. 검증 로그는 작업 트리 밖에 있어 열 수 없었다. 따라서 지정 사례의 6건 이외의 차단 시도 3건은 이름으로 확인하지 못했다. 이전 관찰 기록에서 같은 LibreOffice 경로를 사용한 워크시트 사례 2건은 위와 같이 이관했다. 소스 조사에서 `soffice`를 실제 실행할 수 있는 다른 제품 검사는 `test_blank_documents`(서식 편집·빈 문서 미리보기), `test_document_objects`, `test_docx_commands`, `test_docx_tracked_changes`, `test_legacy_word_review`, `test_legacy_word_structure`·`test_legacy_word_text`(`setUpClass`에서 DOCX→DOC 변환), `test_legacy_word_tables`, `test_office_word_fidelity`, `test_paged_editor_rendering`, `test_presentation_edit`이다. 이 사례들은 렌더링이나 DOC 변환 결과가 필요해 현재 더블로 대체하지 못한다. 같은 방식으로 이관하는 작업은 남아 있다. 더블 사례 일치, 변이 실패, 지정 사례의 재실행과 전체 가드 0회 및 전후 p50/p95는 그래프 검증에서 확인해야 한다.
+이 작업기에서는 Python과 LibreOffice를 실행할 수 없어 위 검사를 직접 실행하지 못했다. 검증 로그는 작업 트리 밖에 있어 열 수 없었다. 따라서 지정 사례의 6건 이외의 차단 시도 3건은 이름으로 확인하지 못했다. 이전 관찰 기록에서 같은 LibreOffice 경로를 사용한 워크시트 사례 2건은 위와 같이 이관했다. 소스 조사에서 `soffice`를 실제 실행할 수 있는 다른 제품 검사는 `test_blank_documents`(서식 편집·빈 문서 미리보기), `test_document_objects`, `test_docx_commands`, `test_docx_tracked_changes`, `test_legacy_word_review`, `test_legacy_word_structure`·`test_legacy_word_text`(`setUpClass`에서 DOCX→DOC 변환), `test_legacy_word_tables`, `test_office_word_fidelity`, `test_paged_editor_rendering`, `test_presentation_edit`이다. 이 사례들의 이관은 다음 절에 기록한다. 더블 사례 일치, 변이 실패, 지정 사례의 재실행과 전체 가드 0회 및 전후 p50/p95는 그래프 검증에서 확인해야 한다.
+
+### Word·슬라이드 렌더링과 DOC 변환 분리
+
+`0d5dfb3`의 전체 측정 `after-1`도 `uninspected-script-wrapper (soffice)`로 중단됐고 차단 시도는 9건이었다. 이 실패 표본은 성능 결과에서 제외한다. 전체 로그는 작업 트리 밖에 있어 열지 못했다. 소스에서 추정한 내역은 `test_doc_body_reader`의 SQLite 연결 6건, 빈 문서 미리보기의 `soffice` 2건, `WordDocumentObjectTests.setUpClass`의 `soffice` 1건이다. `EngineAttempt`는 `BaseException`이라 `setUpClass`에서 발생하면 전체 실행이 끝난다. 가드와 제품 런타임은 바꾸지 않았다.
+
+| 제품 검사 | 제품 가드 아래의 경로 | 격리 검사 |
+| --- | --- | --- |
+| `test_doc_body_reader` | 실제 SQLite 초기화를 메모리 저장소로 교체했다. | 저장소 계약은 기존 SQLite 작업에서 확인한다. |
+| `test_blank_documents`의 서식 편집, 빈 문서 미리보기 | 변환 더블과 Word 쪽 더블로 같은 흐름을 실행한다. | `BlankRenderingTests` |
+| `test_docx_tracked_changes`의 캔버스 기록·재열기 | Word 쪽 더블 | `TrackedCanvasTests` |
+| `test_presentation_edit`의 슬라이드 수명 주기 | 변환 더블. 모든 요청이 PDF 변환인지 단언한다. | `SlideLifecycleRenderingTests` |
+| `test_legacy_word_review` 4건 | 변환 더블과 Word 쪽 더블. PDF 본문 문구와 추적 설정 요소의 제거는 격리 검사에서만 단언하고, 제품 검사는 쪽 수와 추적이 꺼진 상태를 단언한다. | `LegacyWordReviewRenderingTests` |
+| `test_inline_table_cells` | 거부 조건과, 새로 추가한 혼합 서식 셀 교체의 XML 검사 | `DocxInlineCellTests` (셀 좌표, 실행 취소, 저장·재열기) |
+| `test_document_objects`의 Word 개체 8건 | 모델 검사만 남는다. | `WordDocumentObjectTests` |
+| `test_docx_commands`의 브리지 자식 왕복 | 명령 검사만 남는다. | `DocxBridgeRendererTests` |
+| `test_legacy_word_text`·`_tables`·`_objects`의 DOC 왕복 | 모델·패키지 검사만 남는다. | `LegacyWordTextTests`, `LegacyTableBridgeTests`, `LegacyObjectBridgeTests` |
+| `test_paged_editor_rendering`의 LibreOffice 서식 픽셀 | Rust 조판의 같은 검사와 캐시 검사가 남는다. | `WordFormattingTests` |
+| `test_legacy_word_structure` 전체 | 없음. 파일을 격리 경로로 옮겼다. | `office_regressions/test_legacy_word_structure.py` |
+| `test_document_read_boundaries`의 BIFF 통합 문서 | 없음. 다른 형식의 읽기 검사는 남는다. | `test_office_formats`의 `test_binary_workbook_reads_saved_values_and_merges` |
+
+별도로 적지 않은 격리 클래스는 `qa/engine_contracts/office_regressions/test_word_and_slide_rendering.py`에 있다. 사례 본문은 `tests/`의 픽스처 옆에 그대로 두고 두 실행이 함께 사용한다. 격리 실행은 LibreOffice가 없거나 시작하지 못하면 건너뛰지 않고 실패한다.
+
+변환 더블에는 DOCX↔DOC 왕복과 DOC·DOCX·PPTX의 PDF 변환을 추가했다. PDF에는 원본 해시로 정한 색의 사각형만 있어 변경 여부는 드러나지만 문구와 조판은 없다. Word 쪽 더블은 실제 탐색 함수가 만든 문단 목록과 한 쪽짜리 이미지를 돌려준다. 실제 쪽 나눔, 글리프 위치, 표 셀 좌표, 픽셀, Writer의 DOC 정규화는 동등성 미확인 항목이며 격리 검사에서만 다룬다. `office-converter-v1.json`에는 `docx-doc-text` 사례를 추가했다. 내용을 잃는 더블은 이제 왕복 5개 사례에서 실패해야 한다.
+
+CI의 `word-objects-*`, `word-docx`, `word-pixels`, `slides`, `spreadsheet`, `shared` 그룹은 기존에 실행하던 실제 LibreOffice 사례를 제품 가드 밖의 `isolated_check`로 실행한다. `engine-contracts.yml`의 rhwp 작업은 세 격리 모듈 전체를 실행하고 `office-contract.log`를 남긴다. 사례가 늘어 이 작업의 제한 시간을 25분에서 45분으로 올렸다.
+
+환경 변수로 켜는 렌더링 검사(`test_office_text_edit_style_ranges`, `test_docx_editor_selection`, `test_office_word_fidelity`)는 옮기지 않았다. 기본 전체 검사에서는 건너뛰고, Linux CI에서는 가드가 승인한 LibreOffice 경로로 실행한다.
+
+이 작업기에서는 Python, LibreOffice와 셸 스크립트를 실행할 수 없어 위 변경은 소스 대조만 거쳤다. 지정 사례의 재실행, 제품 가드의 차단 0회, 더블과 실제 엔진의 사례 일치와 변이 실패, 격리 모듈의 통과와 소요 시간, 전체 전후 p50/p95는 그래프 검증에서 확인해야 한다. 기준선의 픽셀 실패가 있으면 성능 표본과 분리해 기록한다.

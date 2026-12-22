@@ -101,7 +101,26 @@ class DocumentCellChecks:
             self.assertEqual(path.read_bytes(), original)
 
 
-class InlineTableCellTests(DocumentCellChecks, unittest.TestCase):
+class InlineTableCellTests(unittest.TestCase):
+    def test_docx_mixed_run_replacement_changes_only_the_selected_cell(self):
+        source = word_document()
+
+        def cells(data):
+            with open_package(data) as archive:
+                root = parse_part(archive, PART)
+            return [cell for table in root.findall(f"{W}body/{W}tbl") for cell in table.iter(W + "tc")]
+
+        before = cells(source)
+        after = cells(docx_table_cells.replace(source, 1, (1, 1), "ABCDEF", [(2, 5, "한글")]))
+        # Two 2x3 tables: the second table's row 1, column 1 is cell 10 in document order.
+        changed = [index for index, pair in enumerate(zip(before, after, strict=True))
+                   if etree.tostring(pair[0]) != etree.tostring(pair[1])]
+        self.assertEqual(changed, [10])
+        styled = after[10].findall(f"{W}p/{W}r")
+        self.assertEqual([node.findtext(W + "t") for node in styled], ["AB한글", "F"])
+        self.assertIsNotNone(styled[0].find(f"{W}rPr/{W}b"))
+        self.assertIsNotNone(styled[1].find(f"{W}rPr/{W}i"))
+
     def test_docx_refuses_complex_or_write_protected_cells(self):
         for barrier in ("gridSpan", "vMerge", "nested", "sdt", "writeProtection"):
             with self.subTest(barrier=barrier), open_package(word_document()) as archive:
@@ -124,6 +143,10 @@ class InlineTableCellTests(DocumentCellChecks, unittest.TestCase):
                 if barrier in ("nested", "sdt"):
                     self.assertNotEqual(docx_table_cells.replace(data, 0, (0, 1), "ABCDEF",
                                                                  [(0, 1, "X")]), data)
+
+
+class DocxInlineCellRenderingChecks(DocumentCellChecks):
+    """Cell boxes need a real page; office_regressions runs these outside the product guard."""
 
     def test_docx_distinct_cells_mixed_runs_and_empty_save(self):
         with tempfile.TemporaryDirectory() as directory:
