@@ -24,9 +24,10 @@ from editing import (
 )
 from extract import matches_format
 from formats import MACRO_CONTENT_TYPES
-from preview import BUNDLED_BIN, PreviewError, convert_once, executable
+from preview import convert_once, executable
+from qa.engine_contracts.office_converter import SYNTHETIC_SOFFICE, office_converter_double
 from uploads import MAX_FILE
-from workbook import active_sheet, read_workbook
+from workbook import ODS_DIRECT_READ_ENV, active_sheet, read_workbook
 
 
 SHEET_PART = "xl/worksheets/sheet1.xml"
@@ -644,22 +645,36 @@ class WorksheetDesktopTests(unittest.TestCase):
                 self.assertEqual([sheet["cells"][row][0] for row in ("A1", "A2")], ["First", "Second"])
 
     def test_xls_and_ods_expose_and_preserve_formulas_through_round_trip(self):
-        try:
-            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        except PreviewError:
-            self.skipTest("LibreOffice is unavailable")
+        # The soffice child is a double here. The recalculated value and the stored XLS
+        # BIFF read run on real LibreOffice in qa/engine_contracts/office_regressions.
+        self.enterContext(patch.dict(os.environ, {ODS_DIRECT_READ_ENV: ""}))
+        converter = self.enterContext(office_converter_double())
         source = blank_bytes("xlsx")
         for edit in (cell("Sheet1", "A1", "number", "7"), cell("Sheet1", "A2", "formula", "=A1*2")):
             source = modify_document("xlsx", source, edit, MAX_FILE)
-        for extension in ("xls", "ods"):
-            with self.subTest(extension=extension):
-                doc, base = self.register(extension, convert_for_edit("xlsx", extension, source))
-                self.assertEqual(open_worksheet(doc, base)[0]["cells"]["A2"][1], "A1*2")
-                version = save_worksheet(doc, "main", base, [
-                    cell("Sheet1", "A1", "number", "9"),
-                    cell("Sheet1", "B2", "text", "Saved"),
-                ])["id"]
-                _, (sheet,) = self.reopen(doc, version, extension)
-                self.assertEqual(sheet["cells"]["A2"][1], "A1*2")
-                self.assertEqual(float(sheet["cells"]["A2"][0]), 18)
-                self.assertEqual(sheet["cells"]["B2"][0], "Saved")
+        edits = [cell("Sheet1", "A1", "number", "9"), cell("Sheet1", "B2", "text", "Saved")]
+        with self.subTest(extension="ods"):
+            doc, base = self.register("ods", convert_for_edit("xlsx", "ods", source))
+            self.assertEqual(open_worksheet(doc, base)[0]["cells"]["A2"][1], "A1*2")
+            start = len(converter.calls)
+            version = save_worksheet(doc, "main", base, edits)["id"]
+            _, (sheet,) = self.reopen(doc, version, "ods")
+            self.assertEqual(sheet["cells"]["A2"][1], "A1*2")
+            self.assertEqual(sheet["cells"]["B2"][0], "Saved")
+            saves = [call for call in converter.calls[start:] if call.source == "xlsx"]
+            self.assertTrue(saves)
+            self.assertEqual({(call.target, call.recalculate) for call in saves}, {("ods", True)})
+        with self.subTest(extension="xls"):
+            data = convert_for_edit("xlsx", "xls", source)
+            self.assertTrue(matches_format("xls", data))
+            self.assertEqual(read_workbook("xls", data, for_edit=True)[0]["cells"]["A2"][1], "A1*2")
+            start = len(converter.calls)
+            for edit in edits:
+                data = modify_document("xls", data, edit, MAX_FILE)
+            sheet = read_workbook("xls", data, for_edit=True)[0]
+            self.assertEqual(sheet["cells"]["A2"][1], "A1*2")
+            self.assertEqual(sheet["cells"]["B2"][0], "Saved")
+            saves = [call for call in converter.calls[start:] if call.source == "xlsx"]
+            self.assertEqual({(call.target, call.recalculate) for call in saves}, {("xls", True)})
+        self.assertEqual(converter.unsupported, [])
+        self.assertEqual({call.command for call in converter.calls}, {SYNTHETIC_SOFFICE})

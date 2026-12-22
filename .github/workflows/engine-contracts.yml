@@ -197,6 +197,12 @@ jobs:
           export DOCVERS_DB="$RUNNER_TEMP/format-regression.sqlite3"
           python -B -m unittest qa.engine_contracts.format_regressions.test_format_replay -v \
             2>&1 | tee "$RUNNER_TEMP/format-regression.log"
+      - name: Run the LibreOffice converter contract and legacy format round trip
+        run: |
+          set -o pipefail
+          export DOCVERS_DB="$RUNNER_TEMP/office-contract.sqlite3"
+          python -B -m unittest qa.engine_contracts.office_regressions.test_office_formats -v \
+            2>&1 | tee "$RUNNER_TEMP/office-contract.log"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -209,6 +215,7 @@ jobs:
             ${{ runner.temp }}/rhwp-parity.json
             ${{ runner.temp }}/rhwp-regressions.log
             ${{ runner.temp }}/format-regression.log
+            ${{ runner.temp }}/office-contract.log
             ${{ runner.temp }}/rhwp-evidence
 
   measure_product:

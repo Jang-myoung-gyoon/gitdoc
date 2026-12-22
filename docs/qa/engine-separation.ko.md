@@ -358,3 +358,19 @@ Office 여덟 그룹의 검사 선택이 이전 후보와 일치함을 소스에
 | CI | `engine-contracts.yml`의 SQLite 작업(macOS, 고정 Python)에서 실행하고 `pdf-decoder-contract.log`를 보존한다. `structure_pdf.py`와 계약 파일 변경은 기존 경로 조건으로 이 작업을 선택하며 `test_ci_scope`가 이를 확인한다. |
 
 이 작업기에서는 Python 실행 권한이 없어 위 검사를 직접 실행하지 못했다. 합성 입력은 코드에서 결정적으로 만들고 실행마다 SHA-256을 로그에 남긴다. 기대 블록은 디코더 소스에서 도출했다. 고정 해시 값, 실제 자식의 기대 블록 일치, 변이 실패와 대상 제품 검사의 재실행 결과는 그래프 검증에서 확인해야 한다.
+
+### LibreOffice 변환 자식 분리
+
+`6b1660e`의 전체 측정 `after-1`에서 `AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen`이 `soffice`를 실행했다. 제품 가드는 이 경로를 `uninspected-script-wrapper (soffice)`로 차단했고 전체 실행의 차단 시도는 9건이었다. 이 실패 표본은 성능 결과에서 제외한다. 가드는 그대로 두고, 제품 검사에서는 변환 자식을 더블로 교체한다.
+
+| 구분 | 경로와 판정 기준 |
+| --- | --- |
+| 제품 런타임 | `conversion.convert_with_office`와 `extract`의 PPT 대체 추출은 기존처럼 `executable("soffice")`와 `run_office_converter`를 사용한다. 런타임 코드는 바뀌지 않았다. |
+| 제품 검사 | `qa/engine_contracts/office_converter.py`의 `office_converter_double`가 `conversion`과 `preview`의 `executable("soffice")`와 `run_office_converter`를 교체한다. 다른 도구 탐색은 원래 함수가 처리한다. 더블은 PPTX→PPT·ODP, XLSX→XLS·ODS 변환에서 `matches_format`을 통과하는 합성 OLE·ODF 사본을 쓰고 원본 OOXML을 기록한다. 역변환은 기록한 OOXML을 그대로 돌려준다. 기록이 없는 입력은 실제 엔진처럼 대상 파일을 쓰지 않는다. 등록되지 않은 필터나 모델링하지 않은 형식 쌍은 `unsupported`에 남기고 `PreviewError`로 처리한다. |
+| 이관한 제품 사례 | `test_libreoffice_formats_create_edit_and_reopen`은 PPT·ODP·ODS(MCP)와 ODS(데스크톱)의 생성·편집·재열기, 저장 버전의 파일명·확장자·기준 버전 및 형식 단언을 유지한다. XLS는 저장 경로 대신 `modify_document`와 `read_workbook(for_edit=True)`로 편집·재열기를 확인한다. 재계산 하위 사례는 수식 `A1*2`의 보존, 비운 `A1`, 모든 XLSX→XLS·ODS 저장에서 재계산 프로필 요청을 단언한다. 모든 요청이 합성 `soffice`와 등록 필터를 사용했는지도 확인한다. `test_worksheet_desktop.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip`은 ODS를 데스크톱에서 등록·워크시트 저장·내보내기·재열기하고, XLS는 `modify_document`로 같은 편집을 적용한다. 두 형식 모두 수식 `A1*2`, `Saved` 셀과 재계산 프로필 요청을 단언한다. |
+| 격리 계약 | `office-converter-v1.json`의 사례(PPTX↔PPT, PPTX↔ODP, XLSX↔XLS, XLSX↔ODS 왕복과 읽을 수 없는 PPT)를 `tests/test_office_converter_contract.py`가 더블에, `qa.engine_contracts.office_regressions.test_office_formats`가 실제 LibreOffice에 적용한다. 원래 두 제품 사례 전체(저장한 XLS의 BIFF 읽기, 실제 재계산 값 0과 18)는 격리 모듈에 그대로 옮겼다. LibreOffice가 없으면 격리 검사는 건너뛰지 않고 실패한다. 실행 시작 시 `soffice --version`과 사례별 관찰값을 로그에 남긴다. |
+| 변이 | 역변환에서 내용을 잃는 더블은 왕복 4개 사례에서만, ODS 셀 기대값을 바꾼 계약은 더블과 실제 엔진 양쪽에서 `xlsx-ods-cell`에서만 실패해야 한다. |
+| 동등성 미확인 | 수식 재계산, 저장된 XLS의 직접 BIFF 읽기, PDF·PNG 렌더링은 더블이 모델링하지 않는다. 이 항목은 격리 모듈에서만 확인한다. |
+| CI | `engine-contracts.yml`의 rhwp 작업이 변환기를 설치한 뒤 격리 모듈을 실행하고 `office-contract.log`를 보존한다. `qa/engine_contracts/**`, `src/gitdoc/**`, `tests/**` 변경이 이 작업을 선택한다. |
+
+이 작업기에서는 Python과 LibreOffice를 실행할 수 없어 위 검사를 직접 실행하지 못했다. 검증 로그는 작업 트리 밖에 있어 열 수 없었다. 따라서 지정 사례의 6건 이외의 차단 시도 3건은 이름으로 확인하지 못했다. 이전 관찰 기록에서 같은 LibreOffice 경로를 사용한 워크시트 사례 2건은 위와 같이 이관했다. 소스 조사에서 `soffice`를 실제 실행할 수 있는 다른 제품 검사는 `test_blank_documents`(서식 편집·빈 문서 미리보기), `test_document_objects`, `test_docx_commands`, `test_docx_tracked_changes`, `test_legacy_word_review`, `test_legacy_word_structure`·`test_legacy_word_text`(`setUpClass`에서 DOCX→DOC 변환), `test_legacy_word_tables`, `test_office_word_fidelity`, `test_paged_editor_rendering`, `test_presentation_edit`이다. 이 사례들은 렌더링이나 DOC 변환 결과가 필요해 현재 더블로 대체하지 못한다. 같은 방식으로 이관하는 작업은 남아 있다. 더블 사례 일치, 변이 실패, 지정 사례의 재실행과 전체 가드 0회 및 전후 p50/p95는 그래프 검증에서 확인해야 한다.
