@@ -403,3 +403,17 @@ CI의 `word-objects-*`, `word-docx`, `word-pixels`, `slides`, `spreadsheet`, `sh
 환경 변수로 켜는 렌더링 검사(`test_office_text_edit_style_ranges`, `test_docx_editor_selection`, `test_office_word_fidelity`)는 옮기지 않았다. 기본 전체 검사에서는 건너뛰고, Linux CI에서는 가드가 승인한 LibreOffice 경로로 실행한다.
 
 이 작업기에서는 Python, LibreOffice와 셸 스크립트를 실행할 수 없어 위 변경은 소스 대조만 거쳤다. 지정 사례의 재실행, 제품 가드의 차단 0회, 더블과 실제 엔진의 사례 일치와 변이 실패, 격리 모듈의 통과와 소요 시간, 전체 전후 p50/p95는 그래프 검증에서 확인해야 한다. 기준선의 픽셀 실패가 있으면 성능 표본과 분리해 기록한다.
+
+### 슬라이드 기준 미리보기, PDF 쪽 이미지 분리와 기준선 렌더러 일치
+
+`0481b8d`의 전체 측정은 `before-1`과 `after-1`이 모두 실패했다. 두 표본은 성능 결과에서 제외한다. 가드, 제품 런타임, 기준 커밋 `58b6a03`은 바꾸지 않았다.
+
+| 실패 | 원인 | 변경 |
+| --- | --- | --- |
+| `after`: `SlideRangePreservationTests`의 `soffice` | `Deck`은 열릴 때 전체 슬라이드의 기준 미리보기를 변환한다. 이 검사는 `render`만 교체했다. 이전에는 변환 오류를 `Deck`이 처리해 드러나지 않았다. | 픽셀을 보지 않는 사례는 변환 더블과 임시 미리보기 폴더를 쓴다. 원본과 재열기에서 PPTX→PDF 요청이 한 번씩인지 단언한다. 환경 변수로 켜는 픽셀 사례는 그대로 실제 렌더러를 쓴다. |
+| `after`: `PdfObjectsTests`의 `pdftoppm` | 글꼴이 포함되지 않은 PDF는 Poppler로 그린다. 같은 경로를 `PdfTextEditTests` 4건과 `PagedTextChangesTests`의 웹·데스크톱 대조가 사용한다. | 세 클래스에 `pdftoppm_double`을 적용했다. 같은 클래스를 `office_regressions/test_pdf_raster.py`에서 실제 Poppler로 실행한다. |
+| `before`: `test_word_format_preserves_other_page_and_persists`의 픽셀 차이 `(142, 145, 319, 170)` | 측정 전에 보조 도구를 빌드하면 캔버스가 Rust 조판을 선택하지만, 과거 검사의 비교 기준은 LibreOffice로 만든다. 차이 영역이 첫 쪽 첫 줄 전체인 점과 맞는다. 소스와 좌표로 추정한 원인이며 재실행으로 확인하지 않았다. | `qa/perf/baseline_discovery.py`가 이 검사 하나에서만 Rust 조판 도구를 숨겨 양쪽 모두 LibreOffice와 같은 글꼴로 그리게 한다. 과거 소스와 단언은 그대로이고 Rust 조판 검사는 빌드한 도구를 계속 쓴다. 실행기의 경로·SHA-256과 보정 내용은 측정 보고서의 `baseline_launcher`에 남는다. |
+
+`pdf-raster-v1.json`은 포함되지 않은 글꼴의 텍스트, 쪽 선택, 회전·자르기, 없는 쪽, 손상 입력의 6개 사례를 정의한다. `tests/test_pdf_raster_contract.py`는 더블에, `test_pdf_raster.py`는 실제 `pdftoppm`에 같은 사례를 적용한다. 실패를 성공으로 바꾼 더블은 오류 2개 사례에서만, 둘째 쪽 기대 위치를 바꾼 계약은 양쪽 모두 `second_page`에서만 실패해야 한다. 글리프 모양, 대체 글꼴의 폭, 안티앨리어싱, 시간 초과의 동등성은 미확인이다.
+
+이 작업기에서는 Python 검사를 실행하지 않았다. 지정 사례의 재실행, 가드 차단 0회, 실제 Poppler의 사례 일치와 전체 전후 p50/p95는 그래프 검증에서 확인해야 한다.

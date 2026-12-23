@@ -100,6 +100,7 @@ class CIScopeTests(unittest.TestCase):
             "src/gitdoc/adapters/documents/structure_pdf.py",
             "qa/engine_contracts/pdf-decoder-v1.json",
             "qa/engine_contracts/office-converter-v1.json",
+            "qa/engine_contracts/pdf-raster-v1.json",
         )
         for event in ("pull_request", "push"):
             block = re.search(rf"^  {event}:\n((?:    .+\n)+)", workflow, re.MULTILINE)

@@ -205,6 +205,7 @@ jobs:
           python -B -m unittest \
             qa.engine_contracts.office_regressions.test_office_formats \
             qa.engine_contracts.office_regressions.test_legacy_word_structure \
+            qa.engine_contracts.office_regressions.test_pdf_raster \
             qa.engine_contracts.office_regressions.test_word_and_slide_rendering -v \
             2>&1 | tee "$RUNNER_TEMP/office-contract.log"
       - if: always()

@@ -1,0 +1,21 @@
+{
+  "contract": "pdf-raster",
+  "version": 1,
+  "adapter": "gitdoc.adapters.documents.preview.preview_raster",
+  "command": "pdftoppm -f N -l N -cropbox -png -scale-to 1650 -singlefile SOURCE",
+  "inputs": "qa/engine_contracts/pdf_raster.py INPUTS; synthetic pages that name Helvetica without embedding it",
+  "units": "Pixels. ink is the bounding box of non-white pixels.",
+  "cases": [
+    {"id": "unembedded_text", "input": "text", "page": 1,
+     "expect": {"outcome": "ok", "size": [1650, 1100], "ink_within": [150, 310, 800, 475], "min_width": 200}},
+    {"id": "first_page", "input": "two_pages", "page": 1,
+     "expect": {"outcome": "ok", "size": [1650, 1100], "ink": [165, 605, 495, 880], "tolerance": 3}},
+    {"id": "second_page", "input": "two_pages", "page": 2,
+     "expect": {"outcome": "ok", "size": [1650, 1100], "ink": [990, 220, 1320, 495], "tolerance": 3}},
+    {"id": "rotated_crop", "input": "rotated_crop", "page": 1,
+     "expect": {"outcome": "ok", "size": [1650, 1100], "ink": [110, 110, 440, 330], "tolerance": 3}},
+    {"id": "page_out_of_range", "input": "two_pages", "page": 3, "expect": {"outcome": "preview_error"}},
+    {"id": "malformed", "input": "malformed", "page": 1, "expect": {"outcome": "preview_error"}}
+  ],
+  "equivalence_unconfirmed": ["glyph shapes and substituted font metrics", "antialiasing", "converter timeout"]
+}

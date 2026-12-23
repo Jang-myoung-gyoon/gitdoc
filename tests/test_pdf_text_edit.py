@@ -13,6 +13,7 @@ from pypdfium2 import PdfDocument, raw
 
 import store
 from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.pdf_raster import pdftoppm_double
 from desktop.bridge import edit, edit_pdf_contents
 from mcp_server import get_preview_info, register_document, render_document_page
 from pdf_text_edit import pdf_text_targets, recolor_pdf_text, recolor_pdf_text_range, replace_pdf_text
@@ -56,6 +57,13 @@ def rendered(data):
 
 
 class PdfTextEditTests(unittest.TestCase):
+    def setUp(self):
+        self.prepare_raster()
+
+    def prepare_raster(self):
+        # qa/engine_contracts/office_regressions overrides this to render with Poppler.
+        self.enterContext(pdftoppm_double())
+
     def test_recolor_middle_of_second_duplicate_and_reopen_draft(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"), document_repository():
             store.set_desktop_review(True)

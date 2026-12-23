@@ -11,6 +11,7 @@ from test_pdf_text_edit import sample
 
 import store
 from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.pdf_raster import pdftoppm_double
 from desktop.bridge import edit, pdf_objects
 from mcp_server import register_document, render_document_page
 from pdf_edit import edit_pdf_bytes
@@ -27,6 +28,13 @@ def reader(data):
 
 
 class PdfObjectsTests(unittest.TestCase):
+    def setUp(self):
+        self.prepare_raster()
+
+    def prepare_raster(self):
+        # qa/engine_contracts/office_regressions overrides this to render with Poppler.
+        self.enterContext(pdftoppm_double())
+
     def test_insert_image_on_rotated_crop_save_and_reopen(self):
         source_pdf = io.BytesIO()
         writer = PdfWriter(clone_from=io.BytesIO(sample()))

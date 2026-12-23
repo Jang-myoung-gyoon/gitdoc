@@ -17,6 +17,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = "58b6a0387059214d3bd2e0ad3d741fa3d36f2706"
+BASELINE_LAUNCHER = ROOT / "qa/perf/baseline_discovery.py"
 SUMMARY = re.compile(r"^Ran (\d+) tests? in .*|^OK(?: \(.*\))?$|^FAILED \(.*\)$", re.MULTILINE)
 CUSTOM_FIXTURES = (
     "DOCVERS_NATIVE_HANGUL_QA_APP", "DOCVERS_NATIVE_HANGUL_QA_FIXTURES", "DOCVERS_NATIVE_HANGUL_QA_RANGE_FIXTURES",
@@ -62,7 +63,7 @@ def trial(profile, source, workspace, selection, log, prepared_pdf=False):
     evidence = workspace / "audit.json"
     command = [sys.executable, "-B"]
     if profile == "before":
-        command += ["-m", "unittest"]
+        command.append(str(BASELINE_LAUNCHER))
     else:
         command += ["-m", "qa.engine_contracts.product_tests", "--evidence", str(evidence), "--"]
     command += ["discover", "-s", "tests", "-v", *selection]
@@ -103,7 +104,13 @@ def main():
     profiles = {"before": [], "after": []}
     report = {
         "baseline": BASELINE,
-        "candidate_base": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "baseline_launcher": {
+            "path": BASELINE_LAUNCHER.relative_to(ROOT).as_posix(),
+            "sha256": hashlib.sha256(BASELINE_LAUNCHER.read_bytes()).hexdigest(),
+            "correction": "PageRasterTests.test_word_format_preserves_other_page_and_persists uses LibreOffice "
+                          "for both the canvas and its reference. Archived sources are unchanged.",
+        },
+        "candidate_base":subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "selection": ["discover", "-s", "tests", "-v", *selection],

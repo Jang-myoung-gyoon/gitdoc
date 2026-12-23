@@ -10,6 +10,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from document_render import changed_regions, comparison_marks
 from preview import pdfium_png
+from qa.engine_contracts.pdf_raster import pdftoppm_double
 
 
 def make_pdf(path, lines, shape=None, following_pages=()):
@@ -103,6 +104,11 @@ class PagedTextChangesTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.paths = tuple(Path(folder.name) / name for name in ("base.pdf", "target.pdf"))
+        self.prepare_raster()
+
+    def prepare_raster(self):
+        # qa/engine_contracts/office_regressions overrides this to render with Poppler.
+        self.enterContext(pdftoppm_double())
 
     def make_versions(self, before, after):
         for path, pages in zip(self.paths, (before, after)):
