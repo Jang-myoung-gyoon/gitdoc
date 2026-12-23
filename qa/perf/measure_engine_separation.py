@@ -29,6 +29,28 @@ PDF_HELPER_MANIFEST = Path("apps/desktop/native/Cargo.toml")
 PDF_HELPER_OVERRIDES = ("CARGO_TARGET_DIR", "DOCVERS_PDF_EDITOR", "DOCVERS_DOCX_LAYOUT")
 
 
+def extract_baseline(archive, destination):
+    """Extract the archive with current file times and return the size of each regular file.
+
+    ``git archive`` stamps every file with the commit time. macOS removes files with old
+    access times from the per-user temporary directory, even while a measurement is running.
+    """
+    with tarfile.open(archive) as packed:
+        files = {member.name: member.size for member in packed.getmembers() if member.isfile()}
+        packed.extractall(destination, filter=lambda member, path: tarfile.data_filter(member, path).replace(mtime=None))
+    return files
+
+
+def changed_files(source, files):
+    """Return archived paths that are missing or no longer have their archived size."""
+    changed = []
+    for name, size in files.items():
+        path = source / name
+        if not path.is_file() or path.stat().st_size != size:
+            changed.append(name)
+    return changed
+
+
 def prepare_pdf_helper(source, log):
     manifest = source / PDF_HELPER_MANIFEST
     target = manifest.parent / "target"
@@ -135,8 +157,18 @@ def main():
         baseline.mkdir()
         archive = root / "baseline.tar"
         subprocess.run(["git", "archive", "--output", str(archive), BASELINE], cwd=ROOT, check=True)
-        with tarfile.open(archive) as packed:
-            packed.extractall(baseline, filter="data")
+        archived = extract_baseline(archive, baseline)
+        report["baseline_tree"] = {"files": len(archived), "checked_after": None, "changed": []}
+
+        def baseline_intact(stage):
+            changed = changed_files(baseline, archived)
+            report["baseline_tree"].update(checked_after=stage, changed=changed)
+            write_report()
+            if changed:
+                print(f"Baseline tree changed by the end of {stage}: {len(changed)} files, first {changed[0]}. "
+                      "Timing stopped.", file=sys.stderr)
+            return not changed
+
         sources = {"before": baseline, "after": ROOT}
         if args.prepare_pdf_helper:
             for profile, source in sources.items():
@@ -149,6 +181,8 @@ def main():
                     print(f"{profile} PDF helper preparation failed. See {log}", file=sys.stderr)
                     return 1
                 write_report()
+        if not baseline_intact("preparation"):
+            return 1
         for index in range(args.repeats):
             order = ("before", "after") if index % 2 == 0 else ("after", "before")
             for profile in order:
@@ -157,6 +191,13 @@ def main():
                                prepared_pdf=args.prepare_pdf_helper)
                 profiles[profile].append({"trial": index + 1, **sample})
                 print(f"{profile} trial {index + 1}: {sample['seconds']:.3f}s, exit {sample['exit']}", flush=True)
+                # The check runs outside the timed interval.
+                if not baseline_intact(run):
+                    if profile == "before":
+                        profiles[profile][-1]["passed"] = False
+                    report.pop("percentiles", None)
+                    write_report()
+                    return 1
                 report["percentiles"] = {name: aggregate(samples) for name, samples in profiles.items()
                                          if len(samples) == args.repeats}
                 write_report()
