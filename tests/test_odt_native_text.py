@@ -7,13 +7,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from zipfile import ZIP_STORED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from lxml import etree
 
-from editing import parse_part
+from editing import open_package, parse_part, rewrite_package
 from formats import ODF_MIMETYPES
-from odt_edit import CONTENT, MANIFEST, NS, NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, q
+from odt_edit import (
+    CONTENT, MANIFEST, NS, NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, blank_odt, edit_odt, q,
+)
 from qa.vm.odt_cases import BOOKMARK, COLOR, IMAGE, IMAGE_DATA, fixture_data
 
 
@@ -60,9 +62,11 @@ class OdtNativeTextTests(unittest.TestCase):
         self.original = self.folder / "styled-linked-image.odt"
         self.original.write_bytes(self.source)
 
-    def bridge(self, authorized_digest=""):
+    def bridge(self, qa_digest=None):
         env = dict(os.environ, DOCVERS_DB=str(self.folder / "odt.sqlite3"), GITDOC_VERSION_READER="python")
-        env[NATIVE_TEXT_QA_FIXTURE] = authorized_digest
+        env.pop(NATIVE_TEXT_QA_FIXTURE, None)
+        if qa_digest is not None:
+            env[NATIVE_TEXT_QA_FIXTURE] = qa_digest
         child = self.enterContext(subprocess.Popen(
             [sys.executable, "-B", "-c", BRIDGE_WITH_AUDIT],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
@@ -131,7 +135,7 @@ class OdtNativeTextTests(unittest.TestCase):
                              etree.tostring(parse_part(original, CONTENT).getroottree()))
 
     def test_odt_edit_save_reopen_and_package_preservation(self):
-        request = self.bridge(self.digest)
+        request = self.bridge()
         doc, base, blocks = self.baseline(request)
         fields = {"operation": NATIVE_TEXT_EDIT, "changes": [{"id": blocks[1]["id"], "text": "수량 18개"}]}
         version = self.result(request, "edit", doc=doc, branch="main", base=base, fields=fields, reason="수량 수정")
@@ -153,53 +157,171 @@ class OdtNativeTextTests(unittest.TestCase):
             else:
                 self.check_package(target.read_bytes(), "18")
 
-    def test_odt_native_save_gate(self):
-        for digest in ("", "0" * 64, self.digest):
-            with self.subTest(digest=digest):
-                request = self.bridge(digest)
-                doc, base, blocks = self.baseline(request)
-                edits = (
-                    [{"id": blocks[1]["id"], "text": "수량 18개"}, {"id": blocks[2]["id"], "text": "새 문단 "}],
-                    [{"id": blocks[1]["id"], "text": "수량 18건"}],
-                ) if digest == self.digest else ([{"id": blocks[1]["id"], "text": "수량 18개"}],)
-                negative = [{"changes": changes} for changes in edits]
-                if digest == self.digest:
-                    negative += [
-                        {"find": "12개끝", "replacement": "18"},
-                        {"find": "12개", "replacement": "18건"},
-                        {"changes": [{"id": blocks[1]["id"], "text": "수량 18개", "style": {"bold": True}}]},
-                        {"changes": [{"id": blocks[1]["id"], "text": "수량 18개"}],
-                         "commands": [{"operation": "insert_table", "block": blocks[1]["id"],
-                                       "rows": 2, "columns": 2}]},
-                    ]
-                for fields in negative:
-                    reply = request("edit", doc=doc, branch="main", base=base, reason="차단 검증",
-                                    fields=dict(fields, operation=NATIVE_TEXT_EDIT))
-                    self.assertIn("error", reply)
-                    self.assertIn("서식 구간" if digest == self.digest else "검증된", reply["error"])
-                if digest == self.digest:
-                    for replacement in ("19", "🙂", "8" * 200):
-                        reply = request("edit", doc=doc, branch="main", base=base, reason="미검증 결과 차단",
-                                        fields={"operation": NATIVE_TEXT_EDIT, "find": "12",
-                                                "replacement": replacement})
-                        self.assertIn("검증된", reply["error"])
-                detail = self.result(request, "detail", doc=doc)
-                self.assertEqual([(row["id"], row["sha256"]) for row in detail["versions"]], [(base, self.digest)])
-                target = self.folder / f"unchanged-{doc}.odt"
-                self.result(request, "save", doc=doc, version=base, path=str(target), format="odt")
-                self.assertEqual(target.read_bytes(), self.source)
-
-    def test_matching_environment_digest_does_not_qualify_another_package(self):
-        mock_package = io.BytesIO(self.source)
-        with ZipFile(mock_package, "a") as archive:
-            archive.comment = b"Different source package"
-        self.source = mock_package.getvalue()
-        self.digest = hashlib.sha256(self.source).hexdigest()
-        self.original.write_bytes(self.source)
-        request = self.bridge(self.digest)
-        doc, base, _ = self.baseline(request)
-        reply = request("edit", doc=doc, branch="main", base=base, reason="미검증 원본 차단",
-                        fields={"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "18"})
-        self.assertIn("검증된", reply["error"])
+    def test_unsafe_requests_leave_the_document_unchanged(self):
+        request = self.bridge()
+        doc, base, blocks = self.baseline(request)
+        quantity = {"id": blocks[1]["id"], "text": "수량 18개"}
+        for fields in (
+            {"changes": [quantity, {"id": blocks[2]["id"], "text": "새 문단 "}]},
+            {"changes": [dict(quantity, text="수량 18건")]},
+            {"changes": [dict(quantity, text=blocks[1]["text"])]},
+            {"changes": [dict(quantity, style={"bold": True})]},
+            {"changes": [quantity], "commands": [
+                {"operation": "insert_table", "block": blocks[1]["id"], "rows": 2, "columns": 2}]},
+            {"find": "12개끝", "replacement": "18"},
+            {"find": "12개", "replacement": "18건"},
+            {"find": "제목", "replacement": "표제"},
+        ):
+            with self.subTest(fields=fields):
+                reply = request("edit", doc=doc, branch="main", base=base, reason="차단 검증",
+                                fields=dict(fields, operation=NATIVE_TEXT_EDIT))
+                self.assertIn("서식 구간", reply.get("error", ""))
         detail = self.result(request, "detail", doc=doc)
         self.assertEqual([(row["id"], row["sha256"]) for row in detail["versions"]], [(base, self.digest)])
+        target = self.folder / "unchanged.odt"
+        self.result(request, "save", doc=doc, version=base, path=str(target), format="odt")
+        self.assertEqual(target.read_bytes(), self.source)
+
+    def test_saving_ignores_the_qa_digest_variable(self):
+        for digest in (None, "", "0" * 64, self.digest):
+            with self.subTest(digest=digest):
+                request = self.bridge(digest)
+                doc, base, _ = self.baseline(request)
+                fields = {"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "🙂345"}
+                current = self.result(request, "edit", doc=doc, branch="main", base=base, fields=fields,
+                                      reason="수량 수정")["id"]
+                target = self.folder / f"saved-{doc}.odt"
+                self.result(request, "save", doc=doc, version=current, path=str(target), format="odt")
+                self.check_package(target.read_bytes(), "🙂345")
+
+    def test_ordinary_documents_save_a_version_and_reopen(self):
+        link = '<text:a xlink:type="simple" xlink:href="https://example.com/">링크</text:a>'
+        general = (
+            '<text:h text:outline-level="1">보고서</text:h>'
+            '<text:p>앞 글 ' + link + ' 수량 {}개<draw:frame svg:width="12mm" svg:height="10mm">'
+            f'<draw:image xlink:type="simple" xlink:href="{IMAGE}"/></draw:frame></text:p>'
+            '<text:list><text:list-item><text:p>항목</text:p></text:list-item></text:list>'
+            '<table:table><table:table-column/><table:table-row><table:table-cell office:value-type="string">'
+            '<text:p>표 셀</text:p></table:table-cell></table:table-row></table:table>'
+        )
+        members = {IMAGE: IMAGE_DATA, "settings.xml": b"<settings>keep</settings>"}
+        request = self.bridge()
+        for name, body, extra in (("minimal", "<text:p>수량 {}개</text:p>", {}), ("general", general, members)):
+            with self.subTest(name=name):
+                source = document(body.format(12), extra)
+                path = self.folder / f"{name}.odt"
+                path.write_bytes(source)
+                doc = self.result(request, "register", file=str(path), title=name)
+                base = self.result(request, "detail", doc=doc)["branch"]["head_id"]
+                blocks = self.result(request, "edit_contents", doc=doc, version=base)
+                target, = (block for block in blocks if "수량 12개" in block["text"])
+                after = dict(target, text=target["text"].replace("12", "18"))
+                fields = {"operation": NATIVE_TEXT_EDIT, "changes": [{"id": after["id"], "text": after["text"]}]}
+                current = self.result(request, "edit", doc=doc, branch="main", base=base, fields=fields,
+                                      reason="수량 수정")["id"]
+                self.assertNotEqual(current, base)
+                self.assertEqual(self.result(request, "edit_contents", doc=doc, version=base), blocks)
+                self.assertEqual(self.result(request, "edit_contents", doc=doc, version=current),
+                                 [after if block == target else block for block in blocks])
+                exports = []
+                for version in (base, current):
+                    export = self.folder / f"{name}-{version}.odt"
+                    self.result(request, "save", doc=doc, version=version, path=str(export), format="odt")
+                    exports.append(export.read_bytes())
+                self.assertEqual(exports[0], source)
+                self.assertEqual(path.read_bytes(), source)
+                self.check_only_body_changed(source, exports[1], body.format(18))
+
+    def check_only_body_changed(self, source, saved, body):
+        with ZipFile(io.BytesIO(source)) as before, ZipFile(io.BytesIO(saved)) as after:
+            self.assertEqual(after.namelist(), before.namelist())
+            mime = after.infolist()[0]
+            self.assertEqual((mime.filename, mime.compress_type), ("mimetype", ZIP_STORED))
+            self.assertEqual(after.read(mime), ODF_MIMETYPES["odt"])
+            for name in before.namelist():
+                if name != CONTENT:
+                    self.assertEqual(after.read(name), before.read(name), name)
+            with ZipFile(io.BytesIO(document(body))) as expected:
+                self.assertEqual(shape(parse_part(after, CONTENT)), shape(parse_part(expected, CONTENT)))
+
+
+def document(body, members=None):
+    """Build an ordinary ODT around the given office:text children."""
+    names = " ".join(f'xmlns:{prefix}="{uri}"' for prefix, uri in NS.items())
+    content = (f'<office:document-content {names} office:version="1.3"><office:body><office:text>{body}'
+               '</office:text></office:body></office:document-content>').encode()
+    with open_package(blank_odt()) as package:
+        return rewrite_package(package, {CONTENT: content}, additions=members)
+
+
+def shape(node):
+    return node.tag, dict(node.attrib), node.text or "", node.tail or "", [shape(child) for child in node]
+
+
+def edit_text(data, **fields):
+    return edit_odt(data, dict(fields, operation=NATIVE_TEXT_EDIT), open_package, parse_part, rewrite_package,
+                    100 * 1024 * 1024)
+
+
+class OdtTextStructureTests(unittest.TestCase):
+    def test_edits_keep_the_surrounding_structure(self):
+        paragraph = "<text:p>{}</text:p>".format
+        bold = '<text:span text:style-name="Bold">12</text:span>'
+        link = '<text:a xlink:type="simple" xlink:href="#title">링크</text:a>'
+        two_spaces = '<text:s text:c="2"/>'
+        for name, before, number, text, after in (
+            ("insert in heading", '<text:h text:outline-level="1">제목 하나</text:h>', 1, "새 제목 하나",
+             '<text:h text:outline-level="1">새 제목 하나</text:h>'),
+            ("fill empty paragraph", "<text:p/>", 1, "첫 줄\n둘째 줄", paragraph("첫 줄<text:line-break/>둘째 줄")),
+            ("clear paragraph", paragraph("지움"), 1, "", "<text:p/>"),
+            ("list item", "<text:list><text:list-item><text:p>항목 하나</text:p></text:list-item></text:list>", 1,
+             "항목 둘", "<text:list><text:list-item><text:p>항목 둘</text:p></text:list-item></text:list>"),
+            ("append after a style", paragraph(f"수량 {bold}개"), 1, "수량 12개입", paragraph(f"수량 {bold}개입")),
+            ("joined spaces", paragraph("가 나 다"), 1, "가  다", paragraph("가 <text:s/>다")),
+            ("trailing space", paragraph("가 나"), 1, "가 ", paragraph("가<text:s/>")),
+            ("leading space", paragraph("가 나"), 1, " 나", paragraph("<text:s/>나")),
+            ("after explicit spaces", paragraph("가" + two_spaces), 1, "가  나", paragraph(f"가{two_spaces}나")),
+            ("before explicit spaces", paragraph(two_spaces + "가"), 1, "나  가", paragraph(f"나{two_spaces}가")),
+            ("beside a link", paragraph(f"앞 {link} 뒤 글"), 3, " 뒤 새 글", paragraph(f"앞 {link} 뒤 새 글")),
+            ("indented source", paragraph("\n  수량 12개\n"), 1, "\n  수량 18개\n", paragraph("\n  수량 18개\n")),
+        ):
+            with self.subTest(name):
+                saved = edit_text(document(before), changes=[{"id": number, "text": text}])
+                with open_package(saved) as result, open_package(document(after)) as expected:
+                    self.assertEqual(shape(parse_part(result, CONTENT)), shape(parse_part(expected, CONTENT)))
+
+    def test_structures_that_could_lose_content_are_rejected(self):
+        plain = "<text:p>수량 12개</text:p>"
+        table = ('<table:table><table:table-column/><table:table-row><table:table-cell>' + plain +
+                 '</table:table-cell></table:table-row></table:table>')
+        note = ('<text:p>본문<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation>'
+                '<text:note-body>' + plain + '</text:note-body></text:note></text:p>')
+        tracked = '<text:tracked-changes text:track-changes="true"/>' + plain
+        for name, body in (
+            ("table cell", table), ("footnote", note), ("tracked changes", tracked),
+            ("protected section", f'<text:section text:name="S" text:protected="true">{plain}</text:section>'),
+            ("several matches", plain + plain),
+            ("style boundary", '<text:p>수량 <text:span>1</text:span>2개</text:p>'),
+            ("space loss before a style", '<text:p>12<text:span> 개</text:span></text:p>'),
+        ):
+            with self.subTest(name), self.assertRaises(ValueError):
+                edit_text(document(body), find="12", replacement="" if name.startswith("space") else "18")
+        with self.subTest("explicit break"), self.assertRaises(ValueError):
+            edit_text(document("<text:p>가<text:line-break/>나</text:p>"), changes=[{"id": 1, "text": "가나"}])
+        with self.subTest("space in indented source"), self.assertRaises(ValueError):
+            edit_text(document("<text:p>\n 12개\n</text:p>"), changes=[{"id": 1, "text": "\n 1 2개\n"}])
+
+    def test_unsafe_packages_are_rejected(self):
+        source = document("<text:p>수량 12개</text:p>")
+        with open_package(source) as package:
+            manifest = parse_part(package, MANIFEST)
+            etree.SubElement(manifest[-1], q("manifest:encryption-data"))
+            encrypted = rewrite_package(package, {MANIFEST: manifest})
+            signed = rewrite_package(package, {}, additions={"META-INF/documentsignatures.xml": b"<signatures/>"})
+            compressed = io.BytesIO()
+            with ZipFile(compressed, "w", ZIP_DEFLATED) as output:
+                for entry in package.infolist():
+                    output.writestr(entry.filename, package.read(entry))
+        for name, data in (("encrypted", encrypted), ("signed", signed), ("mimetype", compressed.getvalue())):
+            with self.subTest(name), self.assertRaises(ValueError):
+                edit_text(data, find="12", replacement="18")

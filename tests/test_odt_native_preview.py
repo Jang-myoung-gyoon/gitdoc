@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 from lxml import etree
 from PIL import ImageChops
@@ -16,7 +15,7 @@ from pypdf import PdfReader
 from pypdfium2 import PdfDocument, raw
 
 from editing import open_package, parse_part, rewrite_package
-from odt_edit import CONTENT, NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, NS, STYLES, edit_odt, element, q
+from odt_edit import CONTENT, NATIVE_TEXT_EDIT, NS, STYLES, edit_odt, element, q
 from gitdoc.adapters.documents.odt_preview import FOLDER, odt_reader_preview
 from preview import unembedded_fonts
 from qa.vm.odt_cases import COLOR, fixture_data
@@ -26,10 +25,8 @@ SCALE = 2
 
 
 def edited(data):
-    digest = hashlib.sha256(data).hexdigest()
-    with mock.patch.dict(os.environ, {NATIVE_TEXT_QA_FIXTURE: digest}):
-        return edit_odt(data, {"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "18"},
-                        open_package, parse_part, rewrite_package, 100 * 1024 * 1024)
+    return edit_odt(data, {"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "18"},
+                    open_package, parse_part, rewrite_package, 100 * 1024 * 1024)
 
 
 def page_text(path):
@@ -132,7 +129,6 @@ class OdtNativePreviewTests(unittest.TestCase):
         original.write_bytes(self.source)
         env = dict(os.environ, DOCVERS_DB=str(self.folder / "odt.sqlite3"), GITDOC_VERSION_READER="python",
                    GITDOC_RENDER_TRACE=str(self.folder / "render.jsonl"))
-        env[NATIVE_TEXT_QA_FIXTURE] = digest
         child = self.enterContext(subprocess.Popen(
             [sys.executable, "-B", "-c", BRIDGE_WITH_AUDIT],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
