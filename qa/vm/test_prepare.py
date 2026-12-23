@@ -634,9 +634,9 @@ class OfficeReaderPreparationTest(unittest.TestCase):
             self.assertNotIn("DOCVERS_DOCX_LAYOUT", mixed["launch_environment"])
             with sqlite3.connect((job / mixed["database"]).as_uri() + "?mode=ro", uri=True) as connection:
                 for case in DOC_CASES:
+                    document_id = mixed["cases"][case]["document_id"]
                     for fixture in mixed["cases"][case]["versions"]:
-                        stored, = connection.execute("SELECT content FROM versions WHERE id = ?",
-                                                     (fixture["version_id"],)).fetchone()
+                        stored, = store.find_version(connection, document_id, fixture["version_id"], "content")
                         self.assertEqual((job / fixture["path"]).read_bytes(), stored)
                 self.assertEqual(connection.execute("SELECT count(*) FROM versions").fetchone(), (4,))
 
