@@ -432,3 +432,18 @@ CI의 `word-objects-*`, `word-docx`, `word-pixels`, `slides`, `spreadsheet`, `sh
 이 후보의 한글 편집·입력기 런타임은 로컬 `origin/main` `e1a2f5fa`와 같다. `apps/desktop/native`의 차이는 테스트가 실행하는 Python 픽스처의 가져오기 경로뿐이고, `desktop/`에서는 픽셀 검사 스크립트만 다르다. 따라서 이 카드의 변경이 원인일 가능성은 낮지만, main 설치본에서 같은 조작을 재현한 결과는 없다. 제품 런타임을 유지하는 이 카드에서는 수정하지 않고 별도 제품 수정 카드로 넘긴다. 그 카드에서는 같은 VM에서 main 설치본을 재현하고, 문서함 검색란의 한글 조합을 먼저 확인한 뒤, 위 조건별로 Enter 요청을 기록해야 한다.
 
 VM에서 실행하지 않은 `engine-separation.*` 네 항목은 정확한 후보의 백그라운드 영수증이 필요하다. 이번 변경은 이 기록뿐이며 네 항목은 계속 미확인이다.
+
+### 남은 변환기 호출 경로의 소스 대조
+
+`ac6b931`의 `tests/`에서 `soffice`와 `pdftoppm`에 닿을 수 있는 경로를 소스로 대조했다. 추가로 옮겨야 할 제품 검사는 찾지 못했다. 검사는 실행하지 않았으므로 가드 차단 0회의 증거로 쓰지 않는다.
+
+| 경로 | 대조한 내용 |
+| --- | --- |
+| `Deck`을 직접 만드는 `test_presentation_edit`, `test_slide_isolation`, `test_slide_rust_pilot` | `digest` 없이 만들면 기준 미리보기를 변환하지 않는다. 이후 렌더나 `convert`는 각 검사가 더블로 바꾼다. |
+| `test_slide_native` | `digest`를 넘기는 사례는 네이티브 렌더러를 켜 변환을 미룬다. 변환기 탐색과 프로세스 시작도 막혀 있다. |
+| 캔버스를 여는 `test_docx_editor_selection`, `test_office_docm_editing`, `test_render_trace` | 기본 실행 사례는 `PagedEditor.render`를 더블로 바꾼다. 실제 렌더 사례는 환경 변수로만 켜진다. |
+| `test_docx_rust_layout`, `test_paged_editor_rendering` | 조판은 링크를 검사한 `gitdoc-pdf`만 실행한다. `test_docx_rust_layout`의 변환기 대체 사례는 프로세스 경계에서 종료 코드 67을 주입한다. |
+| `*Checks` 클래스의 실제 변환 사례 | `unittest.TestCase`를 상속하지 않아 기본 검색이 수집하지 않는다. 격리 모듈이 상속해 실행한다. `BlankRenderingChecks`만 제품 검사도 상속하며, 이때는 변환 더블과 Word 쪽 더블을 쓴다. |
+| `test_document_read_boundaries`의 PDF 픽스처 대조 | 제품 검사에서 실제 `pdftoppm`을 실행하는 사례다. 가드는 시작 시점의 `PATH`에서 찾은 도구와 같은 파일일 때만 허용한다. Poppler가 없으면 건너뛴다. |
+
+전체 가드 결과, 실엔진 계약, 전체 전후 p50/p95는 그래프 검증에서 확인해야 한다.
