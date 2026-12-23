@@ -417,3 +417,18 @@ CI의 `word-objects-*`, `word-docx`, `word-pixels`, `slides`, `spreadsheet`, `sh
 `pdf-raster-v1.json`은 포함되지 않은 글꼴의 텍스트, 쪽 선택, 회전·자르기, 없는 쪽, 손상 입력의 6개 사례를 정의한다. `tests/test_pdf_raster_contract.py`는 더블에, `test_pdf_raster.py`는 실제 `pdftoppm`에 같은 사례를 적용한다. 실패를 성공으로 바꾼 더블은 오류 2개 사례에서만, 둘째 쪽 기대 위치를 바꾼 계약은 양쪽 모두 `second_page`에서만 실패해야 한다. 글리프 모양, 대체 글꼴의 폭, 안티앨리어싱, 시간 초과의 동등성은 미확인이다.
 
 이 작업기에서는 Python 검사를 실행하지 않았다. 지정 사례의 재실행, 가드 차단 0회, 실제 Poppler의 사례 일치와 전체 전후 p50/p95는 그래프 검증에서 확인해야 한다.
+
+### 후보 `6e0b6bd`의 HWP Enter·한글 조합 실패
+
+검증팀의 macOS VM에서 `editor.hangul.paragraph-break.hwp.native`가 실패하고 HWPX는 통과했다. HWP의 실패 판정을 유지한다. 이전 후보 `fe213a4`에서는 반대로 HWP가 통과하고 HWPX의 한글 조합이 실패했다.
+
+| 관측 | 소스와 전달된 추적에서 확인한 내용 | 미확인 |
+| --- | --- | --- |
+| Return 뒤 `mixed`가 다음 시각 줄로 이동했지만 첫 쪽 문단은 4개였고, 저장본에서도 4개였다. | 정상 경로는 `hangul_text_break`를 요청한다. 추적에서 실행 취소 직전의 HWP `deck_page`에는 본문 편집만 있고 편집 명령이 비어 있다. Enter가 본문 입력기에 줄바꿈으로 들어간 경우와 맞는다. | Enter가 문단 나누기 경로를 벗어난 이유 |
+| G·K·S와 Right 뒤 `ㅎㅏㄴmixed`가 남았다. | 검증팀은 문서함 검색란에서도 자모가 분리됐다고 기록했다. 한글 편집기 밖에서도 같은 증상이 있었다. | 앱의 입력기 상태와 게스트 입력 환경 중 어느 쪽이 원인인지. 위 문단 실패와 원인이 같은지 |
+
+`handle_docx_break_input`은 `engine_ready()`와 `doc_keys_available()`이 모두 참일 때만 Enter를 문단 나누기로 가져간다. 다른 요청을 처리하거나 글자를 조합하는 중이거나 팝업이 열려 있거나 창이 포커스를 잃은 상태에서는 Enter가 본문 입력기로 전달되어 문단 안 줄바꿈이 될 수 있다. VM이 이 조건에 해당했는지는 확인하지 못했다. [Enter 처리 경로](../../apps/desktop/native/src/presentation/docx_selection.rs)
+
+이 후보의 한글 편집·입력기 런타임은 로컬 `origin/main` `e1a2f5fa`와 같다. `apps/desktop/native`의 차이는 테스트가 실행하는 Python 픽스처의 가져오기 경로뿐이고, `desktop/`에서는 픽셀 검사 스크립트만 다르다. 따라서 이 카드의 변경이 원인일 가능성은 낮지만, main 설치본에서 같은 조작을 재현한 결과는 없다. 제품 런타임을 유지하는 이 카드에서는 수정하지 않고 별도 제품 수정 카드로 넘긴다. 그 카드에서는 같은 VM에서 main 설치본을 재현하고, 문서함 검색란의 한글 조합을 먼저 확인한 뒤, 위 조건별로 Enter 요청을 기록해야 한다.
+
+VM에서 실행하지 않은 `engine-separation.*` 네 항목은 정확한 후보의 백그라운드 영수증이 필요하다. 이번 변경은 이 기록뿐이며 네 항목은 계속 미확인이다.
