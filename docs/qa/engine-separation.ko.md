@@ -467,3 +467,15 @@ VM에서 실행하지 않은 `engine-separation.*` 네 항목은 정확한 후�
 - **범위:** 이 작업은 Poppler와 `gitdoc-pdf`를 준비하지 않는다. 두 도구가 필요한 사례는 건너뛸 수 있으며, 기존 PDF·데스크톱 작업에서 확인한다. 실제 엔진 계약 시간은 이 작업에 포함되지 않는다.
 
 이 작업기에서는 Python 실행이 거부되어 새 검사와 작업을 실행하지 않았다. 전체 가드 결과, 실엔진 계약, 전체 전후 p50/p95는 그래프 검증에서 확인해야 한다.
+
+### 기준 검사 ID의 제품 더블 유지
+
+`d2623e2`의 배포 전 `python: full`에서 `test_version_reader.RustParityTests`, `test_hangul_native_draft.NativeDraftFrames`, `test_hangul_table_cells.HangulTableCellTests`, `test_hangul_text_edit_preservation.HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property`가 실패로 집계됐다. 같은 그룹의 실행 로그에는 네 항목의 실행이나 오류 출력이 없다. 네 항목은 모두 실엔진을 쓰는 검사로, `tests/`에서 격리 계약으로 옮겨 기준 ID가 `tests/`에서 더 이상 해석되지 않았다. 기준 기록에서 표 셀 검사와 윗줄 크기 검사가 실패했던 점도 확인했다([기준 실행](../../qa/perf/engine-separation/full-baseline-attempt.json), [이전 기록](../ppt-binary-text.ko.md)). 그래프가 이 ID를 고르는 규칙은 이 작업기에서 확인하지 못했다.
+
+- **변경:** 네 ID를 `tests/`에 다시 두고, 같은 사건의 GitDoc 쪽 규칙을 엔진 더블로 확인한다. 실엔진 단언은 격리 모듈에 그대로 두고 완화하지 않았다.
+  - `RustParityTests`: Rust 읽기 프로세스와 SQLite 세션을 더블로 둔다. 내용·누락·손상 응답과 이력이 Python 읽기 결과와 같은지 확인한다. 잠금·신호·시간초과·실행 실패와 잘못된 JSON에서는 Python으로 돌아가는지, 페이지 이력과 정수가 아닌 ID에서는 읽기 프로세스를 시작하지 않는지 확인한다.
+  - `NativeDraftFrames`: 상주 워커 전송을 더블로 둔다. 초안 요청의 문단·세대·쪽 인수, 세대 불일치·패키지 반환·거부 초안의 픽셀·잘린 픽셀·다른 쪽 프레임의 거부, 캐럿 추적 쪽 검증, 오버레이·행·손상 범위의 쪽 단위 변환을 확인한다.
+  - `HangulTableCellTests`: 합성 HWPX 패키지에서 편집 가능 셀 목록과 표 모드, 한 셀 편집 뒤 이웃 셀·다른 파트 보존과 이웃 변경 거부, 오래된 셀 거부를 확인한다. 쪽 나눔 모드·머리글 반복은 해당 속성만 바뀌는지 확인한다. 잠긴 표·보호 셀·머리글 없는 표·같은 위치의 표 두 개는 거부돼야 한다.
+  - `test_upper_line_size_preserves_each_saved_character_property`: 굵게·기울임·밑줄과 기울임 런에 걸친 윗줄 범위의 크기를 바꾼다. 화면 갱신·실행 취소·다시 실행·저장 파일·재열기에서 글자별 속성 노드 전체가 크기만 바뀐 상태로 남는지 메모리 저장소와 렌더 더블로 확인한다. HWPX만 다루며 HWP 변환과 픽셀 대조는 격리 사례에서 확인한다.
+- **대조:** 기준 ID와 제품·격리 ID 및 격리에서만 확인하는 범위를 [유지한 ID 대조](../../qa/perf/engine-separation/retained-product-ids.json)에 남겼다.
+- **미확인:** 이 작업기에서는 Python 실행이 거부되어 새 검사를 실행하지 않았다. 네 ID의 제품 가드 실행, 차단 0회와 격리 모듈의 실엔진 결과는 그래프 검증에서 확인해야 한다. 기준 기록의 표 셀·윗줄 크기 실패가 현재 격리 모듈에서 재현되는지도 확인하지 않았다.

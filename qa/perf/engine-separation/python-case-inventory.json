@@ -713,6 +713,7 @@
         "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_size_on_other_line"
       ],
       "HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property": [
+        "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property",
         "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property"
       ]
     },

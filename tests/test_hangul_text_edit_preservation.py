@@ -1,23 +1,74 @@
 """Check Hangul range editing, save/reopen and raster comparisons with synthetic data."""
 
 from contextlib import closing
+import io
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
+from lxml import etree
 from PIL import Image, ImageDraw
 
 from desktop.bridge import CanvasSession, detail, register, save_file
-from desktop.hangul_format import formatting_catalog
+from desktop.hangul_format import (
+    HANGUL, HEADER, HH, formatting_catalog, property_signature, set_text_with_breaks, text_with_breaks,
+)
 from desktop.paged_editor import PagedEditor, hwp_id, hwp_paragraphs
+from editing import open_package, parse_part
 from qa.engine_contracts.document_repository import document_repository
-from qa.engine_contracts.hwpx_ranges import characters, hwpx_sample
+from qa.engine_contracts.hwpx_ranges import SECTION, characters, hwpx_sample
 from qa.engine_contracts.text_pixel_checkpoint import (
     INK_MASK_LIMIT, native_pixels, pixel_differences, wrapped_suffix_differences,
 )
 import store
+
+UPPER_LINE_RUNS = (
+    ("가B1", "#3145A6", ("bold", "italic", "underline")),
+    (" 다E2", "#AF2030", ("italic",)),
+    ("\n보호 R78", "#225CA0", ()),
+)
+
+
+def effects_sample():
+    """Two lines in one paragraph; the upper line mixes bold, italic and underline runs."""
+    header = etree.Element(HH + "head")
+    references = etree.SubElement(header, HH + "refList")
+    styles = etree.SubElement(references, HH + "charProperties", itemCnt=str(len(UPPER_LINE_RUNS)))
+    section = etree.Element("{http://www.hancom.co.kr/hwpml/2011/section}sec")
+    paragraph = etree.SubElement(section, HANGUL + "p", id="0")
+    for index, (value, color, effects) in enumerate(UPPER_LINE_RUNS):
+        identity = str(index)
+        style = etree.SubElement(styles, HH + "charPr", id=identity, height="1000", textColor=color)
+        etree.SubElement(style, HH + "fontRef", hangul="0", latin="0")
+        for effect in effects:
+            attributes = {"type": "BOTTOM", "shape": "SOLID", "color": "#000000"} if effect == "underline" else {}
+            etree.SubElement(style, HH + effect, attributes)
+        run = etree.SubElement(paragraph, HANGUL + "run", charPrIDRef=identity)
+        set_text_with_breaks(etree.SubElement(run, HANGUL + "t"), value)
+    output = io.BytesIO()
+    with ZipFile(output, "w") as package:
+        package.writestr("mimetype", "application/hwp+zip")
+        package.writestr("Contents/content.hpf", "<package/>")
+        package.writestr(HEADER, etree.tostring(header))
+        package.writestr(SECTION, etree.tostring(section))
+    return output.getvalue()
+
+
+def saved_character_properties(data):
+    """Every saved character with its complete property node, ignoring property IDs."""
+    with open_package(data) as package:
+        header = parse_part(package, HEADER)
+        section = parse_part(package, SECTION)
+    styles = {}
+    for style in header.iter(HH + "charPr"):
+        tag, attributes, text, children = property_signature(style)
+        attributes.pop("id")
+        styles[style.get("id")] = tag, attributes, text, children
+    return [(char, styles[run.get("charPrIDRef")]) for run in section.iter(HANGUL + "run")
+            for node in run.findall(HANGUL + "t") for char in text_with_breaks(node)]
 
 
 class WrappedSuffixRegistrationTests(unittest.TestCase):
@@ -134,6 +185,63 @@ class HangulRangePreservationTests(unittest.TestCase):
 
     def test_color_on_other_line(self):
         self.check_range("color", "\n")
+
+    def test_upper_line_size_preserves_each_saved_character_property(self):
+        # Renderer, HWP conversion and pixel registration are in the isolated
+        # hangul_regressions/test_hangul_rendered_text.py case of the same name.
+        original = effects_sample()
+        before = saved_character_properties(original)
+        value = "".join(text for text, *_ in UPPER_LINE_RUNS)
+        self.assertEqual("".join(char for char, _ in before), value)
+        start, end = value.index("1"), value.index("\n")
+        expected = list(before)
+        for index in range(start, end):
+            char, (tag, attributes, text, children) = before[index]
+            expected[index] = char, (tag, dict(attributes, height="3600"), text, children)
+        self.assertNotEqual(before, expected)
+        # The resized range starts inside the bold/italic/underline run and ends in the italic run.
+        effects = [{child[0] for child in before[index][1][3]} for index in (start, end - 1)]
+        self.assertLessEqual({HH + "bold", HH + "italic", HH + "underline"}, effects[0])
+        self.assertEqual(effects[1] - {HH + "fontRef"}, {HH + "italic"})
+        identity = hwp_id(0, 0)
+        target = {"id": identity}
+        rendered = []
+
+        def capture(editor, data, number, **_):
+            self.assertEqual(number, 1)
+            rendered.append(saved_character_properties(data))
+            address = (0, 0)
+            formatting, _, _ = formatting_catalog(data)
+            editor.texts = dict(hwp_paragraphs(data))
+            editor.page_objects = [dict(target, text=editor.texts[address],
+                                        hangul_format=address in formatting)]
+            return {"page": number}
+
+        with TemporaryDirectory() as directory, patch.object(
+            store, "DATABASE", Path(directory) / "synthetic.sqlite3"
+        ), patch.dict(os.environ, DOCVERS_REQUIRE_NATIVE_HANGUL="0"), patch.object(
+            PagedEditor, "render", autospec=True, side_effect=capture
+        ), closing(CanvasSession()) as canvas, document_repository():
+            store.set_desktop_review(False)
+            path = Path(directory) / "mixed-effects.hwpx"
+            path.write_bytes(original)
+            doc = register(str(path), "Synthetic upper line effects")
+            base = detail(doc, "main")["branch"]["head_id"]
+            canvas.open(doc, "main", base, 1)
+            canvas.page(number=1, text_edit={"target": target, "text": value, "sizes": [[start, end, 36]]})
+            canvas.page(number=1, operation="undo")
+            canvas.page(number=1, operation="redo")
+            saved = canvas.save("Synthetic upper line size", 1)
+            exported = Path(directory) / "reopened.hwpx"
+            save_file(doc, saved["id"], str(exported), "hwpx", overwrite=False)
+            self.assertEqual(saved_character_properties(exported.read_bytes()), expected)
+            reopened = register(str(exported), "Reopened synthetic upper line effects")
+            head = detail(reopened, "main")["branch"]["head_id"]
+            canvas.open(reopened, "main", head, 1)
+            self.assertEqual(canvas.extension, "hwpx")
+            self.assertEqual(path.read_bytes(), original)
+
+        self.assertEqual(rendered, [before, expected, before, expected, expected])
 
     def check_range(self, operation, separator):
         original = hwpx_sample(separator)
