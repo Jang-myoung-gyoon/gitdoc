@@ -1,0 +1,86 @@
+{
+  "unittest_exit": 1,
+  "guard_active": true,
+  "blocked_attempts": 0,
+  "events": [
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53210
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53252
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53268
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53403
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53428
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53429
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53432
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53434
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 53438
+    },
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 54654
+    }
+  ],
+  "unittest_summary": [
+    "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+    "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+    "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+    "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+    "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+    "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+    "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+    "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+    "ERROR: test_word_template_can_edit_undo_redo_save_and_render (test_blank_documents.BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render)",
+    "ERROR: setUpClass (test_document_objects.WordDocumentObjectTests)",
+    "ERROR: test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+    "ERROR: test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+    "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+    "ERROR: setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+    "ERROR: setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+    "ERROR: test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+    "ERROR: test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+    "ERROR: test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+    "ERROR: test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+    "ERROR: test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+    "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+    "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')",
+    "Ran 437 tests in 82.454s",
+    "FAILED (errors=22, skipped=27)"
+  ],
+  "converter_exit_counts": {
+    "71": 22
+  }
+}

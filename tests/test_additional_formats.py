@@ -1,6 +1,7 @@
 import asyncio
 import codecs
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,10 @@ from zipfile import ZipFile
 from lxml import etree
 
 import store
+from gitdoc.adapters.documents import legacy_ppt
+from gitdoc.adapters.documents.workbook import ODS_DIRECT_READ_ENV
+from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.office_converter import SYNTHETIC_SOFFICE, office_converter_double
 from blank_documents import blank_bytes
 from delimited import TABLE_NAME, table_rows
 from desktop import bridge
@@ -21,7 +26,6 @@ from editing import (
 )
 from extract import ZIP_MARKERS, matches_format
 from mcp_server import server
-from preview import BUNDLED_BIN, PreviewError, executable
 from uploads import MAX_FILE
 from workbook import read_workbook
 
@@ -90,7 +94,7 @@ class AdditionalFormatTests(unittest.TestCase):
         database = patch.object(store, "DATABASE", Path(directory.name) / "formats.sqlite3")
         database.start()
         self.addCleanup(database.stop)
-        store.initialize()
+        self.enterContext(document_repository())
 
     def call(self, name, **arguments):
         return asyncio.run(server.call_tool(name, arguments))[1]
@@ -133,26 +137,45 @@ class AdditionalFormatTests(unittest.TestCase):
                 self.check_round_trip(extension, text_format=is_text, via_mcp=index % 2 == 0)
 
     def test_libreoffice_formats_create_edit_and_reopen(self):
-        try:
-            executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        except PreviewError:
-            self.skipTest("LibreOffice is unavailable")
-        for extension, is_text in (
-            ("ppt", True), ("odp", True), ("xls", False), ("ods", False),
+        # The soffice child is a double here. The same flow, the XLS BIFF read and the
+        # recalculated values run on real LibreOffice in qa/engine_contracts/office_regressions.
+        self.enterContext(patch.dict(os.environ, {legacy_ppt.ENV: "0", ODS_DIRECT_READ_ENV: ""}))
+        converter = self.enterContext(office_converter_double())
+        for extension, is_text, via_mcp in (
+            ("ppt", True, True), ("odp", True, True), ("ods", False, True), ("ods", False, False),
         ):
-            with self.subTest(extension=extension):
-                self.check_round_trip(extension, text_format=is_text, via_mcp=extension in ("ppt", "odp", "ods"))
+            with self.subTest(extension=extension, via_mcp=via_mcp):
+                self.check_round_trip(extension, text_format=is_text, via_mcp=via_mcp)
+        with self.subTest(extension="xls"):
+            data = blank_bytes("xls")
+            self.assertTrue(matches_format("xls", data))
+            self.assertEqual(read_workbook("xls", data, for_edit=True)[0]["cells"], {})
+            data = modify_document("xls", data, {"sheet": "Sheet1", "cell": "B2", "value_kind": "text",
+                                                 "value": "GitDoc 한글"}, MAX_FILE)
+            self.assertTrue(matches_format("xls", data))
+            self.assertEqual(read_workbook("xls", data, for_edit=True)[0]["cells"]["B2"][0], "GitDoc 한글")
         for extension in ("xls", "ods"):
             with self.subTest(recalculates=extension):
+                start = len(converter.calls)
                 data = blank_bytes(extension)
                 for cell, kind, value in (("A1", "number", "7"), ("A2", "formula", "=A1*2"),
                                           ("A1", "clear", "")):
                     data = modify_document(extension, data, {
                         "sheet": "Sheet1", "cell": cell, "value_kind": kind, "value": value,
                     }, MAX_FILE)
-                cells = read_workbook(extension, data)[0]["cells"]
+                cells = read_workbook(extension, data, for_edit=True)[0]["cells"]
                 self.assertFalse(cells.get("A1", [""])[0])
-                self.assertEqual(float(cells["A2"][0]), 0)
+                self.assertEqual(cells["A2"][1], "A1*2")
+                saves = [call for call in converter.calls[start:] if call.source == "xlsx"]
+                # Blank creation and each of the three edits write the workbook back
+                # with the profile that asks LibreOffice to recalculate formulas.
+                self.assertGreaterEqual(len(saves), 4)
+                self.assertEqual({(call.target, call.recalculate) for call in saves}, {(extension, True)})
+        # Every request used the registered filter, and no soffice child was started.
+        self.assertEqual(converter.unsupported, [])
+        self.assertGreater(converter.discoveries, 0)
+        self.assertEqual({call.command for call in converter.calls}, {SYNTHETIC_SOFFICE})
+        self.assertTrue(all(call.recalculate == (call.source == "xlsx") for call in converter.calls))
 
     def test_mcp_pastes_a_range_in_one_revision_and_keeps_a_workbook_formula_outside_it(self):
         for extension, sheet in (("xlsx", "Sheet1"), ("xlsm", "Sheet1"), ("csv", TABLE_NAME), ("tsv", TABLE_NAME)):

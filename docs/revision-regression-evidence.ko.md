@@ -10,6 +10,8 @@ git diff --binary "$before_sha" "$after_sha" -- \
   tests/test_revision_use_cases.py tests/test_revision_write_failures.py | shasum -a 256
 ```
 
+이 문서의 측정값과 통과 기록은 위 SHA의 테스트가 실제 SQLite를 사용하던 때의 결과다. 이후 [제품 검사와 엔진 계약을 분리](qa/engine-separation.ko.md)하면서 S와 W는 메모리 저장소를 사용한다. 실제 SQLite에서 저장 실패·롤백·재시도와 반려 기록을 확인하는 단언은 `qa/engine_contracts/compatibility/test_revision_persistence.py`에 있다. R, V와 Rust 스냅샷 검사도 `qa/engine_contracts/compatibility/`에서 실행한다. 한글 문단 나누기 왕복과 연속 페이지 검사는 `qa/engine_contracts/hangul_regressions/`에 있다.
+
 ## 동작별 테스트
 
 표의 접두어는 다음 `unittest` 테스트 클래스의 축약이다.

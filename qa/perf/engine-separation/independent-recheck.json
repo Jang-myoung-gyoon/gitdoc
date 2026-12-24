@@ -1,0 +1,839 @@
+{
+  "platform": "macOS 27.2.1 arm64",
+  "candidate_base": "5b9a7ddcce45ded74c3298ca80ac6cf9ad3171d1",
+  "independent_wrapper_replay": {
+    "command": "/usr/bin/env <python> -I -B -c <synthetic SQLite write and query>",
+    "before": {
+      "command_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 15838
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 15839
+        }
+      ],
+      "runner_exit": 0,
+      "database_created": true
+    },
+    "after": {
+      "command_exit": 1,
+      "guard_active": true,
+      "blocked_attempts": 1,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 20479
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 20481
+        },
+        {
+          "event": "blocked",
+          "kind": "unguarded-python-child",
+          "pid": 20481
+        }
+      ],
+      "runner_exit": 1,
+      "database_created": false
+    },
+    "clean_control": {
+      "command_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 20462
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 20465
+        }
+      ],
+      "runner_exit": 0
+    },
+    "direct_control": {
+      "command_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 1,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 20472
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 20474
+        },
+        {
+          "event": "blocked",
+          "kind": "python-sqlite",
+          "pid": 20474
+        }
+      ],
+      "runner_exit": 1,
+      "database_created": false
+    }
+  },
+  "product": {
+    "core": {
+      "tests": 69,
+      "unittest_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23466
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23615
+        }
+      ]
+    },
+    "release": {
+      "tests": 21,
+      "unittest_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23211
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23315
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23343
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23353
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23356
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23362
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23366
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23373
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23384
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23390
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23400
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23409
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23414
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23416
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23419
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23421
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23425
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23426
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23429
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23431
+        }
+      ]
+    },
+    "desktop": {
+      "tests": 64,
+      "unittest_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23434
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23435
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23437
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23438
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23439
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23440
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23443
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 23446
+        }
+      ]
+    },
+    "flask_wsgi": {
+      "command_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 22568
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 22569
+        }
+      ]
+    }
+  },
+  "isolated_python": {
+    "tests": 15,
+    "exit": 0,
+    "sqlite_cases": 7,
+    "sqlite_version": "3.53.1"
+  },
+  "hub": {
+    "node": "24.20.0",
+    "sqlite": "3.53.4",
+    "common_cases": 5,
+    "product_tests": 6,
+    "isolated_tests": 8,
+    "sqlite_attempts": 0,
+    "child_process_attempts": 0,
+    "native_attempts": 0,
+    "previous_double": {
+      "exit": 1,
+      "missing_expected_rejections": 3
+    }
+  },
+  "full_pair_diagnostic": {
+    "baseline": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+    "candidate_base": "5b9a7ddcce45ded74c3298ca80ac6cf9ad3171d1",
+    "python": "3.12.14",
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "selection": [
+      "discover",
+      "-s",
+      "tests"
+    ],
+    "repeats": 1,
+    "cache": "Fresh Python bytecode, home, application cache and synthetic DB paths per trial. OS file cache retained.",
+    "measurement": "Sequential alternating trial order. Process start through exit. Nearest-rank percentiles in seconds.",
+    "profiles": {
+      "before": [
+        {
+          "trial": 1,
+          "seconds": 93.46340483399945,
+          "exit": 1,
+          "passed": false,
+          "audit": null,
+          "summary": [
+            "Ran 476 tests in 90.319s",
+            "FAILED (errors=53, skipped=48)"
+          ],
+          "failures": [
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+            "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+            "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+            "ERROR: test_hangul_desktop_canvas_and_mcp_protocol_round_trip (test_blank_documents.BlankDocumentTests.test_hangul_desktop_canvas_and_mcp_protocol_round_trip)",
+            "ERROR: test_word_template_can_edit_undo_redo_save_and_render (test_blank_documents.BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render)",
+            "ERROR: test_confirmation_and_success_do_not_send_extra_fields_or_repeat (test_bug_report.BugReportTests.test_confirmation_and_success_do_not_send_extra_fields_or_repeat)",
+            "ERROR: test_connection_lost_after_send_is_never_retried_even_after_restart (test_bug_report.BugReportTests.test_connection_lost_after_send_is_never_retried_even_after_restart)",
+            "ERROR: test_definite_auth_failure_can_retry_after_reauth (test_bug_report.BugReportTests.test_definite_auth_failure_can_retry_after_reauth)",
+            "ERROR: test_device_poll_throttles_and_cancel_stops_requests (test_bug_report.BugReportTests.test_device_poll_throttles_and_cancel_stops_requests)",
+            "ERROR: setUpClass (test_document_objects.HangulDocumentObjectTests)",
+            "ERROR: setUpClass (test_document_objects.WordDocumentObjectTests)",
+            "ERROR: test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+            "ERROR: test_applies_a_new_font_to_pending_text_across_a_line_break (test_hangul_format.HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break) (extension='hwp')",
+            "ERROR: test_applies_a_new_font_to_pending_text_across_a_line_break (test_hangul_format.HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break) (extension='hwpx')",
+            "ERROR: test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen (test_hangul_format.HangulFormattingTests.test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen)",
+            "ERROR: test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs (test_hangul_format.HangulFormattingTests.test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs)",
+            "ERROR: test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen (test_hangul_format.HangulFormattingTests.test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen)",
+            "ERROR: test_language_font_round_trip_keeps_other_slots_and_adjacent_content (test_hangul_format.HangulFormattingTests.test_language_font_round_trip_keeps_other_slots_and_adjacent_content)",
+            "ERROR: test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen (test_hangul_format.HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen) (extension='hwp')",
+            "ERROR: test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen (test_hangul_format.HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen) (extension='hwpx')",
+            "ERROR: test_typing_after_separate_line_breaks_preserves_font_runs_after_save (test_hangul_format.HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save) (extension='hwp')",
+            "ERROR: test_typing_after_separate_line_breaks_preserves_font_runs_after_save (test_hangul_format.HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save) (extension='hwpx')",
+            "ERROR: test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles (test_hangul_table_cells.HangulTableCellTests.test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles)",
+            "ERROR: test_cell_layout_roundtrip_regular_and_merged_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_cell_layout_roundtrip_regular_and_merged_in_both_formats)",
+            "ERROR: test_edit_exact_cell_save_and_reopen_both_formats (test_hangul_table_cells.HangulTableCellTests.test_edit_exact_cell_save_and_reopen_both_formats)",
+            "ERROR: test_merge_and_split_preserve_order_and_styles_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_merge_and_split_preserve_order_and_styles_in_both_formats)",
+            "ERROR: test_native_row_and_column_edits_move_only_the_intended_cells (test_hangul_table_cells.HangulTableCellTests.test_native_row_and_column_edits_move_only_the_intended_cells)",
+            "ERROR: test_range_format_and_table_page_mode_save_and_reopen_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_range_format_and_table_page_mode_save_and_reopen_in_both_formats)",
+            "ERROR: test_repeated_header_toggles_second_page_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_repeated_header_toggles_second_page_in_both_formats)",
+            "ERROR: test_subdivide_one_regular_cell_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_subdivide_one_regular_cell_in_both_formats)",
+            "ERROR: test_unsafe_tables_are_blocked_without_changing_the_snapshot (test_hangul_table_cells.HangulTableCellTests.test_unsafe_tables_are_blocked_without_changing_the_snapshot)",
+            "ERROR: setUpClass (test_hangul_table_clipboard.HangulTableClipboardTests)",
+            "ERROR: test_hwp_later_line_growth_can_reflow_following_pages (test_hangul_text_edit_preservation.HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages)",
+            "ERROR: test_rendered_later_line_size_and_reopened_version (test_hangul_text_edit_preservation.HangulRangePreservationTests.test_rendered_later_line_size_and_reopened_version)",
+            "ERROR: test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+            "ERROR: test_hwp_and_hwpx_distinct_cells_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_hwp_and_hwpx_distinct_cells_and_empty_save)",
+            "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+            "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='hwp')",
+            "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='hwpx')",
+            "ERROR: setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+            "ERROR: setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+            "ERROR: test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+            "ERROR: test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+            "ERROR: test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+            "ERROR: test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+            "ERROR: test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+            "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+            "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')"
+          ]
+        }
+      ],
+      "after": [
+        {
+          "trial": 1,
+          "seconds": 17.21828320900022,
+          "exit": 1,
+          "passed": false,
+          "audit": {
+            "unittest_exit": 1,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24703
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24762
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24791
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24904
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24933
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24934
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24935
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24936
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24937
+              },
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 24948
+              }
+            ]
+          },
+          "summary": [
+            "Ran 437 tests in 15.350s",
+            "FAILED (errors=22, skipped=27)"
+          ],
+          "failures": [
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+            "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+            "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+            "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+            "ERROR: test_word_template_can_edit_undo_redo_save_and_render (test_blank_documents.BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render)",
+            "ERROR: setUpClass (test_document_objects.WordDocumentObjectTests)",
+            "ERROR: test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+            "ERROR: test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+            "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+            "ERROR: setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+            "ERROR: setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+            "ERROR: test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+            "ERROR: test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+            "ERROR: test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+            "ERROR: test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+            "ERROR: test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+            "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+            "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')"
+          ]
+        }
+      ]
+    },
+    "percentiles": {
+      "before": {
+        "p50": null,
+        "p95": null
+      },
+      "after": {
+        "p50": null,
+        "p95": null
+      }
+    }
+  },
+  "recorded_insertions": {
+    "baseline": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+    "candidate_base": "5b9a7ddcce45ded74c3298ca80ac6cf9ad3171d1",
+    "python": "3.12.14",
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "selection": [
+      "discover",
+      "-s",
+      "tests",
+      "-p",
+      "test_recorded_insertions.py"
+    ],
+    "repeats": 9,
+    "cache": "Fresh Python bytecode, home, application cache and synthetic DB paths per trial. OS file cache retained.",
+    "measurement": "Sequential alternating trial order. Process start through exit. Nearest-rank percentiles in seconds.",
+    "profiles": {
+      "before": [
+        {
+          "trial": 1,
+          "seconds": 0.7795415840000715,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.271s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 2,
+          "seconds": 0.7690419580003436,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.274s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 3,
+          "seconds": 0.7646488749996934,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.277s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 4,
+          "seconds": 0.8424909590003153,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.304s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 5,
+          "seconds": 0.8813835419996394,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.323s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 6,
+          "seconds": 1.0090634999996837,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.338s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 7,
+          "seconds": 0.9290292919995409,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.331s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 8,
+          "seconds": 0.9389142919999358,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.341s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 9,
+          "seconds": 0.9427952089999962,
+          "exit": 0,
+          "passed": true,
+          "audit": null,
+          "summary": [
+            "Ran 4 tests in 0.335s",
+            "OK"
+          ],
+          "failures": []
+        }
+      ],
+      "after": [
+        {
+          "trial": 1,
+          "seconds": 1.5902495410000483,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25169
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 0.934s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 2,
+          "seconds": 1.5597200419997534,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25187
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 0.901s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 3,
+          "seconds": 1.587891375000254,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25216
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 0.929s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 4,
+          "seconds": 1.658936583000468,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25250
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 0.952s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 5,
+          "seconds": 2.2216847079998843,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25314
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 1.417s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 6,
+          "seconds": 2.136465667000266,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25366
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 1.207s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 7,
+          "seconds": 1.9763972500004456,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25429
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 1.164s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 8,
+          "seconds": 1.9199264170001697,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25461
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 1.116s",
+            "OK"
+          ],
+          "failures": []
+        },
+        {
+          "trial": 9,
+          "seconds": 1.9766522500003703,
+          "exit": 0,
+          "passed": true,
+          "audit": {
+            "unittest_exit": 0,
+            "guard_active": true,
+            "blocked_attempts": 0,
+            "events": [
+              {
+                "event": "active",
+                "kind": "python-audit",
+                "pid": 25519
+              }
+            ]
+          },
+          "summary": [
+            "Ran 4 tests in 1.111s",
+            "OK"
+          ],
+          "failures": []
+        }
+      ]
+    },
+    "percentiles": {
+      "before": {
+        "p50": 0.8813835419996394,
+        "p95": 1.0090634999996837
+      },
+      "after": {
+        "p50": 1.9199264170001697,
+        "p95": 2.2216847079998843
+      }
+    }
+  }
+}

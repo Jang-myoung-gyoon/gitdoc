@@ -9,14 +9,13 @@ from unittest.mock import patch
 from lxml import etree
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from desktop import docx_table_cells
 from desktop.bridge import CanvasSession, detail, register
-from desktop.paged_editor import PagedEditor, rhwp
+from desktop.paged_editor import PagedEditor
 from editing import open_package, parse_part, rewrite_package
-from preview import PreviewError, rhwp_command
 from workflow import review_revision
 from test_docx_editor_selection import PART, W, add, fixture as word_fixture, run
-import test_hangul_table_cells
 
 
 def word_document():
@@ -52,111 +51,13 @@ def cell_map(page):
             for table in page["tables"] for cell in table.get("cells", [])}
 
 
-class InlineTableCellTests(unittest.TestCase):
-    def test_docx_refuses_complex_or_write_protected_cells(self):
-        for barrier in ("gridSpan", "vMerge", "nested", "sdt", "writeProtection"):
-            with self.subTest(barrier=barrier), open_package(word_document()) as archive:
-                root = parse_part(archive, PART)
-                cell = root.find(f"{W}body/{W}tbl/{W}tr/{W}tc")
-                parts = {PART: root}
-                if barrier == "nested":
-                    add(cell, "tbl")
-                elif barrier == "sdt":
-                    add(cell.find(W + "p"), barrier)
-                elif barrier == "writeProtection":
-                    settings = etree.Element(W + "settings")
-                    add(settings, barrier)
-                    parts["word/settings.xml"] = settings
-                else:
-                    add(add(cell, "tcPr"), barrier, val="2")
-                data = rewrite_package(archive, parts, add_parts=True)
-                with self.assertRaises(ValueError):
-                    docx_table_cells.replace(data, 0, (0, 0), "ABCDEF", [(0, 1, "X")])
-                if barrier in ("nested", "sdt"):
-                    self.assertNotEqual(docx_table_cells.replace(data, 0, (0, 1), "ABCDEF",
-                                                                 [(0, 1, "X")]), data)
-
-    def test_docx_distinct_cells_mixed_runs_and_empty_save(self):
-        with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            path = folder / "synthetic.docx"
-            path.write_bytes(word_document())
-            self.check_document(folder, path, (1, 1), (0, 2), "AB한글F", [[2, 5, "한글"]])
-            with open_package(self.saved) as archive:
-                root = parse_part(archive, PART)
-            target = root.findall(f"{W}body/{W}tbl")[1].findall(W + "tr")[1].findall(W + "tc")[1]
-            styled = target.findall(f"{W}p/{W}r")
-            self.assertEqual([node.findtext(W + "t") for node in styled], ["AB한글", "F"])
-            self.assertIsNotNone(styled[0].find(f"{W}rPr/{W}b"))
-            self.assertIsNotNone(styled[1].find(f"{W}rPr/{W}i"))
-            self.assertEqual([paragraph.findtext(f"{W}r/{W}t")
-                              for paragraph in root.findall(f"{W}body/{W}p")],
-                             ["Adjacent body text", "Adjacent body text"])
-
-    def test_hwp_and_hwpx_distinct_cells_and_empty_save(self):
-        try:
-            rhwp_command()
-        except PreviewError as error:
-            self.skipTest(str(error))
-        with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            test_hangul_table_cells.HangulTableCellTests().fixture(folder, cell_text="ABC한글")
-            rhwp(["edit", "apply-char-format-in-cell", "source.hwp", "--table", "1", "--row", "1",
-                  "--col", "1", "--start", "3", "--end", "5", "--props", '{"bold":true}',
-                  "-o", "styled.hwp"], folder)
-            rhwp(["export-hwpx", "styled.hwp", "styled.hwpx"], folder)
-            for extension in ("hwp", "hwpx"):
-                with self.subTest(extension=extension):
-                    self.check_document(folder, folder / f"styled.{extension}", (1, 1), (0, 2),
-                                        "AB새한글", [[2, 3, "새"]])
-                    output = folder / f"saved.{extension}"
-                    output.write_bytes(self.saved)
-                    if extension == "hwp":
-                        rhwp(["export-hwpx", output.name, "saved.hwpx"], folder)
-                    with open_package((folder / "saved.hwpx").read_bytes()) as archive:
-                        root = parse_part(archive, "Contents/section0.xml")
-                    cells = root.findall(".//{*}tbl")[1].findall("{*}tr")[1].findall("{*}tc")
-                    runs = cells[1].findall("{*}subList/{*}p/{*}run")
-                    self.assertEqual([run.findtext("{*}t") for run in runs], ["AB새", "한글"])
-                    self.assertNotEqual(runs[0].get("charPrIDRef"), runs[1].get("charPrIDRef"))
-
-    def test_newly_inserted_table_has_editable_empty_cells(self):
-        from blank_documents import blank_bytes
-
-        for extension in ("docx", "hwp", "hwpx"):
-            with self.subTest(extension=extension):
-                if extension != "docx":
-                    try:
-                        rhwp_command()
-                    except PreviewError:
-                        continue
-                editor = PagedEditor(extension, blank_bytes(extension))
-                try:
-                    page = editor.page(1)
-                    body = page["objects"][0]
-                    inserted = editor.page(1, operation="table", value=[1, 2],
-                                           target={"id": body["id"]}, selection=[0, 0])
-                    (table,) = inserted["tables"]
-                    self.assertEqual(cell_map(inserted), {
-                        (tuple(table["address"]), (0, 0)): "",
-                        (tuple(table["address"]), (0, 1)): "",
-                    })
-                    edited = editor.page(1, operation="edit_inline_cell", value={
-                        "address": table["address"], "coordinate": [0, 1],
-                        "digest": inserted["edit_digest"], "text": "입력 A", "changes": [[0, 0, "입력 A"]],
-                    })
-                    self.assertEqual(cell_map(edited)[tuple(table["address"]), (0, 1)], "입력 A")
-                    self.assertEqual(cell_map(editor.page(1, operation="undo")), cell_map(inserted))
-                finally:
-                    editor.close()
-
+class DocumentCellChecks:
     def check_document(self, folder, path, filled, blank, replacement, changes):
         original = path.read_bytes()
         extension = path.suffix[1:]
         canvas = CanvasSession()
         self.addCleanup(canvas.close)
-        with patch.object(store, "DATABASE", folder / f"direct-{extension}.sqlite3"):
-            store.initialize()
+        with patch.object(store, "DATABASE", folder / f"direct-{extension}.sqlite3"), document_repository():
             store.set_desktop_review(True)
             doc = register(str(path), f"Synthetic cell editing {extension}")
             base = detail(doc, "main")["branch"]["head_id"]
@@ -198,3 +99,93 @@ class InlineTableCellTests(unittest.TestCase):
             self.assertEqual(cell_map(reopened), expected)
             self.assertTrue(Path(reopened["image"]).read_bytes().startswith(b"\x89PNG"))
             self.assertEqual(path.read_bytes(), original)
+
+
+class InlineTableCellTests(unittest.TestCase):
+    def test_docx_mixed_run_replacement_changes_only_the_selected_cell(self):
+        source = word_document()
+
+        def cells(data):
+            with open_package(data) as archive:
+                root = parse_part(archive, PART)
+            return [cell for table in root.findall(f"{W}body/{W}tbl") for cell in table.iter(W + "tc")]
+
+        before = cells(source)
+        after = cells(docx_table_cells.replace(source, 1, (1, 1), "ABCDEF", [(2, 5, "한글")]))
+        # Two 2x3 tables: the second table's row 1, column 1 is cell 10 in document order.
+        changed = [index for index, pair in enumerate(zip(before, after, strict=True))
+                   if etree.tostring(pair[0]) != etree.tostring(pair[1])]
+        self.assertEqual(changed, [10])
+        styled = after[10].findall(f"{W}p/{W}r")
+        self.assertEqual([node.findtext(W + "t") for node in styled], ["AB한글", "F"])
+        self.assertIsNotNone(styled[0].find(f"{W}rPr/{W}b"))
+        self.assertIsNotNone(styled[1].find(f"{W}rPr/{W}i"))
+
+    def test_docx_refuses_complex_or_write_protected_cells(self):
+        for barrier in ("gridSpan", "vMerge", "nested", "sdt", "writeProtection"):
+            with self.subTest(barrier=barrier), open_package(word_document()) as archive:
+                root = parse_part(archive, PART)
+                cell = root.find(f"{W}body/{W}tbl/{W}tr/{W}tc")
+                parts = {PART: root}
+                if barrier == "nested":
+                    add(cell, "tbl")
+                elif barrier == "sdt":
+                    add(cell.find(W + "p"), barrier)
+                elif barrier == "writeProtection":
+                    settings = etree.Element(W + "settings")
+                    add(settings, barrier)
+                    parts["word/settings.xml"] = settings
+                else:
+                    add(add(cell, "tcPr"), barrier, val="2")
+                data = rewrite_package(archive, parts, add_parts=True)
+                with self.assertRaises(ValueError):
+                    docx_table_cells.replace(data, 0, (0, 0), "ABCDEF", [(0, 1, "X")])
+                if barrier in ("nested", "sdt"):
+                    self.assertNotEqual(docx_table_cells.replace(data, 0, (0, 1), "ABCDEF",
+                                                                 [(0, 1, "X")]), data)
+
+
+class DocxInlineCellRenderingChecks(DocumentCellChecks):
+    """Cell boxes need a real page; office_regressions runs these outside the product guard."""
+
+    def test_docx_distinct_cells_mixed_runs_and_empty_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = folder / "synthetic.docx"
+            path.write_bytes(word_document())
+            self.check_document(folder, path, (1, 1), (0, 2), "AB한글F", [[2, 5, "한글"]])
+            with open_package(self.saved) as archive:
+                root = parse_part(archive, PART)
+            target = root.findall(f"{W}body/{W}tbl")[1].findall(W + "tr")[1].findall(W + "tc")[1]
+            styled = target.findall(f"{W}p/{W}r")
+            self.assertEqual([node.findtext(W + "t") for node in styled], ["AB한글", "F"])
+            self.assertIsNotNone(styled[0].find(f"{W}rPr/{W}b"))
+            self.assertIsNotNone(styled[1].find(f"{W}rPr/{W}i"))
+            self.assertEqual([paragraph.findtext(f"{W}r/{W}t")
+                              for paragraph in root.findall(f"{W}body/{W}p")],
+                             ["Adjacent body text", "Adjacent body text"])
+
+    def test_newly_inserted_table_has_editable_empty_cells(self):
+        from blank_documents import blank_bytes
+
+        for extension in ("docx",):
+            with self.subTest(extension=extension):
+                editor = PagedEditor(extension, blank_bytes(extension))
+                try:
+                    page = editor.page(1)
+                    body = page["objects"][0]
+                    inserted = editor.page(1, operation="table", value=[1, 2],
+                                           target={"id": body["id"]}, selection=[0, 0])
+                    (table,) = inserted["tables"]
+                    self.assertEqual(cell_map(inserted), {
+                        (tuple(table["address"]), (0, 0)): "",
+                        (tuple(table["address"]), (0, 1)): "",
+                    })
+                    edited = editor.page(1, operation="edit_inline_cell", value={
+                        "address": table["address"], "coordinate": [0, 1],
+                        "digest": inserted["edit_digest"], "text": "입력 A", "changes": [[0, 0, "입력 A"]],
+                    })
+                    self.assertEqual(cell_map(edited)[tuple(table["address"]), (0, 1)], "입력 A")
+                    self.assertEqual(cell_map(editor.page(1, operation="undo")), cell_map(inserted))
+                finally:
+                    editor.close()

@@ -9,6 +9,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from extract import comparison_text
 from uploads import prepare_upload
 from workflow import save_proposal
@@ -35,8 +36,7 @@ class PageAlignmentTests(unittest.TestCase):
         order = presentation.slides._sldIdLst
         order[1].addprevious(order[2])
         presentation.save(moved)
-        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "slides.sqlite"):
-            store.initialize()
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "slides.sqlite"), document_repository():
             with store.database(write=True) as db:
                 doc = store.create_document(db, "Slides", prepare_upload("slides.pptx", original.getvalue()))
                 base = store.find_document(db, doc)["current_id"]

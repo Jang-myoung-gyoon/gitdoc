@@ -13,8 +13,8 @@
 
 | 근거 | 기준 소스와 회귀 |
 | --- | --- |
-| A | [한글 서식](../desktop/hangul_format.py), [서식 리본](../desktop/native/src/presentation/hangul_ribbon.rs), [서식 회귀](../tests/test_hangul_format.py) |
-| B | [편집 진입점](../desktop/paged_editor.py), [셀 리본](../desktop/native/src/presentation/table_cells.rs), [셀 회귀](../tests/test_hangul_table_cells.py) |
+| A | [한글 서식](../desktop/hangul_format.py), [서식 리본](../desktop/native/src/presentation/hangul_ribbon.rs), [서식 회귀](../qa/engine_contracts/hangul_regressions/test_hangul_format.py) |
+| B | [편집 진입점](../desktop/paged_editor.py), [셀 리본](../desktop/native/src/presentation/table_cells.rs), [셀 회귀](../qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py) |
 | C | [삽입과 배치](../desktop/document_objects.py), [리본](../desktop/native/src/presentation/toolbar.rs), [개체 회귀](../tests/test_document_objects.py) |
 | D | [데스크톱 서비스](../desktop/bridge.py), [페이지 및 비교 뷰](../preview.py), [편집 진입점](../desktop/paged_editor.py) |
 | N | `test_language_font_round_trip_keeps_other_slots_and_adjacent_content`와 `hangul_language_font_menu_keeps_the_selected_range` |
