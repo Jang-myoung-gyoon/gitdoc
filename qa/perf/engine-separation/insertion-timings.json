@@ -1,0 +1,129 @@
+{
+  "system": "Darwin",
+  "arch": "arm64",
+  "python": "3.12.14",
+  "suite": "test_recorded_insertions",
+  "run_order": [
+    "baseline",
+    "candidate",
+    "candidate",
+    "baseline",
+    "baseline",
+    "candidate",
+    "candidate",
+    "baseline",
+    "baseline",
+    "candidate",
+    "candidate",
+    "baseline",
+    "baseline",
+    "candidate",
+    "candidate",
+    "baseline",
+    "baseline",
+    "candidate"
+  ],
+  "method": "Alternating paired process start to exit timings, 9 executions each, fresh synthetic directory and bytecode path, OS cache retained, nearest-rank p95",
+  "baseline": {
+    "p50_seconds": 3.53961124999978,
+    "p95_seconds": 8.081098957999984,
+    "runs": [
+      {
+        "seconds": 3.53961124999978,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 1.174s\n\nOK\n"
+      },
+      {
+        "seconds": 3.892008457999964,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 1.292s\n\nOK\n"
+      },
+      {
+        "seconds": 3.7280905420002455,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 1.230s\n\nOK\n"
+      },
+      {
+        "seconds": 2.7896894159998737,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 0.945s\n\nOK\n"
+      },
+      {
+        "seconds": 2.1523339589998614,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 0.728s\n\nOK\n"
+      },
+      {
+        "seconds": 2.1498075829999834,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 0.763s\n\nOK\n"
+      },
+      {
+        "seconds": 2.1337427500002377,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 0.732s\n\nOK\n"
+      },
+      {
+        "seconds": 6.72792249999975,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 2.342s\n\nOK\n"
+      },
+      {
+        "seconds": 8.081098957999984,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 2.328s\n\nOK\n"
+      }
+    ]
+  },
+  "candidate": {
+    "p50_seconds": 7.189817999999832,
+    "p95_seconds": 13.778721167000185,
+    "runs": [
+      {
+        "seconds": 7.575005624999903,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 4.320s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      },
+      {
+        "seconds": 7.806906583,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 4.782s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      },
+      {
+        "seconds": 7.794734333000179,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 4.762s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      },
+      {
+        "seconds": 7.189817999999832,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 4.220s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      },
+      {
+        "seconds": 4.607030750000376,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 2.691s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      },
+      {
+        "seconds": 4.441809916999773,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 2.598s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      },
+      {
+        "seconds": 4.180960791999951,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 2.362s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      },
+      {
+        "seconds": 5.7360870409997915,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 3.601s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      },
+      {
+        "seconds": 13.778721167000185,
+        "exit": 0,
+        "output": "test_delete_records_the_exact_page_among_identical_pages (test_recorded_insertions.RecordedInsertionTests.test_delete_records_the_exact_page_among_identical_pages) ... ok\ntest_direct_insert_after_upload_keeps_its_position_in_older_comparisons (test_recorded_insertions.RecordedInsertionTests.test_direct_insert_after_upload_keeps_its_position_in_older_comparisons) ... ok\ntest_known_insertion_wins_with_identical_pages_and_survives_later_edit (test_recorded_insertions.RecordedInsertionTests.test_known_insertion_wins_with_identical_pages_and_survives_later_edit) ... ok\ntest_uploaded_pdf_still_uses_inference_and_file_insertion_records_count (test_recorded_insertions.RecordedInsertionTests.test_uploaded_pdf_still_uses_inference_and_file_insertion_records_count) ... ok\n\n----------------------------------------------------------------------\nRan 4 tests in 8.228s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+      }
+    ]
+  }
+}

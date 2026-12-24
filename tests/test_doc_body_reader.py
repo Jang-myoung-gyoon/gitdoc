@@ -20,6 +20,7 @@ from extract import ODF_OFFICE, ODF_TEXT, extract_for_version, matches_format, o
 from formats import ODF_MIMETYPES
 from gitdoc.adapters.documents import native_doc_body
 from gitdoc.adapters.documents.oxide import doc_body_lines
+from qa.engine_contracts.document_repository import document_repository
 
 DOC_BODY = "첫 문단\n둘째 문단\n마지막 문단"
 ODT_PARAGRAPHS = ["첫 문단", "둘째  문단", "", "마지막 문단"]
@@ -91,6 +92,8 @@ class BodyReaderTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(store, "DATABASE", self.folder / "body-reader.sqlite3"))
+        # Physical persistence is checked by the isolated SQLite contract.
+        self.enterContext(document_repository())
         self.enterContext(patch.dict("os.environ"))
         os.environ.pop(QA_GATE, None)
         self.converters = [
@@ -99,7 +102,6 @@ class BodyReaderTests(unittest.TestCase):
             for module in ("preview", "gitdoc.adapters.documents.conversion")
         ]
         self.process = self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("Unexpected process")))
-        store.initialize()
 
     def tearDown(self):
         for converter in self.converters:

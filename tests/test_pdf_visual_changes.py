@@ -10,6 +10,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from document_render import changed_regions, comparison_marks
 from preview import pdfium_png
+from qa.engine_contracts.pdf_raster import pdftoppm_double
 
 
 def make_pdf(path, lines, shape=None, following_pages=()):
@@ -103,6 +104,11 @@ class PagedTextChangesTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.paths = tuple(Path(folder.name) / name for name in ("base.pdf", "target.pdf"))
+        self.prepare_raster()
+
+    def prepare_raster(self):
+        # qa/engine_contracts/office_regressions overrides this to render with Poppler.
+        self.enterContext(pdftoppm_double())
 
     def make_versions(self, before, after):
         for path, pages in zip(self.paths, (before, after)):
@@ -183,14 +189,12 @@ class PagedTextChangesTests(unittest.TestCase):
         self.assertEqual(self.compare(), [(None, "ADD1"), (None, "ADD2")])
 
     def test_web_and_desktop_use_the_same_side_specific_marks(self):
-        import os
-
         import gitdoc_src  # noqa: F401
         import preview
-        import store
-        from gitdoc.bootstrap import read_original, register_document, save_proposal
+        from gitdoc import bootstrap
         from gitdoc.entrypoints.desktop_bridge import server as desktop
         from gitdoc.entrypoints.web.app import app
+        from qa.engine_contracts.document_repository import document_repository
         from uploads import load_local_file
 
         self.make_versions(
@@ -200,12 +204,9 @@ class PagedTextChangesTests(unittest.TestCase):
         base_bytes, target_bytes = (path.read_bytes() for path in self.paths)
         folder = self.paths[0].parent
         cache = folder / "previews"
-        with patch.object(store, "DATABASE", folder / "synthetic.sqlite3"), \
-                patch.object(preview, "CACHE", cache), patch.object(desktop, "CACHE", cache), \
-                patch.dict(os.environ, {"GITDOC_VERSION_READER": "python", "GITDOC_SNAPSHOT_CODEC": "python"}):
-            store.initialize()
-            doc, base = register_document("Synthetic reflow", load_local_file(str(self.paths[0])))
-            target = save_proposal(doc, "main", base, load_local_file(str(self.paths[1])), "Insert text")
+        with document_repository(), patch.object(preview, "CACHE", cache), patch.object(desktop, "CACHE", cache):
+            doc, base = bootstrap.register_document("Synthetic reflow", load_local_file(str(self.paths[0])))
+            target = bootstrap.save_proposal(doc, "main", base, load_local_file(str(self.paths[1])), "Insert text")
             query = f"base={base}&target={target}"
             view = desktop.view(doc, [base, target])
             with app.test_client() as client:
@@ -244,6 +245,6 @@ class PagedTextChangesTests(unittest.TestCase):
                                [[side and list(side) for side in region["version_boxes"]]
                                 for region in change["regions"]]) for change in listed["changes"]], expected)
             self.assertEqual([position for position, *_ in expected], [1])
-            self.assertEqual(read_original(doc, base), base_bytes)
-            self.assertEqual(read_original(doc, target), target_bytes)
+            self.assertEqual(bootstrap.read_original(doc, base), base_bytes)
+            self.assertEqual(bootstrap.read_original(doc, target), target_bytes)
         self.assertEqual(tuple(path.read_bytes() for path in self.paths), (base_bytes, target_bytes))

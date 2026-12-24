@@ -22,8 +22,8 @@ foreach ($dir in @($old, $new)) {
 }
 New-Item -ItemType Directory -Path $data | Out-Null
 $db = Join-Path $data "documents.sqlite3"
-python -c "import sqlite3, sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table versions(id integer)'); c.execute('insert into versions values (1)'); c.commit()" $db
-if ($LASTEXITCODE) { throw "Could not construct the isolated document store." }
+# The updater must preserve these bytes through install and recovery.
+[IO.File]::WriteAllBytes($db, [Text.Encoding]::ASCII.GetBytes('Synthetic GitDoc store contents'))
 Set-Content (Join-Path $data "settings.json") '{"review":true}' -Encoding ascii
 $hashes = Get-FileHash (Join-Path $data '*') | Select-Object -ExpandProperty Hash
 

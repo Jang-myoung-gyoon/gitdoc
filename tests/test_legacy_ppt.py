@@ -4,7 +4,6 @@ import hashlib
 import io
 import os
 import shutil
-import sqlite3
 import struct
 import tempfile
 import unittest
@@ -19,6 +18,7 @@ import preview
 import store
 from desktop import bridge
 from gitdoc.adapters.documents import legacy_ppt
+from qa.engine_contracts.document_repository import document_repository
 from editing import editable_office_blocks, modify_document
 from extract import extract_for_version
 
@@ -347,16 +347,14 @@ class FallbackTests(unittest.TestCase):
 
 
 class DesktopSaveTests(unittest.TestCase):
-    """Open → edit → new version → reopen with an empty cache on a synthetic database."""
+    """Open, edit and reopen a revision with an empty preview cache and a memory repository."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="gitdoc-ppt-native-")
         self.addCleanup(folder.cleanup)
         self.case = Path(folder.name)
-        for target, value in (("DATABASE", self.case / "synthetic.sqlite3"), ("CACHE", self.case / "cache")):
-            patcher = patch.object(store if target == "DATABASE" else preview, target, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.repo = self.enterContext(document_repository())
+        self.enterContext(patch.object(preview, "CACHE", self.case / "cache"))
         self.converter_guards = []
         for target in ("editing.convert_for_edit", "preview.executable", "preview.run_converter",
                        "preview.run_office_converter", "desktop.exporting.run_office_converter"):
@@ -366,7 +364,6 @@ class DesktopSaveTests(unittest.TestCase):
         env = patch.dict(os.environ, ENABLED)
         env.start()
         self.addCleanup(env.stop)
-        store.initialize()
 
     def test_save_new_ppt_version_and_reopen(self):
         source = deck()
@@ -421,7 +418,7 @@ class DesktopSaveTests(unittest.TestCase):
         with store.database(readonly=True) as db:
             base_record = store.find_version(db, doc, base, "content, sha256")
             new_record = store.find_version(db, doc, saved["id"], "base_id, content, extension, extracted")
-            count = db.execute("SELECT COUNT(*) FROM versions WHERE document_id = ?", (doc,)).fetchone()[0]
+            count = len(db.split_versions(doc))
         self.assertEqual(base_record["content"], source)
         self.assertEqual(base_record["sha256"], hashlib.sha256(source).hexdigest())
         self.assertEqual(new_record["base_id"], base)
@@ -570,18 +567,18 @@ class DesktopSaveTests(unittest.TestCase):
         original = self.case / "synthetic.ppt"
         original.write_bytes(source)
         doc = bridge.register(str(original), "Synthetic PPT")
-        with store.database(write=True) as db:
-            base = store.find_branch(db, doc, "main")["head_id"]
-            db.execute("""
-                CREATE TRIGGER reject_ppt_version AFTER INSERT ON versions
-                BEGIN
-                    SELECT RAISE(ABORT, 'synthetic version insert failure');
-                END
-            """)
+        base = self.repo.branch(doc, "main")["head_id"]
         target = next(block for block in bridge.edit_contents(doc, base) if block["text"] == "Body line A")
         changes = [{"id": target["id"], "text": "Body line Z"}]
-        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic version insert failure"):
-            bridge.edit(doc, "main", base, {"operation": "edit_blocks", "changes": changes}, "PPT 직접 저장")
+        insert_version = self.repo.insert_version
+
+        def fail_after_insert(*args, **kwargs):
+            insert_version(*args, **kwargs)
+            raise OSError("synthetic version insert failure")
+
+        with patch.object(self.repo, "insert_version", side_effect=fail_after_insert):
+            with self.assertRaisesRegex(OSError, "synthetic version insert failure"):
+                bridge.edit(doc, "main", base, {"operation": "edit_blocks", "changes": changes}, "PPT 직접 저장")
         self.assert_original_only(doc, base, original, source)
 
     def test_native_write_failure_does_not_try_conversion_or_save_a_version(self):
@@ -601,12 +598,12 @@ class DesktopSaveTests(unittest.TestCase):
 
     def assert_original_only(self, doc, base, original, source):
         with store.database(readonly=True) as db:
-            rows = db.execute("SELECT id, sha256 FROM versions WHERE document_id = ?", (doc,)).fetchall()
+            rows = db.split_versions(doc)
             self.assertEqual(store.find_branch(db, doc, "main")["head_id"], base)
             self.assertEqual(store.find_document(db, doc)["current_id"], base)
             self.assertEqual(store.find_version(db, doc, base, "content")["content"], source)
         self.assertEqual([(row["id"], row["sha256"]) for row in rows], [(base, hashlib.sha256(source).hexdigest())])
-        self.assertEqual(store.storage_stats()["objects"], 1)
+        self.assertEqual(len(self.repo.objects), 1)
         self.assertEqual(original.read_bytes(), source)
 
 

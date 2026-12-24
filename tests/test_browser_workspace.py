@@ -1,22 +1,98 @@
 import os
 import re
 import runpy
-import tempfile
 import unittest
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
 from unicodedata import normalize
 from unittest.mock import patch
 
 from app import aligned_tables, app, approval_token, workbook_token
+from browser_scroll_fixtures import reader_fixture
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
 from delimited import TABLE_NAME, table_rows
 from desktop.bridge import desktop_workspace, open_browser_view
-import store
+import app as web
+from desktop import bridge
+from gitdoc import bootstrap
+from gitdoc.application.use_cases import history
+from gitdoc.application.use_cases.revisions import register_initial
+from qa.engine_contracts.memory_revisions import MemoryRevisions
 from uploads import prepare_upload
 from workflow import save_proposal
 
 
+@contextmanager
+def browser_repository():
+    repo = MemoryRevisions()
+
+    def version(db, document, version_id, fields=""):
+        return db.version(document, version_id, content="content" in fields)
+
+    def branches(db, document):
+        return [
+            dict(branch, number=repo.versions[branch["head_id"]]["number"],
+                 pending=sum(row["status"] == "pending" for row in repo.history(branch)))
+            for (document_id, _), branch in db.branches.items() if document_id == document
+        ]
+
+    def set_policy(enabled):
+        repo.policy = enabled
+
+    with ExitStack() as patches:
+        patches.enter_context(patch.object(bootstrap, "revision_transaction", repo.transaction))
+        patches.enter_context(patch.multiple(bridge, database=lambda **options: repo.transaction(),
+                                             desktop_review_enabled=lambda db: db.policy))
+        mocks = dict(
+            database=lambda **options: repo.transaction(),
+            find_document=lambda db, document: db.documents.get(document),
+            find_version=version,
+            read_comparison_version=version,
+            resolve_view_branch=history.view_branch,
+            read_full_history=history.read_history,
+            comparison_history=history.comparison_history,
+            branch_list=branches,
+            search_documents=lambda db, query: [],
+            desktop_review_enabled=lambda db: db.policy,
+            set_desktop_review=set_policy,
+        )
+        patches.enter_context(patch.multiple(web, **mocks))
+        save = patches.enter_context(patch.object(web, "save_document_edit", wraps=web.save_document_edit))
+        yield repo, save
+
+
 class BrowserWorkspaceTests(unittest.TestCase):
+    def test_reader_fixture_serves_hangul_preview_and_comparison_without_engines(self):
+        with TemporaryDirectory() as directory, reader_fixture(Path(directory)) as (routes, hwp):
+            current, comparison = routes["hwp"]
+            path = urlsplit(current)
+            version, = parse_qs(path.query)["version"]
+            preview = f"{path.path}/versions/{version}/preview"
+            with app.test_client() as client:
+                for url in (current, comparison):
+                    response = client.get(url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn(hwp["title"], response.get_data(as_text=True))
+                response = client.get(preview)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json["pages"], hwp["pages"])
+                response = client.get(f"{preview}/{hwp['pages']}.png")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.mimetype, "image/png")
+
+                reflow = routes["reflow"]
+                response = client.get(reflow)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(b"data-pdf-changes", response.data)
+                changes = reflow.replace("/compare?", "/pdf-page-changes?")
+                # TAIL only moved to page 2, so the inserted lines are the only marks.
+                for pages, expected in (("left=1&right=1", ["ADD1", "ADD2"]), ("left=0&right=2", [])):
+                    response = client.get(f"{changes}&{pages}")
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual([target["text"] for _, target in response.json["marks"]], expected)
+
     def test_workspace_label_composes_a_decomposed_database_filename(self):
         title = "커서 동작 확인"
         path = Path(normalize("NFD", title) + ".sqlite3")
@@ -49,11 +125,8 @@ class BrowserWorkspaceTests(unittest.TestCase):
             self.assertEqual(client.post(f"{WORKSPACE_PREFIX}/documents/1/edit").status_code, 404)
 
     def test_web_paste_follows_the_shared_policy_and_requires_the_current_head(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "range.sqlite"):
-            store.initialize()
-            with store.database(write=True) as db:
-                doc = store.create_document(db, "Range", prepare_upload("sample.tsv", b"a\tb\nc\td\n"))
-                base = store.find_document(db, doc)["current_id"]
+        with browser_repository() as (repo, save):
+            doc, base = register_initial(repo, "Range", prepare_upload("sample.tsv", b"a\tb\nc\td\n"))
             detail = f"{WORKSPACE_PREFIX}/documents/{doc}"
             endpoint = f"{detail}/versions/{base}/workbook/paste"
             headers = {"Origin": "http://localhost"}
@@ -69,13 +142,16 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertIn(endpoint, html)
                 self.assertEqual(client.post(endpoint, json=payload).status_code, 403)
                 self.assertEqual(client.post(endpoint, json=dict(payload, token="0" * 64), headers=headers).status_code, 403)
+                save.assert_not_called()
                 result = client.post(endpoint, json=payload, headers=headers)
                 self.assertEqual(result.status_code, 200)
+                save.assert_called_once_with(doc, "main", base, {"operation": "paste_cells", "sheet": TABLE_NAME,
+                                             "cell": "A1", "clipboard": payload["clipboard"]}, "셀 범위 편집",
+                                             expected_mode="cell", use_workspace_policy=True)
                 automatic = int(re.search(r"version=(\d+)", result.json["url"])[1])
                 self.assertIn("data-workbook-paste-form", client.get(result.json["url"]).get_data(as_text=True))
-                with store.database(readonly=True) as db:
-                    self.assertEqual(store.find_document(db, doc)["current_id"], automatic)
-                    self.assertEqual(store.find_version(db, doc, automatic)["status"], "approved")
+                self.assertEqual(repo.documents[doc]["current_id"], automatic)
+                self.assertEqual(repo.version(doc, automatic)["status"], "approved")
                 self.assertEqual(client.post(endpoint, json=payload, headers=headers).status_code, 409)
                 self.assertEqual(client.post(setting, data={"enabled": "on", "token": token}).status_code, 400)
                 enabled = client.post(setting + "?return=reader&x=a%2Bb", data={"enabled": "on", "token": token},
@@ -89,9 +165,8 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 self.assertEqual(result.status_code, 200)
                 self.assertNotIn("data-workbook-paste-form", client.get(result.json["url"]).get_data(as_text=True))
                 draft = int(re.search(r"target=(\d+)", result.json["url"])[1])
-                with store.database(readonly=True) as db:
-                    self.assertEqual(store.find_document(db, doc)["current_id"], automatic)
-                    self.assertEqual(store.find_version(db, doc, draft)["status"], "pending")
+                self.assertEqual(repo.documents[doc]["current_id"], automatic)
+                self.assertEqual(repo.version(doc, draft)["status"], "pending")
                 self.assertIn("검토 대기 1", client.get(detail).get_data(as_text=True))
                 self.assertIn('class="reader-review"', client.get(f"{detail}?version={draft}").get_data(as_text=True))
                 self.assertEqual(client.post(setting, data={"enabled": "off", "token": token}, headers=headers).status_code, 303)
@@ -99,19 +174,15 @@ class BrowserWorkspaceTests(unittest.TestCase):
                                              data={"base": automatic, "token": approval_token(doc, draft, automatic)},
                                              headers=headers).status_code, 303)
                 self.assertEqual(client.post(endpoint, json=payload, headers=headers).status_code, 409)
-            with store.database(readonly=True) as db:
-                item = store.find_version(db, doc, draft, "extension, content, base_id")
-                self.assertEqual((item["extension"], item["base_id"]), ("tsv", automatic))
-                self.assertEqual(table_rows("tsv", item["content"]), [["x", "two\nlines"], ["", "review"]])
-                self.assertEqual(len(store.branch_history(db, store.find_branch(db, doc, "main"))), 3)
+            item = repo.version(doc, draft, content=True)
+            self.assertEqual((item["extension"], item["base_id"]), ("tsv", automatic))
+            self.assertEqual(table_rows("tsv", item["content"]), [["x", "two\nlines"], ["", "review"]])
+            self.assertEqual(len(repo.history(repo.branch(doc, "main"))), 3)
 
     def test_web_approval_uses_the_same_head_when_desktop_review_is_off(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder) / "test.sqlite"):
-            store.initialize()
-            with store.database(write=True) as db:
-                doc = store.create_document(db, "Local document", prepare_upload("sample.csv", b"old,value\n"))
-                base = store.find_document(db, doc)["current_id"]
-                self.assertFalse(store.desktop_review_enabled(db))
+        with browser_repository() as (repo, _):
+            doc, base = register_initial(repo, "Local document", prepare_upload("sample.csv", b"old,value\n"))
+            self.assertFalse(repo.policy)
             draft = save_proposal(doc, "main", base, prepare_upload("sample.csv", b"new,value\n"), "change")
             stale = save_proposal(doc, "main", base, prepare_upload("sample.csv", b"stale,value\n"), "change")
             with app.test_client() as client:
@@ -136,9 +207,8 @@ class BrowserWorkspaceTests(unittest.TestCase):
                                  f"{WORKSPACE_PREFIX}/documents/{doc}/compare?branch=main&base={base}&target={draft}")
                 self.assertEqual(client.post(f"{WORKSPACE_PREFIX}/documents/{doc}/versions/{stale}/approve",
                                              data={"base": base, "token": stale_token}).status_code, 409)
-            with store.database(readonly=True) as db:
-                self.assertEqual(store.find_document(db, doc)["current_id"], draft)
-                self.assertEqual(store.find_version(db, doc, stale)["status"], "pending")
+            self.assertEqual(repo.documents[doc]["current_id"], draft)
+            self.assertEqual(repo.version(doc, stale)["status"], "pending")
 
     def test_row_key_comparison_preserves_the_original_cell_row(self):
         left = {"extension": "csv", "content": b"id,value\na,first\nb,second\n"}

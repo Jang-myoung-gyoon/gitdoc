@@ -187,3 +187,57 @@ async fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct DownloadReader<'a>(&'a AtomicUsize);
+
+    impl ReadEngine for DownloadReader<'_> {
+        async fn read(&self, route: ReadRoute, request: Request) -> Response {
+            assert!(matches!(route, ReadRoute::Download));
+            assert_eq!(request.method(), Method::GET);
+            assert_eq!(
+                request.uri(),
+                "/workspace/synthetic/documents/1/versions/2/file?download=1"
+            );
+            assert_eq!(request.headers()[header::RANGE], "bytes=0-5");
+            self.0.fetch_add(1, Ordering::Relaxed);
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [(header::CONTENT_RANGE, "bytes 0-5/12")],
+                "sample",
+            )
+                .into_response()
+        }
+    }
+
+    #[tokio::test]
+    async fn version_download_passes_the_request_and_response_through_the_read_port() {
+        let calls = AtomicUsize::new(0);
+        let app = App {
+            prefix: "/workspace/synthetic".into(),
+            reader: DownloadReader(&calls),
+            legacy: LegacyBackend {
+                port: 0,
+                key: HeaderValue::from_static("synthetic"),
+            },
+            trace: false,
+        };
+        let request = Request::builder()
+            .uri("/workspace/synthetic/documents/1/versions/2/file?download=1")
+            .header(header::RANGE, "bytes=0-5")
+            .body(Body::empty())
+            .unwrap();
+        let response = dispatch(State(app), request).await;
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 0-5/12");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 6).await.unwrap(),
+            "sample"
+        );
+    }
+}

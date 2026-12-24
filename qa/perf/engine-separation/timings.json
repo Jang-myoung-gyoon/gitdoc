@@ -1,0 +1,244 @@
+{
+  "base_sha": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.12.14",
+  "repetitions": 9,
+  "candidate_diff_sha256": "1cfd6701d1bacd816309e8b11d2a1fb22c96054716ab8b523b8be721015f8f48",
+  "method": "Alternating before and after. Wall time includes interpreter startup and test teardown. Each process has an empty bytecode prefix, no bytecode writes and a fresh disposable repository; the OS file cache was not purged. p95 uses nearest rank. TMPDIR is unique to each run.",
+  "commands": {
+    "before": [
+      "python",
+      "-B",
+      "-X",
+      "pycache_prefix=<new directory>",
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "tests",
+      "-p",
+      "test_revision_transactions.py",
+      "-k",
+      "save_rollback",
+      "-k",
+      "review_failure",
+      "-k",
+      "stale_draft",
+      "-k",
+      "concurrent_auto"
+    ],
+    "after": [
+      "python",
+      "-B",
+      "-X",
+      "pycache_prefix=<new directory>",
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "tests",
+      "-p",
+      "test_revision_transactions.py",
+      "-k",
+      "save_rollback",
+      "-k",
+      "review_failure",
+      "-k",
+      "stale_draft",
+      "-k",
+      "concurrent_auto"
+    ],
+    "sqlite_contract": [
+      "python",
+      "-B",
+      "-X",
+      "pycache_prefix=<new directory>",
+      "-m",
+      "unittest",
+      "qa.engine_contracts.test_sqlite",
+      "-v"
+    ]
+  },
+  "results": {
+    "before": {
+      "p50_seconds": 1.260656541,
+      "p95_seconds": 1.898726083,
+      "runs": [
+        {
+          "seconds": 1.614203459,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.065s\n\nOK\n"
+        },
+        {
+          "seconds": 1.898726083,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.067s\n\nOK\n"
+        },
+        {
+          "seconds": 0.929392375,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.074s\n\nOK\n"
+        },
+        {
+          "seconds": 1.260656541,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.080s\n\nOK\n"
+        },
+        {
+          "seconds": 0.962443917,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.068s\n\nOK\n"
+        },
+        {
+          "seconds": 1.047587583,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.079s\n\nOK\n"
+        },
+        {
+          "seconds": 1.107092333,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.068s\n\nOK\n"
+        },
+        {
+          "seconds": 1.321339375,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.111s\n\nOK\n"
+        },
+        {
+          "seconds": 1.291981417,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.089s\n\nOK\n"
+        }
+      ]
+    },
+    "after": {
+      "p50_seconds": 1.08300625,
+      "p95_seconds": 1.705304417,
+      "runs": [
+        {
+          "seconds": 1.705304417,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.019s\n\nOK\n"
+        },
+        {
+          "seconds": 1.471743166,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.030s\n\nOK\n"
+        },
+        {
+          "seconds": 0.933164416,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.008s\n\nOK\n"
+        },
+        {
+          "seconds": 1.164647958,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.007s\n\nOK\n"
+        },
+        {
+          "seconds": 0.918005,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.008s\n\nOK\n"
+        },
+        {
+          "seconds": 0.98065225,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.008s\n\nOK\n"
+        },
+        {
+          "seconds": 0.917792125,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.024s\n\nOK\n"
+        },
+        {
+          "seconds": 1.08300625,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.012s\n\nOK\n"
+        },
+        {
+          "seconds": 1.247216167,
+          "exit": 0,
+          "stdout": "",
+          "stderr": "....\n----------------------------------------------------------------------\nRan 4 tests in 0.009s\n\nOK\n"
+        }
+      ]
+    },
+    "sqlite_contract": {
+      "p50_seconds": 1.120345084,
+      "p95_seconds": 1.62879275,
+      "runs": [
+        {
+          "seconds": 1.529856125,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.119s\n\nOK\n"
+        },
+        {
+          "seconds": 1.134530292,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.103s\n\nOK\n"
+        },
+        {
+          "seconds": 1.119073083,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.139s\n\nOK\n"
+        },
+        {
+          "seconds": 1.120345084,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.143s\n\nOK\n"
+        },
+        {
+          "seconds": 0.984951334,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.107s\n\nOK\n"
+        },
+        {
+          "seconds": 1.027803,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.113s\n\nOK\n"
+        },
+        {
+          "seconds": 1.076288708,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.104s\n\nOK\n"
+        },
+        {
+          "seconds": 1.411044959,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.107s\n\nOK\n"
+        },
+        {
+          "seconds": 1.62879275,
+          "exit": 0,
+          "stdout": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9\n{\"case\": \"review_commit\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"write_rollback\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"head_race\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"invalid_status\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"duplicate_number\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"missing_parent\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n{\"case\": \"history_and_lookup\", \"schema_sha256\": \"722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4\", \"inputs\": {\"original\": \"1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07\", \"updated\": \"5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c\", \"contender\": \"d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323\"}, \"result\": \"agreed\"}\n",
+          "stderr": "test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... ok\ntest_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.097s\n\nOK\n"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,665 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.12.14",
+  "suites": {
+    "product": {
+      "summary": [
+        "Ran 81 tests in 14.308s",
+        "OK (skipped=1)",
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "skips": [
+        "test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx) ... skipped '미리보기 도구 soffice을 찾을 수 없습니다.'"
+      ],
+      "audit": {
+        "unittest_exit": 0,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11813
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 12072
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 12205
+          }
+        ]
+      }
+    },
+    "release_catalog": {
+      "summary": [
+        "Ran 21 tests in 3.905s",
+        "OK",
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "skips": [],
+      "audit": {
+        "unittest_exit": 0,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11757
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11774
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11786
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11794
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11796
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11799
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11802
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11810
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11812
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11815
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11820
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11830
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11837
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11844
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11850
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11853
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11855
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11857
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11859
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11862
+          }
+        ]
+      }
+    },
+    "release_controller": {
+      "summary": [
+        "Ran 64 tests in 2.277s",
+        "OK",
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "skips": [],
+      "audit": {
+        "unittest_exit": 0,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11868
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11870
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11873
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11875
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11878
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11879
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11886
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11891
+          }
+        ]
+      }
+    },
+    "flask_wsgi": {
+      "summary": [
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "skips": [],
+      "audit": {
+        "command_exit": 0,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11904
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 11905
+          }
+        ]
+      },
+      "http_cases": [
+        [
+          "health-unprefixed",
+          "GET",
+          "200"
+        ],
+        [
+          "health-scoped",
+          "GET",
+          "200"
+        ],
+        [
+          "workspace-root",
+          "GET",
+          "200"
+        ],
+        [
+          "workspace-search",
+          "GET",
+          "200"
+        ],
+        [
+          "legacy-root",
+          "GET",
+          "200"
+        ],
+        [
+          "foreign-workspace",
+          "GET",
+          "404"
+        ],
+        [
+          "local-host",
+          "GET",
+          "200"
+        ],
+        [
+          "foreign-host",
+          "GET",
+          "400"
+        ],
+        [
+          "scoped-static",
+          "GET",
+          "200"
+        ],
+        [
+          "conditional-static",
+          "GET",
+          "304"
+        ],
+        [
+          "normalized-path",
+          "GET",
+          "308"
+        ],
+        [
+          "trailing-slash",
+          "GET",
+          "404"
+        ],
+        [
+          "head-document",
+          "HEAD",
+          "200"
+        ],
+        [
+          "options-document",
+          "OPTIONS",
+          "200"
+        ],
+        [
+          "post-to-reader",
+          "POST",
+          "405"
+        ],
+        [
+          "legacy-reader",
+          "GET",
+          "200"
+        ],
+        [
+          "scoped-reader",
+          "GET",
+          "200"
+        ],
+        [
+          "invalid-version",
+          "GET",
+          "400"
+        ],
+        [
+          "missing-version",
+          "GET",
+          "404"
+        ],
+        [
+          "missing-branch",
+          "GET",
+          "404"
+        ],
+        [
+          "missing-document",
+          "GET",
+          "404"
+        ],
+        [
+          "invalid-document",
+          "GET",
+          "404"
+        ],
+        [
+          "compare-branched",
+          "GET",
+          "200"
+        ],
+        [
+          "compare-branches-error",
+          "GET",
+          "404"
+        ],
+        [
+          "compare-row-key",
+          "GET",
+          "200"
+        ],
+        [
+          "compare-default-base",
+          "GET",
+          "200"
+        ],
+        [
+          "compare-target-error",
+          "GET",
+          "400"
+        ],
+        [
+          "compare-row-key-error",
+          "GET",
+          "400"
+        ],
+        [
+          "compare-missing-base",
+          "GET",
+          "404"
+        ],
+        [
+          "workbook-raw",
+          "GET",
+          "200"
+        ],
+        [
+          "workbook-aligned",
+          "GET",
+          "200"
+        ],
+        [
+          "workbook-without-pair",
+          "GET",
+          "400"
+        ],
+        [
+          "workbook-invalid-key",
+          "GET",
+          "422"
+        ],
+        [
+          "workbook-non-table",
+          "GET",
+          "404"
+        ],
+        [
+          "cross-document-file",
+          "GET",
+          "404"
+        ],
+        [
+          "download-old-range",
+          "GET",
+          "206"
+        ],
+        [
+          "download-bad-range",
+          "GET",
+          "416"
+        ],
+        [
+          "download-old",
+          "GET",
+          "200"
+        ],
+        [
+          "download-new",
+          "GET",
+          "200"
+        ],
+        [
+          "download-pdf",
+          "GET",
+          "200"
+        ],
+        [
+          "inline-pdf",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-preview-metadata",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-preview-export",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-revised-export",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-png-original",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-png-revision",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-page-missing",
+          "GET",
+          "404"
+        ],
+        [
+          "pdf-text-page-missing",
+          "GET",
+          "404"
+        ],
+        [
+          "locked-pdf-metadata",
+          "GET",
+          "422"
+        ],
+        [
+          "locked-pdf-export",
+          "GET",
+          "422"
+        ],
+        [
+          "pdf-notes-empty",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-notes-non-pdf",
+          "GET",
+          "404"
+        ],
+        [
+          "pdf-page-alignment",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-alignment-bad-pair",
+          "GET",
+          "400"
+        ],
+        [
+          "pdf-visual-changes",
+          "GET",
+          "200"
+        ],
+        [
+          "pdf-change-page-missing",
+          "GET",
+          "404"
+        ],
+        [
+          "review-setting-rejected",
+          "POST",
+          "400"
+        ],
+        [
+          "approval-rejected",
+          "POST",
+          "400"
+        ],
+        [
+          "paste-rejected",
+          "POST",
+          "400"
+        ],
+        [
+          "legacy-edit-absent",
+          "POST",
+          "404"
+        ],
+        [
+          "review-setting-redirect",
+          "POST",
+          "303"
+        ],
+        [
+          "review-setting-enabled",
+          "GET",
+          "200"
+        ]
+      ]
+    },
+    "ci_scope": {
+      "summary": [
+        "Ran 15 tests in 0.911s",
+        "OK",
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "skips": [],
+      "audit": {
+        "unittest_exit": 0,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 13139
+          }
+        ]
+      }
+    },
+    "sqlite_and_guard": {
+      "summary": [
+        "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9",
+        "Ran 13 tests in 3.245s",
+        "OK"
+      ],
+      "cases": [
+        {
+          "case": "review_commit",
+          "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+          "inputs": {
+            "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+            "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+            "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+          },
+          "result": "agreed"
+        },
+        {
+          "case": "write_rollback",
+          "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+          "inputs": {
+            "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+            "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+            "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+          },
+          "result": "agreed"
+        },
+        {
+          "case": "head_race",
+          "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+          "inputs": {
+            "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+            "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+            "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+          },
+          "result": "agreed"
+        },
+        {
+          "case": "invalid_status",
+          "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+          "inputs": {
+            "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+            "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+            "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+          },
+          "result": "agreed"
+        },
+        {
+          "case": "duplicate_number",
+          "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+          "inputs": {
+            "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+            "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+            "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+          },
+          "result": "agreed"
+        },
+        {
+          "case": "missing_parent",
+          "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+          "inputs": {
+            "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+            "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+            "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+          },
+          "result": "agreed"
+        },
+        {
+          "case": "history_and_lookup",
+          "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+          "inputs": {
+            "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+            "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+            "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+          },
+          "result": "agreed"
+        }
+      ]
+    },
+    "sqlite_compatibility": {
+      "summary": [
+        "Ran 33 tests in 82.433s",
+        "OK"
+      ],
+      "cases": []
+    },
+    "rust_desktop": {
+      "summary": [
+        "running 0 tests",
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "running 166 tests",
+        "test result: ok. 142 passed; 0 failed; 24 ignored; 0 measured; 0 filtered out; finished in 14.19s"
+      ],
+      "audit": {
+        "native_linkage_checked": [
+          "gitdoc_pdf-961a3b524692049a",
+          "gitdoc_desktop-d64ffa3bcd2ef3b0"
+        ],
+        "blocked_attempts": 0,
+        "events": []
+      }
+    }
+  }
+}

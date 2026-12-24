@@ -1,4 +1,4 @@
-"""Replay the existing local web contract against a disposable GitDoc database."""
+"""Replay the local web routes against a freshly seeded in-memory repository."""
 
 import argparse
 from contextlib import contextmanager
@@ -40,25 +40,32 @@ def make_pdf(rectangle_x, *, encrypted=False):
     return buffer.getvalue()
 
 
-def seed():
-    from store import append_version, create_document, database, find_branch, initialize, new_branch
+def seed(repository):
+    from gitdoc.application.use_cases.revisions import append, register_initial
     from uploads import prepare_upload
 
     original = make_pdf(20)
     revised = make_pdf(120)
-    initialize()
-    with database(write=True) as db:
-        csv = create_document(db, "Contract Table", prepare_upload(CSV_FILENAME, OLD_CSV))
-        csv_base = find_branch(db, csv, "main")["head_id"]
-        new_branch(db, csv, "revision", csv_base)
-        csv_target = append_version(db, find_branch(db, csv, "revision"),
-                                    prepare_upload(CSV_FILENAME, NEW_CSV), "Change a and reorder rows")
-        pdf = create_document(db, "Contract Pages", prepare_upload("contract.pdf", original))
-        pdf_main = find_branch(db, pdf, "main")
-        pdf_target = append_version(db, pdf_main, prepare_upload("contract.pdf", revised), "Move rectangle")
-        locked = create_document(db, "Contract Locked", prepare_upload("locked.pdf", make_pdf(20, encrypted=True)))
-        locked_version = find_branch(db, locked, "main")["head_id"]
-    return (csv, csv_base, csv_target), (pdf, pdf_main["head_id"], pdf_target, original, revised), (locked, locked_version)
+    with repository.transaction(write=True) as repo:
+        csv, csv_base = register_initial(repo, "Contract Table", prepare_upload(CSV_FILENAME, OLD_CSV))
+        repo.insert_branch(csv, "revision", csv_base)
+        csv_target = append(repo, repo.branch(csv, "revision"),
+                            prepare_upload(CSV_FILENAME, NEW_CSV), "Change a and reorder rows")
+        pdf, pdf_base = register_initial(repo, "Contract Pages", prepare_upload("contract.pdf", original))
+        pdf_target = append(repo, repo.branch(pdf, "main"), prepare_upload("contract.pdf", revised), "Move rectangle")
+        locked, locked_version = register_initial(
+            repo, "Contract Locked", prepare_upload("locked.pdf", make_pdf(20, encrypted=True))
+        )
+    return (csv, csv_base, csv_target), (pdf, pdf_base, pdf_target, original, revised), (locked, locked_version)
+
+
+def serve():
+    from app import main
+    from qa.engine_contracts.document_repository import document_repository
+
+    with document_repository() as repository:
+        seed(repository)
+        main()
 
 
 @dataclass
@@ -87,7 +94,8 @@ def foreground_viewer(scratch, port, store_id):
     environment = dict(os.environ, FLASK_DEBUG="0", FLASK_SKIP_DOTENV="1")
     environment.pop("WERKZEUG_RUN_MAIN", None)
     with log_path.open("wb") as log:
-        process = subprocess.Popen([sys.executable, "-B", "app.py"], cwd=ROOT,
+        command = [sys.executable, "-B", "-m", "qa.release.web.check_local_contract", "--serve"]
+        process = subprocess.Popen(command, cwd=ROOT,
                                    env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         try:
             origin = f"http://127.0.0.1:{port}"
@@ -298,8 +306,13 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--port", type=int, help="Set DOCVERS_PORT for the foreground server (default 8796)")
     mode.add_argument("--wsgi", action="store_true", help="Use Flask's WSGI client when sockets are unavailable")
+    mode.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
+    if args.serve:
+        serve()
+        return
+    import gitdoc_src  # noqa: F401
     with TemporaryDirectory(prefix="gitdoc-local-web-contract-") as directory:
         scratch = Path(directory)
         os.environ["DOCVERS_DB"] = str(scratch / "contract.sqlite3")
@@ -307,21 +320,23 @@ def main():
         if args.port is not None:
             os.environ["DOCVERS_PORT"] = str(args.port)
         from browser_viewer import STORE_ID, WORKSPACE_PREFIX, browser_port
+        from qa.engine_contracts.document_repository import document_repository
 
         port = browser_port()
-        fixture = seed()
-        if args.wsgi:
-            from app import app
+        with document_repository() as repository:
+            fixture = seed(repository)
+            if args.wsgi:
+                from app import app
 
-            origin = "http://127.0.0.1"
-            with app.test_client() as client:
-                def send(method, path, headers, data):
-                    with client.open(path, method=method, headers=headers, data=data, base_url=origin) as response:
-                        return Reply(response.status_code, dict(response.headers), response.get_data())
-                replay(send, origin, WORKSPACE_PREFIX, fixture)
-        else:
-            with foreground_viewer(scratch, port, STORE_ID) as (origin, send):
-                replay(send, origin, WORKSPACE_PREFIX, fixture)
+                origin = "http://127.0.0.1"
+                with app.test_client() as client:
+                    def send(method, path, headers, data):
+                        with client.open(path, method=method, headers=headers, data=data, base_url=origin) as response:
+                            return Reply(response.status_code, dict(response.headers), response.get_data())
+                    replay(send, origin, WORKSPACE_PREFIX, fixture)
+            else:
+                with foreground_viewer(scratch, port, STORE_ID) as (origin, send):
+                    replay(send, origin, WORKSPACE_PREFIX, fixture)
 
 
 if __name__ == "__main__":

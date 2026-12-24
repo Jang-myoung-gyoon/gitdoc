@@ -13,6 +13,7 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge
 from editing import modify_document
@@ -140,7 +141,7 @@ class OdsDirectReadTests(unittest.TestCase):
         enabled = patch.dict(os.environ, {ODS_DIRECT_READ_ENV: "1"})
         enabled.start()
         self.addCleanup(enabled.stop)
-        store.initialize()
+        self.enterContext(document_repository())
 
     def test_default_build_keeps_the_converter_until_installed_builds_pass(self):
         data = ods(SIMPLE_TABLES)
