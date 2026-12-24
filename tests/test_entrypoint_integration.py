@@ -1,12 +1,4 @@
-"""Phase 3 and phase 4 together: published launchers run the src/gitdoc entry points, those entry
-points reach history, comparison, original reads, branches, previews and exports through the use cases
-and the format renderer, and
-the Rust workers resolve under apps/desktop/native and engines/.
-
-The flow runs in a child process against a synthetic SQLite database so that the published
-launchers, the JSON-lines loop, the Flask routes, the CLI parser and the MCP tools are the ones the
-product starts.
-"""
+"""Exercise published launchers with synthetic use-case responses in a guarded child."""
 
 import json
 import os
@@ -23,8 +15,9 @@ SECOND = b"name,score\r\nalpha,2\r\n"
 
 SCRIPT = r"""
 import importlib, io, json, sys
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
+from unittest.mock import Mock
 
 root, work = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(root))
@@ -34,8 +27,86 @@ from gitdoc.entrypoints.cli import commands as cli
 from gitdoc.entrypoints.desktop_bridge import server as desktop
 from gitdoc.entrypoints.mcp import server as mcp
 from gitdoc.entrypoints.web import app as web
+from uploads import prepare_upload
 
 report = {"aliases": [app is web, docvers is cli, mcp_server is mcp, bridge is desktop], "calls": []}
+
+def record(version, name, status):
+    data = (work / "inputs" / name).read_bytes()
+    filename, extension, size, digest, note, extracted, data = prepare_upload(name, data)
+    return dict(id=version, document_id=1, number=version, version_label=f"v1.0.{version - 1}",
+                filename=filename, extension=extension, size=size, sha256=digest,
+                extraction_note=note, extracted=extracted, content=data, status=status,
+                base_id=1 if version == 2 else None, branch_id=1, branch_name="main",
+                created_at="2026-01-01 00:00:00", split_document_id=None)
+
+rows = {1: record(1, "first.csv", "approved"), 2: record(2, "second.csv", "pending")}
+branches = {"main": dict(id=1, document_id=1, name="main", head_id=1)}
+db = object()
+
+def version(connection, document_id, version_id, *fields, **options):
+    assert connection is db and document_id == 1
+    row = rows[version_id].copy()
+    if not options.get("content") and not any("content" in field for field in fields):
+        row.pop("content")
+    return row
+
+def original(document_id, version_id):
+    return version(db, document_id, version_id, content=True)["content"]
+
+def branch(connection, document_id, name):
+    assert connection is db and document_id == 1
+    return branches[name].copy()
+
+def history(connection, active, limit=30, offset=0):
+    assert connection is db and active == branches["main"]
+    return [version(db, 1, item) for item in (2, 1)][offset:offset + limit]
+
+def create_branch(document_id, name, start):
+    assert (document_id, name, start) in {(1, "work", 2), (1, "desk", 1)}
+    branches[name] = dict(id=len(branches) + 1, document_id=1, name=name, head_id=start)
+    return branches[name].copy()
+
+def compare_heads(connection, target, source):
+    assert connection is db and target == branches["main"] and source == branches["work"]
+    return rows[2], "merged"
+
+def approve(document_id, version_id, action, base, note):
+    assert (document_id, version_id, action, base, note) == (1, 2, "approve", 1, "")
+    rows[2]["status"] = "approved"
+    branches["main"]["head_id"] = 2
+    return 2
+
+for entry in (cli, desktop, mcp, web):
+    entry.initialize = Mock()
+    entry.database = Mock(side_effect=lambda **options: nullcontext(db))
+
+cli.register_document = Mock(return_value=(1, 1))
+cli.find_branch = branch
+cli.read_version = cli.read_comparison_version = version
+mcp.save_proposal = Mock(return_value=2)
+mcp.review_revision = Mock(side_effect=approve)
+mcp.create_branch = desktop.create_document_branch = Mock(side_effect=create_branch)
+mcp.load_version = mcp.read_comparison_version = version
+mcp.read_history_page = history
+mcp.load_comparison = lambda connection, document_id, base, target, **options: (
+    version(connection, document_id, base), version(connection, document_id, target))
+
+for entry in (desktop, web, mcp):
+    entry.find_branch = branch
+    entry.compare_branch_heads = compare_heads
+for entry in (desktop, web):
+    entry.find_document = lambda connection, document_id: {"id": document_id, "title": "Synthetic"}
+    entry.find_version = entry.read_comparison_version = version
+    entry.read_original = original
+    entry.branch_list = lambda connection, document_id: list(branches.values())
+    entry.resolve_view_branch = lambda connection, document_id, name, opened: branch(
+        connection, document_id, name or "main")
+    entry.read_full_history = history
+desktop.read_first_parents = lambda connection, head: [head, 1]
+desktop.split_origin = lambda connection, document_id: None
+web.comparison_history = lambda connection, active, *revisions: history(connection, active)
+web.desktop_review_enabled = lambda connection: False
 
 def spy(label, module, *names):
     for name in names:
@@ -91,6 +162,13 @@ assert run_cli("add", str(work / "inputs" / "first.csv"))[0] == 0
 draft = tool("submit_revision", document_id=1, base_version_id=1,
              file_path=str(work / "inputs" / "second.csv"), reason="Proposal")
 tool("review_draft", document_id=1, version_id=draft["version"]["id"], action="approve", base_version_id=1)
+cli.register_document.assert_called_once()
+title, initial = cli.register_document.call_args.args
+assert (title, initial[-1]) == ("first", rows[1]["content"])
+mcp.save_proposal.assert_called_once()
+document_id, name, base, uploaded, reason = mcp.save_proposal.call_args.args
+assert (document_id, name, base, uploaded[-1], reason) == (1, "main", 1, rows[2]["content"], "Proposal")
+mcp.review_revision.assert_called_once_with(1, 2, "approve", 1, "")
 report["mcp_history"] = [row["id"] for row in tool("list_versions", document_id=1)["versions"]]
 report["mcp_compare"] = tool("compare_versions", document_id=1, base_version_id=1, target_version_id=2)["lines"]
 report["mcp_branch"] = tool("create_document_branch", document_id=1, name=" Work ", start_version_id=2)["branch"]["name"]
@@ -166,11 +244,11 @@ class EntrypointIntegrationTests(unittest.TestCase):
             (work / "inputs").mkdir()
             (work / "inputs" / "first.csv").write_bytes(BEFORE)
             (work / "inputs" / "second.csv").write_bytes(SECOND)
-            env = dict(os.environ, DOCVERS_DB=str(work / "synthetic.sqlite3"), GITDOC_VERSION_READER="python",
-                       GITDOC_SNAPSHOT_CODEC="python")
+            env = dict(os.environ, DOCVERS_DB=str(work / "synthetic.sqlite3"))
             done = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", SCRIPT, str(ROOT), str(work)],
                                   cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=180)
             self.assertEqual(done.returncode, 0, done.stderr[-4000:])
+            self.assertFalse((work / "synthetic.sqlite3").exists())
             line = next(line for line in done.stdout.splitlines() if line.startswith("REPORT "))
             report = json.loads(line[len("REPORT "):])
 

@@ -4,7 +4,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +14,7 @@ from lxml import etree
 from PIL import Image
 
 import store
+from qa.engine_contracts.document_repository import desktop_bridge_command, document_repository
 from blank_documents import blank_bytes, create_blank
 from desktop import bridge
 from desktop.bridge import OPERATIONS, edit
@@ -51,8 +51,7 @@ class NativeODTTests(unittest.TestCase):
             source = odt(source, commands=[command("insert_paragraph", block=block, text=value)])
         self.assertEqual(list(extract("odt", source)), paragraphs)
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(store, "DATABASE", Path(tmp) / "read.sqlite3"):
-            store.initialize()
+        with tempfile.TemporaryDirectory() as tmp, document_repository():
             original = Path(tmp) / "simple-body.odt"
             original.write_bytes(source)
             doc = bridge.register(str(original), "Synthetic Writer")
@@ -192,14 +191,11 @@ class NativeODTTests(unittest.TestCase):
         self.assertIn("메모 본문\n각주 본문\n텍스트 상자 본문\n도형 본문", stored_text)
 
         with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(store, "DATABASE", Path(tmp) / "compare.sqlite3"),
-            patch.dict(os.environ, {"GITDOC_VERSION_READER": "python"}),
+            document_repository(),
             patch("desktop.bridge.comparison_text", side_effect=AssertionError("Unexpected cached extraction")),
             patch("desktop.bridge.inspect_preview", side_effect=AssertionError("Unexpected preview")) as preview,
             patch("subprocess.Popen", side_effect=AssertionError("Unexpected subprocess")) as external,
         ):
-            store.initialize()
             with store.database(write=True) as db:
                 doc = store.create_document(db, "Synthetic ODT comparison", prepare_upload("synthetic.odt", before))
                 branch = store.find_branch(db, doc, "main")
@@ -276,7 +272,8 @@ class NativeODTTests(unittest.TestCase):
                     db, store.find_branch(db, doc, "main"),
                     prepare_upload("synthetic.odt", repeated_after), "Change one repeated paragraph")
                 # Old extraction metadata must not replace a fresh read of either original.
-                db.execute("UPDATE versions SET extracted = 'stale text', extraction_note = ''")
+                for row in db.versions.values():
+                    row.update(extracted="stale text", extraction_note="")
                 broken_label = store.find_version(db, doc, broken)["version_label"]
                 large_label = store.find_version(db, doc, large)["version_label"]
                 oversized_label = store.find_version(db, doc, oversized)["version_label"]
@@ -370,7 +367,7 @@ class NativeODTTests(unittest.TestCase):
             original = folder / "synthetic.odt"
             original.write_bytes(source)
             database = folder / "odt.sqlite3"
-            with subprocess.Popen([sys.executable, "-B", "-m", "desktop.bridge"],
+            with subprocess.Popen(desktop_bridge_command(),
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                   env={**os.environ, "DOCVERS_DB": str(database)}) as bridge:
                 self.check_desktop_round_trip(bridge, original, checksum)
@@ -527,12 +524,11 @@ class NativeODTTests(unittest.TestCase):
         for data in (tracked_file, signed_file):
             with self.assertRaises(ValueError):
                 odt(data, changes=[{"id": 1, "text": "Refused"}])
-        with tempfile.TemporaryDirectory() as tmp, patch.object(store, "DATABASE", Path(tmp) / "odt.sqlite3"):
-            store.initialize()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(store, "DATABASE", Path(tmp) / "odt.sqlite3"), document_repository():
             fresh = create_blank("Atomic", "odt")
             doc, head = fresh["document_id"], fresh["version_id"]
             with self.assertRaises(ValueError):
                 edit(doc, "main", head, {"operation": "edit_odt", "changes": [{"id": 1, "text": "No save"}],
                      "commands": [command("edit_drawing", object=42, action="delete")]}, "Invalid target")
             with store.database(readonly=True) as db:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 1)
+                self.assertEqual(len(db.versions), 1)

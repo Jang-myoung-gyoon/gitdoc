@@ -20,6 +20,7 @@ from PIL import Image, ImageChops
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge, docx_layout
 from desktop.document_objects import word_table
@@ -137,16 +138,10 @@ class RustRoundTripTests(unittest.TestCase):
         self.enterContext(patch.object(preview, "CACHE", self.cache))
         self.enterContext(patch.object(bridge, "CACHE", self.cache))
         self.enterContext(patch.object(store, "DATABASE", self.root / "synthetic.sqlite3"))
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(False)
         sentinel = self.root / ("soffice.cmd" if os.name == "nt" else "soffice")
         self.sentinel_log = self.root / "soffice.log"
-        if os.name == "nt":
-            sentinel.write_text(f'@echo called>>"{self.sentinel_log}"\n@exit /b 67\n', encoding="utf-8")
-        else:
-            import shlex
-            sentinel.write_text(f"#!/bin/sh\nprintf 'called\\n' >> {shlex.quote(str(self.sentinel_log))}\nexit 67\n")
-            sentinel.chmod(0o700)
         self.enterContext(patch.dict(os.environ, {"DOCVERS_SOFFICE": str(sentinel)}))
         self.canvas = bridge.CanvasSession()
         self.addCleanup(self.canvas.shutdown)
@@ -158,11 +153,10 @@ class RustRoundTripTests(unittest.TestCase):
             paths = list(map(str, args))
             if str(sentinel) in paths:
                 self.calls.append("soffice")
-                # A deliberate failure sentinel in a local test process. macOS
-                # CI and local agents can already be inside a seatbelt sandbox.
-                paths = paths[paths.index(str(sentinel)):]
-                if os.name == "nt":
-                    paths = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(sentinel)]
+                # Observe the fallback and simulate a converter failure at its boundary.
+                with self.sentinel_log.open("a", encoding="utf-8") as log:
+                    log.write("called\n")
+                raise subprocess.CalledProcessError(67, paths)
             elif "--layout-docx" in paths:
                 self.calls.append("rust-paint" if len(paths) == 4 else "rust-layout")
             return run(paths, *positional, **kwargs)

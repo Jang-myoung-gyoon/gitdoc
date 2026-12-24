@@ -1,0 +1,79 @@
+{
+  "scope": "Baseline test IDs kept in tests/ with engine doubles. The real-engine assertions of the same IDs stay in the isolated contract modules and are not replaced by these product checks.",
+  "product_command": "python -B -m qa.engine_contracts.product_tests -- discover -s tests",
+  "cases": [
+    {
+      "baseline": "tests/test_version_reader.py::RustParityTests",
+      "product": [
+        "tests/test_version_reader.py::RustParityTests.test_content_results_match_the_python_reader",
+        "tests/test_version_reader.py::RustParityTests.test_history_rows_match_and_paged_requests_stay_in_python",
+        "tests/test_version_reader.py::RustParityTests.test_untrusted_reader_responses_fall_back_to_python",
+        "tests/test_version_reader.py::RustParityTests.test_reader_is_not_started_when_the_request_must_use_python"
+      ],
+      "double": "Rust reader process at subprocess.run and the Python SQLite session at SQLiteRevisions",
+      "isolated": "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests",
+      "isolated_only": "rusqlite reads of real files, corrupt rows, legacy schema, committed reads under a writer lock and the desktop bridge child"
+    },
+    {
+      "baseline": "tests/test_hangul_native_draft.py::NativeDraftFrames",
+      "product": [
+        "tests/test_hangul_native_draft.py::NativeDraftFrames.test_draft_request_is_bound_to_the_paragraph_generation_and_page",
+        "tests/test_hangul_native_draft.py::NativeDraftFrames.test_mismatched_or_rejected_drafts_never_reach_the_canvas",
+        "tests/test_hangul_native_draft.py::NativeDraftFrames.test_follow_caret_validates_the_page_that_holds_the_caret",
+        "tests/test_hangul_native_draft.py::NativeDraftFrames.test_draft_page_projects_overlays_rows_and_damage_in_page_units"
+      ],
+      "double": "Resident worker transport at NativeHangul.request",
+      "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames",
+      "isolated_only": "macOS worker layout and pixels, composition, reflow, page breaks and save/reopen through rhwp"
+    },
+    {
+      "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests",
+      "product": [
+        "tests/test_hangul_table_cells.py::HangulTableCellTests.test_catalog_offers_ordinary_cells_with_table_modes",
+        "tests/test_hangul_table_cells.py::HangulTableCellTests.test_edit_exact_cell_keeps_neighbors_and_other_parts",
+        "tests/test_hangul_table_cells.py::HangulTableCellTests.test_page_mode_and_repeated_header_change_only_their_flags",
+        "tests/test_hangul_table_cells.py::HangulTableCellTests.test_unsafe_tables_are_blocked_without_a_new_package"
+      ],
+      "double": "Synthetic HWPX package; no engine is called",
+      "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests",
+      "isolated_only": "binary HWP writes, merge/split/subdivide and row/column edits through rhwp, rendered pixels and canvas save/reopen"
+    },
+    {
+      "baseline": "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property",
+      "product": [
+        "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property"
+      ],
+      "double": "PagedEditor.render and the memory document repository; HWPX only",
+      "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property",
+      "isolated_only": "HWP conversion, rendered glyph boxes and the wrapped-suffix pixel limits"
+    },
+    {
+      "baseline": "tests/test_revision_transactions.py::RevisionTransactionTests.test_experimental_rust_snapshots_reopen_in_both_readers",
+      "product": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_experimental_rust_snapshots_reopen_in_both_readers"
+      ],
+      "double": "Rust version tool at subprocess.run, version object statements at ObjectSession and the memory revision repository",
+      "isolated": "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_experimental_rust_snapshots_reopen_in_both_readers",
+      "isolated_only": "bytes from the built encoder, the stored SQLite row and the rusqlite read"
+    },
+    {
+      "baseline": "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx",
+      "product": [
+        "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx"
+      ],
+      "double": "rhwp process at run_converter, PagedEditor.render and the memory document repository",
+      "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx",
+      "isolated_only": "HWP conversion, layout boxes, typing after Enter and Shift+Enter through the editor"
+    },
+    {
+      "baseline": "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_native_split_reuses_cached_prefix_and_matches_reference",
+      "product": [
+        "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_native_split_reuses_cached_prefix_and_matches_reference",
+        "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_unverified_native_split_uses_the_compatibility_edit"
+      ],
+      "double": "Resident worker at PagedEditor.native, PagedEditor.render and the rhwp process at run_converter",
+      "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py::DesktopParagraphBreakTests.test_native_split_reuses_cached_prefix_and_matches_reference",
+      "isolated_only": "reused page pixels, typeset page counts, page overflow and comparison with a full relayout"
+    }
+  ]
+}

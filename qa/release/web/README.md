@@ -23,11 +23,11 @@ A browser pass requires PNG screenshots of the desktop comparison, version links
 
 Release Actions sets up Node 22.21.1 on both runner platforms. The controller installs Playwright 1.63.0 and its Chromium in the runner's disposable workspace and passes the absolute Node executable, `NODE_PATH` and `PLAYWRIGHT_BROWSERS_PATH` to the isolated browser run. Setup failures block the web gate and appear in `browser-setup.log`. A successful launch records the runtime versions in `web-driver/playwright.log`. When LibreOffice is unavailable or macOS rejects the installed engine's converter sandbox, the runner attaches `preview-preflight.log` and records the preview as blocked. It still runs browser navigation, downloads and responsive controls if the viewer can bind loopback.
 
-The development graph's separate `browser` profile runs `tests/test_browser_scroll.cjs` against source and also needs Python with the repository dependencies and a compatible `rhwp` on its worker. Run that profile on a worker that can bind loopback, launch Chromium and execute the viewer's converter sandbox.
+The development graph's separate `browser` profile runs `tests/test_browser_scroll.cjs` against the source viewer with the product guard, in-memory versions and synthetic Hangul previews. The worker needs the repository's Python dependencies, Playwright with Chromium and a loopback listener. Physical Hangul rendering runs in the isolated engine contracts.
 
 ## Source local listener contract
 
-With the [local web contract replay](check_local_contract.py) present, build `apps/local-web/Cargo.toml` and pass the resulting `gitdoc-local-web` binary to `python -B qa/release/web/check_axum_contract.py PATH_TO_BINARY`. Use a host that can bind loopback and add `--port` if the default test port `48796` is occupied. The runner restores the same synthetic database before starting the second listener, compares both against the contract, and checks the Rust dispatch trace for representative reads and legacy paths.
+Build `apps/local-web/Cargo.toml` and run `python -B -m qa.engine_contracts.product_tests --command -- python -B -m qa.release.web.check_axum_contract PATH_TO_BINARY` from the checkout. Use a host that can bind loopback and add `--port` if the default test port `48796` is occupied. Each listener starts with the same synthetic in-memory repository. The [replay](check_local_contract.py) checks both servers' HTTP responses and the Rust dispatch trace.
 
 ## Standalone desktop handoff
 

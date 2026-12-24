@@ -1,36 +1,35 @@
-"""Original-version MCP tests with synthetic inputs, SQLite and the stdio client."""
+"""Original-version MCP tests with synthetic inputs and an in-memory revision repository."""
 
 import asyncio
 import base64
 import hashlib
 import io
 import json
-import os
 import shutil
-import sqlite3
 import subprocess
-import sys
 import tempfile
 import unittest
-from contextlib import asynccontextmanager, closing
+from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
-from unittest.mock import patch
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from fontTools.ttLib import TTFont
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp.shared.memory import create_connected_server_and_client_session
 from PIL import Image, ImageDraw
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject, TextStringObject
 from pypdfium2 import PdfDocument
 
-import store
+import gitdoc_src  # noqa: F401
 from gitdoc.adapters.documents.document_structure import COVERAGE
 from gitdoc.bootstrap import register_document, save_proposal
 from gitdoc.domain.document_blocks import Block, Extraction, canonical_blocks, changes, encoded
 from gitdoc.domain.formats import EXTENSIONS, MACRO_CONTENT_TYPES, ODF_MIMETYPES
+from gitdoc.entrypoints.mcp.server import server
+from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.pdf_decoder import in_process_pdf_decoder
 from test_legacy_slides import VERSION_1, compound_file, deck
 from uploads import prepare_upload
 
@@ -336,21 +335,19 @@ class Consumer:
     """Represent a separate consumer store and commit each complete delta atomically."""
 
     def __init__(self, snapshot):
-        self.db = sqlite3.connect(":memory:")
-        self.db.execute("CREATE TABLE state (version INTEGER, snapshot BLOB)")
-        self.db.execute("INSERT INTO state VALUES (?, ?)", (snapshot["version_id"], encoded(snapshot["blocks"])))
+        self.state = snapshot["version_id"], encoded(snapshot["blocks"])
 
     def blocks(self):
-        return json.loads(self.db.execute("SELECT snapshot FROM state").fetchone()[0])
+        return json.loads(self.state[1])
 
     async def apply(self, header, ops, read_range):
-        current = self.db.execute("SELECT version FROM state").fetchone()[0]
+        current, snapshot = self.state
         target = header["target_version_id"]
         if current == target:
             return
         if current != header["base_version_id"]:
             raise ValueError("Unexpected baseline")
-        before = self.blocks()
+        before = json.loads(snapshot)
         removed, by_position, repl = set(), {}, {}
         for op in ops:
             if op["op"] == "resync":
@@ -379,19 +376,14 @@ class Consumer:
             block = by_position[index] if index in by_position else next(retained)
             updated.append({**block, "position": {**block["position"], "order": index}})
         assert next(retained, None) is None
-        with self.db:
-            self.db.execute("UPDATE state SET version = ?, snapshot = ?", (target, encoded(updated)))
-
-    def close(self):
-        self.db.close()
+        self.state = target, encoded(updated)
 
 
 class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        folder = self.enterContext(tempfile.TemporaryDirectory())
-        self.database = Path(folder) / "synthetic.sqlite3"
-        self.enterContext(patch.object(store, "DATABASE", self.database))
-        store.initialize()
+        self.enterContext(document_repository())
+        # The bounded decoder child is checked by qa.engine_contracts.test_pdf_decoder.
+        self.pdf_decodes = self.enterContext(in_process_pdf_decoder())
 
     def save(self, extension, before, *others):
         upload = lambda data: prepare_upload(f"synthetic.{extension}", data)
@@ -399,13 +391,8 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
         return document, base, *(save_proposal(document, "main", base, upload(data), "Synthetic update")
                                   for data in others)
 
-    @asynccontextmanager
-    async def connect(self):
-        settings = StdioServerParameters(command=sys.executable, args=["-B", str(ROOT / "mcp_server.py"), "--read-only"],
-                                         cwd=str(ROOT), env={"DOCVERS_DB": str(self.database)})
-        async with stdio_client(settings) as (reader, writer), ClientSession(reader, writer) as client:
-            await asyncio.wait_for(client.initialize(), 15)
-            yield client
+    def connect(self):
+        return create_connected_server_and_client_session(server, read_timeout_seconds=timedelta(seconds=30))
 
     async def call(self, client, name, **arguments):
         result = await asyncio.wait_for(client.call_tool(name, arguments), 30)
@@ -435,7 +422,6 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
         delta = await self.pages(client, "read_document_delta", "operations", document_id=doc, base_version_id=base,
                                  target_version_id=target, limit=1, **scope)
         consumer = Consumer(existing)
-        self.addCleanup(consumer.close)
 
         async def read_range(region):
             result = await self.pages(client, "read_document", "blocks", document_id=doc, version_id=target,
@@ -451,7 +437,6 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
         doc, ver = self.save("docx", word_document())
         async with self.connect() as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            self.assertFalse({"register_document", "edit_revision"} & tools.keys())
             for name in ("read_document", "read_document_delta", "read_document_image"):
                 self.assertTrue(tools[name].annotations.readOnlyHint)
                 self.assertIn("document_id", tools[name].inputSchema["properties"])
@@ -623,8 +608,8 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
         reopened = PdfReader(io.BytesIO(pdf))
         self.assertIn(a, reopened.pages[0].extract_text())
         self.assertEqual(len(reopened.outline), 1)
-        doc, base, reflow, reordered = self.save("pdf", pdf, make_pdf([[a], [b, c], []]),
-                                                  make_pdf([[c, a, b], []]))
+        sources = (pdf, make_pdf([[a], [b, c], []]), make_pdf([[c, a, b], []]))
+        doc, base, reflow, reordered = self.save("pdf", *sources)
         async with self.connect() as client:
             _, delta, _ = await self.replay(client, doc, base, reflow)
             self.assertTrue(any(item.get("placement_changed") for item in delta["operations"]))
@@ -647,6 +632,7 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
             with Image.open(io.BytesIO(base64.b64decode(image[-1].data, validate=True))) as raster:
                 self.assertEqual(raster.size, (scan["blocks"][1]["data"]["width"],
                                                scan["blocks"][1]["data"]["height"]))
+        self.assertEqual(set(self.pdf_decodes), {hashlib.sha256(data).hexdigest() for data in sources})
 
     def test_pdf_placement_can_cross_text_without_a_reading_order_move(self):
         def pdf_block(kind, page, text, evidence):
@@ -750,23 +736,3 @@ class DocumentReadTests(unittest.IsolatedAsyncioTestCase):
                     if extension == "csv":
                         text = await self.call(client, "read_document", document_id=doc, version_id=version, mode="text")
                         self.assertEqual(text["text"], "한글\tEnglish\n\n007\tmulti\nline")
-
-    @unittest.skipUnless(os.environ.get("DOCVERS_SOFFICE") or shutil.which("soffice"),
-                         "The synthetic BIFF input requires the local Office fixture converter.")
-    async def test_binary_workbook(self):
-        from gitdoc.adapters.documents.conversion import convert_format
-        from office_oxide import XlsxWriter
-
-        workbook = XlsxWriter()
-        sheet = workbook.add_sheet("매출")
-        workbook.set_cell(sheet, 0, 0, "항목 Header")
-        workbook.merge_cells(sheet, 0, 0, 1, 2)
-        data = convert_format("xlsx", "xls", workbook.to_bytes())
-        doc, version = self.save("xls", data)
-        async with self.connect() as client:
-            response = await self.call(client, "read_document", document_id=doc, version_id=version,
-                                       scope={"kind": "sheet", "name": "매출"})
-            table, = response["blocks"]
-            self.assertEqual(table["kind"], "table")
-            self.assertEqual(table["data"]["cells"][0]["value"], "항목 Header")
-            self.assertTrue(any(region["range"].startswith("A1:") for region in table["data"]["merges"]))

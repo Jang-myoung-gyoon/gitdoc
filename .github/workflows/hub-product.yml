@@ -1,0 +1,43 @@
+name: Hub product checks
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/hub-product.yml'
+      - 'hub/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/hub-product.yml'
+      - 'hub/**'
+
+permissions:
+  contents: read
+
+jobs:
+  hub:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - run: npm ci
+      - run: npm run build
+      - name: Run guarded Hub product checks
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/hub-product.log"
+          grep -Fx 'GitDoc Hub product guard active=true sqlite_attempts=0 child_process_attempts=0 native_attempts=0' \
+            "$RUNNER_TEMP/hub-product.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hub-product-engine-audit
+          path: ${{ runner.temp }}/hub-product.log

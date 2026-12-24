@@ -1,0 +1,86 @@
+{
+  "command": "python -B -m qa.engine_contracts.product_tests -- discover -s tests",
+  "summary": "Ran 437 tests in 27.396s",
+  "outcome": "FAILED (errors=21, skipped=17)",
+  "errors": [
+    "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+    "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+    "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+    "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+    "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+    "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+    "test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+    "test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+    "setUpClass (test_document_objects.WordDocumentObjectTests)",
+    "test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+    "test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+    "test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+    "setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+    "setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+    "test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+    "test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+    "test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+    "test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+    "test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+    "test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+    "test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')"
+  ],
+  "error_cause": "LibreOffice or Poppler converter exits 71 when nested sandbox-exec is denied",
+  "engine_audit": {
+    "unittest_exit": 1,
+    "guard_active": true,
+    "blocked_attempts": 0,
+    "events": [
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44013
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44026
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44042
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44285
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44315
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44316
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44317
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44318
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44319
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 44334
+      }
+    ]
+  }
+}

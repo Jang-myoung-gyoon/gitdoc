@@ -58,7 +58,7 @@ DOCVERS_DB="$qa_dir/synthetic.sqlite3" PYTHONPATH=.:tests:qa/release:qa/vm pytho
   test_office_text_edit_data_preservation.BlockFormTextPreservationTests \
   test_odp_native_edit test_revision_transactions test_revision_write_failures \
   test_revision_doc_body_comparison test_prepare \
-  test_paged_editor_rendering.PageRasterTests.test_word_format_preserves_other_page_and_persists \
+  qa.engine_contracts.office_regressions.test_word_and_slide_rendering.WordFormattingTests \
   test_paged_editor_rendering.PageRasterTests.test_rust_word_format_preserves_other_page_and_persists \
   test_worksheet_desktop.WorksheetDesktopTests.test_xlsm_save_copies_vba_and_preserves_adjacent_formula \
   test_worksheet_desktop.WorksheetDesktopTests.test_xlsm_roundtrip_preserves_vba_bytes_relationship_and_content_types \

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -28,10 +29,11 @@ def office_suite_commands():
         if label:
             current = label.group(1)
             arms[current] = []
-        if current and "python -m unittest" in line:
-            command = line.split("python -m unittest", 1)[1].rstrip(" \\")
+        launch = re.search(r'\b(?:product_check \S+|isolated_check) (.+)$', line)
+        if current and launch:
+            command = launch[1].rstrip(" \\")
             arms[current].append(command.split("||")[0].strip())
-        elif current and arms[current] and line.strip().startswith(("-k ", "test_document_objects.")):
+        elif current and arms[current] and line.strip().startswith(("-k ", "qa.engine_contracts.")):
             arms[current][-1] += " " + line.split("||")[0].strip().rstrip(" \\")
     return arms
 
@@ -62,6 +64,9 @@ class CIScopeTests(unittest.TestCase):
             ({"desktop/bug_report.py"}, {"core"}),
             ({"desktop/hangul_cells.py"}, {"hangul"}),
             ({"tests/test_docx_tracked_changes.py"}, {"office"}),
+            ({"tests/test_document_read_boundaries.py"}, {"pdf", "office"}),
+            ({"tests/test_legacy_ppt.py"}, {"office"}),
+            ({"tests/test_paged_editor_rendering.py"}, {"office", "native_pdf"}),
             ({"desktop/document_objects.py"}, {"office", "hangul"}),
             ({"pdf_objects.py"}, {"pdf", "native_pdf"}),
             ({"requirements.txt"}, set(scope.CHECKS)),
@@ -77,6 +82,116 @@ class CIScopeTests(unittest.TestCase):
         ):
             with self.subTest(paths=paths):
                 self.assertEqual({key for key, enabled in scope.select(paths).items() if enabled}, checks)
+
+    def test_engine_inputs_select_isolated_contracts(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        fixtures = (
+            "engines/version-reader/Cargo.lock",
+            "engines/hangul-native/src/adapters/draft.rs",
+            "packaging/bundle-rhwp.py",
+            ".github/actions/macos-hangul-worker/action.yml",
+            ".github/scripts/install_converter_packages.sh",
+            "src/gitdoc/adapters/storage/sqlite_repository.py",
+            "src/gitdoc/adapters/documents/rhwp.py",
+            "apps/desktop/native/src/bridge.rs",
+            "hub/sqlite-d1.mjs",
+            "qa/engine_contracts/sqlite-v1.json",
+            "qa/engine_contracts/rhwp-v1.json",
+            "src/gitdoc/adapters/documents/structure_pdf.py",
+            "qa/engine_contracts/pdf-decoder-v1.json",
+            "qa/engine_contracts/office-converter-v1.json",
+            "qa/engine_contracts/pdf-raster-v1.json",
+        )
+        for event in ("pull_request", "push"):
+            block = re.search(rf"^  {event}:\n((?:    .+\n)+)", workflow, re.MULTILINE)
+            self.assertIsNotNone(block, event)
+            patterns = re.findall(r"^      - '([^']+)'$", block[1], re.MULTILINE)
+            for path in fixtures:
+                with self.subTest(event=event, path=path):
+                    self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns))
+            self.assertFalse(any(fnmatchcase("dev/langgraph/project.toml", pattern) for pattern in patterns))
+        self.assertIn("qa.engine_contracts.test_sqlite", workflow_step_script(
+            workflow, "Run the SQLite reference, mutation and guard probes"))
+        self.assertIn("qa.engine_contracts.test_rhwp", workflow_step_script(workflow, "Run the pinned rhwp contract"))
+        self.assertIn("qa.engine_contracts.test_pdf_decoder", workflow_step_script(
+            workflow, "Run the PDF decoder child contract against its product double"))
+        self.assertIn("${{ runner.temp }}/pdf-decoder-contract.log", workflow)
+        office = workflow_step_script(workflow, "Run the LibreOffice converter contract and isolated Office regressions")
+        self.assertNotIn("product_tests", office)
+        self.assertIn('PYTHONPATH="$PWD/tests"', office)
+        for module in sorted((ROOT / "qa/engine_contracts/office_regressions").glob("test_*.py")):
+            with self.subTest(module=module.stem):
+                self.assertIn(f"qa.engine_contracts.office_regressions.{module.stem}", office)
+        for engine, double_test in (("SQLite", "test_revision_port_contract.py"),
+                                    ("rhwp", "test_hangul_port_contract.py")):
+            with self.subTest(engine=engine):
+                key = engine.lower()
+                double = workflow_step_script(workflow, f"Run the guarded {engine} contract double")
+                self.assertIn("-m qa.engine_contracts.product_tests", double)
+                self.assertIn(double_test, double)
+                self.assertIn(f'--evidence "$RUNNER_TEMP/{key}-double-audit.json"', double)
+                for artifact in ("reference.jsonl", "reference.log", "double.jsonl", "double-audit.json"):
+                    self.assertIn(f"${{{{ runner.temp }}}}/{key}-{artifact}", workflow)
+        self.assertLess(workflow.index("- name: Run the guarded rhwp contract double"),
+                        workflow.index("name: Prepare the pinned rhwp"))
+        windows_probe = workflow.split("  windows-guard:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("runs-on: windows-latest", windows_probe)
+        self.assertIn("-m unittest qa.engine_contracts.test_product_guard", windows_probe)
+
+    def test_every_python_product_check_runs_under_the_guard(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        job = workflow.split("\n  product-guard:\n", 1)[1]
+        self.assertNotIn("\n    if:", job)
+        self.assertEqual(workflow.count("      - 'tests/**'\n"), 2)
+        self.assertEqual(workflow.count("      - 'qa/perf/*.py'\n"), 2)
+        command = workflow_step_script(job, "Run every Python product check without external engines")
+        self.assertIn("set -o pipefail", command)
+        self.assertIn("-m qa.engine_contracts.product_tests", command)
+        # A file or name filter would leave newly added checks outside the guard.
+        self.assertIn("-- discover -s tests -v 2>&1", command)
+        self.assertIn('--evidence "$RUNNER_TEMP/product-discovery-audit.json"', command)
+        self.assertIn("${{ runner.temp }}/product-discovery-audit.json", job)
+
+    def test_native_hangul_adapter_runs_before_tag_installation(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        job = workflow.split("  native-hangul:\n", 1)[1].split("\n  hub-sqlite:", 1)[0]
+        self.assertIn("runs-on: macos-15", job)
+        self.assertIn("uses: ./.github/actions/macos-hangul-worker", job)
+        stage = workflow_step_script(job, "Stage the verified rhwp for the native Hangul contract")
+        self.assertIn("packaging/bundle-rhwp.py macos-arm64", stage)
+        self.assertIn('"DOCVERS_DB=$RUNNER_TEMP/native-hangul-contract.sqlite3"', stage)
+        run = workflow_step_script(job, "Run the isolated native Hangul adapter checks")
+        self.assertIn("DOCVERS_REQUIRE_NATIVE_HANGUL=1", run)
+        self.assertIn("NativeEntrypointParityTests.test_native_worker_contract", run)
+        self.assertIn("qa.engine_contracts.hangul_regressions.test_hangul_native_draft", run)
+        self.assertIn("qa.engine_contracts.hangul_regressions.test_hangul_paragraph_roundtrip", run)
+        self.assertIn("path: ${{ runner.temp }}/native-hangul-evidence/", job)
+
+    def test_full_product_timing_is_opt_in_and_keeps_separate_evidence(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        dispatch = workflow.split("  workflow_dispatch:\n", 1)[1].split("  pull_request:", 1)[0]
+        self.assertIn("measure_product:", dispatch)
+        self.assertIn("default: false", dispatch)
+        rhwp = workflow.split("  rhwp:\n", 1)[1].split("\n  measure_product:", 1)[0]
+        job = workflow.split("  measure_product:\n", 1)[1].split("\n  native-hangul:", 1)[0]
+        self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_product }}", job)
+        self.assertNotIn("needs:", job)
+        self.assertNotIn("inputs.measure_product", rhwp)
+        self.assertNotIn("product-discovery-timing", rhwp)
+        for step in ("setup-python", "install-python-dependencies", "prepare-pinned-rhwp", "install-converters"):
+            with self.subTest(step=step):
+                self.assertIn(f"- &{step}\n", rhwp)
+                self.assertIn(f"- *{step}\n", job)
+        self.assertIn("fetch-depth: 0", job)
+        timing_step = "Measure full Python product discovery before and after separation"
+        timing = job.split(f"      - name: {timing_step}\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("id: product-timing", timing)
+        timing_command = workflow_step_script(job, timing_step)
+        self.assertIn("qa/perf/measure_engine_separation.py --prepare-pdf-helper", timing_command)
+        self.assertIn('--repeats 9 --output "$evidence/timings.json"', timing_command)
+        self.assertIn("if: ${{ always() && steps.product-timing.outcome != 'skipped' }}", job)
+        self.assertIn("name: product-discovery-timing", job)
+        self.assertIn("path: ${{ runner.temp }}/product-timing/", job)
 
     def test_graph_project_checks_follow_the_moved_layout(self):
         import tomllib
@@ -157,10 +272,11 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(len(object_groups), 2)
         module = ast.parse((ROOT / "tests/test_document_objects.py").read_text(encoding="utf-8"))
         classes = {node.name: node for node in module.body if isinstance(node, ast.ClassDef)}
-        word_class = classes["WordDocumentObjectTests"]
+        word_class = classes["WordDocumentObjectChecks"]
         sources = [classes[base.id] for base in word_class.bases if isinstance(base, ast.Name)]
+        rendering = "qa.engine_contracts.office_regressions.test_word_and_slide_rendering"
         expected_cases = [
-            f"test_document_objects.{word_class.name}.{method.name}"
+            f"{rendering}.WordDocumentObjectTests.{method.name}"
             for cls in [word_class, *sources] for method in cls.body
             if isinstance(method, ast.FunctionDef) and method.name.startswith("test_")
         ]
@@ -176,6 +292,7 @@ class CIScopeTests(unittest.TestCase):
                 **os.environ,
                 "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
                 "DOCVERS_SOFFICE": str(recorder),
+                "GITDOC_ENGINE_AUDIT_DIR": folder,
                 "RECORDER_EXIT": "0",
             }
             for group in object_groups:
@@ -192,8 +309,10 @@ class CIScopeTests(unittest.TestCase):
                     )
                     self.assertEqual(failed_tests.returncode, 23)
                     result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=True)
-                    module_flag, module_name, verbose, *cases = result.stdout.splitlines()
-                    self.assertEqual([module_flag, module_name, verbose], ["-m", "unittest", "-v"])
+                    arguments = result.stdout.splitlines()
+                    # These cases start LibreOffice, so they must not run under the product guard.
+                    self.assertEqual(arguments[:4], ["-B", "-m", "unittest", "-v"])
+                    cases = arguments[4:]
                     self.assertTrue(cases)
                     actual_cases.extend(cases)
         self.assertCountEqual(actual_cases, expected_cases)
@@ -207,6 +326,9 @@ class CIScopeTests(unittest.TestCase):
             "-k '*WordRangePreservationTests.*rendered_and_reopened' -v",
             "discover -s tests -p test_docx_editor_selection.py "
             "-k test_multiblock_font_and_size_save_and_render_reopened_docx -v",
+            f"-v {rendering}.TrackedCanvasTests.test_canvas_records_new_revisions_and_reopens_the_same_docx "
+            f"{rendering}.DocxBridgeRendererTests",
+            f"-v {rendering}.WordFormattingTests",
         ]
         self.assertCountEqual(word, expected)
         self.assertEqual(len(word), len(set(word)))
@@ -218,6 +340,11 @@ class CIScopeTests(unittest.TestCase):
         for group in ("slides", "spreadsheet", "shared"):
             self.assertTrue(arms[group])
             self.assertFalse(any("test_docx_" in command or "Word" in command for command in arms[group]))
+        self.assertIn("discover -s tests -p test_legacy_ppt.py -v", arms["slides"])
+        self.assertIn(f"-v {rendering}.SlideLifecycleRenderingTests", arms["slides"])
+        self.assertIn(f"-v {rendering}.BlankRenderingTests", arms["shared"])
+        self.assertIn("-v qa.engine_contracts.office_regressions.test_office_formats.RealOfficeConverterContractTests."
+                      "test_binary_workbook_reads_saved_values_and_merges", arms["spreadsheet"])
 
     def test_word_jobs_keep_isolation_unique_artifacts_and_single_cache_writer(self):
         self.assertIn("fail-fast: false", WORKFLOW.split("  document-objects:\n", 1)[1].split("    steps:", 1)[0])
@@ -347,6 +474,9 @@ class CIScopeTests(unittest.TestCase):
     def test_office_groups_preserve_shared_consumers(self):
         for paths, expected in (
             ({"desktop/presentation.py"}, ("slides",)),
+            ({"tests/test_legacy_ppt.py"}, ("slides",)),
+            ({"tests/test_paged_editor_rendering.py"}, ("word",)),
+            ({"tests/test_document_read_boundaries.py"}, scope.OFFICE_GROUPS),
             ({"tests/test_docx_tracked_changes.py", "desktop/presentation.py", "README.md"}, ("word", "slides")),
             ({"workbook.py", "src/gitdoc/entrypoints/web/static/viewer.js"}, ("spreadsheet", "shared")),
             ({"tests/test_hangul_cells.py"}, ()),

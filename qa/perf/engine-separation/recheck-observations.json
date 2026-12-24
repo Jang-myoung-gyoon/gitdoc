@@ -1,0 +1,436 @@
+{
+  "python_product": {
+    "unittest_exit": 0,
+    "guard_active": true,
+    "blocked_attempts": 0,
+    "events": [
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 73723
+      }
+    ]
+  },
+  "python_product_summary": [
+    "Ran 47 tests in 2.646s",
+    "OK"
+  ],
+  "python_guard_probes": [
+    "test_allows_non_engine_operations (qa.engine_contracts.test_product_guard.ProductGuardTests.test_allows_non_engine_operations) ... ok",
+    "test_blocks_engine_alias_resolved_from_child_path (qa.engine_contracts.test_product_guard.ProductGuardTests.test_blocks_engine_alias_resolved_from_child_path) ... ok",
+    "test_detects_engine_boundaries (qa.engine_contracts.test_product_guard.ProductGuardTests.test_detects_engine_boundaries) ... ok",
+    "test_msvc_link_map_rejects_engine_symbols_and_archives (qa.engine_contracts.test_product_guard.ProductGuardTests.test_msvc_link_map_rejects_engine_symbols_and_archives) ... ok",
+    "test_native_link_guard_rejects_a_dynamic_rhwp_dependency (qa.engine_contracts.test_product_guard.ProductGuardTests.test_native_link_guard_rejects_a_dynamic_rhwp_dependency) ... ok",
+    "test_native_link_guard_rejects_a_static_sqlite_entry (qa.engine_contracts.test_product_guard.ProductGuardTests.test_native_link_guard_rejects_a_static_sqlite_entry) ... ok",
+    "test_outer_command_cannot_invoke_an_absolute_engine_path (qa.engine_contracts.test_product_guard.ProductGuardTests.test_outer_command_cannot_invoke_an_absolute_engine_path) ... ok",
+    "test_runner_fails_even_when_the_test_catches_the_engine_attempt (qa.engine_contracts.test_product_guard.ProductGuardTests.test_runner_fails_even_when_the_test_catches_the_engine_attempt) ... ok",
+    "test_shim_detects_engine_invoked_by_a_grandchild (qa.engine_contracts.test_product_guard.ProductGuardTests.test_shim_detects_engine_invoked_by_a_grandchild) ... ok",
+    "Ran 9 tests in 2.727s",
+    "OK"
+  ],
+  "sqlite_compatibility": [
+    "Ran 32 tests in 78.187s",
+    "OK"
+  ],
+  "rust_product": [
+    "test result: ok. 142 passed; 0 failed; 24 ignored; 0 measured; 0 filtered out; finished in 23.77s",
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    "{\"native_linkage_checked\": [\"gitdoc_desktop-d64ffa3bcd2ef3b0\", \"gitdoc_pdf-961a3b524692049a\"], \"blocked_attempts\": 0, \"events\": []}"
+  ],
+  "release_product": {
+    "unittest_exit": 0,
+    "guard_active": true,
+    "blocked_attempts": 0,
+    "events": [
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65105
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65227
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65240
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65243
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65245
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65248
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65252
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65261
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65263
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65266
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65272
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65302
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65310
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65314
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65319
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65323
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65328
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65331
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65345
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65365
+      }
+    ]
+  },
+  "wsgi_product": {
+    "command_exit": 0,
+    "guard_active": true,
+    "blocked_attempts": 0,
+    "events": [
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65384
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 65388
+      }
+    ]
+  },
+  "hub": [
+    "{\"case\":\"d1_commit makes the repository membership visible\",\"version\":\"3.53.4\",\"source\":\"2026-07-24 19:02:57 bf7c7f30031888f4e796e429ab3978879485813aaca6f641c7b33e4e09459bcc\",\"schema_sha256\":\"c275102e74ac39ff5ec133ebb44ae74c413facbd33cdc5c62dbd91b057f798d1\"}",
+    "{\"case\":\"d1_rollback discards the first write when the second is a duplicate\",\"version\":\"3.53.4\",\"source\":\"2026-07-24 19:02:57 bf7c7f30031888f4e796e429ab3978879485813aaca6f641c7b33e4e09459bcc\",\"schema_sha256\":\"c275102e74ac39ff5ec133ebb44ae74c413facbd33cdc5c62dbd91b057f798d1\"}",
+    "ℹ tests 4",
+    "ℹ pass 4",
+    "ℹ fail 0",
+    "ℹ skipped 0",
+    "GitDoc Hub product guard active=true sqlite_attempts=0 child_process_attempts=0 native_attempts=0",
+    "ℹ tests 3",
+    "ℹ pass 3",
+    "ℹ fail 0",
+    "ℹ skipped 0",
+    "GitDoc Hub product guard active=true sqlite_attempts=0 child_process_attempts=0 native_attempts=0"
+  ],
+  "rhwp_local_contract": [
+    "{\"binary_sha256\": \"5edc3303a56b6e5c9e4c364dccd1ae239cd61f6bb78358e6d00e8b7e803b50e3\", \"version\": [0, 9, 0], \"source\": \"local tool\"}",
+    "test_declared_cases (__main__.Diagnostic.test_declared_cases) ... {\"case\": \"hwp_reopen\", \"inputs\": {\"hwp\": \"3c18c78fdd1e85df7098b86882e6154b750bf1773d37f4bff88fa1aeb56b7d0c\"}, \"exit\": null, \"result\": \"agreed\"}",
+    "{\"case\": \"hwpx_reopen\", \"inputs\": {\"hwpx\": \"7fa8ce0faacc360474a3ba09647614864a6f3501419fd2571270b39c0ac14064\"}, \"exit\": null, \"result\": \"agreed\"}",
+    "{\"case\": \"no_match\", \"inputs\": {\"hwpx\": \"7fa8ce0faacc360474a3ba09647614864a6f3501419fd2571270b39c0ac14064\"}, \"exit\": null, \"result\": \"agreed\"}",
+    "{\"case\": \"corrupt\", \"inputs\": {\"hwp\": \"f73b1663bbced2095de1f95708f57c32edfac9e3b0f72c3a62298343c6c56995\"}, \"exit\": 1, \"result\": \"agreed\"}",
+    "{\"case\": \"unsupported\", \"inputs\": {\"txt\": \"2fee8e92250845894bd3dc8d0c0a1ed8a25416b9d43718089d6b402f67b3609d\"}, \"exit\": 1, \"result\": \"agreed\"}",
+    "{\"case\": \"timeout\", \"equivalence\": \"injected process-boundary failure only\"}",
+    "test_mutated_layout_expectation_fails_against_real_rhwp (__main__.Diagnostic.test_mutated_layout_expectation_fails_against_real_rhwp) ... {\"case\": \"hwpx_reopen\", \"inputs\": {\"hwpx\": \"7fa8ce0faacc360474a3ba09647614864a6f3501419fd2571270b39c0ac14064\"}, \"mutation\": \"pages=2\", \"result\": \"rejected\"}",
+    "Ran 2 tests in 0.641s",
+    "OK"
+  ],
+  "rhwp_local_regressions": [
+    "test_cross_format_and_style_mismatch_are_rejected (test_hangul_clipboard_roundtrip.HangulTableClipboardTests.test_cross_format_and_style_mismatch_are_rejected) ... ok",
+    "test_native_shortcuts_copy_cut_and_paste_whole_tables (test_hangul_clipboard_roundtrip.HangulTableClipboardTests.test_native_shortcuts_copy_cut_and_paste_whole_tables) ... ok",
+    "test_protected_cells_are_not_copied_as_tables (test_hangul_clipboard_roundtrip.HangulTableClipboardTests.test_protected_cells_are_not_copied_as_tables) ... ok",
+    "test_page_geometry_grows_and_undo_restores_it (test_hangul_continuous_pages.HangulContinuousPagesTests.test_page_geometry_grows_and_undo_restores_it) ... ok",
+    "test_passive_frames_keep_the_active_revision_page_and_cell_coordinates (test_hangul_continuous_pages.HangulContinuousPagesTests.test_passive_frames_keep_the_active_revision_page_and_cell_coordinates) ... ok",
+    "test_resident_body_then_hwp_cell_requires_an_exact_regenerated_preview (test_hangul_continuous_pages.HangulContinuousPagesTests.test_resident_body_then_hwp_cell_requires_an_exact_regenerated_preview) ... skipped 'requires the resident Hangul worker'",
+    "test_delete_selected_existing_table (test_hangul_document_objects.HangulDocumentObjectTests.test_delete_selected_existing_table) ... ok",
+    "test_existing_adjacent_shapes_are_edited_by_source_address (test_hangul_document_objects.HangulDocumentObjectTests.test_existing_adjacent_shapes_are_edited_by_source_address) ... ok",
+    "test_hangul_insertion_preserves_multiline_draft_and_restores_caret (test_hangul_document_objects.HangulDocumentObjectTests.test_hangul_insertion_preserves_multiline_draft_and_restores_caret) ... ok",
+    "test_hangul_objects_insert_at_the_middle_of_rendered_text (test_hangul_document_objects.HangulDocumentObjectTests.test_hangul_objects_insert_at_the_middle_of_rendered_text) ... ok",
+    "test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph (test_hangul_document_objects.HangulDocumentObjectTests.test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph) ... ok",
+    "test_move_and_resize_the_selected_hangul_inline_shape (test_hangul_document_objects.HangulDocumentObjectTests.test_move_and_resize_the_selected_hangul_inline_shape) ... ok",
+    "test_move_existing_objects_to_text_and_resize_through_the_bridge (test_hangul_document_objects.HangulDocumentObjectTests.test_move_existing_objects_to_text_and_resize_through_the_bridge) ... ok",
+    "test_move_existing_page_objects_through_the_bridge (test_hangul_document_objects.HangulDocumentObjectTests.test_move_existing_page_objects_through_the_bridge) ... ok",
+    "test_native_objects_save_reopen_and_render (test_hangul_document_objects.HangulDocumentObjectTests.test_native_objects_save_reopen_and_render) ... ok",
+    "test_paged_canvas_find_and_replace_keep_pending_text_and_undo (test_hangul_document_objects.HangulDocumentObjectTests.test_paged_canvas_find_and_replace_keep_pending_text_and_undo) ... ok",
+    "test_resize_of_a_natively_inserted_hwp_shape_patches_only_its_section (test_hangul_document_objects.HangulDocumentObjectTests.test_resize_of_a_natively_inserted_hwp_shape_patches_only_its_section) ... ok",
+    "test_applies_a_new_font_to_pending_text_across_a_line_break (test_hangul_format.HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break) ... ok",
+    "test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen (test_hangul_format.HangulFormattingTests.test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen) ... ok",
+    "test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs (test_hangul_format.HangulFormattingTests.test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs) ... ok",
+    "test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen (test_hangul_format.HangulFormattingTests.test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen) ... ok",
+    "test_language_font_round_trip_keeps_other_slots_and_adjacent_content (test_hangul_format.HangulFormattingTests.test_language_font_round_trip_keeps_other_slots_and_adjacent_content) ... ok",
+    "test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen (test_hangul_format.HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen) ... ok",
+    "test_typing_after_separate_line_breaks_preserves_font_runs_after_save (test_hangul_format.HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save) ... ok",
+    "test_hwp_and_hwpx_distinct_cells_and_empty_save (test_hangul_inline_cells.HangulInlineCellTests.test_hwp_and_hwpx_distinct_cells_and_empty_save) ... ok",
+    "test_newly_inserted_hangul_table_has_editable_empty_cells (test_hangul_inline_cells.HangulInlineCellTests.test_newly_inserted_hangul_table_has_editable_empty_cells) ... ok",
+    "test_composition_cancel_commit_and_reopen (test_hangul_native_draft.NativeDraftFrames.test_composition_cancel_commit_and_reopen) ... skipped 'requires the macOS native Hangul worker and rhwp v0.9.0'",
+    "test_existing_breaks_use_resident_renderer_until_reopen (test_hangul_native_draft.NativeDraftFrames.test_existing_breaks_use_resident_renderer_until_reopen) ... skipped 'requires the macOS native Hangul worker and rhwp v0.9.0'",
+    "test_late_color_edit_keeps_prefix_layout_and_pixels (test_hangul_native_draft.NativeDraftFrames.test_late_color_edit_keeps_prefix_layout_and_pixels) ... skipped 'requires the macOS native Hangul worker and rhwp v0.9.0'",
+    "test_page_break_keeps_inline_shape_handle_in_both_formats (test_hangul_native_draft.NativeDraftFrames.test_page_break_keeps_inline_shape_handle_in_both_formats) ... skipped 'requires the macOS native Hangul worker and rhwp v0.9.0'",
+    "test_reflow_with_inline_table_host_uses_resident_fragments (test_hangul_native_draft.NativeDraftFrames.test_reflow_with_inline_table_host_uses_resident_fragments) ... skipped 'requires the macOS native Hangul worker and rhwp v0.9.0'",
+    "test_resident_revision_replays_after_worker_exit_and_failed_save (test_hangul_native_draft.NativeDraftFrames.test_resident_revision_replays_after_worker_exit_and_failed_save) ... skipped 'requires the macOS native Hangul worker and rhwp v0.9.0'",
+    "test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx (test_hangul_paragraph_roundtrip.DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx) ... ok",
+    "test_hwp_later_line_growth_can_reflow_following_pages (test_hangul_rendered_text.HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages) ... ok",
+    "test_rendered_later_line_size_and_reopened_version (test_hangul_rendered_text.HangulRangePreservationTests.test_rendered_later_line_size_and_reopened_version) ... ok",
+    "test_upper_line_size_preserves_each_saved_character_property (test_hangul_rendered_text.HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property) ... ok",
+    "test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles (test_hangul_table_cells.HangulTableCellTests.test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles) ... ok",
+    "test_cell_layout_roundtrip_regular_and_merged_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_cell_layout_roundtrip_regular_and_merged_in_both_formats) ... ok",
+    "test_edit_exact_cell_save_and_reopen_both_formats (test_hangul_table_cells.HangulTableCellTests.test_edit_exact_cell_save_and_reopen_both_formats) ... ok",
+    "test_merge_and_split_preserve_order_and_styles_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_merge_and_split_preserve_order_and_styles_in_both_formats) ... ok",
+    "test_native_row_and_column_edits_move_only_the_intended_cells (test_hangul_table_cells.HangulTableCellTests.test_native_row_and_column_edits_move_only_the_intended_cells) ... ok",
+    "test_range_format_and_table_page_mode_save_and_reopen_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_range_format_and_table_page_mode_save_and_reopen_in_both_formats) ... ok",
+    "test_repeated_header_toggles_second_page_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_repeated_header_toggles_second_page_in_both_formats) ... ok",
+    "test_subdivide_one_regular_cell_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_subdivide_one_regular_cell_in_both_formats) ... ok",
+    "test_unsafe_tables_are_blocked_without_changing_the_snapshot (test_hangul_table_cells.HangulTableCellTests.test_unsafe_tables_are_blocked_without_changing_the_snapshot) ... ok",
+    "Ran 45 tests in 376.165s",
+    "OK (skipped=7)",
+    "real 381.75"
+  ],
+  "rhwp_limit": "Local CLI pinned by executable SHA-256. The official archive and native worker were unavailable. The existing process sandbox was used without nesting sandbox-exec.",
+  "desktop_release_product": {
+    "unittest_exit": 0,
+    "guard_active": true,
+    "blocked_attempts": 0,
+    "events": [
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 85667
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 85758
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 85819
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 85861
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 85926
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 85968
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 86008
+      },
+      {
+        "event": "active",
+        "kind": "python-audit",
+        "pid": 86051
+      }
+    ]
+  },
+  "desktop_release_product_summary": [
+    "Ran 64 tests in 1.639s",
+    "OK"
+  ],
+  "desktop_release_first_audit": {
+    "blocked_attempts": 21,
+    "kind": "python-sqlite",
+    "tests": 64
+  },
+  "release_handoff_sqlite": {
+    "summary": [
+      "Ran 1 test in 0.073s",
+      "OK"
+    ],
+    "cases": [
+      "valid",
+      "stale marker",
+      "changed adjacent text",
+      "formatting spilled",
+      "formatting disabled",
+      "changed original"
+    ]
+  },
+  "windows_updater_product": [
+    "Ran 8 tests in 0.033s",
+    "OK",
+    "GitDoc product guard active=True blocked_attempts=0"
+  ],
+  "office_shape_diagnostic": [
+    "Ran 1 test in 241.431s",
+    "OK",
+    "GitDoc product guard active=True blocked_attempts=0",
+    "real 244.15"
+  ],
+  "baseline_converter_diagnostic": {
+    "exit": 130,
+    "observed_errors": [
+      "ERROR",
+      "test_confirmation_and_success_do_not_send_extra_fields_or_repeat (test_bug_report.BugReportTests.test_confirmation_and_success_do_not_send_extra_fields_or_repeat) ... ERROR",
+      "test_connection_lost_after_send_is_never_retried_even_after_restart (test_bug_report.BugReportTests.test_connection_lost_after_send_is_never_retried_even_after_restart) ... ERROR",
+      "test_definite_auth_failure_can_retry_after_reauth (test_bug_report.BugReportTests.test_definite_auth_failure_can_retry_after_reauth) ... ERROR",
+      "test_device_poll_throttles_and_cancel_stops_requests (test_bug_report.BugReportTests.test_device_poll_throttles_and_cancel_stops_requests) ... ERROR"
+    ],
+    "timing": [
+      "real 648.71"
+    ],
+    "limits": "Interrupted after test errors, with sandbox-exec nesting disabled inside the existing sandbox. Excluded from percentile calculations."
+  },
+  "full_product_default": {
+    "audit": {
+      "unittest_exit": 1,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events": [
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88108
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88167
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88174
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88267
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88298
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88299
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88303
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88304
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88305
+        },
+        {
+          "event": "active",
+          "kind": "python-audit",
+          "pid": 88337
+        }
+      ]
+    },
+    "summary": [
+      "Ran 437 tests in 22.184s",
+      "FAILED (errors=22, skipped=27)",
+      "real 25.34"
+    ],
+    "errors": [
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+      "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+      "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+      "ERROR: test_word_template_can_edit_undo_redo_save_and_render (test_blank_documents.BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render)",
+      "ERROR: setUpClass (test_document_objects.WordDocumentObjectTests)",
+      "ERROR: test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+      "ERROR: test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+      "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+      "ERROR: setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+      "ERROR: setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+      "ERROR: test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+      "ERROR: test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+      "ERROR: test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+      "ERROR: test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+      "ERROR: test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+      "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+      "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')"
+    ],
+    "converter_exit_71": 22
+  },
+  "candidate_converter_diagnostic": {
+    "exit": 130,
+    "passed_word_object_cases": [],
+    "limits": "Stopped after targeted diagnostics and the independent guarded default run. Excluded from percentiles."
+  },
+  "axum_product": [
+    "test routing::tests::only_scoped_representative_reads_use_the_engine ... ok",
+    "test tests::version_download_passes_the_request_and_response_through_the_read_port ... ok",
+    "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    "{\"native_linkage_checked\": [\"gitdoc_local_web-a999f5f10c91a6bf\"], \"blocked_attempts\": 0, \"events\": []}"
+  ]
+}

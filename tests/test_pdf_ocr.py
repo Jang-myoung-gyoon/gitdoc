@@ -11,6 +11,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdfium2 import PdfDocument
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from desktop import bridge
 from desktop.pdf_exports import plain_text
 from mcp_server import export_document, register_document, server
@@ -49,8 +50,7 @@ class PDFOCRTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             with patch.object(store, "DATABASE", folder / "qa.sqlite3"), \
-                    patch("pdf_ocr.recognize_image", return_value=lines):
-                store.initialize()
+                    patch("pdf_ocr.recognize_image", return_value=lines), document_repository():
                 source, exported = folder / "scan.pdf", folder / "searchable.pdf"
                 source.write_bytes(original)
                 base = register_document(str(source), "Scanned PDF")["version"]
@@ -96,8 +96,7 @@ class PDFOCRTests(unittest.TestCase):
         third = [spread("Archive 789", [.12, .36, .43, .44])]
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
-            with patch.object(store, "DATABASE", folder / "qa.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", folder / "qa.sqlite3"), document_repository():
                 source, exported = folder / "batch.pdf", folder / "searchable.pdf"
                 source.write_bytes(original)
                 bridge.register(str(source), "Synthetic multi-page scan")
