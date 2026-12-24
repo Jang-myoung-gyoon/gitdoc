@@ -3,6 +3,7 @@ FROM docker.io/library/buildpack-deps:noble-curl@sha256:c19e0da7e5c93ff9102c5001
 ENV RUNNER_TEMP=/tmp DEBIAN_FRONTEND=noninteractive
 COPY .github/scripts/install_converter_packages.sh .github/ci/browser-reader.sh /opt/gitdoc-ci/
 # Keep converter packages and fonts stable across clean builds.
+# The product guard inspects the Axum binary with nm and objdump from binutils.
 RUN printf '%s\n' \
     'Types: deb' \
     'URIs: https://snapshot.ubuntu.com/ubuntu/20261201T130000Z/' \
@@ -12,7 +13,7 @@ RUN printf '%s\n' \
     'Check-Valid-Until: no' > /etc/apt/sources.list.d/ubuntu.sources \
     && /opt/gitdoc-ci/install_converter_packages.sh update reader \
     && /opt/gitdoc-ci/install_converter_packages.sh install reader \
-    && apt-get install --yes python3-venv xz-utils \
+    && apt-get install --yes binutils python3-venv xz-utils \
     && python3 -m venv /opt/gitdoc-ci/python
 
 RUN curl --fail --location --retry 3 -o /tmp/node.tar.xz \
