@@ -46,6 +46,34 @@
       "double": "PagedEditor.render and the memory document repository; HWPX only",
       "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property",
       "isolated_only": "HWP conversion, rendered glyph boxes and the wrapped-suffix pixel limits"
+    },
+    {
+      "baseline": "tests/test_revision_transactions.py::RevisionTransactionTests.test_experimental_rust_snapshots_reopen_in_both_readers",
+      "product": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_experimental_rust_snapshots_reopen_in_both_readers"
+      ],
+      "double": "Rust version tool at subprocess.run, version object statements at ObjectSession and the memory revision repository",
+      "isolated": "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_experimental_rust_snapshots_reopen_in_both_readers",
+      "isolated_only": "bytes from the built encoder, the stored SQLite row and the rusqlite read"
+    },
+    {
+      "baseline": "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx",
+      "product": [
+        "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx"
+      ],
+      "double": "rhwp process at run_converter, PagedEditor.render and the memory document repository",
+      "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx",
+      "isolated_only": "HWP conversion, layout boxes, typing after Enter and Shift+Enter through the editor"
+    },
+    {
+      "baseline": "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_native_split_reuses_cached_prefix_and_matches_reference",
+      "product": [
+        "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_native_split_reuses_cached_prefix_and_matches_reference",
+        "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_unverified_native_split_uses_the_compatibility_edit"
+      ],
+      "double": "Resident worker at PagedEditor.native, PagedEditor.render and the rhwp process at run_converter",
+      "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py::DesktopParagraphBreakTests.test_native_split_reuses_cached_prefix_and_matches_reference",
+      "isolated_only": "reused page pixels, typeset page counts, page overflow and comparison with a full relayout"
     }
   ]
 }

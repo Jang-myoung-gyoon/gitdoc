@@ -66,6 +66,8 @@ pub(crate) fn trace_frame(name: &str, value: &Value, ms: f64) {
     let event = json!({
         "request": value["trace"]["request"], "name": name, "ms": ms, "end_wall_ms": end_wall_ms,
         "version": version, "page": value["page"], "draft_generation": value["draft_generation"], "process": "shell",
+        "sequence": value["request_sequence"], "break_backend": value["break_backend"],
+        "break_render_backend": value["break_render_backend"],
     });
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let line = format!("{event}\n");
@@ -113,7 +115,11 @@ pub(crate) fn decode_canvas_preview(value: &Value) -> Result<Option<PageImage>, 
     if data.len() != length {
         return Err("한글 프레임의 픽셀 수가 올바르지 않습니다.".into());
     }
-    Ok(Some(egui::ColorImage::from_rgba_premultiplied(size, &data).into()))
+    // This loop also runs in the optimized editor crate in desktop dev builds.
+    let pixels = data.chunks_exact(4).map(|rgba| {
+        egui::Color32::from_rgba_premultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+    }).collect();
+    Ok(Some(egui::ColorImage::new(size, pixels).into()))
 }
 
 #[cfg(test)]

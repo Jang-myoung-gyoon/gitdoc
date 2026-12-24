@@ -164,6 +164,7 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("DOCVERS_REQUIRE_NATIVE_HANGUL=1", run)
         self.assertIn("NativeEntrypointParityTests.test_native_worker_contract", run)
         self.assertIn("qa.engine_contracts.hangul_regressions.test_hangul_native_draft", run)
+        self.assertIn("qa.engine_contracts.hangul_regressions.test_hangul_paragraph_roundtrip", run)
         self.assertIn("path: ${{ runner.temp }}/native-hangul-evidence/", job)
 
     def test_full_product_timing_is_opt_in_and_keeps_separate_evidence(self):

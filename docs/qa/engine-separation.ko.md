@@ -479,3 +479,17 @@ VM에서 실행하지 않은 `engine-separation.*` 네 항목은 정확한 후�
   - `test_upper_line_size_preserves_each_saved_character_property`: 굵게·기울임·밑줄과 기울임 런에 걸친 윗줄 범위의 크기를 바꾼다. 화면 갱신·실행 취소·다시 실행·저장 파일·재열기에서 글자별 속성 노드 전체가 크기만 바뀐 상태로 남는지 메모리 저장소와 렌더 더블로 확인한다. HWPX만 다루며 HWP 변환과 픽셀 대조는 격리 사례에서 확인한다.
 - **대조:** 기준 ID와 제품·격리 ID 및 격리에서만 확인하는 범위를 [유지한 ID 대조](../../qa/perf/engine-separation/retained-product-ids.json)에 남겼다.
 - **미확인:** 이 작업기에서는 Python 실행이 거부되어 새 검사를 실행하지 않았다. 네 ID의 제품 가드 실행, 차단 0회와 격리 모듈의 실엔진 결과는 그래프 검증에서 확인해야 한다. 기준 기록의 표 셀·윗줄 크기 실패가 현재 격리 모듈에서 재현되는지도 확인하지 않았다.
+
+### main 9dc8a3b 통합
+
+후보 `43a298f`와 main `9dc8a3b`의 공통 조상은 `e1a2f5f`다. 후보는 제품 검사에서 SQLite·rhwp·네이티브 워커 호출을 막고, main은 한글 Enter를 상주 워커에서 처리해 앞쪽 페이지를 재사용한다. 두 동작은 함께 유지할 수 있어 어느 쪽도 대체하지 않았다.
+
+| 충돌 파일 | 유지한 동작 | 확인할 검사 |
+| --- | --- | --- |
+| `qa/vm/prepare.py` | DOCX 네이티브 사례는 `gitdoc-pdf` 없이도 준비한다. Shift+Enter 사례와 main의 Enter 사례(`editor.hangul.paragraph-break.vm-*`)를 따로 선택한다. 두 준비 경로는 같은 `configure_rhwp`로 도구를 찾는다. | `qa/vm/test_prepare.py`의 묶음·재시도·재개 선택 검사 |
+| `qa/vm/test_prepare.py` | 양쪽 검사를 모두 유지하고 선택 결과를 여섯 항목으로 맞췄다. 실제 rhwp가 필요한 혼합 작업 검사는 훅이 지우던 `DOCVERS_RHWP`를 명시적으로 전달한다. | 같은 파일 |
+| `tests/test_hangul_paragraph_break.py` | main의 저장 줄·문단 ID 검사는 제품 검사에 둔다. 실제 워커의 분할·재사용·전체 재조판 대조와 서식을 늘린 저장·재열기는 격리 `test_hangul_paragraph_roundtrip.py`로 옮겼다. | 제품 더블 검사와 격리 검사, `native-hangul` CI 작업 |
+
+- **제품 더블:** Enter 요청의 인수, 같은 리비전의 프레임과 커서, 앞쪽 3쪽 재사용 표시, 실행 취소·다시 실행을 HWP·HWPX에서 확인한다. 이전 워커, 워커 종료, 이웃 문단 변경, 커서 누락에서는 호환 편집으로 돌아가야 한다. 픽셀과 조판 쪽 수는 더블로 증명하지 않는다.
+- **배포 전 실패:** `test_revision_transactions`는 7개가 통과했지만 기준 ID `test_experimental_rust_snapshots_reopen_in_both_readers`가 `tests/`에 없어 실패로 집계됐다. 이 ID를 엔진 더블로 다시 두었다. 코덱 선택, 저장 객체의 바이트, 중복 저장, 두 읽기 경로를 확인하며 실엔진 단언은 격리 모듈에 그대로 있다.
+- **미확인:** 이 작업기에서는 Python 실행이 거부되어 충돌 해결 뒤의 검사를 실행하지 않았다. 제품 가드, VM 준비 검사와 격리 워커 검사는 그래프 검증에서 확인해야 한다.

@@ -1,20 +1,45 @@
 """Product revision transactions with a stateful repository port double."""
 
 import hashlib
+import os
 import subprocess
 import threading
 import unittest
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import store
 import version_objects
+import version_reader
 from gitdoc import bootstrap
 from qa.engine_contracts.memory_revisions import MemoryRevisions
 from qa.engine_contracts.sqlite_cases import upload
 from workflow import review_revision, save_proposal
+
+
+class ObjectSession:
+    """Answer the version object statements that store and restore one snapshot."""
+
+    def __init__(self):
+        self.objects = {}
+
+    def execute(self, statement, params):
+        statement = " ".join(statement.split())
+        if statement.startswith("INSERT INTO version_objects "):
+            self.objects[params[0]] = params[1:]
+            row = None
+        elif statement.startswith("SELECT content_object FROM versions "):
+            row = None
+        elif statement.startswith("SELECT 1 FROM version_objects "):
+            row = (1,) if params[0] in self.objects else None
+        elif statement.startswith("SELECT size, codec, base_sha256, depth, payload FROM version_objects "):
+            row = self.objects.get(params[0])
+        else:
+            raise AssertionError(f"Unexpected version object query: {statement}")
+        return SimpleNamespace(fetchone=lambda: row)
 
 
 class RevisionTransactionTests(unittest.TestCase):
@@ -111,6 +136,49 @@ class RevisionTransactionTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertEqual(version_objects.inflated(version_objects.pack_snapshot(data, lambda _: invalid),
                                                           len(data)), data)
+
+    def test_experimental_rust_snapshots_reopen_in_both_readers(self):
+        # The built encoder, rusqlite reads and physical rows are checked by the case of the same
+        # name in qa/engine_contracts/compatibility/test_version_reader.py.
+        data = b"header\n" + b"test,example\n" * 512
+        digest = upload(data)[3]
+        packed = zlib.compress(data, level=9)
+        self.assertNotEqual(packed, zlib.compress(data, level=3))
+        tool = Path(__file__).resolve()
+        session = ObjectSession()
+
+        def version_tool(argv, *, input=None, **options):
+            if argv == [str(tool), "pack-snapshot"]:
+                self.assertEqual(input, data)
+                return subprocess.CompletedProcess(argv, 0, packed, b"")
+            self.assertEqual(argv, [str(tool), "content", str(store.DATABASE), str(self.document), str(draft)])
+            return subprocess.CompletedProcess(argv, 0, version_objects.read(session, digest), b"")
+
+        self.enterContext(patch.dict(os.environ, GITDOC_SNAPSHOT_CODEC="rust"))
+        self.enterContext(patch.object(store, "version_tool_binary", return_value=tool))
+        run = self.enterContext(patch.object(store.subprocess, "run", side_effect=version_tool))
+        for _ in range(2):
+            self.assertEqual(store.store_content(session, 1, "csv", data, digest), digest)
+        run.assert_called_once()
+        self.assertEqual(session.objects, {digest: (len(data), "zlib", None, 0, packed)})
+
+        draft = self.change(version_objects.read(session, digest))
+        review_revision(self.document, draft, "approve", self.base)
+        with self.assertRaisesRegex(ValueError, "같은 파일"):
+            save_proposal(self.document, "main", draft, upload(data), "duplicate")
+        run.assert_called_once()
+        self.assert_head(draft)
+
+        def python_reader(db):
+            return SimpleNamespace(content=lambda document, version: version_objects.read(
+                db, self.repo.version(document, version)["sha256"]))
+
+        self.enterContext(patch.object(store, "SQLiteRevisions", python_reader))
+        for adapter, calls in (("python", 1), ("rust", 2)):
+            with self.subTest(reader=adapter), patch.dict(os.environ, GITDOC_VERSION_READER=adapter):
+                self.assertEqual(version_reader.PreferredVersionReader(session).content(self.document, draft), data)
+                self.assertEqual(version_reader.last_adapter, adapter)
+                self.assertEqual(run.call_count, calls)
 
     def test_failed_rust_process_falls_back_and_commits_a_readable_version(self):
         data = b"header\n" + b"fallback,example\n" * 512

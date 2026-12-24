@@ -301,6 +301,9 @@ jobs:
           python -B -m unittest \
             qa.engine_contracts.hangul_regressions.test_hangul_rendered_text -v \
             2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/character-preservation.log"
+          python -B -m unittest \
+            qa.engine_contracts.hangul_regressions.test_hangul_paragraph_roundtrip -v \
+            2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/paragraph-break.log"
       - if: always()
         uses: actions/upload-artifact@v4
         with:

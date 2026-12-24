@@ -638,6 +638,7 @@
     },
     "tests/test_hangul_paragraph_break.py": {
       "DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx": [
+        "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx",
         "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx"
       ],
       "SplitStructureTests.test_line_break_lost_format_or_new_paragraph_style_is_rejected": [
@@ -1412,6 +1413,7 @@
         "tests/test_revision_transactions.py::RevisionTransactionTests.test_concurrent_auto_approvals_allow_one_save_from_the_same_head"
       ],
       "RevisionTransactionTests.test_experimental_rust_snapshots_reopen_in_both_readers": [
+        "tests/test_revision_transactions.py::RevisionTransactionTests.test_experimental_rust_snapshots_reopen_in_both_readers",
         "qa/engine_contracts/compatibility/test_version_reader.py::RustParityTests.test_experimental_rust_snapshots_reopen_in_both_readers"
       ],
       "RevisionTransactionTests.test_failed_rust_process_falls_back_and_commits_a_readable_version": [
