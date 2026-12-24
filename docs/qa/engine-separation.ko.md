@@ -457,3 +457,13 @@ VM에서 실행하지 않은 `engine-separation.*` 네 항목은 정확한 후�
 - **검사:** `tests/test_engine_separation_timing.py`는 합성 압축 파일로 파일 시각, 누락·크기 변경 검출, 정상 완료와 손상 시 중단을 확인한다. 아직 실행하지 않았다.
 
 그래프 검증에서는 새 검사와 전달된 여섯 사례를 먼저 재실행한 뒤 전체 측정을 다시 시작해야 한다. 같은 누락이 재발하면 `baseline_tree.checked_after`로 발생 구간을 좁힐 수 있다.
+
+### 전체 제품 검색의 상시 가드
+
+`74ff18d`의 CI 명령과 `tests/`를 대조했다. 제품 검사 작업은 파일 이름으로 대상을 고르기 때문에 `test_doc_body_reader`, `test_legacy_slides`, `test_legacy_word_*`, `test_odp_native*`, `test_ods_direct_read`, `test_worksheet_desktop`, `test_slide_*`와 측정 도구 검사 두 파일은 어느 작업에서도 실행되지 않았다. 가드를 적용한 전체 검색은 수동으로 켜는 `measure_product`에만 있었다. 새 검사가 엔진을 호출해도 CI에서 드러나지 않을 수 있었다.
+
+- **변경:** `engine-contracts.yml`에 `product-guard` 작업을 추가했다. macOS에서 `discover -s tests`를 필터 없이 제품 가드로 실행한다. SQLite·rhwp 호출 시도가 한 번이라도 있거나 검사가 실패하면 작업도 실패한다. `product-discovery-guard` 아티팩트에 감사 JSON과 로그를 남긴다. `qa/perf/*.py` 변경도 이 워크플로를 실행한다.
+- **검사:** `test_ci_scope`의 `test_every_python_product_check_runs_under_the_guard`가 이 작업에 필터나 실행 조건이 붙지 않았는지 확인한다.
+- **범위:** 이 작업은 Poppler와 `gitdoc-pdf`를 준비하지 않는다. 두 도구가 필요한 사례는 건너뛸 수 있으며, 기존 PDF·데스크톱 작업에서 확인한다. 실제 엔진 계약 시간은 이 작업에 포함되지 않는다.
+
+이 작업기에서는 Python 실행이 거부되어 새 검사와 작업을 실행하지 않았다. 전체 가드 결과, 실엔진 계약, 전체 전후 p50/p95는 그래프 검증에서 확인해야 한다.

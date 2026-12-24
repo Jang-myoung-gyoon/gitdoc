@@ -138,6 +138,20 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("runs-on: windows-latest", windows_probe)
         self.assertIn("-m unittest qa.engine_contracts.test_product_guard", windows_probe)
 
+    def test_every_python_product_check_runs_under_the_guard(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        job = workflow.split("\n  product-guard:\n", 1)[1]
+        self.assertNotIn("\n    if:", job)
+        self.assertEqual(workflow.count("      - 'tests/**'\n"), 2)
+        self.assertEqual(workflow.count("      - 'qa/perf/*.py'\n"), 2)
+        command = workflow_step_script(job, "Run every Python product check without external engines")
+        self.assertIn("set -o pipefail", command)
+        self.assertIn("-m qa.engine_contracts.product_tests", command)
+        # A file or name filter would leave newly added checks outside the guard.
+        self.assertIn("-- discover -s tests -v 2>&1", command)
+        self.assertIn('--evidence "$RUNNER_TEMP/product-discovery-audit.json"', command)
+        self.assertIn("${{ runner.temp }}/product-discovery-audit.json", job)
+
     def test_native_hangul_adapter_runs_before_tag_installation(self):
         workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
         job = workflow.split("  native-hangul:\n", 1)[1].split("\n  hub-sqlite:", 1)[0]

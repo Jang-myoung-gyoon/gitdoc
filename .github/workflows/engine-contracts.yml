@@ -16,6 +16,7 @@ on:
       - '.github/actions/macos-hangul-worker/**'
       - '.github/scripts/install_converter_packages.sh'
       - 'qa/engine_contracts/**'
+      - 'qa/perf/*.py'
       - 'requirements*.txt'
       - 'src/gitdoc/**'
       - 'engines/**'
@@ -37,6 +38,7 @@ on:
       - '.github/actions/macos-hangul-worker/**'
       - '.github/scripts/install_converter_packages.sh'
       - 'qa/engine_contracts/**'
+      - 'qa/perf/*.py'
       - 'requirements*.txt'
       - 'src/gitdoc/**'
       - 'engines/**'
@@ -329,3 +331,30 @@ jobs:
         with:
           name: hub-sqlite-contract
           path: ${{ runner.temp }}/hub-sqlite-contract.log
+
+  product-guard:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt -r requirements-mcp.txt
+      # The suite jobs select files by name. This job collects every product check,
+      # so a new test cannot reach an engine without being reported.
+      - name: Run every Python product check without external engines
+        run: |
+          set -o pipefail
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$RUNNER_TEMP/product-discovery-audit.json" \
+            -- discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/product-discovery.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-discovery-guard
+          path: |
+            ${{ runner.temp }}/product-discovery-audit.json
+            ${{ runner.temp }}/product-discovery.log
