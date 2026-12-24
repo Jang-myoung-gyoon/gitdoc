@@ -433,6 +433,9 @@ impl Editor {
             return None;
         }
         self.docx_selection.break_pending = true;
+        if crate::bridge::tracing() && self.hangul_enter_started.is_none() {
+            self.hangul_enter_started = Some(std::time::Instant::now());
+        }
         Some(self.request(ctx, "hangul_text_break", json!({"digest": self.edit_digest})))
     }
 
@@ -471,9 +474,21 @@ impl Editor {
                 });
             }
         }
+        let paragraph_enter = if hangul && self.engine_ready()
+            && self.pending_insertion.is_none() && self.text_drag.is_none()
+        {
+            ctx.input(|input| input.events.iter().position(is_paragraph_key))
+        } else {
+            None
+        };
         if editing && self.engine_ready() {
             let deferred = ctx.input_mut(|input| {
-                let start = break_after_composition(&input.events)?;
+                // The next syllable may already be in this frame. Only IME
+                // events through this Enter belong to the paragraph being split.
+                let before_break = paragraph_enter.map_or(input.events.as_slice(), |index| {
+                    &input.events[..=index]
+                });
+                let start = break_after_composition(before_break)?;
                 let mut index = 0;
                 input.events.retain(|event| {
                     let defer = index >= start && is_edit_input(event);
@@ -510,26 +525,21 @@ impl Editor {
                 });
             });
         }
-        if hangul && self.engine_ready() && self.doc_keys_available(ctx)
-            && self.pending_insertion.is_none() && self.text_drag.is_none()
+        if let Some(index) = paragraph_enter
+            && self.doc_keys_available_before(ctx, Some(index))
         {
             // Take Enter before the text widget, which would insert `hp:lineBreak`.
             // Input after it waits for the caret in the new paragraph.
             ctx.input_mut(|input| {
-                let mut taken = false;
-                input.events.retain(|event| {
-                    if taken {
-                        if is_edit_input(event) {
-                            self.docx_selection.break_input.push(event.clone());
-                            return false;
-                        }
-                        return true;
-                    }
-                    taken = is_paragraph_key(event);
-                    !taken
-                });
-                self.docx_selection.hangul_break = taken;
+                input.events.remove(index);
+                self.docx_selection.break_input.extend(
+                    input.events.extract_if(index.., |event| is_edit_input(event)),
+                );
             });
+            self.docx_selection.hangul_break = true;
+            if crate::bridge::tracing() && self.hangul_enter_started.is_none() {
+                self.hangul_enter_started = Some(std::time::Instant::now());
+            }
         }
     }
 

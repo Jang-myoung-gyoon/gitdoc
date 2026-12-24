@@ -27,6 +27,8 @@ struct Body {
 struct Display {
     input: Input,
     texture: TextureHandle,
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    generation: u64,
     body: HashMap<u64, Body>,
     composition_rects: Vec<[f32; 4]>,
 }
@@ -194,6 +196,12 @@ impl NativeInputFrame {
         self.trace.take()
     }
 
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    pub(super) fn draft_generation(&self, texture: TextureId) -> Option<u64> {
+        self.display.as_ref().filter(|display| display.texture.id() == texture)
+            .map(|display| display.generation)
+    }
+
     pub(super) fn focus_left_page(&self, edit: &Text) -> bool {
         self.focus_left_page && self.requested.as_ref().is_some_and(|input| {
             input.target == edit.target && input.text == edit.value
@@ -213,10 +221,10 @@ impl NativeInputFrame {
         elapsed: Option<f64>,
         reveal: bool,
         paragraph_marks: bool,
-    ) {
-        let Some(range) = edit.rendered_range else {
-            return;
-        };
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        evidence: Option<(&crate::hangul_display_qa::FramePaint, u64, usize)>,
+    ) -> Option<Rect> {
+        let range = edit.rendered_range?;
         // The widget may have changed the input after this frame's texture was
         // chosen. Use the geometry of the raster actually painted this frame.
         let displayed = self.display.as_ref().filter(|display| {
@@ -266,7 +274,8 @@ impl NativeInputFrame {
                 }
             }
         }
-        if edit.history.composing() {
+        let composing = edit.history.composing();
+        if composing {
             if let Some(display) = displayed
                 && display.input.composition.is_some()
                 && display.input.text == edit.value
@@ -279,12 +288,27 @@ impl NativeInputFrame {
                     );
                 }
             }
+        }
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        let shape_start = evidence.map(|_| crate::hangul_display_qa::shape_boundary(&painter));
+        if composing {
             if let (Some(rect), Some(elapsed)) = (caret, elapsed) {
                 text_selection::visuals::paint_text_cursor(ui, &painter, rect, elapsed);
             }
         } else {
             docx_selection::Row::paint(rows, ui, &painter, canvas, range, elapsed, Some(texture));
         }
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        if let (Some((evidence, epoch, slot)), Some(start)) = (evidence, shape_start)
+            && crate::hangul_display_qa::has_visible_shape(&painter, start)
+        {
+            // Geometry may come from the committed object even when the
+            // texture came from a draft. Preserve that provenance separately.
+            let draft = displayed.filter(|_| geometry.is_some()).map_or(0, |frame| frame.generation);
+            let source = crate::hangul_display_qa::body_revision(epoch, draft);
+            evidence.cursor(source, slot, range, composing);
+        }
+        elapsed.filter(|_| range.is_empty()).and(caret)
     }
 }
 
@@ -464,6 +488,8 @@ impl Editor {
         state.display = Some(Display {
             input,
             texture,
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            generation: state.generation,
             body,
             composition_rects,
         });
