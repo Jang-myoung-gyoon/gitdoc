@@ -13,6 +13,7 @@ from editing import editable_office_blocks
 from extract import matches_format
 from test_legacy_word_tables import binary_fixture, sample
 import store
+from qa.engine_contracts.document_repository import document_repository
 
 
 class LegacyObjectModelTests(unittest.TestCase):
@@ -57,7 +58,9 @@ class LegacyObjectModelTests(unittest.TestCase):
             verify_word_shapes(after, data)
 
 
-class LegacyObjectBridgeTests(unittest.TestCase):
+class LegacyObjectBridgeChecks:
+    """Run by qa/engine_contracts/office_regressions on real LibreOffice, outside the product guard."""
+
     def test_picture_and_shape_edits_survive_native_doc_save_and_reopen(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -73,8 +76,7 @@ class LegacyObjectBridgeTests(unittest.TestCase):
             original.write_bytes(initial)
             session = CanvasSession()
             self.addCleanup(session.close)
-            with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"), document_repository():
                 doc = register(str(original), "Synthetic DOC pictures and shapes")
                 with store.database(readonly=True) as db:
                     base = store.find_document(db, doc)["current_id"]

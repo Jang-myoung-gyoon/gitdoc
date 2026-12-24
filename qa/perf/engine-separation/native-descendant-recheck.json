@@ -1,0 +1,434 @@
+{
+  "platform": "macOS 27.2.1 arm64",
+  "python": "3.12.14",
+  "base": "d2ec5088f3c9a54f79a941e61147dabe5be8bc63",
+  "failed_candidate": "cb050192176f89c9d2be3235f217b2a13b8d70f5",
+  "independent_stdin_replay": {
+    "sqlite": {
+      "runner_exit": 1,
+      "synthetic_sqlite_file_created": false,
+      "audit": {
+        "command_exit": 1,
+        "guard_active": true,
+        "blocked_attempts": 1,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 37562
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 37572
+          },
+          {
+            "event": "blocked",
+            "kind": "uninspected-native-launcher",
+            "pid": 37572,
+            "program": "xargs"
+          }
+        ]
+      }
+    },
+    "converter": {
+      "runner_exit": 1,
+      "synthetic_sqlite_file_created": false,
+      "audit": {
+        "command_exit": 1,
+        "guard_active": true,
+        "blocked_attempts": 1,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 37588
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 37596
+          },
+          {
+            "event": "blocked",
+            "kind": "uninspected-native-launcher",
+            "pid": 37596,
+            "program": "xargs"
+          }
+        ]
+      }
+    }
+  },
+  "full_product": {
+    "summary": [
+      "Ran 437 tests in 146.814s",
+      "FAILED (errors=21, skipped=17)",
+      "GitDoc product guard active=True blocked_attempts=0"
+    ],
+    "failures": [
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+      "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+      "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+      "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+      "ERROR: setUpClass (test_document_objects.WordDocumentObjectTests)",
+      "ERROR: test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+      "ERROR: test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+      "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+      "ERROR: setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+      "ERROR: setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+      "ERROR: test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+      "ERROR: test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+      "ERROR: test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+      "ERROR: test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+      "ERROR: test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+      "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+      "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')"
+    ],
+    "sandbox_exit_71": 21,
+    "audit": {
+      "unittest_exit": 1,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events_by_kind": {
+        "active/python-audit": 10,
+        "approved/soffice": 55,
+        "approved/sandbox-exec": 65,
+        "approved/nm": 1,
+        "approved/otool": 1,
+        "approved/gitdoc-pdf": 136,
+        "approved/git": 25,
+        "approved/bash": 49,
+        "approved/true": 5,
+        "approved/uname": 1,
+        "approved/file": 1,
+        "approved/textutil": 1,
+        "approved/pdftoppm": 5
+      }
+    }
+  },
+  "product_targeted": {
+    "summary": [
+      "Ran 73 tests in 37.701s",
+      "OK (skipped=1)",
+      "GitDoc product guard active=True blocked_attempts=0"
+    ],
+    "failures": [],
+    "sandbox_exit_71": 0,
+    "audit": {
+      "unittest_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events_by_kind": {
+        "active/python-audit": 4,
+        "approved/git": 19,
+        "approved/bash": 49,
+        "approved/true": 1,
+        "approved/sandbox-exec": 1,
+        "approved/nm": 1,
+        "approved/otool": 1,
+        "approved/gitdoc-pdf": 67,
+        "approved/uname": 1,
+        "approved/file": 1
+      }
+    }
+  },
+  "release": {
+    "summary": [
+      "Ran 21 tests in 5.251s",
+      "OK",
+      "GitDoc product guard active=True blocked_attempts=0"
+    ],
+    "failures": [],
+    "sandbox_exit_71": 0
+  },
+  "release_desktop": {
+    "summary": [
+      "Ran 64 tests in 2.349s",
+      "OK",
+      "GitDoc product guard active=True blocked_attempts=0"
+    ],
+    "failures": [],
+    "sandbox_exit_71": 0,
+    "audit": {
+      "unittest_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events_by_kind": {
+        "active/python-audit": 8,
+        "approved/uname": 3,
+        "approved/file": 3
+      }
+    }
+  },
+  "wsgi": {
+    "summary": [
+      "GitDoc product guard active=True blocked_attempts=0"
+    ],
+    "failures": [],
+    "sandbox_exit_71": 0,
+    "audit": {
+      "command_exit": 0,
+      "guard_active": true,
+      "blocked_attempts": 0,
+      "events_by_kind": {
+        "active/python-audit": 2
+      }
+    },
+    "replayed_requests": 62
+  },
+  "isolated_sqlite_and_guard_probes": {
+    "summary": [
+      "Ran 17 tests in 7.374s",
+      "OK"
+    ],
+    "failures": [],
+    "sandbox_exit_71": 0,
+    "sqlite_reference": "SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9",
+    "sqlite_cases": [
+      {
+        "case": "review_commit",
+        "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+        "inputs": {
+          "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+          "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+          "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+        },
+        "result": "agreed"
+      },
+      {
+        "case": "write_rollback",
+        "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+        "inputs": {
+          "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+          "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+          "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+        },
+        "result": "agreed"
+      },
+      {
+        "case": "head_race",
+        "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+        "inputs": {
+          "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+          "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+          "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+        },
+        "result": "agreed"
+      },
+      {
+        "case": "invalid_status",
+        "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+        "inputs": {
+          "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+          "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+          "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+        },
+        "result": "agreed"
+      },
+      {
+        "case": "duplicate_number",
+        "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+        "inputs": {
+          "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+          "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+          "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+        },
+        "result": "agreed"
+      },
+      {
+        "case": "missing_parent",
+        "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+        "inputs": {
+          "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+          "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+          "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+        },
+        "result": "agreed"
+      },
+      {
+        "case": "history_and_lookup",
+        "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4",
+        "inputs": {
+          "original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07",
+          "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c",
+          "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"
+        },
+        "result": "agreed"
+      }
+    ]
+  },
+  "isolated_rhwp": {
+    "status": "setup failed",
+    "reason": "Official pinned release archive unavailable"
+  },
+  "local_origin_main": "7f7df7726dc4ca6e6af4636beef5c4062f264afb",
+  "merge_base": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+  "synthetic_package_smoke": [
+    "entry points delegate to src/gitdoc/entrypoints; web resources and 29 MCP tools load",
+    "imported 126 engine modules",
+    "Installed package check observed zero SQLite or rhwp attempts"
+  ],
+  "isolated_sqlite_timing": {
+    "measurement": "Process start through exit. Each reference case creates its own synthetic database. Nearest rank.",
+    "p50_seconds": 0.13831116700021084,
+    "p95_seconds": 0.1487213750006049,
+    "samples": [
+      {
+        "trial": 1,
+        "seconds": 0.13831116700021084,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      },
+      {
+        "trial": 2,
+        "seconds": 0.1240700830003334,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      },
+      {
+        "trial": 3,
+        "seconds": 0.12858266699913656,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      },
+      {
+        "trial": 4,
+        "seconds": 0.13132795799901942,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      },
+      {
+        "trial": 5,
+        "seconds": 0.13991129100031685,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      },
+      {
+        "trial": 6,
+        "seconds": 0.1487213750006049,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      },
+      {
+        "trial": 7,
+        "seconds": 0.13777995800046483,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      },
+      {
+        "trial": 8,
+        "seconds": 0.13979837499937275,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      },
+      {
+        "trial": 9,
+        "seconds": 0.1446787500008213,
+        "exit": 0,
+        "cases": [
+          "review_commit",
+          "write_rollback",
+          "head_race",
+          "invalid_status",
+          "duplicate_number",
+          "missing_parent",
+          "history_and_lookup"
+        ]
+      }
+    ]
+  },
+  "native_product": {
+    "summary": [
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 139 passed; 0 failed; 24 ignored; 0 measured; 3 filtered out; finished in 21.12s"
+    ],
+    "audit": {
+      "native_linkage_checked": [
+        "gitdoc_pdf-961a3b524692049a",
+        "gitdoc_desktop-d64ffa3bcd2ef3b0"
+      ],
+      "blocked_attempts": 0,
+      "events": []
+    }
+  },
+  "native_updates": {
+    "summary": [
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 163 filtered out; finished in 0.03s"
+    ],
+    "audit": {
+      "native_linkage_checked": [
+        "gitdoc_desktop-d64ffa3bcd2ef3b0"
+      ],
+      "blocked_attempts": 0,
+      "events": []
+    }
+  }
+}

@@ -2,7 +2,6 @@
 
 import ast
 import hashlib
-import tempfile
 import unittest
 from importlib.util import resolve_name
 from pathlib import Path
@@ -156,31 +155,21 @@ class RevisionBoundaryTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_repository_ports_share_stale_base_and_approval_contract(self):
-        from gitdoc.adapters.storage import sqlite_repository
         from gitdoc.application.use_cases.revisions import register_initial
+        from qa.engine_contracts.memory_revisions import MemoryRevisions
+        from qa.engine_contracts.sqlite_cases import upload
 
-        def upload(data):
-            return "test.docx", "docx", len(data), hashlib.sha256(data).hexdigest(), "", data.decode(), data
-
-        fake = Revisions()
-        fake.policy = False
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.object(sqlite_repository, "DATABASE", Path(directory) / "contract.sqlite3"))
-        sqlite_repository.initialize()
-        with sqlite_repository.revision_transaction(write=True) as repo:
+        fake = MemoryRevisions()
+        with fake.transaction(write=True) as repo:
             self.assertEqual(register_initial(repo, "Synthetic", upload(b"old")), (1, 1))
-
-        for transaction in (fake.transaction, sqlite_repository.revision_transaction):
-            with self.subTest(transaction=transaction):
-                updated = upload(b"new")
-                version = propose(transaction, 1, "main", 1, updated, "contract", use_workspace_policy=True)
-                self.assertEqual(version, 2)
-                with self.assertRaisesRegex(ValueError, "확정본이 변경"):
-                    propose(transaction, 1, "main", 1, updated, "stale")
-                with transaction() as repo:
-                    self.assertIsNone(repo.branch(1, "missing"))
-                    self.assertEqual(repo.version(1, 1, content=True)["content"], b"old")
-                    self.assertEqual(repo.branch(1, "main")["head_id"], version)
+        version = propose(fake.transaction, 1, "main", 1, upload(b"new"), "contract", use_workspace_policy=True)
+        self.assertEqual(version, 2)
+        with self.assertRaisesRegex(ValueError, "확정본이 변경"):
+            propose(fake.transaction, 1, "main", 1, upload(b"new"), "stale")
+        with fake.transaction() as repo:
+            self.assertIsNone(repo.branch(1, "missing"))
+            self.assertEqual(repo.version(1, 1, content=True)["content"], b"old")
+            self.assertEqual(repo.branch(1, "main")["head_id"], version)
 
     def test_editor_ports_share_workbook_paste_contract(self):
         from delimited import TABLE_NAME
@@ -202,9 +191,7 @@ class RevisionBoundaryTests(unittest.TestCase):
                 self.assertEqual(editor.mode("csv"), "cell")
                 self.assertEqual(editor.edit("csv", original, paste, None, worksheet_pilot=False), (updated, None))
 
-    def test_history_and_comparison_contract_with_fake_and_sqlite(self):
-        from gitdoc.adapters.storage import sqlite_repository as store
-
+    def test_history_and_comparison_contract_with_fake(self):
         class InMemoryHistory:
             def __init__(self):
                 self.rows = {
@@ -237,32 +224,20 @@ class RevisionBoundaryTests(unittest.TestCase):
                 rows = [self.rows[index] for index in range(branch["head_id"], 0, -1)]
                 return rows[offset:] if limit < 0 else rows[offset:offset + limit]
 
-        def upload(data):
-            return "D.tsv", "tsv", len(data), hashlib.sha256(data).hexdigest(), "", data.decode(), data
-
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.object(store, "DATABASE", Path(directory) / "history.sqlite3"))
-        store.initialize()
-        with store.database(write=True) as db:
-            document = store.create_document(db, "D", upload(b"A"))
-            store.append_version(db, store.find_branch(db, document, "main"), upload(b"A\nB"), "Add B")
-
-        with store.revision_transaction(write=True) as sqlite:
-            for repo in (InMemoryHistory(), sqlite):
-                with self.subTest(repository=type(repo).__name__):
-                    main = repo.branch(1, "main")
-                    self.assertEqual([v["id"] for v in read_history(repo, main)], [2, 1])
-                    self.assertEqual([v["id"] for v in read_history(repo, main, 1, 1)], [1])
-                    self.assertEqual(read_content(repo, 1, 1), b"A")
-                    self.assertIsNone(read_content(repo, 2, 1))
-                    before, after = compare_versions(repo, 1, 1, 2)
-                    self.assertEqual(compare_text(before["extracted"], after["extracted"]),
-                                     (["@@ -1 +1,2 @@", " A", "+B"], False))
-                    with self.assertRaisesRegex(MissingEntity, "비교 버전"):
-                        compare_versions(repo, 1, 1, 99)
-                    create_branch(repo, 1, "draft", 1)
-                    self.assertEqual(repo.branch(1, "draft")["head_id"], 1)
-                    self.assertEqual(repo.branch(1, "main")["head_id"], 2)
+        repo = InMemoryHistory()
+        main = repo.branch(1, "main")
+        self.assertEqual([v["id"] for v in read_history(repo, main)], [2, 1])
+        self.assertEqual([v["id"] for v in read_history(repo, main, 1, 1)], [1])
+        self.assertEqual(read_content(repo, 1, 1), b"A")
+        self.assertIsNone(read_content(repo, 2, 1))
+        before, after = compare_versions(repo, 1, 1, 2)
+        self.assertEqual(compare_text(before["extracted"], after["extracted"]),
+                         (["@@ -1 +1,2 @@", " A", "+B"], False))
+        with self.assertRaisesRegex(MissingEntity, "비교 버전"):
+            compare_versions(repo, 1, 1, 99)
+        create_branch(repo, 1, "draft", 1)
+        self.assertEqual(repo.branch(1, "draft")["head_id"], 1)
+        self.assertEqual(repo.branch(1, "main")["head_id"], 2)
 
 
 if __name__ == "__main__":

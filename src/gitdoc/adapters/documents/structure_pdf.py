@@ -151,24 +151,28 @@ def _worker():
         if sys.platform.startswith("linux"):
             restrict(resource.RLIMIT_AS, 768 * 1024 * 1024)
 
+    sys.stdout.buffer.write(decode(sys.stdin.buffer.read(MAX_SOURCE + 1)))
+
+
+def decode(data):
+    """Return the decoder's wire response. The isolated child runs this after applying its limits."""
     out = Collector({})
     try:
-        data = sys.stdin.buffer.read(MAX_SOURCE + 1)
         if len(data) > MAX_SOURCE:
             raise ExtractionLimit("PDF exceeds the source byte limit.")
         _read_pdf(data, out)
     except ExtractionLimit as error:
-        sys.stdout.buffer.write(encoded({"limit": str(error)}))
-        return
+        return encoded({"limit": str(error)})
     result = out.result
-    sys.stdout.buffer.write(encoded({
+    return encoded({
         "blocks": [vars(block) for block in result.blocks],
         "assets": {key: [mime, base64.b64encode(asset).decode("ascii")]
                    for key, (mime, asset) in result.assets.items()},
-    }))
+    })
 
 
-def read_pdf(data, out):
+def run_decoder(data):
+    """Run the native PDF decoder in a bounded child process and return its wire response."""
     script = ("import sys; sys.path.insert(0, sys.argv[1]); import gitdoc_src; "
               "from gitdoc.adapters.documents.structure_pdf import _worker; _worker()")
     try:
@@ -179,7 +183,11 @@ def read_pdf(data, out):
         raise ExtractionLimit("PDF decoding exceeded the time limit.") from error
     except subprocess.CalledProcessError as error:
         raise ValueError("PDF decoder could not read the source.") from error
-    response = json.loads(result.stdout)
+    return result.stdout
+
+
+def read_pdf(data, out):
+    response = json.loads(run_decoder(data))
     if "limit" in response:
         raise ExtractionLimit(response["limit"])
     out.result.blocks.extend(Block(**block) for block in response["blocks"])

@@ -10,11 +10,13 @@ HWP and HWPX paragraph-break cases are selected by case ID and use guest rhwp
 to reconstruct their inputs when needed. The HWP CLI case stages its conversion
 input so export and extraction run during case execution.
 PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
-DOCX cases need the staged candidate gitdoc-pdf helper.
-Explicit Hangul case IDs select paired HWP/HWPX inputs using the candidate rhwp helper.
+The DOCX browser preflight needs the staged candidate gitdoc-pdf helper.
+The native DOCX recipe also uses that helper when it is available.
+Hangul Enter case IDs select paired HWP/HWPX inputs and need the candidate rhwp helper.
 """
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -81,10 +83,12 @@ def requested_cases(request):
         if isinstance(entry, dict):
             entry = entry.get("id", entry.get("case_id"))
         if isinstance(entry, str):
-            # Retry lists may append a reason after a colon, a middle dot or a spaced em dash.
-            case_id = re.split(r"[:·]|\s+—\s+", entry, maxsplit=1)[0].strip()
-            if case_id:
-                ids.add(case_id)
+            # Retry lists may group case IDs and append a failure report after a colon,
+            # a middle dot, a spaced em dash or a spaced bar.
+            prefix = re.split(r"[:·]|\s+[—|]\s+", entry, maxsplit=1)[0].strip()
+            group = [item.strip() for item in prefix.split(",")]
+            if all(group):
+                ids.update(group)
                 continue
         raise ValueError("Expected a case ID for each requested case")
     return ids
@@ -152,38 +156,48 @@ def guest_executable(job, name, *overrides):
 
 
 def prepare_docx(job, receipt, pending):
+    browser = BROWSER in pending.values()
     helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
-    if not helper:
-        raise ValueError("The DOCX fixtures require the staged candidate gitdoc-pdf helper")
     launch_environment = dict(receipt.get("launch_environment", {}))
     launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
-    launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
-    if BROWSER in pending.values():
+    layout_helper = None
+    if helper:
+        layout_helper = {"path": helper, "sha256": sha256(Path(helper).read_bytes()).hexdigest()}
+        launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
+    if browser:
+        if not helper:
+            raise ValueError("The DOCX browser preflight requires the staged candidate gitdoc-pdf helper")
         web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
         if web:
             launch_environment["DOCVERS_AXUM_BIN"] = web
-
-    trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
-    os.environ.update(DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
+        trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
+        os.environ.update(DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
 
     import store
 
-    fixtures = job_path(job, "inputs/docx-insert-reflow")
-    fixtures.mkdir(parents=True, exist_ok=True)
     store.initialize()
-    prepared = prepare_docx_cases(job, fixtures, pending.values())
-    receipt["cases"].update({case: prepared[recipe] for case, recipe in pending.items()})
+    prepared = prepare_docx_cases(job, job_path, pending.values())
+    receipt["cases"].update({case: dict(prepared[recipe], case_id=case, status="prepared",
+                                        docx_layout_helper=layout_helper)
+                             for case, recipe in pending.items()})
     receipt["launch_environment"] = launch_environment
 
 
+def configure_rhwp(job):
+    helper = guest_executable(job, "rhwp", "DOCVERS_RHWP")
+    if helper:
+        os.environ["DOCVERS_RHWP"] = helper
+    return helper
+
+
 def prepare_hangul_break(job, receipt, pending):
-    converter = guest_executable(job, "rhwp", "DOCVERS_RHWP")
+    converter = configure_rhwp(job)
     if not converter:
         raise ValueError("The Hangul fixtures require the staged candidate rhwp helper")
     launch_environment = dict(receipt.get("launch_environment", {}), DOCVERS_RHWP=converter)
     launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
     trace = job_path(job, "evidence/hangul-paragraph-break-preparation.jsonl")
-    os.environ.update(DOCVERS_RHWP=converter, GITDOC_RENDER_TRACE=str(trace))
+    os.environ["GITDOC_RENDER_TRACE"] = str(trace)
 
     import store
 
@@ -280,15 +294,17 @@ def prepare(job, request, candidate):
         update_workspace(receipt, database)
         receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
         write_receipt(manifest, receipt)
+    native_docx = {case: recipe for case, recipe in pending.items() if recipe == NATIVE}
+    if native_docx:
+        prepare_docx(job, receipt, native_docx)
+        update_workspace(receipt, database)
+        write_receipt(manifest, receipt)
     if hangul:
         store.initialize()
         update_workspace(receipt, database)
         receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
-        rhwp = guest_executable(job, "rhwp", "DOCVERS_RHWP")
-        if rhwp:
-            os.environ["DOCVERS_RHWP"] = rhwp
         for case in hangul:
-            receipt["cases"][case] = prepare_hangul_case(store, job, job_path, case, rhwp)
+            receipt["cases"][case] = prepare_hangul_case(store, job, job_path, case, lambda: configure_rhwp(job))
             write_receipt(manifest, receipt)
     if readers:
         # The native DOC reader cases register their own files in the guest app; only the schema is needed here.
@@ -299,8 +315,9 @@ def prepare(job, request, candidate):
         update_workspace(receipt, database)
         receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
         write_receipt(manifest, receipt)
-    if pending:
-        prepare_docx(job, receipt, pending)
+    browser_docx = {case: recipe for case, recipe in pending.items() if recipe == BROWSER}
+    if browser_docx:
+        prepare_docx(job, receipt, browser_docx)
         update_workspace(receipt, database)
         write_receipt(manifest, receipt)
     if pending_break:

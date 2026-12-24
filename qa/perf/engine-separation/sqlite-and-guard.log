@@ -1,0 +1,21 @@
+SQLite 3.53.1 2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9
+test_declared_cases (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_declared_cases) ... {"case": "review_commit", "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4", "inputs": {"original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07", "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c", "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"}, "result": "agreed"}
+{"case": "write_rollback", "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4", "inputs": {"original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07", "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c", "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"}, "result": "agreed"}
+{"case": "head_race", "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4", "inputs": {"original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07", "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c", "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"}, "result": "agreed"}
+{"case": "invalid_status", "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4", "inputs": {"original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07", "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c", "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"}, "result": "agreed"}
+{"case": "duplicate_number", "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4", "inputs": {"original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07", "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c", "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"}, "result": "agreed"}
+{"case": "missing_parent", "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4", "inputs": {"original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07", "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c", "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"}, "result": "agreed"}
+{"case": "history_and_lookup", "schema_sha256": "722245cd31569cbbcf95c849d1cd9e35a1707f9e0cf2b4acab79e4811e3423c4", "inputs": {"original": "1b82c86b3fb2fa18eecf57430cd803008b48e930c5abcb8b32f26b79cbc70a07", "updated": "5365c2e31e8e8aa66efa98689254d623827dd152f5179e0a99ede5bfbb4a695c", "contender": "d174c6bdbe134c3f484397a62ac6d06459da514966b8a42849deecd7295ca323"}, "result": "agreed"}
+ok
+test_mutated_expectation_fails_against_real_sqlite (qa.engine_contracts.test_sqlite.SQLiteContractTests.test_mutated_expectation_fails_against_real_sqlite) ... ok
+test_allows_non_engine_operations (qa.engine_contracts.test_product_guard.ProductGuardTests.test_allows_non_engine_operations) ... ok
+test_blocks_engine_alias_resolved_from_child_path (qa.engine_contracts.test_product_guard.ProductGuardTests.test_blocks_engine_alias_resolved_from_child_path) ... ok
+test_detects_engine_boundaries (qa.engine_contracts.test_product_guard.ProductGuardTests.test_detects_engine_boundaries) ... ok
+test_outer_command_cannot_invoke_an_absolute_engine_path (qa.engine_contracts.test_product_guard.ProductGuardTests.test_outer_command_cannot_invoke_an_absolute_engine_path) ... ok
+test_runner_fails_even_when_the_test_catches_the_engine_attempt (qa.engine_contracts.test_product_guard.ProductGuardTests.test_runner_fails_even_when_the_test_catches_the_engine_attempt) ... ok
+test_shim_detects_engine_invoked_by_a_grandchild (qa.engine_contracts.test_product_guard.ProductGuardTests.test_shim_detects_engine_invoked_by_a_grandchild) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 2.238s
+
+OK

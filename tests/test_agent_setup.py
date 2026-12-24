@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import os
+from subprocess import CompletedProcess
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from desktop.agent_setup import AgentSetup, NAME, paths_for, skill_bytes, verify_server
+from qa.engine_contracts.product_tests import GUARD_ENVIRONMENT_KEYS
 from store import ROOT
 
 
@@ -22,10 +24,19 @@ class AgentSetupTests(unittest.IsolatedAsyncioTestCase):
             path = Path(folder) / "readonly.sqlite3"
             sentence = {"server": [sys.executable, "-E", "-s", "-B", str(ROOT / "mcp_server.py"), "--read-only"],
                         "database": str(path)}
-            await verify_server(sentence)
+            def guarded_stdio(options):
+                # Keep the installer command intact and let the audit hook load in this test child.
+                self.assertEqual(options.args[:2], ["-E", "-s"])
+                guard = {key: os.environ[key] for key in GUARD_ENVIRONMENT_KEYS if key in os.environ}
+                settings = StdioServerParameters(command=options.command, args=options.args[1:],
+                                                 env={**options.env, **guard})
+                return stdio_client(settings)
+
+            with patch("mcp.client.stdio.stdio_client", side_effect=guarded_stdio):
+                await verify_server(sentence)
             settings = StdioServerParameters(command=sys.executable, args=sentence["server"][1:],
                                              env={"DOCVERS_DB": str(path)})
-            async with stdio_client(settings) as (rx, tx), ClientSession(rx, tx) as client:
+            async with guarded_stdio(settings) as (rx, tx), ClientSession(rx, tx) as client:
                 await client.initialize()
                 listed = await client.list_tools()
                 names = {tool.name for tool in listed.tools}
@@ -89,10 +100,18 @@ class AgentSetupTests(unittest.IsolatedAsyncioTestCase):
             installer = AgentSetup()
             with (patch("desktop.agent_setup.find_cli", return_value=sys.executable),
                   patch("store.DATABASE", database),
+                  patch("desktop.agent_setup.verify_server") as verify,
+                  patch("desktop.agent_setup.run_cli",
+                        return_value=CompletedProcess([sys.executable, "--version"], 0, stdout=b"claude fixture 1\n")) as cli,
                   patch("desktop.agent_setup.PREVIOUS_SKILL_DIGESTS", {hashlib.sha256(old).hexdigest()})):
                 plan = installer.preview("claude")
                 self.assertTrue(plan["registered"])
                 await asyncio.to_thread(installer.apply, "claude", plan["id"], True, "install")
+            self.assertTrue(cli.call_args_list)
+            for check in cli.call_args_list:
+                self.assertEqual(check.args[0], [sys.executable, "--version"])
+            self.assertEqual(verify.await_count, 1)
+            self.assertEqual(verify.call_args.args[0]["database"], str(database))
             self.assertEqual(manifest.read_bytes(), skill_bytes())
             self.assertEqual(config.read_bytes(), original_config)
 

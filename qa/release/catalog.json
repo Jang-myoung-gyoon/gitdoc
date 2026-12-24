@@ -793,7 +793,7 @@
         "tests/test_browser_scroll.cjs",
         "apps/desktop/native/src/screen.rs",
         "tests/test_layout_use_cases.py",
-        "tests/test_layout_native_entrypoints.py"
+        "qa/engine_contracts/hangul_native/test_layout_native_entrypoints.py"
       ],
       "backlog": {
         "owner": "ui",
@@ -1823,8 +1823,8 @@
         ]
       },
       "regression_sources": [
-        "tests/test_version_storage.py",
-        "tests/test_version_reader.py"
+        "qa/engine_contracts/compatibility/test_version_storage.py",
+        "qa/engine_contracts/compatibility/test_version_reader.py"
       ],
       "backlog": {
         "owner": "logic",
@@ -2416,13 +2416,19 @@
         "extract.py",
         "apps/desktop/native/src/presentation.rs",
         "apps/desktop/native/src/presentation/docx_selection.rs",
-        "tests/test_hangul_paragraph_break.py"
+        "tests/test_hangul_paragraph_break.py",
+        "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py",
+        "qa/vm/hangul_paragraph_cases.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["apps/desktop/native/src/presentation/workspace.rs", "tests/test_hangul_paragraph_break.py"],
+      "regression_sources": [
+        "apps/desktop/native/src/presentation/workspace.rs",
+        "tests/test_hangul_paragraph_break.py",
+        "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py"
+      ],
       "backlog": {
         "owner": "logic",
         "automation_task": "격리 합성 HWP·HWPX에서 Enter·Shift+Enter 입력, 실행 취소·다시 실행과 저장·재열기를 구동하고 문단 구조와 서식을 단언한다."
@@ -2613,7 +2619,7 @@
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {"bridge": ["hangul_page_preview"]},
-      "regression_sources": ["apps/desktop/native/src/presentation/hangul_pages.rs", "apps/desktop/native/src/presentation/workspace.rs", "tests/test_hangul_continuous_pages.py"],
+      "regression_sources": ["apps/desktop/native/src/presentation/hangul_pages.rs", "apps/desktop/native/src/presentation/workspace.rs", "qa/engine_contracts/hangul_regressions/test_hangul_continuous_pages.py"],
       "backlog": {
         "owner": "verification",
         "automation_task": "격리 설치본에서 실제 휠·트랙패드·스크롤바와 입력기를 조작해 두 페이지 동시 표시 및 저장·재열기를 확인한다."
@@ -2676,13 +2682,13 @@
       ],
       "expected_target": "대상 글자·크기·색 변경과 text_backend/format_backend = native-rhwp",
       "expected_unchanged_neighbor": "재열기 후 기존 줄바꿈과 글자별 서식, 다른 문단의 본문·제어, 대상 외 패키지 파트·HWP 스트림 보존. 아래 보호 줄과 후속 문단의 입력 전후 픽셀 차이 0",
-      "evidence": ["DMG 서명, 선택된 워커 경로와 종료 PID, 원본 SHA-256, 보호 영역 픽셀과 셀 재열기 결과", "tests/test_hangul_native_draft.py 및 tests/test_hangul_native_edits.py 결과", "native_hangul_input_draft_uses_one_canvas 및 기존 줄바꿈 전후 오프스크린 테스트", "native_hangul_resident_edits_to_submitted_canvas 화면", "native_frame timings·calls", "저장·재열기 결과"],
+      "evidence": ["DMG 서명, 선택된 워커 경로와 종료 PID, 원본 SHA-256, 보호 영역 픽셀과 셀 재열기 결과", "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py 및 tests/test_hangul_native_edits.py 결과", "native_hangul_input_draft_uses_one_canvas 및 기존 줄바꿈 전후 오프스크린 테스트", "native_hangul_resident_edits_to_submitted_canvas 화면", "native_frame timings·calls", "저장·재열기 결과"],
       "source_evidence": ["engines/hangul-native/src/main.rs", "engines/hangul-native/src/adapters/draft.rs", "engines/hangul-native/src/adapters/body_insert.rs", "desktop/hangul_native.py", "desktop/paged_editor.py", "apps/desktop/native/src/presentation/hangul_input_frame.rs", "packaging/macos.sh", ".github/workflows/release.yml"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {"bridge": ["deck_hangul_draft"]},
-      "regression_sources": ["tests/test_hangul_native_draft.py", "tests/test_hangul_native_edits.py", "tests/test_hangul_merge_preservation.py", "tests/test_layout_use_cases.py", "tests/test_layout_native_entrypoints.py", "apps/desktop/native/src/presentation/workspace.rs", "apps/desktop/native/vendor/winit/src/platform_impl/macos/korean_first_key.rs", "packaging/smoke-hangul.py"],
+      "regression_sources": ["qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py", "tests/test_hangul_native_edits.py", "tests/test_hangul_merge_preservation.py", "tests/test_layout_use_cases.py", "qa/engine_contracts/hangul_native/test_layout_native_entrypoints.py", "apps/desktop/native/src/presentation/workspace.rs", "apps/desktop/native/vendor/winit/src/platform_impl/macos/korean_first_key.rs", "packaging/smoke-hangul.py"],
       "backlog": {
         "owner": "logic",
         "automation_task": "빌드한 워커로 합성 4파일의 입력·크기·색 편집, 초안·확정 프레임과 저장·재열기를 계측하고 p50/p95/최대와 호출 수를 기록한다."
@@ -2723,6 +2729,7 @@
         "desktop/paged_editor.py",
         "apps/desktop/native/src/presentation/workspace.rs",
         "tests/test_hangul_text_edit_preservation.py",
+        "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py",
         ".github/workflows/release.yml"
       ],
       "automation": "manual",
@@ -2731,6 +2738,7 @@
       "coverage": {},
       "regression_sources": [
         "tests/test_hangul_text_edit_preservation.py",
+        "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py",
         "apps/desktop/native/src/presentation/workspace.rs"
       ],
       "backlog": {
@@ -2764,7 +2772,7 @@
       "required_targets": [],
       "coverage": {},
       "regression_sources": [
-        "tests/test_hangul_format.py",
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py",
         "apps/desktop/native/src/presentation/workspace.rs"
       ],
       "backlog": {
@@ -3080,7 +3088,8 @@
         "apps/desktop/native/src/presentation/table_clipboard.rs",
         "apps/desktop/native/src/presentation/workspace.rs",
         "desktop/table_clipboard.py",
-        "tests/test_hangul_table_clipboard.py"
+        "tests/test_hangul_table_clipboard.py",
+        "qa/engine_contracts/hangul_regressions/test_hangul_clipboard_roundtrip.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -3121,7 +3130,7 @@
       "source_evidence": [
         "apps/desktop/native/src/presentation/shape_tools.rs",
         "desktop/document_objects.py",
-        "tests/test_hangul_native_draft.py"
+        "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py"
       ],
       "automation": "manual",
       "current_execution": "unverified",
@@ -3215,7 +3224,7 @@
       "required_targets": [],
       "coverage": {},
       "regression_sources": [
-        "tests/test_hangul_table_cells.py"
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py"
       ],
       "backlog": {
         "owner": "ui",
@@ -3258,7 +3267,7 @@
       "required_targets": [],
       "coverage": {},
       "regression_sources": [
-        "tests/test_hangul_table_cells.py"
+        "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py"
       ],
       "backlog": {
         "owner": "ui",

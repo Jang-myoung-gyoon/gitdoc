@@ -12,6 +12,8 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from pypdfium2 import PdfDocument, raw
 
 import store
+from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.pdf_raster import pdftoppm_double
 from desktop.bridge import edit, edit_pdf_contents
 from mcp_server import get_preview_info, register_document, render_document_page
 from pdf_text_edit import pdf_text_targets, recolor_pdf_text, recolor_pdf_text_range, replace_pdf_text
@@ -55,9 +57,15 @@ def rendered(data):
 
 
 class PdfTextEditTests(unittest.TestCase):
+    def setUp(self):
+        self.prepare_raster()
+
+    def prepare_raster(self):
+        # qa/engine_contracts/office_regressions overrides this to render with Poppler.
+        self.enterContext(pdftoppm_double())
+
     def test_recolor_middle_of_second_duplicate_and_reopen_draft(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):
-            store.initialize()
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"), document_repository():
             store.set_desktop_review(True)
             original = sample()
             path = Path(folder)/"source.pdf"
@@ -182,8 +190,7 @@ class PdfTextEditTests(unittest.TestCase):
                 recolor_pdf_text_range(data, 1, 0, "Alpha original", "#1976D2", 2, 4)
 
     def test_same_text_separate_objects_with_original_format_draft_and_render(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):
-            store.initialize()
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"), document_repository():
             store.set_desktop_review(True)
             path = Path(folder)/"source.pdf"
             original = sample()
@@ -213,8 +220,7 @@ class PdfTextEditTests(unittest.TestCase):
             self.assertEqual(png.to_image_content().mimeType, "image/png")
 
     def test_recolor_through_desktop_bridge_preserves_text_and_the_original_version(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):
-            store.initialize()
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"), document_repository():
             store.set_desktop_review(True)
             original = sample()
             path = Path(folder)/"source.pdf"
@@ -281,8 +287,7 @@ class PdfTextEditTests(unittest.TestCase):
             recolor_pdf_text(encrypted.getvalue(), 1, 0, "Alpha original", "#0Ac459")
 
     def test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"):
-            store.initialize()
+        with tempfile.TemporaryDirectory() as folder, patch.object(store, "DATABASE", Path(folder)/"qa.sqlite3"), document_repository():
             store.set_desktop_review(True)
             path = Path(folder)/"source.pdf"
             original = sample((("Alpha original", 30, 170), ("Keep middle line", 30, 145),

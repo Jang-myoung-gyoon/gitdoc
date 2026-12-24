@@ -1,13 +1,11 @@
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, nullcontext
 from unittest.mock import patch
 
 from pypdf import PdfReader, PdfWriter
@@ -20,6 +18,7 @@ from pypdf.generic import (
 from pypdfium2 import PdfDocument
 
 from editing import edit_pdf, read_pdf_notes
+from qa.engine_contracts.document_repository import document_repository
 from desktop.pdf_exports import annotation_summary, embedded_image_png, plain_text
 from pdf_edit import extract_pdf_pages
 from pdf_text_edit import render
@@ -69,9 +68,7 @@ class PdfExtractionTests(unittest.TestCase):
         from app import app
         from browser_viewer import WORKSPACE_PREFIX
         from mcp_server import export_document
-        import store
-
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, document_repository():
             folder = Path(directory)
             source, moved, subset = (folder / name for name in
                                      ("fixture.pdf", "moved.pdf", "subset.pdf"))
@@ -83,7 +80,7 @@ class PdfExtractionTests(unittest.TestCase):
                           "fields": {"operation": "move", "page": 4, "destination": 1}}),
                 ("save", {"doc": 1, "version": 2, "format": "pdf", "path": str(moved)}),
                 ("save_pdf_pages", {"doc": 1, "version": 2, "pages": [3, 1], "path": str(subset)}),
-            ])
+            ], existing_repository=True)
             self.assertEqual(len(replies), 4)
             self.assertTrue(all("result" in reply for reply in replies), replies)
             self.assertEqual(replies[-1]["result"], 2)
@@ -95,8 +92,7 @@ class PdfExtractionTests(unittest.TestCase):
                 self.assertEqual([page.mediabox.width for page in PdfReader(io.BytesIO(file_data)).pages],
                                  expected)
 
-            with patch.object(store, "DATABASE", folder / "qa.sqlite3"), \
-                    patch("preview.CACHE", folder / "previews"), app.test_client() as client:
+            with patch("preview.CACHE", folder / "previews"), app.test_client() as client:
                 for version, expected in ((1, data), (2, moved_data)):
                     path = f"{WORKSPACE_PREFIX}/documents/1/versions/{version}/preview/export.pdf"
                     with client.get(path) as response:
@@ -151,7 +147,7 @@ class PdfExtractionTests(unittest.TestCase):
     def test_separate_files_preserve_selected_pages_and_roll_back_on_collision(self):
         writer = mixed_pages()
         writer.add_annotation(3, Link(rect=(0, 0, 20, 30), target_page_index=1))
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, document_repository():
             folder = Path(directory)
             destination = folder / "output"
             destination.mkdir()
@@ -167,7 +163,7 @@ class PdfExtractionTests(unittest.TestCase):
                 (operation, dict(args, pages=[1, 3])),
                 (operation, dict(args, pages=[1, 4])),
                 (operation, dict(args, pages=[1, True])),
-            ])
+            ], existing_repository=True)
             self.assertIn("같은 이름", replies[1]["error"])
             self.assertIn("안전하게", replies[2]["error"])
             self.assertIn("페이지 번호", replies[3]["error"])
@@ -179,7 +175,7 @@ class PdfExtractionTests(unittest.TestCase):
                 ("detail", {"doc": 1}),
                 (operation, dict(args, pages=[3, 1, 3])),
                 ("detail", {"doc": 1}),
-            ])
+            ], existing_repository=True)
             self.assertEqual(replies[1], {"result": 2})
             self.assertEqual(replies[0], replies[2])
             self.assertEqual(sorted(file.name for file in destination.iterdir()), ["page-1.pdf", "page-3.pdf"])
@@ -359,13 +355,19 @@ def add_image(writer, color_space, pixels):
     return writer._add_object(image)
 
 
-def run_bridge(folder, messages):
-    run = subprocess.run([sys.executable, "-m", "desktop.bridge"], check=True, text=True,
-                         capture_output=True, timeout=45,
-                         env=dict(os.environ, DOCVERS_DB=str(folder / "qa.sqlite3")),
-                         input="".join(json.dumps({"op": op, "params": params}) + "\n"
-                                       for op, params in messages))
-    return [json.loads(line) for line in run.stdout.splitlines()]
+def run_bridge(folder, messages, *, existing_repository=False):
+    from desktop import bridge
+
+    requests = "".join(json.dumps({"op": op, "params": params}) + "\n" for op, params in messages)
+    repo_context = nullcontext() if existing_repository else document_repository()
+    with (repo_context, patch("preview.CACHE", folder / "previews"),
+          io.TextIOWrapper(io.BytesIO(requests.encode("utf-8"))) as stdin,
+          io.TextIOWrapper(io.BytesIO()) as stdout,
+          patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", stdout)):
+        bridge.main()
+        stdout.flush()
+        return [json.loads(line) for line in stdout.buffer.getvalue().splitlines()]
+
 
 
 class PdfEditTests(unittest.TestCase):

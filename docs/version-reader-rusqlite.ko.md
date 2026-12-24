@@ -5,7 +5,7 @@
 | 항목 | 상태 | 근거 |
 | --- | --- | --- |
 | 등록 기준 | `origin/main` 1e81bf3490ac1aebaf54530191e25a896808bb94 | 작업 트리 HEAD |
-| 저장 최적화(내용 주소 객체, zlib, 깊이 6 이하 델타, SHA-256 중복 제거, 구 인라인 BLOB 이관) | main에 반영됨 | `version_objects.py`, `store.py`의 `read_version_content`·`optimize_storage`, `tests/test_version_storage.py` |
+| 저장 최적화(내용 주소 객체, zlib, 깊이 6 이하 델타, SHA-256 중복 제거, 구 인라인 BLOB 이관) | main에 반영됨 | `version_objects.py`, `store.py`의 `read_version_content`·`optimize_storage`, `qa/engine_contracts/compatibility/test_version_storage.py` |
 | 후보 2046/01a233ce-c359-71f8-935f-6bae1eda1504의 개별 변경 | 확인 불가 | 저장소 코드·문서에 해당 ID가 없고 이 작업 환경에서 그래프 기록과 원격에 접근할 수 없음 |
 | 배포(릴리스·설치본) 반영 여부 | 확인 불가 | 릴리스 기록 조회 불가. 등록 기준 SHA는 배포 증거가 아님 |
 
@@ -40,8 +40,9 @@ Rust 목록은 별도 읽기 트랜잭션에서 실행된다. head가 같아도 
 ```sh
 cargo test --offline --locked --manifest-path desktop/version_reader/Cargo.toml
 cargo build --offline --locked --release --manifest-path desktop/version_reader/Cargo.toml
-PYTHONPATH=.:tests python -m unittest test_version_reader test_version_storage \
-  test_revision_use_cases test_revision_transactions
+PYTHONPATH=.:tests python -m unittest qa.engine_contracts.compatibility.test_version_reader \
+  qa.engine_contracts.compatibility.test_version_storage
+python -m qa.engine_contracts.product_tests -- discover -s tests -p 'test_revision_*.py'
 ```
 
 - 의존성: `rusqlite 0.37`(`bundled`), `flate2`, `sha2 0.10`, `serde_json`. 이 크레이트는 `desktop/version_reader/Cargo.lock`으로 고정한다. 오프라인에서 전체 의존 정보를 읽으려면 잠금 파일에 지정된 크레이트가 캐시에 있어야 한다.

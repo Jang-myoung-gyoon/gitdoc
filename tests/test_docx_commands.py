@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -18,7 +17,10 @@ from desktop.paged_editor import PagedEditor, docx_navigation_blocks
 from editing import (
     WORD, docx_tracked_changes, editable_office_blocks, office_replace, open_package, parse_part, rewrite_package,
 )
-from preview import BUNDLED_BIN, PreviewError, executable
+from preview import BUNDLED_BIN, executable
+
+from qa.engine_contracts.document_repository import desktop_bridge_command
+from qa.engine_contracts.product_tests import GUARD_ENVIRONMENT_KEYS
 
 
 def fixture(*, protected=False):
@@ -283,28 +285,16 @@ class DocxCommandTests(unittest.TestCase):
                 self.assertEqual(next(note.iter(W + "t")).text, expected)
             self.assertEqual(next(root.iter(W + "tblDescription")).get(W + "val"), "표 설명")
 
+
+class DocxBridgeRendererChecks:
+    """Run by qa/engine_contracts/office_regressions on real LibreOffice, outside the product guard."""
+
     def test_bridge_round_trip_with_renderer(self):
         # The opt-in adapter renders only this synthetic fixture in the enclosing
         # test sandbox when macOS cannot create a nested sandbox.
         direct = os.environ.get("GITDOC_DOCX_TEST_DIRECT_RENDER") == "1"
-        try:
-            soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
-        except PreviewError:
-            self.skipTest("LibreOffice is unavailable")
-        sandbox = Path("/usr/bin/sandbox-exec")
-        if sys.platform == "darwin" and sandbox.is_file() and not direct:
-            result = subprocess.run([str(sandbox), "-p", "(version 1) (allow default) (deny network*)",
-                                     "/usr/bin/true"], capture_output=True, timeout=10)
-            if result.returncode:
-                self.skipTest("macOS disallows the converter's nested sandbox")
-        command = [sys.executable, "-m", "desktop.bridge"]
-        if direct:
-            command = [sys.executable, "-c", """
-from desktop.bridge import main
-from gitdoc.adapters.documents import external_tools
-external_tools.converter_args = lambda args, macos_socket=None: args
-main()
-"""]
+        soffice = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
+        command = desktop_bridge_command(direct_render=direct)
         with tempfile.TemporaryDirectory(prefix="gitdoc-docx-qa-") as directory:
             folder = Path(directory)
             original = fixture()
@@ -315,7 +305,8 @@ main()
             Image.new("RGB", (60, 30), "#165ca4").save(image)
 
             env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TMPDIR",
-                                                    "DOCVERS_FONT_DIRS", "SAL_USE_VCLPLUGIN", "SYSTEMROOT")
+                                                    "DOCVERS_FONT_DIRS", "SAL_USE_VCLPLUGIN", "SYSTEMROOT",
+                                                    *GUARD_ENVIRONMENT_KEYS)
                    if key in os.environ}
             env["DOCVERS_SOFFICE"] = soffice
             env["HOME"] = str(folder)
