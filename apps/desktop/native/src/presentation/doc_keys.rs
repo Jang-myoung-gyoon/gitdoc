@@ -91,6 +91,10 @@ impl Editor {
     }
 
     pub(super) fn doc_keys_available(&self, ctx: &Context) -> bool {
+        self.doc_keys_available_before(ctx, None)
+    }
+
+    pub(super) fn doc_keys_available_before(&self, ctx: &Context, end: Option<usize>) -> bool {
         !self.saving
             && !self.closing
             && self.cell_draft.is_none()
@@ -104,7 +108,7 @@ impl Editor {
             && !self.find_replace.composing()
             && ctx.input(|input| {
                 input.focused
-                    && !input.events.iter().any(|event| {
+                    && !input.events.iter().take(end.unwrap_or(input.events.len())).any(|event| {
                         matches!(
                             event,
                             Event::Ime(

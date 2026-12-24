@@ -12,7 +12,11 @@ name = "gitdoc-pdf"
 path = "../../../engines/pdf-tools/src/main.rs"
 
 [build-dependencies]
+cc = "1"
 embed-resource = "3.0.12"
+
+[features]
+hangul-display-qa = ["eframe/wgpu", "dep:wgpu"]
 
 [dependencies]
 eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
@@ -38,6 +42,7 @@ opt-level = 2
 opt-level = 2
 
 [target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["metal"], optional = true }
 winit = { version = "=0.30.13", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPrintInfo", "NSPrintOperation", "NSTextInputContext"] }

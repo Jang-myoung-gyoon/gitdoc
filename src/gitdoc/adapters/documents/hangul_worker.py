@@ -155,6 +155,7 @@ class NativeHangul:
         self.revision = 0
         self.digest = None
         self.resident_protocol = False
+        self.paragraph_break = False
         # Per-session request counts; "open" is a full reload of the document bytes.
         self.calls = {}
         self.last_edit = None
@@ -230,6 +231,7 @@ class NativeHangul:
         self.revision += 1
         result, _, _ = self.request("open", data, format=extension, length=len(data))
         self.resident_protocol = result.get("residentProtocol") == 1
+        self.paragraph_break = result.get("paragraphBreak") is True
         self.calls["open"] = self.calls.get("open", 0) + 1
         self.digest = digest
         self.raster_base = None

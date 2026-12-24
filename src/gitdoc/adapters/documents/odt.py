@@ -374,7 +374,9 @@ class Writer:
         self.styles = parse_part(package, STYLES) if STYLES in package.namelist() else None
         self.manifest = parse_part(package, MANIFEST)
         require(self.manifest.tag == q("manifest:manifest"))
-        require(not any(self.manifest.iter(q("manifest:encryption-data"))), "암호화된 ODT는 편집할 수 없습니다.")
+        # An lxml element without children is falsy, so check for presence instead of truth.
+        require(next(self.manifest.iter(q("manifest:encryption-data")), None) is None,
+                "암호화된 ODT는 편집할 수 없습니다.")
         self.parts = {}
         self.additions = {}
         self.used_names = {value for root in (self.content, self.styles) if root is not None

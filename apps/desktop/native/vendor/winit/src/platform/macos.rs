@@ -85,6 +85,9 @@
 use std::cell::Cell;
 use std::os::raw::c_void;
 
+/// Factory for the next window's AppKit-managed backing layer.
+pub(crate) type BackingLayerFactory = extern "C" fn() -> *mut c_void;
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +98,16 @@ use crate::window::{Window, WindowAttributes};
 thread_local! {
     // GitDoc opts in only while the native HWP/HWPX body owns text input.
     pub(crate) static KOREAN_FIRST_KEY_RETRY: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static NEXT_BACKING_LAYER: Cell<Option<BackingLayerFactory>> = const { Cell::new(None) };
+}
+
+/// Sets the backing-layer factory for the next window created on this thread.
+///
+/// # Safety
+/// The factory must return a non-null, retained (+1) Objective-C CALayer object
+/// on each invocation. AppKit may ask the same view for its backing layer again.
+pub unsafe fn set_next_backing_layer_factory(factory: extern "C" fn() -> *mut c_void) {
+    NEXT_BACKING_LAYER.set(Some(factory));
 }
 
 /// Enables the GitDoc Apple 2-Set first-key retry on the current AppKit thread.

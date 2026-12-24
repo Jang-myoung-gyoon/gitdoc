@@ -69,22 +69,27 @@ CRATES = (
                          "src/text_pixel_qa.rs", "src/hangul_saved_qa.rs", "src/doc_body_qa.rs"), "entrypoints"),
         **dict.fromkeys(("src/agent_setup.rs", "src/bridge.rs", "src/bug_report.rs", "src/editor_fonts.rs",
                          "src/pages.rs", "src/paper_text.rs", "src/pdf_objects.rs", "src/pdf_text_tools.rs",
-                         "src/printing.rs", "src/updates.rs", "src/ime_reset.rs"), "adapters"),
+                         "src/printing.rs", "src/updates.rs", "src/ime_reset.rs",
+                         "src/hangul_display_qa.rs"), "adapters"),
     }),
     Crate("apps/local-web", ("src/main.rs",), {
         "src/routing.rs": "domain",
         "src/main.rs": "entrypoints",
     }),
-    # build.sh injects editor-geometry.rs into the rhwp library. Only that
-    # fragment resolves the listed crate:: paths in rhwp.
-    Crate("engines/hangul-native", ("src/main.rs", "editor-geometry.rs"), {
+    # build.sh injects the editor-*.rs fragments into the rhwp library. Only those
+    # fragments resolve their listed crate:: paths in rhwp.
+    Crate("engines/hangul-native", ("src/main.rs", "editor-geometry.rs", "editor-paragraph-break.rs"), {
         "src/main.rs": "entrypoints",
         "src/application.rs": "application",
         "src/ports.rs": "ports",
         "src/size_ranges.rs": "domain",
         "src/adapters": "adapters",
         "editor-geometry.rs": "adapters",
-    }, foreign_roots={"editor-geometry.rs": {"document_core", "model", "renderer"}}),
+        "editor-paragraph-break.rs": "adapters",
+    }, foreign_roots={
+        "editor-geometry.rs": {"document_core", "model", "renderer"},
+        "editor-paragraph-break.rs": {"model", "renderer"},
+    }),
     # The PDF engine wraps lopdf and font shaping for the document application.
     Crate("engines/pdf-tools", ("src/main.rs",), {
         "src/main.rs": "entrypoints",
