@@ -389,7 +389,7 @@ pub struct Editor {
     saving: bool,
     focus_reason: bool,
     closing: bool,
-    /// Trace event to write when the next frame starts, after the traced frame was painted.
+    /// Timing event emitted on the next egui frame.
     frame_trace: Option<(u64, Value)>,
     hangul_enter_started: Option<std::time::Instant>,
     hangul_enter_frame: Option<HangulEnterFrame>,
@@ -697,8 +697,8 @@ impl Editor {
         }
         self.pixels = Some(pixels);
         if let Some(current) = trace_frame {
-            // egui uploads the queued texture while painting this frame; the next
-            // frame start is the first observable point after it reached the screen.
+            // The next egui frame is a timing milestone. Drawable presentation
+            // is observed separately in the macOS display QA mode.
             let frame = json!({"edit_digest": result["edit_digest"], "page": result["page"],
                                "trace": result["trace"], "break_backend": result["break_backend"],
                                "break_render_backend": result["break_render_backend"],
