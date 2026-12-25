@@ -163,23 +163,25 @@ class LegacyWordTests(unittest.TestCase):
         self.assertEqual(self.session.open(self.doc, "main", revision, 2)["count"], 2)
 
     def test_multi_section_edit_keeps_other_sections_and_objects(self):
-        fixture = apply_edits(self.source_docx, [
+        with open_package(self.source_docx) as package:
+            root = parse_part(package, DOCUMENT)
+            # Hosted LibreOffice shortened Alpha's bookmark when the same paragraph also
+            # held the footnote and ended the section. Put the footnote and the section
+            # break in their own paragraph so Alpha contains only the bookmark.
+            noted = etree.Element(W + "p")
+            etree.SubElement(etree.SubElement(noted, W + "r"), W + "t").text = "Synthetic Note"
+            root.find(f"{W}body/{W}p").addnext(noted)
+            fixture = rewrite_package(package, {DOCUMENT: root})
+        fixture = apply_edits(fixture, [
             {"op": "running_text", "section": 1, "kind": "header", "text": "Original running header"},
-            {"op": "section_break", "paragraph": 2, "kind": "nextPage"},
             {"op": "section_break", "paragraph": 3, "kind": "nextPage"},
+            {"op": "section_break", "paragraph": 4, "kind": "nextPage"},
             {"op": "bookmark", "paragraph": 1, "name": "SourceAnchor"},
-            {"op": "note", "paragraph": 1, "kind": "footnote", "text": "Existing footnote"},
+            {"op": "note", "paragraph": 2, "kind": "footnote", "text": "Existing footnote"},
         ])
         with open_package(fixture) as package:
             root = parse_part(package, DOCUMENT)
             body = root.find(W + "body")
-            alpha = body.find(W + "p")
-            # Alpha is the only paragraph in its section and must keep its footnote.
-            # LibreOffice 24.2 can drop the last bookmarked character here, so keep
-            # ordinary text between the range and the note marker at the section end.
-            padding = etree.Element(W + "r")
-            etree.SubElement(padding, W + "t").text = "(outside anchor)"
-            alpha.find(W + "bookmarkEnd").addnext(padding)
             self.assert_source_anchor(root)
             table = word_table(2, 2)
             cell = table.find(f"{W}tr/{W}tc/{W}p")
@@ -201,8 +203,8 @@ class LegacyWordTests(unittest.TestCase):
         page = self.session.page(number=2, operation=OPERATION, value=[
             {"op": "page_setup", "section": 2, "properties": {"margins": {"left": 1700}}},
             {"op": "running_text", "section": 2, "kind": "header", "text": "Revised middle header"},
-            {"op": "hyperlink", "paragraph": 2, "target": "#SourceAnchor", "text": "Open source"},
-            {"op": "field", "paragraph": 2, "kind": "reference", "name": "SourceAnchor"},
+            {"op": "hyperlink", "paragraph": 3, "target": "#SourceAnchor", "text": "Open source"},
+            {"op": "field", "paragraph": 3, "kind": "reference", "name": "SourceAnchor"},
         ])
         self.assertTrue(page["dirty"])
         revision = self.session.save("Synthetic scoped edit", 2)["id"]
@@ -219,9 +221,11 @@ class LegacyWordTests(unittest.TestCase):
         self.assertEqual([len(row.findall(W + "tc")) for row in table_rows], [2, 2])
         self.assertEqual(after.xpath("//w:tbl//w:t/text()", namespaces=NS), ["Existing cell"])
         structure = bridge.legacy_word_structure(self.doc, revision)
-        alpha, beta, gamma = structure["paragraphs"][:3]
+        alpha, noted, beta, gamma = structure["paragraphs"][:4]
         self.assertEqual(structure["bookmarks"], ["SourceAnchor"])
-        self.assertEqual(alpha["notes"], [{"kind": "footnote", "text": "Existing footnote"}])
+        self.assertEqual((alpha["text"], alpha["notes"]), ("Synthetic Alpha", []))
+        self.assertEqual(noted["text"], "Synthetic Note")
+        self.assertEqual(noted["notes"], [{"kind": "footnote", "text": "Existing footnote"}])
         self.assertEqual(beta["links"], [{"target": "#SourceAnchor", "text": "Open source"}])
         self.assertEqual(beta["fields"], [{"instruction": "REF SourceAnchor \\h", "result": "Synthetic Alpha"}])
         self.assertEqual(gamma["text"], "Synthetic Gamma")
