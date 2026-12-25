@@ -2,17 +2,14 @@
 
 import io
 import json
-import os
 import unittest
 from hashlib import sha256
-from pathlib import Path
 from struct import pack, pack_into
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from desktop import bridge
 from gitdoc.bootstrap import register_document, save_proposal
-import store
+from qa.engine_contracts.document_repository import document_repository
 from test_legacy_slides import compound_file
 
 
@@ -35,13 +32,10 @@ def synthetic_doc(paragraphs, *, damaged=False):
 
 class DocBodyComparisonTests(unittest.TestCase):
     def setUp(self):
-        folder = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch.object(store, "DATABASE", folder / "comparison.sqlite3"))
-        self.enterContext(patch.dict(os.environ, {"GITDOC_VERSION_READER": "python"}))
+        self.enterContext(document_repository())
         for boundary in ("desktop.bridge.inspect_preview", "desktop.bridge.read_comparison_version", "subprocess.Popen"):
             blocked = self.enterContext(patch(boundary, side_effect=AssertionError(f"Unexpected call to {boundary}")))
             self.addCleanup(blocked.assert_not_called)
-        store.initialize()
 
     def compare(self, *sources):
         def upload(name, data):

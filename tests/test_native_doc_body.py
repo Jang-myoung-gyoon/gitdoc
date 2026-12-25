@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from desktop import bridge
 from gitdoc.adapters.documents import native_doc_body
-import store
+from qa.engine_contracts.document_repository import document_repository
 
 
 PARAGRAPHS = ["First binary DOC paragraph", "둘째 ALPHA 문단", "Final binary DOC paragraph"]
@@ -68,7 +68,7 @@ class NativeDocBodyTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
         self.folder = Path(directory)
-        self.enterContext(patch.object(store, "DATABASE", self.folder / "writer.sqlite3"))
+        self.enterContext(document_repository())
         self.enterContext(patch.dict("os.environ", {"DOCVERS_NATIVE_DOC_SAVE_QA": "1"}))
         self.converters = [
             self.enterContext(patch(f"{module}.run_office_converter",
@@ -76,7 +76,6 @@ class NativeDocBodyTests(unittest.TestCase):
             for module in ("preview", "gitdoc.adapters.documents.conversion")
         ]
         self.process = self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("Unexpected process")))
-        store.initialize()
 
     def tearDown(self):
         for converter in self.converters:

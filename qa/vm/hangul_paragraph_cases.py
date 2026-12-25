@@ -1,7 +1,9 @@
-"""Synthetic mixed-style inputs for native Shift+Return and HWP CLI extraction QA."""
+"""Synthetic mixed-style inputs for native Hangul editing and HWP CLI extraction QA."""
 
 from hashlib import sha256
 from pathlib import Path
+
+from fixture_seed import stage_fixture
 
 
 HWP_CLI_EXTRACTION = "editor.hangul.paragraph-break.hwp.cli-extraction"
@@ -14,10 +16,12 @@ REVIEWED_RECIPE = "88092a2c74d4ec4bdca73ca78e82a1b198d6cd1d:qa/vm/hangul_paragra
 SECTION = "Contents/section0.xml"
 BODY = "가A12 mixed 한글 Z89"
 ORIGINAL = ("Upper guard 012", BODY, "Lower guard 890", BODY)
+SPLIT = BODY.index("mixed")
 SOFT_BREAK = BODY.index("Z89")
 LEFT, RIGHT = BODY[:SOFT_BREAK], BODY[SOFT_BREAK:]
 SAVED_PARAGRAPHS = (ORIGINAL[0], f"{LEFT}\n{RIGHT}", *ORIGINAL[2:])
 SAVED_EXTRACTED_LINES = (ORIGINAL[0], LEFT.rstrip(), RIGHT, *ORIGINAL[2:])
+COMMITTED = "한"
 CONTINUATION = "Q"
 
 
@@ -39,11 +43,10 @@ def mixed_hwpx(blank, *, soft_break=False):
             run = etree.SubElement(paragraph, HANGUL + "run", charPrIDRef="0")
             etree.SubElement(run, HANGUL + "t").text = text
         data = rewrite_package(archive, {SECTION: root})
-    mixed = BODY.index("mixed")
     for index in (1, 3):
         for operation, value, start, end in (
-            ("bold", True, 0, mixed - 1),
-            ("color", "A020A0", mixed, len(BODY)),
+            ("bold", True, 0, SPLIT - 1),
+            ("color", "A020A0", SPLIT, len(BODY)),
             ("size", 14, SOFT_BREAK, len(BODY)),
         ):
             data = format_paragraph(data, 0, index, operation, value, selection=(start, end), original=BODY)
@@ -71,9 +74,8 @@ def reconstruct_original(extension, rhwp, *, soft_break=False):
     return data
 
 
-def prepare_original(store, job, path, title, extension, rhwp, *, soft_break=False):
+def prepare_original(store, job, path, title, extension, configure_rhwp, *, soft_break=False):
     from desktop.hangul_paragraphs import has_plain_soft_breaks
-    from gitdoc.adapters.documents.conversion import write_export
     from gitdoc.application.use_cases.revisions import register_initial
     from uploads import prepare_upload
 
@@ -92,7 +94,10 @@ def prepare_original(store, job, path, title, extension, rhwp, *, soft_break=Fal
             if path.is_file():
                 data = path.read_bytes()
                 provenance = {"kind": "staged-job-fixture"}
+                if extension == "hwp":
+                    configure_rhwp()
             else:
+                rhwp = configure_rhwp()
                 data = reconstruct_original(extension, rhwp, soft_break=soft_break)
                 provenance = {"kind": "reconstructed", "recipe": REVIEWED_RECIPE,
                               "rhwp_sha256": sha256(Path(rhwp).read_bytes()).hexdigest()}
@@ -111,24 +116,19 @@ def prepare_original(store, job, path, title, extension, rhwp, *, soft_break=Fal
             raise ValueError(f"Synthetic Hangul original does not match its version metadata: {title}")
         if soft_break and not has_plain_soft_breaks(data, 0, 1, SAVED_PARAGRAPHS[1]):
             raise ValueError(f"Expected one in-paragraph line break in the synthetic conversion input: {title}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            write_export(path, data, overwrite=False)
-        except FileExistsError:
-            if path.read_bytes() != data:
-                raise ValueError(f"Existing synthetic Hangul fixture differs: {path.relative_to(job)}")
+        staged = stage_fixture(job, path, data)
 
     return {
-        "path": path.relative_to(job).as_posix(), "sha256": digest, "size": len(data), "provenance": provenance,
+        **staged, "provenance": provenance,
         "title": title, "document_id": document, "branch": "main",
         "initial_version_id": base["id"], "initial_version_label": base["version_label"],
     }
 
 
-def cli_extraction_case(store, job, job_path, rhwp):
+def cli_extraction_case(store, job, job_path, configure_rhwp):
     conversion_input = job_path(job, "inputs/hangul-paragraph-break/cli-soft-break.hwpx")
-    conversion_source = prepare_original(store, job, conversion_input, "VM HWP CLI soft break", "hwpx", rhwp,
-                                         soft_break=True)
+    conversion_source = prepare_original(store, job, conversion_input, "VM HWP CLI soft break", "hwpx",
+                                         configure_rhwp, soft_break=True)
     output = job_path(job, "artifacts/cli-soft-break.hwp")
     output.parent.mkdir(parents=True, exist_ok=True)
     trace = job_path(job, "evidence/render.jsonl")
@@ -157,11 +157,11 @@ def cli_extraction_case(store, job, job_path, rhwp):
     }
 
 
-def prepare_case(store, job, job_path, case_id, rhwp):
+def prepare_case(store, job, job_path, case_id, configure_rhwp):
     extension = CASES[case_id]
     title = f"VM IME {extension.upper()}"
     path = job_path(job, f"inputs/hangul-paragraph-break/paragraph-break.{extension}")
-    source = prepare_original(store, job, path, title, extension, rhwp)
+    source = prepare_original(store, job, path, title, extension, configure_rhwp)
     evidence = {
         "case_id": case_id, "status": "prepared", "source": source,
         "expected": {
@@ -171,12 +171,21 @@ def prepare_case(store, job, job_path, case_id, rhwp):
         },
     }
     if case_id == HWP_CLI_EXTRACTION:
-        return dict(evidence, **cli_extraction_case(store, job, job_path, rhwp))
+        return dict(evidence, **cli_extraction_case(store, job, job_path, configure_rhwp))
 
     evidence["expected"].update(
         page_count=2, saved_paragraphs=list(SAVED_PARAGRAPHS), saved_body_paragraph_count=len(ORIGINAL),
         saved_in_paragraph_break_count=1, continuation_text=CONTINUATION, continued_line=f"{RIGHT}{CONTINUATION}",
     )
+    ime_suffix = f"{COMMITTED}{BODY[SPLIT:SOFT_BREAK]}\n{RIGHT}"
+    ime_paragraphs = [ORIGINAL[0], BODY[:SPLIT], ime_suffix, *ORIGINAL[2:]]
+    evidence["ime_roundtrip"] = {
+        "saved_paragraphs": ime_paragraphs,
+        "saved_extracted_lines": [line.strip() for paragraph in ime_paragraphs for line in paragraph.splitlines()],
+        "saved_body_paragraph_count": len(ime_paragraphs),
+        "saved_in_paragraph_break_count": 1,
+        "committed_text": COMMITTED,
+    }
     evidence["actions"] = [
         "Confirm workspace.desktop_label in 문서함. Open the recorded initial version in 본문 편집. "
         "If a prior run advanced main, start this attempt on a scratch branch from that initial version. "
@@ -197,6 +206,20 @@ def prepare_case(store, job, job_path, case_id, rhwp):
         f"{CONTINUATION!r} once immediately after the first Z89. Check expected.continued_line on page 1 "
         f"and the unchanged Z89 on page 2. Capture {extension}-continuation.png and discard the draft.",
         "Verify the original's version ID equals the saved base_id and the source file and stored original "
-        "both match source.sha256. After the last case, close the QA app and confirm its bridge exits.",
+        "both match source.sha256.",
+        "Start the Enter and IME round trip from source.initial_version_id on a fresh scratch branch. "
+        f"Place the caret in {BODY!r} immediately before mixed, confirm it is visible and press Return. "
+        "Check that a fifth paragraph appears and the caret moves to the suffix. Undo to four paragraphs and "
+        "the original caret, then redo and check the fifth paragraph and suffix caret again.",
+        "Switch to the guest 두벌식 input source. Use the physical G, K, S keys without Shift to compose 한. "
+        "Capture the preedit, press Right to commit and verify 한 appears once immediately before mixed.",
+        "Place the caret immediately before Z89 in the new paragraph and press Shift+Return. "
+        "Check the caret is now at the start of the same paragraph's next visual line, before the styled Z89.",
+        f"Save as {extension.upper()}, approve if needed, and reopen that exact revision. "
+        "Check ime_roundtrip.saved_paragraphs, the mixed styles and the unchanged second page. "
+        "Compare the saved revision with the original in 추출 텍스트 차이 and check the ordered "
+        "ime_roundtrip.saved_extracted_lines, including 한mixed and both Z89 occurrences. "
+        f"Record these version IDs, hashes, canvas and extraction results separately as {extension}-ime evidence.",
+        "After the last case, close the QA app and confirm its bridge exits.",
     ]
     return evidence

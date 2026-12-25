@@ -22,6 +22,7 @@ from pypdfium2 import PDFIUM_INFO
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge
 from desktop.document_objects import word_table
@@ -157,7 +158,7 @@ class WordFidelityTests(unittest.TestCase):
             self.folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="word-fidelity-")))
         self.enterContext(patch.object(store, "DATABASE", self.folder / "synthetic.sqlite3"))
         self.enterContext(patch.object(preview, "CACHE", self.folder / "previews"))
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(False)
         self.canvas = bridge.CanvasSession()
         self.addCleanup(self.canvas.close)
