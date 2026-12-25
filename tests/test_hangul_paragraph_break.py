@@ -477,6 +477,23 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                     self.assertEqual((result["selected"], result["hangul_selection"]), ({"id": hwp_id(0, 5)}, [0, 0]))
                     self.assertEqual(self.structure(extension, editor.data), self.structure("hwpx", reference))
 
+    def test_required_native_split_failure_stops_without_the_compatibility_edit(self):
+        body = self.source_package()
+        offset = self.BODY.index("뒤")
+        for extension in ("hwp", "hwpx"):
+            source = body if extension == "hwpx" else self.converter.envelope(body)
+            with self.subTest(format=extension), closing(PagedEditor(extension, source)) as editor:
+                editor.page(4)
+                worker = ResidentWorker(source, None, None, error=BrokenPipeError())
+                worker.alive = lambda: True
+                editor.native, editor.native_executable, editor.native_required = worker, "/synthetic/worker", True
+                self.converter.commands.clear()
+                with self.assertRaisesRegex(preview.PreviewError, paged_editor.NATIVE_HANGUL_REQUIRED):
+                    self.press_enter(editor, offset)
+                self.assertTrue(worker.closed)
+                self.assertEqual(self.converter.commands, [])
+                self.assertEqual((editor.data, editor.position), (source, 0))
+
     def test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx(self):
         from desktop.bridge import CanvasSession, content, detail, register, save_file, versions
         from qa.engine_contracts.document_repository import document_repository

@@ -23,6 +23,7 @@ DOCUMENT_LIMIT = 24 * 1024 * 1024
 PIXEL_LIMIT = 4 * 1024 * 1024
 UNPACKED_LIMIT = 96 * 1024 * 1024
 WORKER_FOOTPRINT_LIMIT = 768 * 1024 * 1024
+REQUEST_TIMEOUT = 8
 # HWP 5 FileHeader properties for passwords, distribution, DRM and certificates.
 HWP_READ_ONLY = sum(1 << bit for bit in (1, 2, 4, 7, 8, 9, 10))
 
@@ -161,8 +162,11 @@ class NativeHangul:
         self.last_edit = None
         self.raster_base = None
 
+    def alive(self):
+        return self.process.poll() is None
+
     def close(self):
-        if self.process.poll() is None:
+        if self.alive():
             self.process.terminate()
             try:
                 self.process.wait(timeout=.25)
@@ -173,7 +177,7 @@ class NativeHangul:
         self.process.stdout.close()
 
     def request(self, op, data=b"", *, expected=None, **params):
-        deadline = monotonic() + 8
+        deadline = monotonic() + REQUEST_TIMEOUT
 
         usage = ProcessUsage()
 
@@ -521,3 +525,38 @@ def native_worker():
     from store import packaged_tool
 
     return packaged_tool("gitdoc-hangul-native")
+
+
+def native_editing_required(extension):
+    """The macOS desktop app edits HWP/HWPX only in the native worker."""
+    return (sys.platform == "darwin" and extension in ("hwp", "hwpx")
+            and os.environ.get("DOCVERS_REQUIRE_NATIVE_HANGUL") == "1")
+
+
+def worker_problem(executable):
+    if executable is None:
+        return "네이티브 워커(gitdoc-hangul-native)를 찾을 수 없습니다."
+    if not os.access(executable, os.X_OK):
+        return "네이티브 워커(gitdoc-hangul-native)에 실행 권한이 없습니다."
+    return None
+
+
+def source_problem(extension, data):
+    try:
+        supported = supported_source(extension, data)
+    except Exception:
+        # The package readers raise many error types for damaged files.
+        supported = False
+    return None if supported else (
+        "네이티브 워커가 지원하지 않는 문서입니다. 파일 손상, 문서 보호·서명 또는 크기 제한을 확인하세요.")
+
+
+def native_failure(error):
+    if isinstance(error, TimeoutError):
+        return "네이티브 워커가 제한 시간 안에 응답하지 않았습니다."
+    if isinstance(error, OSError):
+        # A closed pipe carries no errno when the worker ends before replying.
+        if error.errno is None or isinstance(error, ConnectionError):
+            return "네이티브 워커가 예기치 않게 종료되었습니다."
+        return "네이티브 워커를 실행할 수 없습니다. 파일이 손상되었을 수 있습니다."
+    return "네이티브 워커가 이 문서나 편집을 처리하지 못했습니다."
