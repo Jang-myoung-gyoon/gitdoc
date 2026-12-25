@@ -36,6 +36,9 @@ class ProductGuardTests(unittest.TestCase):
             return result, [json.loads(line) for line in log.read_text().splitlines()]
 
     def test_detects_engine_boundaries(self):
+        # Windows has no process-wide CDLL(None) handle. Its C runtime is an approved
+        # library that loads, so the symbol lookup itself reaches the audit hook.
+        runtime = "msvcrt.dll" if os.name == "nt" else None
         probes = {
             "sqlite-memory": ("import sqlite3; sqlite3.connect(':memory:')", "python-sqlite"),
             "sqlite-file": ("import sqlite3; sqlite3.connect('synthetic.sqlite3')", "python-sqlite"),
@@ -43,7 +46,7 @@ class ProductGuardTests(unittest.TestCase):
                 "import subprocess,sys; subprocess.run([sys.executable, '-c', "
                 "\"import sqlite3; sqlite3.connect('synthetic.sqlite3')\"], check=True)", "python-sqlite"),
             "sqlite-cli": ("import subprocess; subprocess.run(['sqlite3', ':memory:'])", "sqlite3"),
-            "sqlite-ffi": ("import ctypes; ctypes.CDLL(None).sqlite3_open", "sqlite-ffi"),
+            "sqlite-ffi": (f"import ctypes; ctypes.CDLL({runtime!r}).sqlite3_open", "sqlite-ffi"),
             "sqlite-ffi-library": ("import ctypes; ctypes.CDLL('libsqlite3.so')", "sqlite-ffi"),
             "rust-reader": (
                 "import subprocess; subprocess.run(['gitdoc-version-reader', 'content', 'synthetic.sqlite3', '1', '1'])",
@@ -54,8 +57,8 @@ class ProductGuardTests(unittest.TestCase):
             "rhwp-wrapper": ("import os; os.system('rhwp --version')", "rhwp"),
             "rhwp-native": ("import subprocess; subprocess.run(['gitdoc-hangul-native'])", "gitdoc-hangul-native"),
             "rhwp-ffi-library": ("import ctypes; ctypes.CDLL('librhwp.so')", "rhwp-ffi"),
-            "rhwp-ffi-symbol": ("import ctypes; ctypes.CDLL(None).rhwp_render", "rhwp-ffi"),
-            "ffi-process-launch": ("import ctypes; ctypes.CDLL(None).system", "process-ffi"),
+            "rhwp-ffi-symbol": (f"import ctypes; ctypes.CDLL({runtime!r}).rhwp_render", "rhwp-ffi"),
+            "ffi-process-launch": (f"import ctypes; ctypes.CDLL({runtime!r}).system", "process-ffi"),
             "ffi-renamed-library": ("import ctypes; ctypes.CDLL('./custom-converter')", "uninspected-native-library"),
             "isolated-child": ("import subprocess,sys; subprocess.run([sys.executable, '-I', '-c', 'pass'])",
                                "unguarded-python-child"),

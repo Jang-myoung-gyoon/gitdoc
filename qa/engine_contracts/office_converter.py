@@ -239,8 +239,17 @@ def docx_content(data):
     return [text for text in paragraphs if text]
 
 
-FIXTURES = {"docx": docx_fixture, "pptx": pptx_fixture, "xlsx": xlsx_fixture,
-            "invalid": lambda text: text.encode() + b"\n"}
+def corrupt_ppt_fixture(text):
+    """A PowerPoint compound file whose streams hold no presentation records.
+
+    LibreOffice can import plain text named .ppt as a text document. The stream names
+    keep this input on the PowerPoint import filter, which finds no document to load.
+    """
+    data = text.encode() + b"\n"
+    return cfb({"Current User": data, OLE_STREAMS["ppt"]: data})
+
+
+FIXTURES = {"docx": docx_fixture, "pptx": pptx_fixture, "xlsx": xlsx_fixture, "invalid": corrupt_ppt_fixture}
 READERS = {"docx": docx_content, "pptx": pptx_content, "xlsx": xlsx_content}
 
 

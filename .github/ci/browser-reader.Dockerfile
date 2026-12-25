@@ -14,6 +14,8 @@ RUN printf '%s\n' \
     && /opt/gitdoc-ci/install_converter_packages.sh update reader \
     && /opt/gitdoc-ci/install_converter_packages.sh install reader \
     && apt-get install --yes binutils python3-venv xz-utils \
+    && nm --version \
+    && objdump --version \
     && python3 -m venv /opt/gitdoc-ci/python
 
 RUN curl --fail --location --retry 3 -o /tmp/node.tar.xz \

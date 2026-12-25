@@ -27,7 +27,7 @@ from blank_documents import blank_bytes
 from desktop import bridge
 from desktop.document_objects import word_table
 from desktop.exporting import convert_format
-from desktop.legacy_word import OPERATION, W, apply_edits
+from desktop.legacy_word import OPERATION, W, apply_edits, text_content
 from editing import open_package, parse_part, rewrite_package
 from preview import BUNDLED_BIN, executable, run_office_converter
 
@@ -114,6 +114,15 @@ class LegacyWordTests(unittest.TestCase):
         result = bridge.edit(self.doc, "main", self.base, {"operation": OPERATION, "edits": edits}, "Synthetic edit")
         return result["id"]
 
+    def assert_source_anchor(self, root):
+        start, = root.xpath("//w:bookmarkStart[@w:name='SourceAnchor']", namespaces=NS)
+        ident = start.get(W + "id")
+        end, = start.xpath("following-sibling::w:bookmarkEnd[@w:id=$ident]", namespaces=NS, ident=ident)
+        paragraph = start.getparent()
+        contents = paragraph[paragraph.index(start) + 1:paragraph.index(end)]
+        self.assertEqual("".join(text_content(node) for node in contents), "Synthetic Alpha")
+        self.assertFalse(any(next(node.iter(W + "footnoteReference"), None) is not None for node in contents))
+
     def test_canvas_structure_save_and_independent_reopen(self):
         start = self.session.open(self.doc, "main", self.base, 1)
         self.assertEqual(start["count"], 1)
@@ -164,6 +173,13 @@ class LegacyWordTests(unittest.TestCase):
         with open_package(fixture) as package:
             root = parse_part(package, DOCUMENT)
             body = root.find(W + "body")
+            alpha = body.find(W + "p")
+            anchor = alpha.find(W + "bookmarkStart")
+            note_run = next(alpha.iter(W + "footnoteReference")).getparent()
+            # Keep the footnote outside the referenced text and put its marker before
+            # the range. Some Writer DOC filters shift the bookmark end when a note
+            # marker follows the range in the last paragraph of a section.
+            alpha.insert(alpha.index(anchor), note_run)
             table = word_table(2, 2)
             cell = table.find(f"{W}tr/{W}tc/{W}p")
             etree.SubElement(etree.SubElement(cell, W + "r"), W + "t").text = "Existing cell"
@@ -173,6 +189,7 @@ class LegacyWordTests(unittest.TestCase):
         with open_package(convert_format("doc", "docx", self.source)) as package:
             before = parse_part(package, DOCUMENT)
         self.assertEqual(len(before.xpath("//w:sectPr", namespaces=NS)), 3)
+        self.assert_source_anchor(before)
         self.assertEqual(self.session.open(self.doc, "main", self.base, 2)["count"], 3)
         with self.assertRaisesRegex(ValueError, "홀짝 설정"):
             self.session.page(number=2, operation=OPERATION, value=[
@@ -192,6 +209,7 @@ class LegacyWordTests(unittest.TestCase):
         reopen = self.direct_convert(output, "docx", "Office Open XML Text")
         with ZipFile(reopen) as package:
             after = etree.fromstring(package.read(DOCUMENT))
+        self.assert_source_anchor(after)
         before_margins = before.xpath("//w:sectPr/w:pgMar/@w:left", namespaces=NS)
         self.assertNotEqual(before_margins[1], "1700")
         self.assertEqual(after.xpath("//w:sectPr/w:pgMar/@w:left", namespaces=NS),
