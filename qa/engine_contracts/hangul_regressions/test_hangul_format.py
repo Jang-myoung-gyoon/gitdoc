@@ -11,8 +11,10 @@ from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession, save_file
 from desktop.document_objects import HANGUL
 from desktop.exporting import convert_format
-from desktop.hangul_format import HEADER, HH, declared_font_names, format_paragraph, text_with_breaks
-from desktop.paged_editor import rhwp
+from desktop.hangul_format import (
+    HEADER, HH, TOGGLES, declared_character_readers, declared_font_names, format_paragraph, text_with_breaks,
+)
+from desktop.paged_editor import checkpoint_hwp_marks, rhwp
 from editing import open_package, parse_part, rewrite_package
 from font_policy import editor_font_families
 from mcp_server import get_preview_info, register_document, render_document_page
@@ -67,6 +69,42 @@ def page_pixels(page):
 
 
 class HangulFormattingTests(unittest.TestCase):
+    def test_explicit_hangul_toggles_only_change_the_target_mark(self):
+        try:
+            rhwp_command()
+        except PreviewError as error:
+            self.skipTest(str(error))
+        text = "가A나B다"
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "blank.hwp").write_bytes(blank_bytes("hwp"))
+            rhwp(["edit", "insert-text", "blank.hwp", "--text", "앞 문단", "-o", "before.hwp"], folder)
+            rhwp(["edit", "split-paragraph", "before.hwp", "--offset", "4", "-o", "split.hwp"], folder)
+            rhwp(["edit", "insert-text", "split.hwp", "--para", "1", "--text", text, "-o", "text.hwp"], folder)
+            original = convert_format("hwp", "hwpx", (folder / "text.hwp").read_bytes())
+            original = format_paragraph(original, 0, 1, "size", None, original=text,
+                                        character_marks=[(1, 3, 15, 15)])
+            binary = convert_format("hwpx", "hwp", original)
+
+            def marks(data):
+                return declared_character_readers(data)[3](2, text)
+
+            self.assertEqual(marks(original), [(0, 0), (1, 15), (3, 0)])
+            for bit, operation in enumerate(TOGGLES):
+                for enabled, selection, expected in [
+                    (False, (1, 2), [(0, 0), (1, 15 ^ (1 << bit)), (2, 15), (3, 0)]),
+                    (True, (2, 4), [(0, 0), (1, 15), (3, 1 << bit), (4, 0)]),
+                ]:
+                    with self.subTest(operation=operation, enabled=enabled):
+                        planned = format_paragraph(original, 0, 1, operation, enabled,
+                                                   original=text, selection=selection)
+                        self.assertEqual(marks(planned), expected)
+                        reopened = convert_format("hwp", "hwpx", binary)
+                        native_plan = format_paragraph(reopened, 0, 1, operation, enabled,
+                                                       original=text, selection=selection)
+                        updated = checkpoint_hwp_marks(binary, reopened, native_plan, 0)
+                        self.assertEqual(marks(convert_format("hwp", "hwpx", updated)), expected)
+
     def test_language_font_round_trip_keeps_other_slots_and_adjacent_content(self):
         try:
             rhwp_command()

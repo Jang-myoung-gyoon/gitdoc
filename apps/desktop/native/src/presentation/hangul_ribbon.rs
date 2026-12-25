@@ -45,17 +45,12 @@ impl Editor {
                     }
                 });
             });
-            ui.add_enabled_ui(character_enabled, |ui| {
-                for (label, tooltip, operation) in [
-                    ("B 진하게", "Ctrl/⌘+B", "bold"),
-                    ("I 기울임", "Ctrl/⌘+I", "italic"),
-                    ("U 밑줄", "Ctrl/⌘+U", "underline"),
-                    ("취소선", "선택한 글자에 취소선을 적용합니다.", "strike"),
-                ] {
-                    button(ui, true, label, tooltip, || {
-                        *action = Some((operation, Value::Null))
-                    });
+            for (bit, label) in ["B 진하게", "I 기울임", "U 밑줄", "취소선"].into_iter().enumerate() {
+                if self.mark_button(ui, bit, label) {
+                    *action = Some((super::text_marks::OPERATIONS[bit], Value::Null));
                 }
+            }
+            ui.add_enabled_ui(character_enabled, |ui| {
                 ui.add_enabled_ui(color_range, |ui| {
                     ui.menu_button(RichText::new("글자 색").color(caret_color), |ui| {
                         for (name, value) in [

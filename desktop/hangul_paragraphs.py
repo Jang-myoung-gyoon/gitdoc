@@ -17,14 +17,14 @@ SECTION = re.compile(r"Contents/section(\d+)\.xml")
 CHARACTER_EFFECTS = {HH + name for name in ("bold", "italic", "underline")}
 
 
-def style_signature(node):
+def style_signature(node, *, independent_effects=CHARACTER_EFFECTS):
     """Compare header properties by content. Binary HWP can renumber their IDs."""
     if node is None:
         return None
     attributes = tuple(sorted((key, value) for key, value in node.attrib.items() if key != "id"))
-    children = [style_signature(child) for child in node]
+    children = [style_signature(child, independent_effects=independent_effects) for child in node]
     if node.tag == HH + "charPr":
-        effects = [index for index, child in enumerate(node) if child.tag in CHARACTER_EFFECTS]
+        effects = [index for index, child in enumerate(node) if child.tag in independent_effects]
         if (effects and effects[-1] - effects[0] + 1 == len(effects)
                 and len({node[index].tag for index in effects}) == len(effects)):
             children[effects[0]:effects[-1] + 1] = sorted(children[index] for index in effects)

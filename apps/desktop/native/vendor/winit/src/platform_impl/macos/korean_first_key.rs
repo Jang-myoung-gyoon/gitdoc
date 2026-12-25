@@ -2,6 +2,10 @@
 
 pub(super) const TWO_SET_KOREAN: &str = "com.apple.inputmethod.Korean.2SetKorean";
 
+pub(super) fn body_click_contains([left, top, right, bottom]: [f64; 4], [x, y]: [f64; 2]) -> bool {
+    left <= x && x < right && top <= y && y < bottom
+}
+
 #[derive(Debug, Default)]
 pub(super) struct KoreanFirstKey {
     generation: u64,
@@ -80,6 +84,15 @@ fn is_jamo(value: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_click_scope_uses_the_visible_pixel_bounds() {
+        let canvas = [210.0, 150.0, 880.0, 720.0];
+        assert!(body_click_contains(canvas, [300.0, 250.0]));
+        for outside in [[209.0, 250.0], [300.0, 149.0], [880.0, 250.0], [300.0, 720.0]] {
+            assert!(!body_click_contains(canvas, outside));
+        }
+    }
 
     #[test]
     fn retries_only_one_matching_first_key_insert() {

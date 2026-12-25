@@ -57,6 +57,8 @@ raw-window-handle = "0.6"
 windows = { version = "=0.61.3", features = ["Win32_Graphics_Gdi"] }
 windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs"] }
 
-# Backport the macOS Apple Korean first-key fix to our locked winit release.
 [patch.crates-io]
+# Preserve tri-state toggle values in the locked macOS AccessKit adapter.
+accesskit_macos = { path = "vendor/accesskit_macos" }
+# Backport the macOS Apple Korean first-key fix to our locked winit release.
 winit = { path = "vendor/winit" }
