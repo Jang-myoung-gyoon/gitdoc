@@ -174,12 +174,13 @@ class LegacyWordTests(unittest.TestCase):
             root = parse_part(package, DOCUMENT)
             body = root.find(W + "body")
             alpha = body.find(W + "p")
-            anchor = alpha.find(W + "bookmarkStart")
-            note_run = next(alpha.iter(W + "footnoteReference")).getparent()
-            # Keep the footnote outside the referenced text and put its marker before
-            # the range. Some Writer DOC filters shift the bookmark end when a note
-            # marker follows the range in the last paragraph of a section.
-            alpha.insert(alpha.index(anchor), note_run)
+            # Alpha is the only paragraph in its section and must keep its footnote.
+            # LibreOffice 24.2 can drop the last bookmarked character here, so keep
+            # ordinary text between the range and the note marker at the section end.
+            padding = etree.Element(W + "r")
+            etree.SubElement(padding, W + "t").text = "(outside anchor)"
+            alpha.find(W + "bookmarkEnd").addnext(padding)
+            self.assert_source_anchor(root)
             table = word_table(2, 2)
             cell = table.find(f"{W}tr/{W}tc/{W}p")
             etree.SubElement(etree.SubElement(cell, W + "r"), W + "t").text = "Existing cell"
