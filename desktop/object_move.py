@@ -1087,28 +1087,31 @@ def hwp_reorder(data, section, order, converted=None):
     return stream.getvalue()
 
 
-def hwp_section_patch(data, converted, section, message=UNVERIFIED):
-    """Copy one converted body section into the original HWP and keep every other stream."""
-    key = ["BodyText", f"Section{section}"]
+def hwp_section_patch(data, converted, section, message=UNVERIFIED, *, doc_info=False):
+    """Copy the selected section, optionally including its changed style catalog."""
+    keys = [["BodyText", f"Section{section}"]]
+    if doc_info:
+        keys.append(["DocInfo"])
     try:
         with olefile.OleFileIO(io.BytesIO(converted)) as candidate:
-            packed = candidate.openstream(key).read()
             flags = int.from_bytes(candidate.openstream("FileHeader").read()[36:40], "little")
-        content = zlib.decompress(packed, -15) if flags & 1 else packed
+            packed = [candidate.openstream(key).read() for key in keys]
+        contents = [zlib.decompress(part, -15) if flags & 1 else part for part in packed]
     except (OSError, zlib.error) as error:
         raise ValueError(message) from error
     stream = io.BytesIO(data)
-    with olefile.OleFileIO(stream, write_mode=True) as file:
-        if not file.exists("/".join(key)):
-            raise ValueError(message)
-        compressed = int.from_bytes(file.openstream("FileHeader").read()[36:40], "little") & 1
-        source = file.openstream(key).read()
-        if compressed:
-            content = zlib.compress(content, level=9, wbits=-15)
-        elif len(content) < len(source):
-            # Uncompressed records cannot be padded without adding bytes to the section.
-            raise ValueError(message)
-        write_hwp_section(file, key, source, content)
+    for key, content in zip(keys, contents):
+        # Reopen between writes because growing one stream may move the mini-stream.
+        with olefile.OleFileIO(stream, write_mode=True) as file:
+            if not file.exists("/".join(key)):
+                raise ValueError(message)
+            compressed = int.from_bytes(file.openstream("FileHeader").read()[36:40], "little") & 1
+            source = file.openstream(key).read()
+            if compressed:
+                content = zlib.compress(content, level=9, wbits=-15)
+            elif len(content) < len(source):
+                raise ValueError(message)
+            write_hwp_section(file, key, source, content)
     return stream.getvalue()
 
 

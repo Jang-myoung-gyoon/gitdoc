@@ -134,6 +134,7 @@ pub(super) struct Strip {
     failed: Vec<usize>,
     in_flight: Option<(String, usize)>,
     click: Option<Click>,
+    pressing_page: bool,
 }
 
 fn ratio(width: f32, height: f32) -> Option<f32> {
@@ -146,8 +147,13 @@ impl Strip {
         self.click.is_some()
     }
 
+    pub(super) fn pressing_page(&self) -> bool {
+        self.pressing_page
+    }
+
     pub(super) fn cancel_click(&mut self) -> bool {
-        self.click.take().is_some()
+        let was_clicking = self.click.take().is_some();
+        std::mem::take(&mut self.pressing_page) || was_clicking
     }
 
     #[cfg(test)]
@@ -403,7 +409,9 @@ impl Editor {
         ctx.request_repaint();
     }
 
-    pub(super) fn hangul_strip(&mut self, ui: &mut Ui, mut scroll: ScrollArea) -> Option<Command> {
+    pub(super) fn hangul_strip(
+        &mut self, ui: &mut Ui, mut scroll: ScrollArea, keep_body_focus: bool,
+    ) -> Option<Command> {
         if self.count == 0 || self.image.is_none() {
             return None;
         }
@@ -447,6 +455,8 @@ impl Editor {
             let visible = geometry.visible(viewport.top()..viewport.bottom());
             ui.set_min_size(vec2(left + width, geometry.height));
             let mut click = None;
+            let mut press_position = None;
+            let can_queue_press = self.hangul_click_allows_ime(ui) && !self.hangul_composing();
             for index in visible {
                 let number = index + 1;
                 if number == self.page {
@@ -456,13 +466,21 @@ impl Editor {
                 let preview = self.hangul_pages.previews.get(&number);
                 self.paint_paper(ui, canvas, preview.map(|preview| preview.image.id()));
                 if let Some(preview) = preview {
+                    #[cfg(target_os = "macos")]
+                    if can_queue_press {
+                        crate::ime_reset::register_hangul_body_click_area(ui, canvas);
+                    }
                     let response = ui.interact(
                         canvas,
                         ui.id().with(("hangul-sheet", number)),
                         Sense::click(),
                     );
-                    if response.clicked()
-                        && let Some(point) = response.interact_pointer_pos()
+                    if can_queue_press && response.is_pointer_button_down_on()
+                        && ui.input(|input| input.pointer.primary_down())
+                    {
+                        press_position = ui.input(|input| input.pointer.press_origin());
+                    }
+                    if response.clicked() && let Some(point) = response.interact_pointer_pos()
                     {
                         click = Some(Click {
                             page: number,
@@ -477,11 +495,31 @@ impl Editor {
                 }
             }
 
-            let preserve_focus = on_scroll_bar || click.is_some() && self.hangul_composing();
-            if let Some(command) = self
+            let click_position = self.hangul_pages.click.as_ref().or(click.as_ref()).and_then(|click| {
+                let canvas = rect(*geometry.slots.get(click.page - 1)?);
+                Some(canvas.lerp_inside(vec2(click.point[0], click.point[1])))
+            });
+            let preserve_focus = keep_body_focus || on_scroll_bar || click.is_some() && self.hangul_composing();
+            let command = self
                 .resolve_hangul_click(ui, active)
-                .or_else(|| click.and_then(|click| self.begin_hangul_click(ui.ctx(), click)))
+                .or_else(|| click.and_then(|click| self.begin_hangul_click(ui.ctx(), click)));
+            let was_pressing = std::mem::replace(&mut self.hangul_pages.pressing_page, press_position.is_some());
+            if self.hangul_pages.pressing_page {
+                self.defer_hangul_input(ui.ctx());
+            } else if was_pressing && !self.hangul_pages.clicking() {
+                self.hangul_queued_input.clear();
+            }
+            if let Some(point) = press_position.or(click_position.filter(|_| self.hangul_pages.clicking()))
+                && self.pending_insertion.is_none() && self.inline_cell.is_none()
+                && ui.input(|input| input.focused)
             {
+                // The real caret is resolved against the new page. Keep native
+                // composition alive in the meantime while keyboard input queues.
+                publish_ime_at(ui, point, 1.0);
+                #[cfg(target_os = "macos")]
+                crate::ime_reset::accept_hangul_body_input(ui.ctx());
+            }
+            if let Some(command) = command {
                 self.defer_hangul_input(ui.ctx());
                 self.paint_paper(ui, active, self.canvas_texture());
                 return Some(command);
@@ -672,23 +710,28 @@ pub(super) fn keep_ime_on_clipped_page(ui: &Ui, rendered: &text_edit::TextEditOu
 /// off: 2-Set Korean then delivers `r` as a bare ㄱ, and the next key starts a new
 /// syllable (ㄱㅏ instead of 가). Keep the input method on at the caret the click
 /// is placing; keyboard input of these frames is replayed to the focused editor.
-pub(super) fn keep_ime_through_caret_click(ui: &Ui, rendered: &text_edit::TextEditOutput) {
-    let range = rendered.cursor_range
-        .or_else(|| TextEdit::load_state(ui.ctx(), rendered.response.id)?.cursor.char_range())
-        .unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(0)));
+pub(super) fn keep_ime_through_caret_click(
+    ui: &Ui,
+    rendered: &text_edit::TextEditOutput,
+    range: Option<text::CCursorRange>,
+) {
+    let range = range.unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(0)));
     publish_caret_ime(ui, rendered, range);
 }
 
 fn publish_caret_ime(ui: &Ui, rendered: &text_edit::TextEditOutput, range: text::CCursorRange) {
-    if ui.ctx().output(|output| output.ime.is_some()) {
-        return;
-    }
     let caret = rendered
         .galley
         .pos_from_cursor(range.primary)
         .translate(rendered.galley_pos.to_vec2());
-    let clipped = ui.clip_rect().clamp(caret.center());
-    let rect = Rect::from_center_size(clipped, vec2(1.0, caret.height().max(1.0)));
+    publish_ime_at(ui, caret.center(), caret.height());
+}
+
+fn publish_ime_at(ui: &Ui, point: Pos2, height: f32) {
+    if ui.ctx().output(|output| output.ime.is_some()) {
+        return;
+    }
+    let rect = Rect::from_center_size(ui.clip_rect().clamp(point), vec2(1.0, height.max(1.0)));
     let transform = ui
         .ctx()
         .layer_transform_to_global(ui.layer_id())

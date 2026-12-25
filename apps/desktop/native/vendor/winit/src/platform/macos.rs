@@ -82,7 +82,7 @@
 //! }
 //! ```
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::os::raw::c_void;
 
 /// Factory for the next window's AppKit-managed backing layer.
@@ -98,6 +98,8 @@ use crate::window::{Window, WindowAttributes};
 thread_local! {
     // GitDoc opts in only while the native HWP/HWPX body owns text input.
     pub(crate) static KOREAN_FIRST_KEY_RETRY: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static KOREAN_BODY_CLICK_AREAS: RefCell<Vec<[f64; 4]>> = const { RefCell::new(Vec::new()) };
+    pub(crate) static KOREAN_BODY_CLICK_ARMED: Cell<bool> = const { Cell::new(false) };
     pub(crate) static NEXT_BACKING_LAYER: Cell<Option<BackingLayerFactory>> = const { Cell::new(None) };
 }
 
@@ -113,6 +115,14 @@ pub unsafe fn set_next_backing_layer_factory(factory: extern "C" fn() -> *mut c_
 /// Enables the GitDoc Apple 2-Set first-key retry on the current AppKit thread.
 pub fn set_korean_first_key_retry(enabled: bool) {
     KOREAN_FIRST_KEY_RETRY.with(|retry| retry.set(enabled));
+}
+
+/// Registers visible Hangul editing canvases in window-relative physical pixels.
+/// Returns whether a native press enabled Apple 2-Set input ahead of this update.
+/// When the application rejects that press as a caret placement, it must turn IME off.
+pub fn update_korean_body_click_areas(areas: Vec<[f64; 4]>) -> bool {
+    KOREAN_BODY_CLICK_AREAS.with(|click_areas| click_areas.replace(areas));
+    KOREAN_BODY_CLICK_ARMED.with(|armed| armed.replace(false))
 }
 
 /// Additional methods on [`Window`] that are specific to MacOS.

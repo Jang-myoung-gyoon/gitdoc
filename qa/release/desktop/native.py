@@ -28,6 +28,7 @@ class Control:
     selected_text: str = ""
     keyboard_focused: bool = False
     runtime_id: tuple = ()
+    toggled: int | None = None
 
     @property
     def center(self):
@@ -102,11 +103,13 @@ class Mac:
             stack.extend(reversed(self.attr(node, "AXChildren", [])))
             role = self.attr(node, "AXRole", "")
             value = self.attr(node, "AXValue", "")
+            toggled = int(value) if role == "AXCheckBox" and value in (0, 1, 2) else None
             value = value if isinstance(value, str) else ""
             labels = tuple(filter(None, (self.attr(node, "AXTitle", ""), self.attr(node, "AXDescription", ""))))
             if role == "AXStaticText" and value:
                 labels += (value,)
-            yield Control(role, labels, value, self.bounds(node), self.attr(node, "AXEnabled", True))
+            yield Control(role, labels, value, self.bounds(node), self.attr(node, "AXEnabled", True),
+                          toggled=toggled)
 
     def focused(self, pid):
         app = self.appkit.NSWorkspace.sharedWorkspace().frontmostApplication()
@@ -362,9 +365,15 @@ class Windows:
             selected_text = ""
             keyboard_focused = False
             runtime_id = ()
+            toggled = None
             try:
                 if (role, label) in (("Text", "새 문서"), ("Button", "만들기")):
                     runtime_id = tuple(info.element.GetRuntimeId() or ())
+                if role in ("Button", "CheckBox") and label == "진하게":
+                    try:
+                        toggled = int(node.iface_toggle.CurrentToggleState)
+                    except NoPatternInterfaceError:
+                        pass
                 if role == "ComboBox":
                     try:
                         value = node.iface_value.CurrentValue
@@ -395,7 +404,7 @@ class Windows:
                     return error
             controls.append(Control(role, (label,), value, bounds,
                                     node.is_enabled() and node.is_visible(), selected_text, keyboard_focused,
-                                    runtime_id))
+                                    runtime_id, toggled))
 
     def focused(self, pid):
         hwnd = self.user32.GetForegroundWindow()

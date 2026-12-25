@@ -68,7 +68,7 @@ pub(super) fn native_replacement(edit: &Text) -> bool {
             .any(|ch| ch == '\n')
 }
 
-fn matching_replacement(before: &str, after: &str, [first, last]: [usize; 2])
+pub(super) fn matching_replacement(before: &str, after: &str, [first, last]: [usize; 2])
     -> Option<(usize, usize, usize)>
 {
     let suffix = before.chars().count().checked_sub(last)?;
@@ -540,6 +540,9 @@ mod tests {
             font_selection: None,
             sizes: Vec::new(),
             typing_size: None,
+            marks: Vec::new(),
+            typing_marks: Default::default(),
+            mark_generation: 0,
             hangul_replacement: None,
             history: Default::default(),
         }

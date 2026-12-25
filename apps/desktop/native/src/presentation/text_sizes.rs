@@ -1,11 +1,11 @@
 // Explicit point sizes in a local draft. Missing entries inherit the document's formatting.
-pub(super) fn remap(
+pub(super) fn remap<T: Copy + PartialEq>(
     previous: &str,
     current: &str,
-    sizes: &[Option<u16>],
+    sizes: &[Option<T>],
     selection: Option<[usize; 2]>,
-    typing: Option<u16>,
-) -> Vec<Option<u16>> {
+    typing: Option<T>,
+) -> Vec<Option<T>> {
     if sizes.is_empty() && typing.is_none() {
         return Vec::new();
     }
