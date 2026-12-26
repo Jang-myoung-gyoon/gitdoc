@@ -82,6 +82,41 @@ fn hangul_body_id() -> Id {
     Id::new("gitdoc-hangul-native-body-ime")
 }
 
+#[cfg(target_os = "macos")]
+fn hangul_click_id() -> Id {
+    Id::new("gitdoc-hangul-body-click-area")
+}
+
+/// Remembers the visible canvas for a native press that precedes the next egui pass.
+#[cfg(target_os = "macos")]
+pub(crate) fn register_hangul_body_click_area(ui: &eframe::egui::Ui, canvas: eframe::egui::Rect) {
+    let rect = canvas.intersect(ui.clip_rect());
+    if rect.is_positive() {
+        let ctx = ui.ctx();
+        let pass = ctx.cumulative_pass_nr();
+        let transform = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+        let rect = transform * rect;
+        ctx.data_mut(|data| data.insert_temp(hangul_click_id(), (pass, ui.layer_id(), rect)));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn update_hangul_body_click_area(ctx: &Context) -> bool {
+    use eframe::egui::{LayerId, Rect};
+
+    let region: Option<(u64, LayerId, Rect)> = ctx.data(|data| data.get_temp(hangul_click_id()));
+    let area = region
+        .filter(|(pass, layer, _)| *pass == ctx.cumulative_pass_nr()
+            && ctx.input(|input| input.focused)
+            && ctx.memory(|memory| memory.allows_interaction(*layer))
+            && !eframe::egui::Popup::is_any_open(ctx))
+        .map(|(_, _, rect)| {
+            let scale = f64::from(ctx.pixels_per_point());
+            [rect.left(), rect.top(), rect.right(), rect.bottom()].map(|point| f64::from(point) * scale)
+        });
+    winit::platform::macos::update_korean_body_click_area(area)
+}
+
 /// Allows the macOS backend to retry a first-key fallback for this body editor.
 #[cfg(target_os = "macos")]
 pub(crate) fn accept_hangul_body_input(ctx: &Context) {
@@ -99,12 +134,23 @@ pub(crate) fn hangul_body_accepts_input(ctx: &Context) -> bool {
 pub(crate) fn finish_frame(ctx: &Context) {
     let allowed = ctx.output(|output| output.ime.is_some());
     #[cfg(target_os = "macos")]
-    winit::platform::macos::set_korean_first_key_retry(allowed && hangul_body_accepts_input(ctx));
+    let early_click = {
+        let early_click = update_hangul_body_click_area(ctx);
+        winit::platform::macos::set_korean_first_key_retry(allowed && hangul_body_accepts_input(ctx));
+        if early_click && !allowed {
+            // egui-winit last saw IME off, so it won't send a redundant disable.
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::IMEAllowed(false));
+        }
+        early_click
+    };
+    #[cfg(not(target_os = "macos"))]
+    let early_click = false;
     // Raw events still hold IME input that widgets consumed or deferred this frame.
     let marked = ctx.input(|input| marked_after(&input.raw.events));
     let discard = ctx.data_mut(|data| {
         let session = data.get_temp_mut_or_default::<Session>(id());
         session.follow(marked);
+        session.allowed |= early_click;
         session.advance(allowed)
     });
     if discard {

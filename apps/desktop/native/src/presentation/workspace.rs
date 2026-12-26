@@ -2534,11 +2534,18 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     #[test]
     fn hangul_first_click_keeps_the_input_method_on_for_the_first_syllable() {
         for extension in ["HWP", "HWPX"] {
-            check_hangul_first_click(extension);
+            check_hangul_first_click(extension, false);
         }
     }
 
-    fn check_hangul_first_click(extension: &str) {
+    #[test]
+    fn hangul_first_click_and_ime_commit_can_share_the_same_frame() {
+        for extension in ["HWP", "HWPX"] {
+            check_hangul_first_click(extension, true);
+        }
+    }
+
+    fn check_hangul_first_click(extension: &str, batched: bool) {
         // eframe repaints only on events. If the click frames dropped the IME request,
         // the first key could reach macOS with the input method off and 2-Set Korean
         // would deliver r and k as ㄱ and a new ㅏ syllable instead of 가.
@@ -2550,6 +2557,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         editor.objects[0] = Object::read(&json!({
             "id": 1, "box": [0.2, 0.25, 0.8, 0.29], "ink": [0.20, 0.25, 0.24, 0.29],
             "text": "가A", "name": "가A", "native_body": true, "size": 10,
+            "text_marks": [[0, 1], [1, 0]],
             "glyph_boxes": [[0, [0.20, 0.26, 0.22, 0.28]], [1, [0.22, 0.26, 0.24, 0.28]]],
         })).unwrap();
         let texture = editor.image.as_ref().unwrap().id();
@@ -2559,7 +2567,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
             _ => None,
         }).expect("rendered page texture");
-        let point = canvas.min + canvas.size() * vec2(0.237, 0.27);
+        let point = canvas.min + canvas.size() * vec2(if batched { 0.222 } else { 0.237 }, 0.27);
         let button = |pressed| Event::PointerButton {
             pos: point, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
         };
@@ -2579,6 +2587,29 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                 );
             })
         };
+        if batched {
+            assert!(display.platform_output.ime.is_none(), "cold body caret");
+            let output = click_frame(vec![
+                Event::PointerMoved(point), button(true), button(false),
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+                Event::Ime(ImeEvent::Preedit("하".into())),
+                Event::Ime(ImeEvent::Preedit("한".into())),
+                Event::Ime(ImeEvent::Preedit(String::new())),
+                Event::Ime(ImeEvent::Commit("한".into())),
+            ]);
+            assert!(output.platform_output.ime.is_some());
+            assert_eq!(editor.selection(&ctx), Some([1, 1]));
+            for _ in 0..2 {
+                let (output, command) = frame(&ctx, &mut editor, size, vec![]);
+                assert!(output.platform_output.ime.is_some());
+                assert!(command.is_none());
+            }
+            assert_eq!(editor.text_edit().unwrap()["text"], "가한A");
+            assert_eq!(editor.selection(&ctx), Some([2, 2]));
+            assert!(!editor.text.as_ref().unwrap().history.composing());
+            return;
+        }
         let pressed = click_frame(vec![Event::PointerMoved(point), button(true)]);
         let released = click_frame(vec![button(false)]);
         assert_eq!(editor.selection(&ctx), Some([2, 2]));

@@ -22,7 +22,7 @@ use super::event::{
     code_to_key, code_to_location, create_key_event, event_mods, lalt_pressed, ralt_pressed,
     scancode_to_physicalkey, KeyEventExtra,
 };
-use super::korean_first_key::{KoreanFirstKey, TWO_SET_KOREAN};
+use super::korean_first_key::{KoreanFirstKey, TWO_SET_KOREAN, body_click_contains};
 use super::window::WinitWindow;
 use super::DEVICE_ID;
 use crate::dpi::{LogicalPosition, LogicalSize};
@@ -32,6 +32,7 @@ use crate::event::{
 };
 use crate::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
 use crate::platform::macos::{BackingLayerFactory, OptionAsAlt, KOREAN_FIRST_KEY_RETRY, NEXT_BACKING_LAYER};
+use crate::platform::macos::{KOREAN_BODY_CLICK_AREA, KOREAN_BODY_CLICK_ARMED};
 
 #[derive(Debug)]
 struct CursorState {
@@ -486,7 +487,7 @@ declare_class!(
             // `doCommandBySelector`. (doCommandBySelector means that the keyboard input
             // is not handled by IME and should be handled by the application)
             if self.ivars().ime_allowed.get() {
-                let first_key = if KOREAN_FIRST_KEY_RETRY.with(Cell::get)
+                let first_key = if self.korean_first_key_retry()
                     && source == TWO_SET_KOREAN
                     && old_ime_state == ImeState::Disabled
                     && !unsafe { self.hasMarkedText() || event.isARepeat() }
@@ -509,7 +510,7 @@ declare_class!(
                 unsafe { self.interpretKeyEvents(&events_for_nsview) };
 
                 if let Some(generation) = first_key {
-                    let same_context = KOREAN_FIRST_KEY_RETRY.with(Cell::get)
+                    let same_context = self.korean_first_key_retry()
                         && self.ivars().ime_allowed.get()
                         && self.ivars().ime_state.get() == ImeState::Disabled
                         && !unsafe { self.hasMarkedText() }
@@ -641,6 +642,7 @@ declare_class!(
         #[method(mouseDown:)]
         fn mouse_down(&self, event: &NSEvent) {
             trace_scope!("mouseDown:");
+            self.prepare_korean_body_click(event);
             self.mouse_motion(event);
             self.mouse_click(event, ElementState::Pressed);
         }
@@ -913,6 +915,32 @@ impl WinitView {
         let window = self.window();
         window.isKeyWindow()
             && window.firstResponder().is_some_and(|responder| *responder == ***self)
+    }
+
+    fn korean_first_key_retry(&self) -> bool {
+        KOREAN_FIRST_KEY_RETRY.with(Cell::get) || KOREAN_BODY_CLICK_ARMED.with(Cell::get)
+    }
+
+    fn prepare_korean_body_click(&self, event: &NSEvent) {
+        let Some(area) = KOREAN_BODY_CLICK_AREA.with(Cell::get) else { return };
+        if self.ivars().ime_allowed.get()
+            || event_mods(event).state().intersects(
+                ModifiersState::SUPER | ModifiersState::CONTROL | ModifiersState::ALT,
+            )
+            || !self.is_focused_input_client()
+        {
+            return;
+        }
+        let point = self.convertPoint_fromView(unsafe { event.locationInWindow() }, None);
+        let scale = self.scale_factor();
+        if body_click_contains(area, [point.x * scale, point.y * scale])
+            && self.current_input_source() == TWO_SET_KOREAN
+        {
+            // AppKit may dispatch keyDown before egui has painted the new caret.
+            // Let the OS compose those keys and let egui route the resulting events.
+            self.set_ime_allowed(true);
+            KOREAN_BODY_CLICK_ARMED.with(|armed| armed.set(true));
+        }
     }
 
     fn current_input_source(&self) -> String {

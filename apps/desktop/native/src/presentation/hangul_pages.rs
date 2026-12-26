@@ -672,10 +672,12 @@ pub(super) fn keep_ime_on_clipped_page(ui: &Ui, rendered: &text_edit::TextEditOu
 /// off: 2-Set Korean then delivers `r` as a bare ㄱ, and the next key starts a new
 /// syllable (ㄱㅏ instead of 가). Keep the input method on at the caret the click
 /// is placing; keyboard input of these frames is replayed to the focused editor.
-pub(super) fn keep_ime_through_caret_click(ui: &Ui, rendered: &text_edit::TextEditOutput) {
-    let range = rendered.cursor_range
-        .or_else(|| TextEdit::load_state(ui.ctx(), rendered.response.id)?.cursor.char_range())
-        .unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(0)));
+pub(super) fn keep_ime_through_caret_click(
+    ui: &Ui,
+    rendered: &text_edit::TextEditOutput,
+    range: Option<text::CCursorRange>,
+) {
+    let range = range.unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(0)));
     publish_caret_ime(ui, rendered, range);
 }
 

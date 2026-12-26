@@ -1690,6 +1690,9 @@ impl Editor {
             let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             state.cursor.set_char_range(Some(range));
             state.store(ui.ctx(), id);
+            if hangul && (released || !down) {
+                ui.ctx().memory_mut(|memory| memory.request_focus(id));
+            }
         }
         if released || !down {
             self.text_drag = None;
@@ -2648,6 +2651,14 @@ impl Editor {
             Sense::click_and_drag(),
         );
         let picking = self.pending_insertion.is_some();
+        #[cfg(target_os = "macos")]
+        if self.format == Format::Hangul && ui.is_enabled() && self.engine_ready()
+            && !picking && !self.saving && !self.closing && self.inline_cell.is_none()
+            && self.cell_draft.is_none() && self.grid_removal.is_none()
+            && !self.find_replace.field_focused(ui.ctx(), self.session)
+        {
+            crate::ime_reset::register_hangul_body_click_area(ui, canvas);
+        }
         let picker_click = if picking && !self.waiting && ui.rect_contains_pointer(canvas) {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             ui.input(|input| {
@@ -2904,10 +2915,10 @@ impl Editor {
             }
             let track_history = can_type && !mapped_pointer && !picking
                 && ctx.memory(|memory| memory.has_focus(id));
-            if track_history && hangul && object.native_body && !edit.history.composing()
+            if track_history && hangul && edit.target.cell.is_none() && !edit.history.composing()
                 && !ctx.memory(|memory| memory.had_focus_last_frame(id))
                 && ctx.input(|input| input.events.iter().any(|event| matches!(
-                    event, Event::Ime(ImeEvent::Enabled | ImeEvent::Preedit(_))
+                    event, Event::Ime(ImeEvent::Enabled | ImeEvent::Preedit(_) | ImeEvent::Commit(_))
                 )))
             {
                 // The mapped caret already accepts OS input, but egui clears its
@@ -3147,8 +3158,13 @@ impl Editor {
             });
             let widget = TextEdit::multiline(&mut edit.value);
             let widget = if docx { widget.return_key(None) } else { widget };
+            // Keep the real widget's focus and IME state while the canvas maps the selection.
+            let paint_only = hangul && mapped_pointer && body_pointer && !picking;
+            if paint_only && ctx.memory(|memory| memory.has_focus(id)) {
+                ctx.check_for_id_clash(id, edit_box, "Hangul body caret");
+            }
             let rendered = widget
-                .id(id)
+                .id(if paint_only { id.with("paint-only") } else { id })
                 .font(FontId::proportional(font_size))
                 .margin(0)
                 .frame(false)
@@ -3162,8 +3178,8 @@ impl Editor {
                 .show(&mut child);
             if hangul && can_type && !mapped_pointer && !picking {
                 hangul_pages::keep_ime_on_clipped_page(ui, &rendered);
-            } else if hangul && can_type && mapped_pointer && body_pointer && !picking {
-                hangul_pages::keep_ime_through_caret_click(ui, &rendered);
+            } else if can_type && paint_only {
+                hangul_pages::keep_ime_through_caret_click(ui, &rendered, edit.rendered_range);
             }
             if !native_input && std::mem::take(&mut self.hangul_reveal_caret)
                 && let Some(range) = rendered.cursor_range
@@ -3201,7 +3217,7 @@ impl Editor {
             let viewport_focused = ctx.input(|input| input.focused);
             let focused = rendered.response.has_focus() && viewport_focused;
             #[cfg(target_os = "macos")]
-            if hangul && native_input && can_type && !picking
+            if hangul && edit.target.cell.is_none() && can_type && !picking
                 && (focused || mapped_pointer && body_pointer && viewport_focused)
             {
                 crate::ime_reset::accept_hangul_body_input(&ctx);
