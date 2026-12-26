@@ -296,6 +296,7 @@ jobs:
           export PYTHONPATH="$PWD/tests" DOCVERS_QA_ARTIFACTS="$DOCVERS_NATIVE_HANGUL_QA_OUTPUT"
           python -B -m unittest \
             qa.engine_contracts.hangul_native.test_layout_native_entrypoints.NativeEntrypointParityTests.test_native_worker_contract \
+            qa.engine_contracts.hangul_regressions.test_hangul_edit_processes \
             qa.engine_contracts.hangul_regressions.test_hangul_native_draft -v \
             2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/contract.log"
           python -B -m unittest \

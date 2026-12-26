@@ -8,7 +8,7 @@ For a standalone development build, use an extracted copy of the v0.9.0 source r
 sh engines/hangul-native/build.sh /path/to/rhwp-v0.9.0 /absolute/path/gitdoc-hangul-native
 ```
 
-The Rust app discovers an executable named `gitdoc-hangul-native` beside it. For a development run or an isolated test, point `DOCVERS_NATIVE_HANGUL_WORKER` to the worker's absolute path. The legacy canvas also needs its usual document converters for fallback operations.
+The Rust app discovers an executable named `gitdoc-hangul-native` beside it. For a development run or an isolated test, point `DOCVERS_NATIVE_HANGUL_WORKER` to the worker's absolute path. The macOS app, including development runs, does not start HWP/HWPX body editing without a working worker. Operations that the worker has no command for, such as table structure edits, still use the document converters and render their result in the worker.
 
 Run the offscreen matrix with the synthetic `single.hwp`, `single.hwpx`, `table-shape.hwp`, and `table-shape.hwpx` in the fixture directory. Use a new SQLite database path for each run.
 
@@ -27,7 +27,7 @@ Run `native_hangul_resident_edits_to_submitted_canvas` with the same environment
 
 ## Resident edits
 
-The worker keeps one document in memory per session. Each edit advances the revision by exactly one. A request with a mismatched revision ends the session, and the editor continues with the legacy converters on its last committed bytes.
+The worker keeps one document in memory per session. Each edit advances the revision by exactly one. A request with a mismatched revision ends the session. The macOS app reloads the last confirmed revision in a new worker. If that fails, it reports the error and blocks further input and saving.
 
 | Operation | Scope | Changed parts |
 | --- | --- | --- |

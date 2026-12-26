@@ -83,6 +83,11 @@ fn status_bar(ctx: &Context, notice: &str, error: bool) {
     });
 }
 
+/// macOS keeps the reader until the native Hangul worker returns its first frame.
+fn native_hangul(extension: &str) -> bool {
+    cfg!(target_os = "macos") && matches!(extension, "hwp" | "hwpx")
+}
+
 fn cell_editable(extension: &str) -> bool {
     matches!(extension, "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv")
 }
@@ -579,7 +584,8 @@ impl GitDoc {
         if self.opening_canvas.is_some() || self.deck.is_some() {
             return true;
         }
-        let keep_reader = from_reader && matches!(extension, "docx" | "hwpx");
+        let keep_reader = native_hangul(extension)
+            || (from_reader && matches!(extension, "docx" | "hwpx"));
         let label = extension.to_ascii_uppercase();
         self.canvas_generation += 1;
         let args = json!({"doc": self.doc, "branch": self.branch, "base": self.head(), "number": page});
@@ -992,7 +998,12 @@ impl GitDoc {
                     .find(|name| *name != self.branch)
                     .unwrap_or("")
                     .into();
-                if place.edit_new && self.open_canvas_editor(1, false) {
+                let native = self.record(self.head()).is_some_and(|row| native_hangul(text(&row["extension"])));
+                if place.edit_new && native {
+                    // A refused edit leaves the new document readable.
+                    self.open_view(ids, Destination { edit_new: false, ..place });
+                    self.open_canvas_editor(1, false);
+                } else if place.edit_new && self.open_canvas_editor(1, false) {
                     self.ids = ids;
                     self.selection = Destination { edit_new: false, ..place };
                 } else {
@@ -4088,6 +4099,43 @@ mod tests {
         app.receive(&ctx, None, stale);
         assert_eq!(app.deck.as_ref().unwrap().page, 1);
         assert_eq!(app.ids, vec![83]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refused_native_hangul_edit_keeps_the_reader() {
+        let ctx = Context::default();
+        for (extension, edit_new) in [("hwp", false), ("hwpx", false), ("hwp", true), ("hwpx", true)] {
+            let (send, requests) = std::sync::mpsc::channel();
+            let (_, read) = std::sync::mpsc::channel();
+            let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+            let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
+                                        TextureOptions::LINEAR);
+            let mut app = GitDoc::new(Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon);
+            let detail = json!({"title":"Synthetic","branch":{"name":"main","head_id":82},"branches":[],
+                                "versions":[{"id":82,"extension":extension}]});
+            app.open_doc(5, Destination { edit_new, ..Default::default() });
+            while requests.try_recv().is_ok() {}
+            app.receive(&ctx, None, Reply {
+                op: "detail", scope: app.epoch, result: Ok(detail), images: vec![], page: None, preview_font: None,
+            });
+            if !edit_new {
+                app.open_editor();
+            }
+            // Reopening the editor while the worker starts shares the pending request.
+            app.open_editor();
+            let sent: Vec<_> = requests.try_iter().map(|request| request.op).collect();
+            assert_eq!(sent, ["view", "deck_open"], "{extension}");
+            assert!(app.opening_canvas.is_some() && app.deck.is_none(), "{extension}");
+
+            app.receive(&ctx, None, Reply {
+                op: "deck_open", scope: app.canvas_generation, result: Err("Synthetic worker failure".into()),
+                images: vec![], page: Some(1), preview_font: None,
+            });
+            assert!(app.opening_canvas.is_none() && app.deck.is_none(), "{extension}");
+            assert_eq!((app.notice.as_str(), app.error), ("Synthetic worker failure", true));
+            assert_eq!(app.ids, vec![82]);
+        }
     }
 
     #[test]

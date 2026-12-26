@@ -63,9 +63,9 @@ from desktop.hangul_paragraphs import (
 )
 from desktop.hangul_native import (
     HWP_READ_ONLY, NativeHangul, ResidentEdit, ResidentRevision, draft_page_frame, hwp_id,
-    native_body_replacement, native_body_text,
+    native_body_replacement, native_body_text, native_editing_required, native_failure,
     native_fonts, native_frame_rects, native_glyph_lines,
-    native_text_replacement, native_visual_rows, native_worker, supported_source,
+    native_text_replacement, native_visual_rows, native_worker, source_problem, worker_problem,
 )
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
@@ -1000,6 +1000,13 @@ def hangul_history_key(state):
 class PagedEditor:
     def __init__(self, extension, data):
         self.extension = extension
+        self.native_executable = native_worker() if extension in HANGUL_EXTENSIONS else None
+        self.native_required = native_editing_required(extension)
+        if self.native_required:
+            if problem := worker_problem(self.native_executable):
+                raise PreviewError(f"{problem} {NATIVE_HANGUL_REQUIRED}")
+            if problem := source_problem(extension, data):
+                raise PreviewError(problem)
         self.source_extension = "docx" if extension == "doc" else extension
         if extension == "docm":
             try:
@@ -1061,7 +1068,6 @@ class PagedEditor:
         self.word_headings = []
         self.hwp_shapes_allowed = True
         self.native = None
-        self.native_executable = native_worker() if extension in HANGUL_EXTENSIONS else None
         self.native_fallback = None
         # Body texts expected after a resident-worker edit, keyed by the checkpoint digest.
         self.native_expected = {}
@@ -1074,9 +1080,6 @@ class PagedEditor:
             with olefile.OleFileIO(io.BytesIO(data)) as document:
                 header = document.openstream("FileHeader").read(40)
                 self.hwp_shapes_allowed = len(header) == 40 and not int.from_bytes(header[36:40], "little") & HWP_READ_ONLY
-        self.native_required = (sys.platform == "darwin" and os.environ.get("DOCVERS_REQUIRE_NATIVE_HANGUL") == "1"
-                                and extension in HANGUL_EXTENSIONS and self.hwp_shapes_allowed
-                                and supported_source(extension, data))
 
     def doc_object_check(self):
         state = self.states[self.position]
@@ -1162,10 +1165,28 @@ class PagedEditor:
             self.native = None
         if self.native_required:
             print(f"GitDoc native Hangul {phase} failed: {type(error).__name__}", file=sys.stderr)
-            raise PreviewError(NATIVE_HANGUL_REQUIRED) from error
+            raise PreviewError(f"{native_failure(error)} {NATIVE_HANGUL_REQUIRED}") from error
         self.native_fallback = f"{phase}: {type(error).__name__}"
         print(f"GitDoc native Hangul fallback ({self.native_fallback})", file=sys.stderr)
         self.native_executable = None
+
+    def require_native(self):
+        """Hold the current revision in a live worker, or stop before an edit or save."""
+        if not self.native_required:
+            return
+        if self.native is not None and not self.native.alive():
+            self.reset_hangul_worker()
+        if self.native is not None:
+            return
+        try:
+            state = self.states[self.position]
+            if isinstance(state, ResidentRevision):
+                self.activate_hangul(state)
+            else:
+                self.native = NativeHangul(self.native_executable)
+                self.native.load(self.extension, self.data, hashlib.sha256(self.data).hexdigest())
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.disable_native("open", error)
 
     def native_frame(self, data, number, key, follow_hangul=None):
         if not self.native_executable or not self.hwp_shapes_allowed:
@@ -1229,9 +1250,14 @@ class PagedEditor:
                 number, False, caret, follow_caret=follow, passive=passive, viewport=viewport)
         except (OSError, TimeoutError, KeyError, ValueError):
             self.reset_hangul_worker()
-            self.activate_hangul(state)
-            frame, catalog, pixels = self.native.render(
-                number, False, caret, follow_caret=follow, passive=passive, viewport=viewport)
+            try:
+                self.activate_hangul(state)
+                frame, catalog, pixels = self.native.render(
+                    number, False, caret, follow_caret=follow, passive=passive, viewport=viewport)
+            except OSError as error:
+                if self.native_required:
+                    self.disable_native("replay", error)
+                raise
         if catalog or frame.get("timings", {}).get("catalogExports") != 0:
             raise ValueError("resident Hangul frame returned a serialized catalog")
         return self.render_page(
@@ -2243,6 +2269,7 @@ class PagedEditor:
                 and (font_revision != self.current_key or number != self.current_page)):
             raise ValueError("문서가 변경되었습니다. 글꼴을 바꿀 범위를 다시 선택하세요.")
         if self.extension in HANGUL_EXTENSIONS:
+            self.require_native()
             state = self.states[self.position]
             if frame := self.resident_hangul_page(number, operation, text_edit, target, value,
                                                   selection, hangul_viewport):
@@ -2977,7 +3004,9 @@ class PagedEditor:
                 if self.extension == "hwp":
                     verify_split(before, catalog, section, paragraph, start, end=end)
                 return checkpoint, frame
-            except (OSError, ValueError, TypeError, KeyError, BadZipFile, PreviewError, etree.XMLSyntaxError):
+            except (OSError, ValueError, TypeError, KeyError, BadZipFile, PreviewError, etree.XMLSyntaxError) as error:
+                if self.native_required:
+                    self.disable_native("paragraph break", error)
                 trace["fallback"] = True
                 self.reset_hangul_worker()
                 return None

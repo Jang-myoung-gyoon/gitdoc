@@ -6,6 +6,7 @@ import signal
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import lru_cache, wraps
 from pathlib import Path
 from time import perf_counter
@@ -34,6 +35,7 @@ from extract import (
 )
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from gitdoc.adapters.documents import native_doc_body
+from gitdoc.adapters.documents.hangul_worker import native_editing_required
 from gitdoc.adapters.documents.oxide import doc_body_lines
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
@@ -651,6 +653,17 @@ def traced(operation):
     return decorate
 
 
+@contextmanager
+def named_native_failure(original):
+    """Tell the reader which HWP/HWPX file stayed read-only and why."""
+    try:
+        yield
+    except PreviewError as error:
+        if not native_editing_required(original["extension"]):
+            raise
+        raise PreviewError(f"‘{original['filename']}’ 편집을 시작할 수 없습니다. {error}") from error
+
+
 class CanvasSession:
     working = None
     saved_preview = None
@@ -680,7 +693,8 @@ class CanvasSession:
             working = Deck(original["content"], original["sha256"])
         elif extension in ("doc", *WORD_OOXML_EXTENSIONS, "hwp", "hwpx"):
             from desktop.paged_editor import PagedEditor
-            working = PagedEditor(extension, original["content"])
+            with named_native_failure(original):
+                working = PagedEditor(extension, original["content"])
         else:
             raise ValueError("캔버스 편집을 지원하는 문서를 선택하세요.")
         if self.saved_docx_frames is not None:
@@ -691,7 +705,8 @@ class CanvasSession:
             else:
                 frames.close()
         try:
-            result = working.page(number)
+            with named_native_failure(original):
+                result = working.page(number)
         except BaseException:
             working.close()
             raise
@@ -784,7 +799,9 @@ class CanvasSession:
             self.page(number=number, text_edit=text_edit, generation=generation, sequence=sequence)
         if working.position == 0:
             raise ValueError("저장할 변경이 없습니다.")
-        slide = self.extension == "pptx"
+        if self.extension in ("hwp", "hwpx"):
+            working.require_native()
+        slide =self.extension == "pptx"
         content = working.data if slide else working.final_data()
         if self.extension == "doc":
             working.verify_saved_objects(content)
