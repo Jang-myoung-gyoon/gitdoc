@@ -7,7 +7,7 @@
 //! reads editor state: it does not touch the draft, the selection or the undo
 //! history, and it never asks the bridge to render a page.
 
-use super::{Editor, Target};
+use super::Editor;
 use crate::editor_fonts::{Span, style_offsets};
 use eframe::egui::*;
 
@@ -146,10 +146,8 @@ impl Editor {
     /// Draws the read-only format of the caret position in the ribbon.
     pub(super) fn caret_format_indicator(&self, ui: &mut Ui) {
         let format = self.caret_format(ui.ctx());
-        if let Some(target) = self.selected {
-            let key = shown_key(target, self.selection(ui.ctx()));
-            ui.ctx().data_mut(|data| data.insert_temp(shown_id(self.session), key));
-        }
+        let key = self.mark_location(ui.ctx());
+        ui.ctx().data_mut(|data| data.insert_temp(shown_id(self.session), key));
         let text_color = ui.visuals().text_color();
         let mut job = text::LayoutJob::default();
         let font_id = TextStyle::Button.resolve(ui.style());
@@ -189,8 +187,7 @@ impl Editor {
     pub(super) fn refresh_caret_format(&self, ctx: &Context) {
         // Take the key so a hidden or collapsed ribbon never keeps repainting.
         let shown = ctx.data_mut(|data| data.remove_temp::<ShownKey>(shown_id(self.session)));
-        let Some(target) = self.selected else { return };
-        if shown.is_some_and(|shown| shown != shown_key(target, self.selection(ctx))) {
+        if shown.is_some_and(|shown| shown != self.mark_location(ctx)) {
             ctx.request_repaint();
         }
     }
@@ -206,11 +203,7 @@ impl Editor {
     }
 }
 
-type ShownKey = (u64, Option<[usize; 2]>, Option<[usize; 2]>);
-
-fn shown_key(target: Target, selection: Option<[usize; 2]>) -> ShownKey {
-    (target.id, target.cell, selection)
-}
+type ShownKey = Option<super::text_marks::Location>;
 
 fn shown_id(session: Id) -> Id {
     session.with("caret-format-shown")

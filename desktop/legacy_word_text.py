@@ -6,7 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from lxml import etree
 
-from editing import (WORD, XML_SPACE, format_block, office_blocks, open_package, parse_part,
+from editing import (WORD, XML_SPACE, format_block, office_blocks, office_run_text, open_package, parse_part,
                      replace_run_span, rewrite_package, split_selected_word_runs, valid_text)
 
 W = f"{{{WORD}}}"
@@ -161,25 +161,56 @@ def chain(styles, key):
 
 
 def active_mark(roots, styles, paragraph, run, mark):
-    direct = run.find(f"{W}rPr/{W}{mark}")
+    direct = run.find(f"{W}rPr/{W}{mark}") if run is not None else None
+    if direct is None and run is None:
+        direct = paragraph.find(f"{W}pPr/{W}rPr/{W}{mark}")
+    if mark == "vertAlign" and direct is not None:
+        return direct.get(W + "val", "baseline")
     if direct is not None:
         return boolean(direct)
     para_style = paragraph.find(f"{W}pPr/{W}pStyle")
     default = default_paragraph_style(styles)
-    char_style = run.find(f"{W}rPr/{W}rStyle")
-    inherited = list(chain(styles, char_style.get(W + "val") if char_style is not None else None))
+    char_style = (run.find(f"{W}rPr/{W}rStyle") if run is not None
+                  else paragraph.find(f"{W}pPr/{W}rPr/{W}rStyle"))
+    default_char = next((style.get(W + "styleId") for style in styles.values()
+                         if style.get(W + "type") == "character" and style.get(W + "default") in ("1", "true")), None)
+    inherited = list(chain(styles, char_style.get(W + "val") if char_style is not None else default_char))
     style = para_style if para_style is not None else default
     if style is not None:
         inherited.extend(chain(styles, style.get(W + ("val" if para_style is not None else "styleId"))))
     defaults = roots.find(f"{W}docDefaults/{W}rPrDefault") if roots is not None else None
     if defaults is not None:
         inherited.append(defaults)
+    if mark == "vertAlign":
+        return next((prop.get(W + "val", "baseline") for style in inherited
+                     if (prop := style.find(f"{W}rPr/{W}{mark}")) is not None), "baseline")
     if mark == "u":
         return next((boolean(prop) for style in inherited
                      if (prop := style.find(f"{W}rPr/{W}{mark}")) is not None), False)
     # Bold, italic and strike are toggle properties in style definitions.
     return bool(sum(boolean(prop) for style in inherited
                     if (prop := style.find(f"{W}rPr/{W}{mark}")) is not None) % 2)
+
+
+def mark_spans(roots, styles, paragraph, runs):
+    def mask(run):
+        result = 0
+        for bit, mark in enumerate(CHARACTER_MARKS.values()):
+            if active_mark(roots, styles, paragraph, run, mark) or (
+                    mark == "strike" and active_mark(roots, styles, paragraph, run, "dstrike")):
+                result |= 1 << bit
+        script = active_mark(roots, styles, paragraph, run, "vertAlign")
+        return result | {"superscript": 16, "subscript": 32}.get(script, 0)
+
+    spans, offset = [], 0
+    for content in runs:
+        if value := office_run_text(content):
+            active = mask(content.getparent())
+            if not spans or spans[-1][1] != active:
+                spans.append((offset, active))
+            offset += len(value)
+    return spans or [(0, mask(paragraph.find(W + "r")))]
+
 
 
 def character_format(archive, paragraph, runs, operation, value, selection):
@@ -195,7 +226,11 @@ def character_format(archive, paragraph, runs, operation, value, selection):
     if operation in CHARACTER_MARKS:
         mark = CHARACTER_MARKS[operation]
         root, styles = style_catalog(archive)
-        enabled = not all(active_mark(root, styles, paragraph, node.getparent(), mark) for node in runs)
+        enabled = value if type(value) is bool else not all(
+            active_mark(root, styles, paragraph, node.getparent(), mark) for node in runs)
+        if operation == "strike" and type(value) is bool:
+            format_block(W, paragraph, runs, {"strike": enabled})
+            return
         if operation != "strike":
             format_block(W, paragraph, runs, {operation: enabled})
             return

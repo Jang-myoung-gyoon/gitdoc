@@ -226,6 +226,8 @@ Click editable text and open **글꼴** to search available fonts. In HWP and HW
 
 With no text selected, the format readout at the end of the ribbon and the size and text color controls show the font, size, and color of the character just before the caret in the same paragraph or cell. At a boundary between two formats they use the earlier character. At the start of a paragraph or cell they show that paragraph's or cell's input format. A selected range shows differing values as mixed. Moving the caret does not change the text or the undo history.
 
+In the Word and Hangul body editor, the bold, italic, underline, and strikethrough buttons show which formats are active at the caret or throughout the selection. A fully formatted selection turns off on click. A mixed selection shows a dash and receives the format throughout on click. With only a caret, a toggle changes the format of subsequent input.
+
 In DOCX, drag across editable text blocks to apply a font or point size to the full selection. Undo and Redo each formatting change before saving a new DOCX version. See the [Word-format feature inventory](docs/word-feature-inventory.ko.md) for DOCM, DOC, and ODT coverage.
 
 In the legacy DOC editor, select text to apply character formatting, change case, or copy its direct formatting. **서식 포함 클립보드** copies text within the current editing session and offers **원본 런 서식 유지**, **대상 서식과 병합**, and **텍스트만 붙여넣기**. **편집** also provides paragraph styles, single-level lists, spacing, indents, borders, shading, page-flow controls, and the default paragraph font. Use **찾기·바꾸기** to replace a selected match and **보기 → 제목 탐색** to navigate to an outlined heading. Saving keeps the original version and writes the revision as a Word 97–2003 DOC through LibreOffice.

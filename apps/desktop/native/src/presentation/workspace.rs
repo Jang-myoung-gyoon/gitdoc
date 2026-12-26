@@ -3190,11 +3190,72 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn toggle_ribbon_presentation_exposes_off_on_and_mixed_states() {
+        use accesskit::Toggled;
+
+        let labels = ["진하게", "기울임", "밑줄", "취소선"];
+        let buttons = ["B 진하게", "I 기울임", "U 밑줄", "취소선"];
+        let size = vec2(560.0, 700.0);
+        for (format, extension) in [
+            (Format::Hangul, "HWP"), (Format::Hangul, "HWPX"), (Format::Word, "DOCX"),
+        ] {
+            let controls = if format == Format::Hangul { buttons } else { ["B", "I", "U", "S"] };
+            for bit in 0..4 {
+                for (first, last, state) in [
+                    (1, 3, Toggled::True), (3, 5, Toggled::False),
+                    (2, 4, Toggled::Mixed), (4, 2, Toggled::Mixed),
+                ] {
+                    let ctx = Context::default();
+                    ctx.enable_accesskit();
+                    let mut editor = fixture(format, &ctx);
+                    editor.extension = extension.into();
+                    editor.objects[0] = Object::read(&json!({
+                        "id": 1, "box": [0.1, 0.1, 0.8, 0.2], "text": "가A나B다",
+                        "hangul_format": true, "text_marks": [[0, 0], [1, 1 << bit], [3, 0]]
+                    })).unwrap();
+                    let target = editor.objects[0].target;
+                    editor.start_text(target, None);
+                    let range = text::CCursorRange::two(text::CCursor::new(first), text::CCursor::new(last));
+                    editor.text.as_mut().unwrap().rendered_range = Some(range);
+                    let id = crate::presentation::text_id(editor.session, editor.history_page, target);
+                    let mut widget = TextEdit::load_state(&ctx, id).unwrap_or_default();
+                    widget.cursor.set_char_range(Some(range));
+                    widget.store(&ctx, id);
+
+                    frame(&ctx, &mut editor, size, vec![]);
+                    let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+                    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                    let node = nodes.iter().find_map(|(_, node)| (node.label() == Some(labels[bit])).then_some(node))
+                        .unwrap_or_else(|| panic!("{extension} is missing {}", labels[bit]));
+                    assert_eq!(node.toggled(), Some(state));
+                    let action = match state {
+                        Toggled::True => "해제",
+                        Toggled::False => "적용",
+                        Toggled::Mixed => "일부 적용 · 선택 전체에 적용",
+                    };
+                    assert!(node.description().unwrap().contains(action));
+                    assert!(!node.is_disabled());
+                    let location = find_text(&output.shapes, controls[bit]);
+                    assert!(Rect::from_min_size(Pos2::ZERO, size).contains(location));
+                    let Some(Command::Page(params)) = click(&ctx, &mut editor, size, location) else {
+                        panic!("{extension} did not route {}", controls[bit]);
+                    };
+                    assert_eq!(params["operation"], super::super::text_marks::OPERATIONS[bit]);
+                    assert_eq!(params["value"], state != Toggled::True);
+                    assert_eq!(params["selection"], json!([first.min(last), first.max(last)]));
+                    assert_eq!(editor.text_range(&ctx), Some(range));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hangul_formatting_tab_routes_a_narrow_toolbar_click_to_the_selected_paragraph() {
         let ctx = Context::default();
         let size = vec2(560.0, 650.0);
         let mut editor = fixture(Format::Hangul, &ctx);
         editor.objects[0].hangul_format = true;
+        editor.objects[0].text_marks = vec![(0, 0)];
         let target = editor.objects[0].target;
         editor.start_text(target, None);
         editor.text.as_mut().unwrap().value = "Body revised".into();

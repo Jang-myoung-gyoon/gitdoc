@@ -540,6 +540,9 @@ mod tests {
             font_selection: None,
             sizes: Vec::new(),
             typing_size: None,
+            marks: Vec::new(),
+            typing_marks: Default::default(),
+            mark_generation: 0,
             hangul_replacement: None,
             history: Default::default(),
         }

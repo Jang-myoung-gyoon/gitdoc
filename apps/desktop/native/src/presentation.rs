@@ -12,6 +12,7 @@ mod shape_tools;
 mod table_cells;
 mod table_clipboard;
 mod text_history;
+mod text_marks;
 mod text_sizes;
 mod toolbar;
 mod workspace;
@@ -83,6 +84,7 @@ struct Object {
     baselines: Vec<(usize, f32, f32)>,
     glyph_boxes: Vec<(usize, [f32; 4])>,
     font_reference: String,
+    text_marks: Vec<(usize, u8)>,
 }
 
 impl Object {
@@ -119,6 +121,7 @@ impl Object {
             font_names: serde_json::from_value(value["font_names"].clone()).unwrap_or_default(),
             baselines: serde_json::from_value(value["baselines"].clone()).unwrap_or_default(),
             glyph_boxes: serde_json::from_value(value["glyph_boxes"].clone()).unwrap_or_default(),
+            text_marks: serde_json::from_value(value["text_marks"].clone()).unwrap_or_default(),
             font_reference: value["text"].as_str().unwrap_or("").replace('\u{000b}', "\n"),
         })
     }
@@ -158,6 +161,9 @@ struct Text {
     font_selection: Option<text::CCursorRange>,
     sizes: Vec<Option<u16>>,
     typing_size: Option<u16>,
+    marks: Vec<Option<text_marks::Override>>,
+    typing_marks: text_marks::Override,
+    mark_generation: u64,
     hangul_replacement: Option<[usize; 2]>,
     history: text_history::History,
 }
@@ -181,14 +187,17 @@ impl Text {
     }
 
     fn changed(&self) -> bool {
-        self.value != self.original || !self.sizes.is_empty()
+        self.value != self.original || !self.sizes.is_empty() || !self.marks.is_empty()
     }
 
     fn request(&self) -> Value {
+        let replacement = hangul_input_frame::replacement(self);
         json!({
             "sizes": text_sizes::runs(&self.sizes),
+            "marks": text_marks::runs(&self.marks),
+            "word_replacement": if self.marks.is_empty() { None } else { replacement },
             "target": self.target.json(), "text": self.value,
-            "hangul_replacement": hangul_input_frame::replacement(self),
+            "hangul_replacement": replacement,
             "undo": self.history.committed_steps(&self.original),
         })
     }
@@ -211,6 +220,7 @@ struct FontPreview {
 struct PendingInput {
     submitted: String,
     sizes: Vec<Option<u16>>,
+    marks: Vec<Option<text_marks::Override>>,
     font: Option<FontPreview>,
     history: Option<text_history::History>,
     reflow: bool,
@@ -317,6 +327,8 @@ pub struct Editor {
     patched: HashSet<Target>,
     typefaces: Fonts,
     text: Option<Text>,
+    mark_cache: std::cell::RefCell<text_marks::Cache>,
+    mark_history_cursor: Option<(Target, String, text::CCursorRange)>,
     next_text: Option<TextResume>,
     pending_input: Option<PendingInput>,
     pending_paragraph: Option<Text>,
@@ -432,6 +444,8 @@ impl Editor {
             patched: HashSet::new(),
             typefaces: Fonts::default(),
             text: None,
+            mark_cache: Default::default(),
+            mark_history_cursor: None,
             next_text: None,
             pending_input: None,
             pending_paragraph: None,
@@ -551,6 +565,7 @@ impl Editor {
         if let Some(current) = trace_frame {
             self.trace_drawn_frames(current);
         }
+        self.mark_cache.get_mut().take();
         self.word_find.load_pages(&result["word_search_pages"]);
         self.docx_selection.break_pending = false;
         self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
@@ -620,7 +635,7 @@ impl Editor {
         // even if that paragraph no longer has an editable object on it.
         let completed_reflow = reflow.is_some_and(|pending| {
             preview.is_some() && self.text.as_ref().is_some_and(|edit| {
-                pending.submitted == edit.value && pending.sizes == edit.sizes
+                pending.submitted == edit.value && pending.sizes == edit.sizes && pending.marks == edit.marks
             })
         });
         let resume_hangul = completed_reflow && result["hangul_selection"].is_array();
@@ -798,6 +813,17 @@ impl Editor {
         self.selected = Target::read(&result["selected"])
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
+        // Once the inserted glyphs carry the chosen marks, ordinary typing
+        // can inherit them from the new page just like any other text.
+        let marks_committed = completed_reflow
+            && pending_input.as_ref().is_some_and(|pending| !pending.marks.is_empty());
+        let typing_marks = if !marks_committed
+            && (docx_input || result["docx_text_break"] == true || resume_hangul)
+        {
+            self.text.as_ref().map(|edit| edit.typing_marks).unwrap_or_default()
+        } else {
+            Default::default()
+        };
         let typing_size = if docx_input || result["docx_text_break"] == true || resume_hangul {
             self.text.as_ref().and_then(|edit| edit.typing_size)
         } else {
@@ -805,6 +831,7 @@ impl Editor {
         };
         self.text = None;
         let find_selection = result["text_selection"].is_array();
+        let mark_history = self.mark_history_cursor.take();
         let next_text = self.next_text.take().or_else(|| {
             if find_selection || self.format == Format::Hangul && result["hangul_selection"].is_array()
             {
@@ -814,6 +841,10 @@ impl Editor {
                     font_changed: false,
                     docx_order: None,
                 })
+            } else if let Some((target, original, range)) = mark_history
+                && self.objects.iter().any(|item| item.target == target && item.font_reference == original)
+            {
+                Some(TextResume { target, range: Some(range), font_changed: false, docx_order: None })
             } else {
                 None
             }
@@ -826,9 +857,13 @@ impl Editor {
                 }
             }
             if let Some(pending) = pending_input
-                && pending.submitted == edit.value && pending.sizes == edit.sizes
+                && pending.submitted == edit.value && pending.sizes == edit.sizes && pending.marks == edit.marks
             {
                 edit.sizes.clear();
+                if !edit.marks.is_empty() {
+                    edit.marks.clear();
+                    edit.clear_typing_marks();
+                }
             }
             let baseline = self
                 .objects
@@ -874,6 +909,7 @@ impl Editor {
                 && let Some(range) = range
             {
                 edit.typing_size = typing_size;
+                edit.typing_marks = typing_marks;
                 let limit = edit.value.chars().count();
                 let range = text::CCursorRange {
                     primary: text::CCursor {
@@ -975,6 +1011,7 @@ impl Editor {
             self.failed_paragraph = Some(previous);
         }
         self.next_text = None;
+        self.mark_history_cursor = None;
         if self.docx_selection.span.is_some_and(|[_, caret]| Some(caret.target) != self.selected) {
             self.docx_selection.span = None;
         }
@@ -1327,6 +1364,7 @@ impl Editor {
             self.pending_input = Some(PendingInput {
                 submitted: if defer_draft { edit.original.clone() } else { edit.value.clone() },
                 sizes: if defer_draft { Vec::new() } else { edit.sizes.clone() },
+                marks: if defer_draft { Vec::new() } else { edit.marks.clone() },
                 font,
                 history: (!defer_draft).then(|| std::mem::take(&mut edit.history)),
                 reflow: false,
@@ -1345,10 +1383,14 @@ impl Editor {
         value: Value,
         insertion_point: Option<(Target, usize)>,
     ) -> Command {
-        let word_span = (self.is_docx() && matches!(operation, "color" | "font" | "size"))
+        let mark_command = value.is_boolean() && text_marks::OPERATIONS.contains(&operation);
+        let word_span = (self.is_docx() && (mark_command || matches!(operation, "color" | "font" | "size")))
             .then(|| self.docx_selection.payload())
             .flatten();
-        if operation != "color" && word_span.is_none() {
+        let preserve_mark_selection = self.paged_marks() && mark_command;
+        if operation != "color" && word_span.is_none() && !preserve_mark_selection
+            && self.mark_history_cursor.is_none()
+        {
             self.docx_selection.span = None;
             self.docx_selection.x = None;
         }
@@ -1481,6 +1523,7 @@ impl Editor {
         }
         let value = value.replace('\u{000b}', "\n");
         self.selected = Some(target);
+        self.mark_cache.get_mut().take();
         self.docx_selection.draft_rows.clear();
         self.hangul_draft_layout = None;
         self.native_input_frame.begin_target();
@@ -1495,6 +1538,9 @@ impl Editor {
             font_selection: None,
             sizes: Vec::new(),
             typing_size: None,
+            marks: Vec::new(),
+            typing_marks: Default::default(),
+            mark_generation: 0,
             hangul_replacement: None,
             history: text_history::History::default(),
         });
@@ -1635,6 +1681,7 @@ impl Editor {
             let range = text::CCursorRange::two(if span.is_some() { cursor } else { anchor }, cursor);
             if edit.rendered_range != Some(range) {
                 edit.typing_size = None;
+                edit.clear_typing_marks();
             }
             edit.cursor = None;
             edit.rendered_range = Some(range);
@@ -1732,6 +1779,7 @@ impl Editor {
                 edit.cursor = Some(cursor);
                 edit.rendered_range = None;
                 edit.typing_size = None;
+                edit.clear_typing_marks();
                 edit.focus = true;
             }
             self.focus_text(ctx);
@@ -2125,6 +2173,7 @@ impl Editor {
                     edit.rendered_range = Some(range);
                     edit.font_selection = None;
                     edit.typing_size = None;
+                    edit.clear_typing_marks();
                 }
                 self.focus_text(ui.ctx());
                 ui.ctx().request_repaint();
@@ -2167,6 +2216,9 @@ impl Editor {
                     }
                     Some(command)
                 }
+            }
+            Some((operation, _)) if self.paged_marks() && text_marks::OPERATIONS.contains(&operation) => {
+                self.apply_mark(ui.ctx(), operation)
             }
             Some(("size", value)) if self.is_docx() && self.docx_selection.span.is_some() => {
                 Some(self.request(ui.ctx(), "size", value))
@@ -2264,16 +2316,11 @@ impl Editor {
             if first.index >= last {
                 edit.typing_size = Some(size);
             } else {
-                let before = text_history::Snapshot {
-                    value: edit.value.clone(), cursor: range, sizes: edit.sizes.clone(),
-                    replacement: edit.hangul_replacement,
-                };
+                let before = edit.mark_snapshot(range);
                 edit.sizes.resize(edit.sizes.len().max(last), None);
                 edit.sizes[first.index..last].fill(Some(size));
-                edit.history.record(before, text_history::Snapshot {
-                    value: edit.value.clone(), cursor: range, sizes: edit.sizes.clone(),
-                    replacement: edit.hangul_replacement,
-                }, &[]);
+                let after = edit.mark_snapshot(range);
+                edit.history.record(before, after, &[]);
             }
         }
         self.focus_text(ctx);
@@ -2330,6 +2377,9 @@ impl Editor {
             let id = text_id(self.session, self.history_page, edit.target);
             edit.value = snapshot.value;
             edit.sizes = snapshot.sizes;
+            edit.marks = snapshot.marks;
+            edit.typing_marks = snapshot.typing_marks;
+            edit.mark_generation += 1;
             edit.hangul_replacement = snapshot.replacement;
             edit.rendered_range = Some(snapshot.cursor);
             edit.cursor = None;
@@ -2341,6 +2391,10 @@ impl Editor {
             return None;
         }
         crate::ime_reset::request(ctx);
+        self.mark_history_cursor = self.text.as_ref().and_then(|edit| {
+            self.objects.iter().find(|item| item.target == edit.target && !item.text_marks.is_empty())?;
+            Some((edit.target, edit.original.clone(), self.text_range(ctx)?))
+        });
         Some(self.request(ctx, if redo { "redo" } else { "undo" }, Value::Null))
     }
 
@@ -2441,7 +2495,7 @@ impl Editor {
         if doc && self.pending_insertion.is_some() {
             return None;
         }
-        if self.selected.is_some() && (self.format != Format::Hangul || self.can_format_hangul()) {
+        if self.selected.is_some() && (!self.paged_marks() || self.can_toggle_marks(ctx)) {
             for (key, tool) in [(Key::B, "bold"), (Key::I, "italic"), (Key::U, "underline")] {
                 if (self.text.is_some() || doc && self.has_selected_text()) && consume(primary, key) {
                     return Some((tool, Value::Null));
@@ -2896,6 +2950,9 @@ impl Editor {
             {
                 edit.value = snapshot.value;
                 edit.sizes = snapshot.sizes;
+                edit.marks = snapshot.marks;
+                edit.typing_marks = snapshot.typing_marks;
+                edit.mark_generation += 1;
                 edit.hangul_replacement = snapshot.replacement;
                 edit.rendered_range = Some(snapshot.cursor);
                 let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
@@ -2920,16 +2977,13 @@ impl Editor {
                     }
                 });
             }
-            let before = (track_history || !edit.sizes.is_empty() || edit.typing_size.is_some())
-                .then(|| text_history::Snapshot {
-                value: edit.value.clone(),
-                sizes: edit.sizes.clone(),
-                    replacement: edit.hangul_replacement,
-                cursor: TextEdit::load_state(&ctx, id)
-                    .and_then(|state| state.cursor.char_range())
-                    .or(edit.rendered_range)
-                    .unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(edit.value.chars().count()))),
-            });
+            let before = (track_history || !edit.sizes.is_empty() || edit.typing_size.is_some()
+                || !edit.marks.is_empty() || edit.has_typing_marks()).then(|| edit.mark_snapshot(
+                    TextEdit::load_state(&ctx, id)
+                        .and_then(|state| state.cursor.char_range())
+                        .or(edit.rendered_range)
+                        .unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(edit.value.chars().count())))
+                ));
             let scale = canvas.width() / self.width;
             let typefaces = &self.typefaces;
             let original = &edit.original;
@@ -3156,20 +3210,24 @@ impl Editor {
                 edit.sizes = text_sizes::remap(
                     &before.value, &edit.value, &before.sizes, draft_selection, typing_size,
                 );
+                if before.value != edit.value {
+                    edit.marks = text_sizes::remap(
+                        &before.value, &edit.value, &before.marks, draft_selection,
+                        edit.has_typing_marks().then_some(edit.typing_marks),
+                    );
+                    edit.mark_generation += 1;
+                }
                 if track_history && let Some(cursor) = rendered.cursor_range {
-                    if object.native_body && before.value != edit.value {
+                    if (object.native_body || !object.text_marks.is_empty()) && before.value != edit.value {
                         edit.hangul_replacement =
                             hangul_input_frame::track_replacement(edit, &before, cursor);
                     }
                     if before.value == edit.value && before.cursor != cursor {
                         edit.typing_size = None;
+                        edit.clear_typing_marks();
                     }
-                    ctx.input(|input| edit.history.record(before, text_history::Snapshot {
-                        value: edit.value.clone(),
-                        cursor,
-                        sizes: edit.sizes.clone(),
-                        replacement: edit.hangul_replacement,
-                    }, &input.events));
+                    let after = edit.mark_snapshot(cursor);
+                    ctx.input(|input| edit.history.record(before, after, &input.events));
                 }
             }
             if !mapped_pointer && focused && let Some(range) = rendered.cursor_range {
@@ -3215,7 +3273,8 @@ impl Editor {
                 }
                 if !self.waiting && !self.saving && !self.closing && !edit.history.composing()
                     && edit.changed()
-                    && (self.native_input_frame.focus_left_page(edit)
+                    && (!edit.marks.is_empty() && (self.error.is_none() || rendered.response.changed())
+                        || self.native_input_frame.focus_left_page(edit)
                         || !hangul_input_frame::native_replacement(edit))
                 {
                     let mut request = edit.request();
@@ -3223,7 +3282,7 @@ impl Editor {
                         request["hangul_caret"] = json!(range.primary.index);
                     }
                     self.pending_input = Some(PendingInput {
-                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), font: None,
+                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), marks: edit.marks.clone(), font: None,
                         history: Some(std::mem::take(&mut edit.history)), reflow: true,
                     });
                     self.waiting = true;
@@ -3292,7 +3351,7 @@ impl Editor {
                     request["docx_caret"] = json!(edit.rendered_range
                         .map_or_else(|| edit.value.chars().count(), |range| range.primary.index));
                     self.pending_input = Some(PendingInput {
-                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), font: None,
+                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), marks: edit.marks.clone(), font: None,
                         history: Some(std::mem::take(&mut edit.history)), reflow: true,
                     });
                     self.waiting = true;
@@ -3309,7 +3368,7 @@ impl Editor {
                         && !self.saving && !self.closing
                         && !edit.history.composing()
                         && edit.changed()
-                        && (object.hangul_fragment || draft_bottom >= bottom
+                        && (!edit.marks.is_empty() || object.hangul_fragment || draft_bottom >= bottom
                             || (line_break_changed || height_changed)
                                 && (self.page < self.count
                                     || self.objects.iter().any(|other| {
@@ -3338,6 +3397,7 @@ impl Editor {
                         reflow_command = Some((params, PendingInput {
                             submitted: edit.value.clone(),
                             sizes: edit.sizes.clone(),
+                            marks: edit.marks.clone(),
                             font: None,
                             history: Some(std::mem::take(&mut edit.history)),
                             reflow: true,
@@ -3374,6 +3434,7 @@ impl Editor {
                         self.pending_input = Some(PendingInput {
                             submitted: edit.value.clone(),
                             sizes: edit.sizes.clone(),
+                            marks: edit.marks.clone(),
                             font: None,
                             history: Some(std::mem::take(&mut edit.history)),
                             reflow: true,
