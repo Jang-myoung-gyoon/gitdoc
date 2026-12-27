@@ -160,27 +160,29 @@ def chain(styles, key):
         key = base.get(W + "val") if base is not None else None
 
 
-def active_mark(roots, styles, paragraph, run, mark):
-    direct = run.find(f"{W}rPr/{W}{mark}") if run is not None else None
-    if direct is None and run is None:
-        direct = paragraph.find(f"{W}pPr/{W}rPr/{W}{mark}")
-    if mark == "vertAlign" and direct is not None:
-        return direct.get(W + "val", "baseline")
-    if direct is not None:
-        return boolean(direct)
+def inherited_run_styles(roots, styles, paragraph, run):
     para_style = paragraph.find(f"{W}pPr/{W}pStyle")
     default = default_paragraph_style(styles)
     char_style = (run.find(f"{W}rPr/{W}rStyle") if run is not None
                   else paragraph.find(f"{W}pPr/{W}rPr/{W}rStyle"))
     default_char = next((style.get(W + "styleId") for style in styles.values()
                          if style.get(W + "type") == "character" and style.get(W + "default") in ("1", "true")), None)
-    inherited = list(chain(styles, char_style.get(W + "val") if char_style is not None else default_char))
+    yield from chain(styles, char_style.get(W + "val") if char_style is not None else default_char)
     style = para_style if para_style is not None else default
     if style is not None:
-        inherited.extend(chain(styles, style.get(W + ("val" if para_style is not None else "styleId"))))
+        yield from chain(styles, style.get(W + ("val" if para_style is not None else "styleId")))
     defaults = roots.find(f"{W}docDefaults/{W}rPrDefault") if roots is not None else None
     if defaults is not None:
-        inherited.append(defaults)
+        yield defaults
+
+
+def active_mark(roots, styles, paragraph, run, mark):
+    direct = run.find(f"{W}rPr/{W}{mark}") if run is not None else paragraph.find(f"{W}pPr/{W}rPr/{W}{mark}")
+    if mark == "vertAlign" and direct is not None:
+        return direct.get(W + "val", "baseline")
+    if direct is not None:
+        return boolean(direct)
+    inherited = inherited_run_styles(roots, styles, paragraph, run)
     if mark == "vertAlign":
         return next((prop.get(W + "val", "baseline") for style in inherited
                      if (prop := style.find(f"{W}rPr/{W}{mark}")) is not None), "baseline")
@@ -210,6 +212,26 @@ def mark_spans(roots, styles, paragraph, runs):
                 spans.append((offset, active))
             offset += len(value)
     return spans or [(0, mask(paragraph.find(W + "r")))]
+
+
+def size_spans(roots, styles, paragraph, runs):
+    def points(run):
+        direct = run if run is not None else paragraph.find(W + "pPr")
+        prop = direct.find(f"{W}rPr/{W}sz") if direct is not None else None
+        if prop is None:
+            prop = next((size for style in inherited_run_styles(roots, styles, paragraph, run)
+                         if (size := style.find(f"{W}rPr/{W}sz")) is not None), None)
+        value = prop.get(W + "val", "") if prop is not None else ""
+        return int(value) / 2 if value.isascii() and value.isdecimal() and len(value) <= 5 and int(value) else None
+
+    spans, offset = [], 0
+    for content in runs:
+        if value := office_run_text(content):
+            size = points(content.getparent())
+            if not spans or spans[-1][1] != size:
+                spans.append((offset, size))
+            offset += len(value)
+    return spans or [(0, points(paragraph.find(W + "r")))]
 
 
 

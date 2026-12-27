@@ -79,6 +79,7 @@ struct Object {
     hangul_fragment: bool,
     hangul_character_effects: bool,
     hangul_character_sizes: Vec<(usize, f32)>,
+    word_character_sizes: Vec<(usize, Option<f32>)>,
     fonts: Vec<Span>,
     font_names: Vec<(usize, String)>,
     baselines: Vec<(usize, f32, f32)>,
@@ -88,6 +89,11 @@ struct Object {
 }
 
 impl Object {
+    fn word_character_size(&self, index: usize) -> Option<f32> {
+        let end = self.word_character_sizes.partition_point(|(offset, _)| *offset <= index);
+        self.word_character_sizes.get(end.checked_sub(1)?)?.1
+    }
+
     fn read(value: &Value) -> Option<Self> {
         Some(Self {
             target: Target::read(value)?,
@@ -116,6 +122,7 @@ impl Object {
             hangul_fragment: value["hangul_fragment"].is_array(),
             hangul_character_effects: value["hangul_character_effects"] == true,
             hangul_character_sizes: serde_json::from_value(value["hangul_character_sizes"].clone()).unwrap_or_default(),
+            word_character_sizes: serde_json::from_value(value["word_character_sizes"].clone()).unwrap_or_default(),
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
             fonts: serde_json::from_value(value["fonts"].clone()).unwrap_or_default(),
             font_names: serde_json::from_value(value["font_names"].clone()).unwrap_or_default(),
@@ -2301,6 +2308,7 @@ impl Editor {
                 };
                 item.hangul_character_sizes.iter().rev().find(|span| span.0 <= index)
                     .map(|span| span.1)
+                    .or_else(|| item.word_character_size(index))
                     .or_else(|| item.fonts.iter().rev().find(|span| span.0 <= index).map(|span| span.2))
             })
             .map_or(self.font_size, |size| size.round() as i32)

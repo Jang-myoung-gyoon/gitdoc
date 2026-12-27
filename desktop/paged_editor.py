@@ -389,6 +389,8 @@ def attach_word_marks(data, extension, pages):
                     or "".join(map(office_run_text, runs)) != item["text"].replace("\v", "\n")):
                 continue
             item["text_marks"] = legacy_word_text.mark_spans(root, styles, paragraph, runs)
+            if extension == "doc":
+                item["word_character_sizes"] = legacy_word_text.size_spans(root, styles, paragraph, runs)
 
 
 def resident_mark_spans(spans, edits, identity):
@@ -1066,6 +1068,8 @@ class PagedEditor:
             except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError, NotImplementedError) as error:
                 raise ValueError(DOCM_STRUCTURE) from error
         self.data = open_doc(data) if extension == "doc" else data
+        self.word_binary_source = data if extension == "doc" else None
+        self.word_mark_states = set()
         self.structured_word_states = set()
         self.structured_word_export = None
         self.states = [self.data]
@@ -1157,7 +1161,8 @@ class PagedEditor:
             return self.structured_word_export[1]
         if digest in self.structured_word_states:
             return verified_roundtrip(self.data)[0]
-        return verified_roundtrip(self.data, structure=False)[0]
+        mark_source = self.word_binary_source if id(state) in self.word_mark_states else None
+        return verified_roundtrip(self.data, structure=False, mark_source=mark_source)[0]
 
     def close(self):
         self.close_writer()
@@ -2718,10 +2723,19 @@ class PagedEditor:
         result.update(found)
         changed = index == self.position and updated != source
         if changed:
+            preserves_word_marks = self.extension == "doc" and (
+                id(source) in self.word_mark_states
+                or operation in legacy_word_text.CHARACTER_MARKS and type(value) is bool
+                or bool(text_edit and text_edit.get("marks"))
+            )
             history_input = None if self.track_changes else history_text
             index = append_edit(self.states, index, source, updated, history_input, anchor=text_anchor,
                                 separate_operation=operation not in (None, "page", "find"),
                                 operation_base=break_base)
+            if preserves_word_marks:
+                self.word_mark_states.add(id(updated))
+            if self.word_mark_states:
+                self.word_mark_states.intersection_update(map(id, self.states))
             if break_selection is not None:
                 self.docx_break_history[id(updated)] = break_selection
             if self.docx_break_history:

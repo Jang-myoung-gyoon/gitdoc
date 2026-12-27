@@ -74,6 +74,7 @@ impl Editor {
         let spans: &[Span] = if reference == object.font_reference { &object.fonts } else { &[] };
         let names: &[(usize, String)] =
             if reference == object.font_reference { &object.font_names } else { &[] };
+        let word_sizes_match = reference == object.font_reference;
         let source = style_offsets(reference, value);
         let length = value.chars().count();
         let [first, last] = self
@@ -103,6 +104,8 @@ impl Editor {
                 .copied()
                 .flatten()
                 .map(i32::from)
+                .or_else(|| object.word_character_size(at).filter(|_| word_sizes_match)
+                    .map(|size| size.round() as i32))
                 .or_else(|| span.map(|span| span.2).filter(|size| size.is_finite() && *size > 0.0)
                     .map(|size| size.round() as i32))
                 .unwrap_or_else(|| object.size.round() as i32);
@@ -247,6 +250,21 @@ mod tests {
     fn shown(format: &CaretFormat) -> (Basis, Option<&str>, i32, Option<[u8; 3]>) {
         (format.basis, format.font.as_ref().unwrap().as_deref(), format.size.unwrap(),
          format.color.unwrap())
+    }
+
+    #[test]
+    fn doc_size_display_uses_declared_points_across_a_render_change() {
+        let mut editor = Editor::new(1, Id::new("doc-declared-size"), Format::Word, "DOC".into());
+        for rendered in [15, 14] {
+            editor.objects = vec![Object::read(&json!({
+                "id": 1, "box": [0.1, 0.1, 0.9, 0.2], "text": "가A나",
+                "fonts": [[0, "NanumMyeongjo", rendered, null]],
+                "word_character_sizes": [[0, 12], [1, 14], [2, 16]]
+            })).unwrap()];
+            assert_eq!(at(&mut editor, 1, [1, 2]).size, Some(14));
+            assert_eq!(editor.current_text_size(&Context::default()), 14);
+            assert_eq!(at(&mut editor, 1, [3, 3]).size, Some(16));
+        }
     }
 
     #[test]
