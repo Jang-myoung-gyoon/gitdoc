@@ -18,8 +18,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# Winit remains an external adapter dependency even when built from a local checkout.
-VENDORED_WINIT = "apps/desktop/native/vendor/winit/"
+# These remain external adapter dependencies when built from local sources.
+VENDORED_ADAPTERS = (
+    "apps/desktop/native/vendor/winit/",
+    "apps/desktop/native/vendor/accesskit_macos/",
+)
 LAYERS = ("domain", "ports", "application", "adapters", "entrypoints")
 INNER = {"domain", "ports", "application"}
 ALLOWED = {
@@ -351,12 +354,12 @@ def rust_files(root=ROOT):
         ).stdout.decode().split("\0")
         return sorted({
             path for path in listed
-            if path and not path.startswith(VENDORED_WINIT) and (root / path).is_file()
+            if path and not path.startswith(VENDORED_ADAPTERS) and (root / path).is_file()
         })
     except (OSError, subprocess.CalledProcessError):
         return sorted(
             path.relative_to(root).as_posix() for path in root.rglob("*.rs")
-            if not path.relative_to(root).as_posix().startswith(VENDORED_WINIT)
+            if not path.relative_to(root).as_posix().startswith(VENDORED_ADAPTERS)
             and not {"target", ".git", "node_modules", "dist", "data"} & set(path.relative_to(root).parts)
         )
 
