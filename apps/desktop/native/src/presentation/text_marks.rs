@@ -304,18 +304,36 @@ impl Editor {
             .clicked()
     }
 
-    pub(super) fn apply_mark(&mut self, ctx: &Context, operation: &str) -> Option<Command> {
+    fn mark_change(&self, ctx: &Context, operation: &str) -> Option<(u8, bool, bool)> {
         let bit = 1 << OPERATIONS.iter().position(|name| *name == operation)?;
         let (summary, at_caret) = self.mark_summary(ctx)?;
-        let enabled = summary.all & bit == 0;
-        if !at_caret {
-            return Some(self.request(ctx, operation, json!(enabled)));
+        Some((bit, summary.all & bit == 0, at_caret))
+    }
+
+    pub(super) fn apply_caret_mark(&mut self, ctx: &Context, operation: &str) -> bool {
+        if let Some((bit, enabled, true)) = self.mark_change(ctx, operation) {
+            return self.set_typing_mark(ctx, bit, enabled);
         }
+        false
+    }
+
+    pub(super) fn apply_mark(&mut self, ctx: &Context, operation: &str) -> Option<Command> {
+        let (bit, enabled, at_caret) = self.mark_change(ctx, operation)?;
+        if at_caret {
+            self.set_typing_mark(ctx, bit, enabled);
+            None
+        } else {
+            Some(self.request(ctx, operation, json!(enabled)))
+        }
+    }
+
+    fn set_typing_mark(&mut self, ctx: &Context, bit: u8, enabled: bool) -> bool {
         if self.text.is_none() {
-            self.start_text(self.selected?, Some(0));
+            let Some(target) = self.selected else { return false };
+            self.start_text(target, Some(0));
         }
         let range = self.text_range(ctx);
-        let edit = self.text.as_mut()?;
+        let Some(edit) = self.text.as_mut() else { return false };
         let range = range.unwrap_or_else(|| {
             text::CCursorRange::one(text::CCursor::new(edit.cursor.unwrap_or(0)))
         });
@@ -327,7 +345,7 @@ impl Editor {
         edit.history.record(before, after, &[]);
         self.focus_text(ctx);
         ctx.request_repaint();
-        None
+        true
     }
 
     pub(super) fn paged_marks(&self) -> bool {

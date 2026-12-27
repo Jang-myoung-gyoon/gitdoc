@@ -123,11 +123,16 @@ impl Editor {
             .is_some_and(|ime| toolbar.response.rect.contains(ime.rect.center())));
         let restore_focus = !popup_open && !toolbar_input
             && (toolbar_click || popup_closed || dismiss_menu);
-        let hangul_mark_click = self.format == Format::Hangul && toolbar_click
-            && action.as_ref().is_some_and(|(name, _)| super::text_marks::OPERATIONS.contains(name));
-        if hangul_mark_click {
-            // The canvas runs before the toolbar command. Replay input that followed
-            // the click only after its new typing style and focus are in place.
+        let hangul_mark = action.as_ref().map(|(name, _)| *name).filter(|name| {
+            self.format == Format::Hangul && super::text_marks::OPERATIONS.contains(name)
+        });
+        if hangul_mark.is_some_and(|name| self.apply_caret_mark(ui.ctx(), name)) {
+            // A caret toggle changes the input style before the canvas consumes
+            // this frame's text, including when the platform batches it with the click.
+            action = None;
+        } else if hangul_mark.is_some() && toolbar_click {
+            // A range toggle needs the authoritative page before typing can replace
+            // the preserved selection. Keep input following the click for that page.
             ui.input_mut(|input| {
                 if let Some(release) = input.events.iter().rposition(|event| matches!(event,
                     Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. }
@@ -245,7 +250,7 @@ impl Editor {
                             )
                             .auto_shrink([false; 2]);
                         if hangul {
-                            command = self.hangul_strip(ui, paper, hangul_mark_click);
+                            command = self.hangul_strip(ui, paper, hangul_mark.is_some());
                         } else {
                             paper.show(ui, |ui| {
                                 ui.add_space(12.0);
@@ -3309,36 +3314,43 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
-    fn hangul_strike_click_replays_same_frame_input_with_the_new_typing_style() {
-        let ctx = Context::default();
+    fn hangul_strike_click_formats_the_first_inserted_character() {
         let size = vec2(1080.0, 820.0);
-        let mut editor = fixture(Format::Hangul, &ctx);
-        editor.extension = "HWPX".into();
-        editor.objects[0] = Object::read(&json!({
-            "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": "가A나B다C",
-            "hangul_format": true, "native_body": true,
-            "hangul_rows": [[0, 0.30, [0.20, 0.22, 0.24, 0.27, 0.29, 0.32, 0.34], 0.03]],
-            "text_marks": [[0, 0], [1, 15], [3, 0]],
-        })).unwrap();
-        let target = editor.objects[0].target;
-        editor.start_text(target, Some(2));
-        frame(&ctx, &mut editor, size, vec![]);
-        let (before, _) = frame(&ctx, &mut editor, size, vec![]);
-        assert_eq!(editor.selection(&ctx), Some([2, 2]));
-        let strike = find_text(&before.shapes, "취소선");
-        let button = |pressed| Event::PointerButton {
-            pos: strike, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
-        };
-        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(strike), button(true)]);
-        let (_, command) = frame(&ctx, &mut editor, size, vec![button(false), Event::Text("9".into())]);
-        assert!(command.is_none());
+        for extension in ["HWP", "HWPX"] {
+            for text_before_release in [false, true] {
+                let ctx = Context::default();
+                let mut editor = fixture(Format::Hangul, &ctx);
+                editor.extension = extension.into();
+                editor.objects[0] = Object::read(&json!({
+                    "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": "가A나B다C",
+                    "hangul_format": true, "native_body": true,
+                    "hangul_rows": [[0, 0.30, [0.20, 0.22, 0.24, 0.27, 0.29, 0.32, 0.34], 0.03]],
+                    "text_marks": [[0, 0], [1, 15], [3, 0]],
+                })).unwrap();
+                let target = editor.objects[0].target;
+                editor.start_text(target, Some(2));
+                frame(&ctx, &mut editor, size, vec![]);
+                let (before, _) = frame(&ctx, &mut editor, size, vec![]);
+                assert_eq!(editor.selection(&ctx), Some([2, 2]));
+                let strike = find_text(&before.shapes, "취소선");
+                let button = |pressed| Event::PointerButton {
+                    pos: strike, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                };
+                frame(&ctx, &mut editor, size, vec![Event::PointerMoved(strike), button(true)]);
+                let mut events = vec![button(false), Event::Text("9".into())];
+                if text_before_release {
+                    events.swap(0, 1);
+                }
 
-        let (_, command) = frame(&ctx, &mut editor, size, vec![]);
-        let Some(Command::Page(request)) = command else { panic!("styled input was not submitted") };
-        assert_eq!(request["text_edit"]["text"], "가A9나B다C");
-        assert_eq!(request["text_edit"]["marks"], json!([[2, 3, 8, 0]]));
-        assert_eq!(request["text_edit"]["hangul_caret"], 3);
-        assert!(editor.docx_selection.deferred_input.is_empty());
+                let (_, command) = frame(&ctx, &mut editor, size, events);
+                let Some(Command::Page(request)) = command else { panic!("styled input was not submitted") };
+                assert_eq!(request["text_edit"]["text"], "가A9나B다C");
+                assert_eq!(request["text_edit"]["marks"], json!([[2, 3, 8, 0]]));
+                assert_eq!(request["text_edit"]["hangul_replacement"], json!([2, 2]));
+                assert_eq!(request["text_edit"]["hangul_caret"], 3);
+                assert!(editor.docx_selection.deferred_input.is_empty());
+            }
+        }
     }
 
     #[test]
