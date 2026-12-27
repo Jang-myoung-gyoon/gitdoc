@@ -13,10 +13,10 @@ from werkzeug.exceptions import SecurityError
 
 from browser_viewer import HOST, STORE_ID, WORKSPACE_PREFIX, browser_port, workspace_info
 from delimited import aligned_rows, key_columns, lines as table_lines, sheet as table_sheet, table_rows
-from document_render import use_pdfium, visual_difference
+from document_render import comparison_marks, use_pdfium, visual_difference
 from editing import read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import DELIMITED_EXTENSIONS, REFLOW_COMPARE_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions
 from page_text import page_text
 from preview import PreviewError, page_dimensions, preview_png, requires_poppler
@@ -38,7 +38,8 @@ from version_objects import CorruptVersion
 WEB = Path(__file__).resolve().parent
 app = Flask(__name__, root_path=str(WEB), template_folder=str(WEB / "templates"),
             static_folder=str(WEB / "static"))
-app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS, workspace=workspace_info())
+app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS,
+                             reflow_compare_extensions=REFLOW_COMPARE_EXTENSIONS, workspace=workspace_info())
 app.config["TRUSTED_HOSTS"] = ["localhost", "127.0.0.1"]
 REVIEW_KEY = secrets.token_bytes(32)
 
@@ -375,15 +376,19 @@ def page_alignment(document_id):
 @app.get("/documents/<int:document_id>/pdf-page-changes")
 def pdf_page_changes(document_id):
     ids = [request.args.get(key, type=int) for key in ("base", "target")]
-    pages = tuple(request.args.get(key, type=int) for key in ("left", "right"))
-    if not all(ids) or not all(pages):
+    requested = tuple(request.args.get(key, type=int) for key in ("left", "right"))
+    if not all(ids) or None in requested or not any(requested):
         abort(400)
+    pages = tuple(number or None for number in requested)
     try:
         records, paths = zip(*(document_preview(document_id, number) for number in ids))
-        if any(record["extension"] != "pdf" for record in records):
+        if any(record["extension"] not in REFLOW_COMPARE_EXTENSIONS for record in records):
             abort(404)
-        if any(not 1 <= number <= len(page_dimensions(path)) for path, number in zip(paths, pages)):
+        if any(number is not None and not 1 <= number <= len(page_dimensions(path))
+               for path, number in zip(paths, pages)):
             abort(404)
+        if (result := comparison_marks(paths, pages)) is not None:
+            return jsonify(result)
         regions, _ = visual_difference(paths, pages, None, use_pdfium(paths), pdf_text=True)
     except (PreviewError, OSError) as error:
         return jsonify(error=str(error)), 422

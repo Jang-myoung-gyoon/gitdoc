@@ -2,14 +2,16 @@
 
 from functools import lru_cache, partial
 from io import BytesIO
-from itertools import combinations
+from itertools import combinations, zip_longest
 
 from PIL import Image, ImageDraw
+from pypdfium2 import PdfiumError
 
 import gitdoc_src  # noqa: F401
+from gitdoc.domain.formats import REFLOW_COMPARE_EXTENSIONS
 from gitdoc.domain.layout import LayoutFallback
 from page_alignment import comparison_pages, footer_regions
-from pdf_visual_text import color_delta, ignore_text_reflow
+from pdf_visual_text import color_delta, document_text_changes, ignore_text_reflow, nontext_image
 from preview import page_dimensions, pdfium_png, preview_png, requires_poppler
 
 
@@ -128,6 +130,69 @@ def visual_difference(paths, pair, footer, prefer_pdfium, *, pdf_text=False, nat
     return compare_images(images, footer, (paths, pair) if pdf_text else None)
 
 
+@lru_cache(maxsize=128)
+def comparison_marks(paths, pair, footer=None):
+    """Return row-local marks with independent boxes in the two versions."""
+    if paths[0] == paths[1] and pair[0] == pair[1]:
+        return {"regions": [], "marks": [], "footer_only": False}
+    changes = document_text_changes(paths)
+    if changes is None:
+        return None
+    edits = {}
+    for side, page in enumerate(pair):
+        for edit, mark in changes.get((side, page), ()):
+            edits.setdefault(edit, [[], []])[side].append(mark)
+    marks = [entry for edit in sorted(edits) for entry in zip_longest(*edits[edit])]
+    if all(path.parent.name == "docx-rust" for path in paths):
+        # Eligible native Word previews contain only the painted text body.
+        images = [None, None]
+        rectangles = []
+    else:
+        try:
+            images = [nontext_image(path, page) if page else None for path, page in zip(paths, pair)]
+            rectangles = nontext_regions(images)
+        except (PdfiumError, OSError, ValueError, OverflowError, ZeroDivisionError):
+            return None
+    marks.extend(tuple({"box": box} if image is not None else None for image in images)
+                 for box in rectangles)
+    regions = [(right or left)["box"] for left, right in marks]
+    footer_only = bool(footer and regions and all(
+        left >= footer[0] and top >= footer[1] and right <= footer[2] and bottom <= footer[3]
+        for left, top, right, bottom in regions))
+    return {"regions": regions, "marks": marks, "footer_only": footer_only}
+
+
+def document_marks(records, paths, pair, footer=None, source=None):
+    """Marks from the desktop and web document-text rule, or None when that rule does not apply.
+
+    Like the desktop viewer, page edits recorded by GitDoc keep the whole-page comparison.
+    """
+    if source == "recorded" or len(records) != 2 or len(pair) != 2 or not all(
+            record["extension"] in REFLOW_COMPARE_EXTENSIONS for record in records):
+        return None
+    return comparison_marks(tuple(paths), tuple(pair), tuple(footer) if footer else None)
+
+
+def position_changes(records, paths, pair, footer, prefer_pdfium, source=None):
+    """Regions, footer flag and per-version marks for one aligned comparison position."""
+    if (result := document_marks(records, paths, pair, footer, source)) is not None:
+        return result["regions"], result["footer_only"], result["marks"]
+    pdf_text = all(record["extension"] == "pdf" for record in records)
+    regions, footer_only = visual_difference(tuple(paths), tuple(pair), footer, prefer_pdfium, pdf_text=pdf_text)
+    return regions, footer_only, None
+
+
+def nontext_regions(images):
+    if None in images:
+        image = next(image for image in images if image is not None)
+        return changed_regions(image, Image.new("RGB", image.size, "white"))
+    left, right = images
+    # A change in page size alone does not create a mark on a text-only page.
+    if left.size != right.size and all(image.getextrema() == ((255, 255),) * 3 for image in images):
+        return []
+    return changed_regions(left, right)
+
+
 def compare_images(images, footer, text_context=None):
     if None in images:
         return [(0, 0, 1, 1)], False
@@ -157,8 +222,15 @@ def render_page(document_id, ids, position, max_side, highlight=True, change=Non
         images = [Image.open(BytesIO(layout.page.png)).convert("RGB")]
     else:
         images = page_images(paths, pair, prefer_pdfium)
-    text_context = (paths, pair) if all(record["extension"] == "pdf" for record in records) else None
-    regions, footer_only = compare_images(images, footers[position - 1], text_context) if len(pair) == 2 else ([], False)
+    # Use the same document-content marks as the desktop and web viewers; pixels only place them.
+    marks = None
+    if (result := document_marks(records, paths, pair, footers[position - 1], sources[position - 1])) is not None:
+        regions, footer_only, marks = result["regions"], result["footer_only"], result["marks"]
+    elif len(pair) == 2:
+        text_context = (paths, pair) if all(record["extension"] == "pdf" for record in records) else None
+        regions, footer_only = compare_images(images, footers[position - 1], text_context)
+    else:
+        regions, footer_only = [], False
     if change is not None and (footer_only or not 1 <= change <= len(regions)):
         raise ValueError("이 위치에 해당 번호의 본문 변경 영역이 없습니다.")
     for index, page in enumerate(images):
@@ -166,7 +238,11 @@ def render_page(document_id, ids, position, max_side, highlight=True, change=Non
             continue
         page.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
         draw = ImageDraw.Draw(page, "RGBA")
-        for number, (left, top, right, bottom) in enumerate(regions, 1):
+        boxes = regions if marks is None else [mark[index] and mark[index]["box"] for mark in marks]
+        for number, box in enumerate(boxes, 1):
+            if not box:
+                continue
+            left, top, right, bottom = box
             x, y = int(left * page.width), int(top * page.height)
             box = (x, y, max(x, round(right * page.width) - 1), max(y, round(bottom * page.height) - 1))
             if highlight:

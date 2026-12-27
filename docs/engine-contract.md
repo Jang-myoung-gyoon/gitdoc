@@ -3,20 +3,20 @@
 현재 Python 엔진(`mcp_server.py`, `docvers.py`, `store.py`의 sqlite3)이 외부에 보이는 동작을 기록한다. 이후 공식 `modelcontextprotocol/rust-sdk`의 rmcp 어댑터나 rusqlite 후보는 같은 계약 테스트를 그대로 통과해야 한다.
 
 - 등록 기준 공식 `origin/main`: `1e81bf3490ac1aebaf54530191e25a896808bb94` (작업 데이터 `main_sha`: `aa62bb63ead95070152c7dd6da65b693f8604c4d`)
-- 테스트: [`tests/test_engine_contract.py`](../tests/test_engine_contract.py)
+- 테스트: [`qa/engine_contracts/compatibility/test_engine_contract.py`](../qa/engine_contracts/compatibility/test_engine_contract.py)
 - 엔진: Python sqlite3. Rust·rusqlite 빌드 없이 실행된다.
 
 ## 실행
 
 ```sh
 # 현재 작업 트리
-python -m unittest discover -s tests -p test_engine_contract.py -v
+python -m unittest discover -s qa/engine_contracts/compatibility -p test_engine_contract.py -v
 
 # 설치본의 엔진 폴더와 번들 Python
 GITDOC_CONTRACT_ENGINE="<PACKAGED 표시가 있는 엔진 폴더>" \
 GITDOC_CONTRACT_PYTHON="<번들 python>" \
 GITDOC_CONTRACT_RECORD="$TMPDIR/gitdoc-contract.json" \
-python -m unittest discover -s tests -p test_engine_contract.py -v
+python -m unittest discover -s qa/engine_contracts/compatibility -p test_engine_contract.py -v
 ```
 
 테스트 실행 파일은 `mcp` 클라이언트 패키지(`requirements-mcp.txt`)가 있는 Python이어야 한다. 서버와 CLI는 `GITDOC_CONTRACT_PYTHON`으로 `-E -s -B` 격리 실행한다. `GITDOC_CONTRACT_RECORD`를 지정하면 엔진 경로, 패키지 여부, 원본 SHA, 플랫폼, 협상된 프로토콜 버전과 실행한 확인 목록을 JSON으로 남긴다.
@@ -29,8 +29,8 @@ python -m unittest discover -s tests -p test_engine_contract.py -v
 | --- | --- |
 | 실행 | `python -E -s -B mcp_server.py --read-only`, 환경 변수 `DOCVERS_DB=<저장소>` (에이전트 설치 방식과 같음) |
 | 초기화 | `serverInfo.name = "document-versions"`, 협상 버전은 클라이언트 SDK 지원 목록 안, `capabilities.tools` 있음, instructions에 GitDoc 포함 |
-| 목록 | 읽기 전용 도구 16개만 노출: `prepare_bug_report`, `search_documents`, `list_branches`, `list_versions`, `read_version`, `get_document_capabilities`, `get_preview_info`, `render_document_page`, `list_visual_changes`, `get_pdf_notes`, `inspect_workbook`, `compare_versions`, `compare_branches`, `list_editable_blocks`, `list_docx_tracked_changes`, `list_pdf_text_targets` |
-| 주석 및 출력 스키마 | 모든 도구가 `readOnlyHint=true`, `destructiveHint=false`. `render_document_page`는 PNG와 JSON 메타데이터를 콘텐츠 블록으로 반환하며 `outputSchema`를 생략한다. 나머지 도구는 객체형 `outputSchema`를 제공한다. |
+| 목록 | 읽기 전용 도구 19개를 노출한다. `prepare_bug_report`, `search_documents`, `list_branches`, `list_versions`, `read_version`, `read_document`, `read_document_delta`, `read_document_image`, `get_document_capabilities`, `get_preview_info`, `render_document_page`, `list_visual_changes`, `get_pdf_notes`, `inspect_workbook`, `compare_versions`, `compare_branches`, `list_editable_blocks`, `list_docx_tracked_changes`, `list_pdf_text_targets` |
+| 주석 및 출력 스키마 | 모든 도구가 `readOnlyHint=true`, `destructiveHint=false`를 표시한다. `render_document_page`와 `read_document_image`는 이미지와 JSON 메타데이터를 콘텐츠 블록으로 반환하며 `outputSchema`를 생략한다. 다른 조회 도구는 객체형 `outputSchema`를 제공한다. |
 | `search_documents` 입력 | `query`(기본 ""), `limit` 1–100, `offset` ≥ 0, 필수 항목 없음 |
 | `search_documents` 출력 | `documents[]` 항목 키 `id,title,filename,version,version_label,version_id`, `next_offset` |
 | `read_version` 입력 | `document_id`, `version_id` 필수, `length` 최대 20000 |
@@ -68,7 +68,7 @@ python -m unittest discover -s tests -p test_engine_contract.py -v
 
 | 범위 | 상태 |
 | --- | --- |
-| 개발 체크아웃, macOS, 헤드리스 stdio·CLI | 이 테스트가 대상으로 함. 실행 결과는 그래프 검증 단계와 `core` CI 결과로 확인 |
+| 개발 체크아웃, macOS, 헤드리스 stdio·CLI | 이 테스트가 대상으로 함. 실행 결과는 격리 엔진 계약 CI 결과로 확인 |
 | 설치본(macOS `.app`, Windows) | `GITDOC_CONTRACT_ENGINE`/`GITDOC_CONTRACT_PYTHON`으로 실행할 수 있으나 이 변경에서는 실행하지 않음 |
 | Windows CLI 출력 | UTF-8 출력을 위해 테스트가 `-X utf8`을 추가함. 기본 콘솔 코드 페이지에서의 출력은 미검증 |
 | rmcp 어댑터, rusqlite 엔진 | 아직 없음. 후속 슬라이스에서 같은 테스트로 검증 |

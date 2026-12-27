@@ -21,8 +21,10 @@ class PreviewHostTests(unittest.TestCase):
         return run.check_preview_host(sys.executable, self.folder, self.env, self.folder)
 
     def test_silent_success_produces_verifiable_evidence(self):
-        with patch.object(run, "PREVIEW_HOST_CHECK", "pass"):
+        with patch.object(run.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as child:
             self.assertIsNone(self.check_host())
+        self.assertEqual(child.call_args.args[0], [sys.executable, "-E", "-s", "-B", "-c", run.PREVIEW_HOST_CHECK])
+        self.assertEqual(child.call_args.kwargs["env"], self.env)
         log = self.log.read_text(encoding="utf-8")
         self.assertTrue(log.startswith("Starting preview host preflight\n"))
         self.assertTrue(log.endswith("Preview host preflight exit code: 0\n"))
@@ -39,8 +41,11 @@ class PreviewHostTests(unittest.TestCase):
             (1, "Unexpected preflight failure", None),
         ):
             with self.subTest(code=code):
-                child = f"import sys; sys.stderr.write({diagnostic!r}); sys.exit({code})"
-                with patch.object(run, "PREVIEW_HOST_CHECK", child):
+                def finish(command, *, stdout, **kwargs):
+                    stdout.write(diagnostic.encode("utf-8"))
+                    return subprocess.CompletedProcess(command, code)
+
+                with patch.object(run.subprocess, "run", side_effect=finish):
                     self.assertEqual(self.check_host(), blocker)
                 log = self.log.read_text(encoding="utf-8")
                 self.assertIn(f"{diagnostic}\nPreview host preflight exit code: {code}\n", log)

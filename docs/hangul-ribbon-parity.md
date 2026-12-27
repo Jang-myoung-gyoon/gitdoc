@@ -30,8 +30,8 @@ The recovery exposes `script` and `shade` on the canvas page command for a nonem
 Reproduce with `DOCVERS_DB` pointing at a disposable SQLite file and `DOCVERS_RHWP` set to rhwp 0.9.0.
 
 ```sh
-python -m unittest discover -s tests -p 'test_hangul_table_cells.py'
-python -m unittest discover -s tests -p 'test_hangul_format.py'
+PYTHONPATH=tests python -m unittest discover -s qa/engine_contracts/hangul_regressions -p 'test_hangul_table_cells.py'
+PYTHONPATH=tests python -m unittest discover -s qa/engine_contracts/hangul_regressions -p 'test_hangul_format.py'
 ```
 
 `test_range_format_and_table_page_mode_save_and_reopen_in_both_formats` drives the desktop canvas service headlessly. In the synthetic body text `표 주변 본문`, it checks that the existing bold survives at index 0, subscript is limited to index 2, superscript to index 4, and the RGB shade to indices 2–4 (2 and 4 after clearing index 3 in HWPX). It changes only the second table from `CELL` to `NONE` and then `TABLE`, checks undo and redo, and confirms both tables' cell contents and formatting. It exports the revision to a new file in the input format through the desktop save service, checks the file type and original bytes, then reopens both the approved revision and the imported export.

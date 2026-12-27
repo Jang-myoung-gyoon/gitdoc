@@ -1,8 +1,13 @@
 """Enter splits Hangul body paragraphs in the source format; Shift+Enter keeps a line break."""
 
 from contextlib import closing
+import hashlib
 import io
+from itertools import product
+import json
+import os
 from pathlib import Path
+from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -10,17 +15,24 @@ from zipfile import ZipFile
 
 from lxml import etree
 
-from desktop.hangul_format import HANGUL, HEADER, HH, format_paragraph, set_text_with_breaks
+from desktop import paged_editor
+from desktop.hangul_format import HANGUL, HEADER, HH, set_text_with_breaks
 from desktop.hangul_paragraphs import (
     BREAK_MISMATCH, BREAK_UNSUPPORTED, blank_paragraphs, section_structure, sections,
     split_hwpx, split_plan, verify_split,
 )
+from desktop.paged_editor import PagedEditor, hwp_id, hwp_paragraphs
+from editing import open_package, parse_part, rewrite_package
+from extract import extract_for_version
+from gitdoc.domain.comparison import text_diff
+import preview
+import render_trace
 
 SECTION = "Contents/section0.xml"
 SECTION_TAG = "{http://www.hancom.co.kr/hwpml/2011/section}sec"
 
 
-def package(paragraphs, *, para_styles=("0",)):
+def package(paragraphs, *, para_styles=("0",), following_sections=()):
     """Synthetic HWPX: each paragraph is (paraPrIDRef, [(charPrIDRef, text-with-\\n), ...])."""
     header = etree.Element(HH + "head")
     references = etree.SubElement(header, HH + "refList")
@@ -34,18 +46,21 @@ def package(paragraphs, *, para_styles=("0",)):
     for ident in para_styles:
         style = etree.SubElement(paragraph_styles, HH + "paraPr", id=ident)
         etree.SubElement(style, HH + "align", horizontal="CENTER" if ident == "1" else "LEFT")
-    root = etree.Element(SECTION_TAG)
-    for index, (para_style, runs) in enumerate(paragraphs):
-        paragraph = etree.SubElement(root, HANGUL + "p", id=str(index), paraPrIDRef=para_style, styleIDRef="0")
-        for char_style, value in runs:
-            run = etree.SubElement(paragraph, HANGUL + "run", charPrIDRef=char_style)
-            if value is not None:
-                set_text_with_breaks(etree.SubElement(run, HANGUL + "t"), value)
     output = io.BytesIO()
     with ZipFile(output, "w") as archive:
         archive.writestr("mimetype", "application/hwp+zip")
+        archive.writestr("Contents/content.hpf", "<package/>")
         archive.writestr(HEADER, etree.tostring(header))
-        archive.writestr(SECTION, etree.tostring(root))
+        for section_number, contents in enumerate((paragraphs, *following_sections)):
+            root = etree.Element(SECTION_TAG)
+            for index, (para_style, runs) in enumerate(contents):
+                paragraph = etree.SubElement(root, HANGUL + "p", id=str(index), paraPrIDRef=para_style,
+                                             styleIDRef="0")
+                for char_style, value in runs:
+                    run = etree.SubElement(paragraph, HANGUL + "run", charPrIDRef=char_style)
+                    if value is not None:
+                        set_text_with_breaks(etree.SubElement(run, HANGUL + "t"), value)
+            archive.writestr(f"Contents/section{section_number}.xml", etree.tostring(root))
     return output.getvalue()
 
 
@@ -102,6 +117,35 @@ class SplitStructureTests(unittest.TestCase):
         self.assertEqual("".join(char for char, _ in chars), "첫 줄\n둘째 줄")
         verify_split(before, split_hwpx(before, 0, 0, 4, 4), 0, 0, 4)
 
+    def test_enter_checkpoint_preserves_stored_rows_and_stable_paragraph_ids(self):
+        layout = HANGUL + "linesegarray"
+
+        def with_rows(data, positions):
+            with open_package(data) as archive:
+                root = parse_part(archive, SECTION)
+                for item, rows in zip(root.findall(HANGUL + "p"), positions, strict=True):
+                    lines = etree.SubElement(item, layout)
+                    for offset, position in rows:
+                        etree.SubElement(lines, HANGUL + "lineseg", textpos=str(offset), vertpos=str(position),
+                                         vertsize="1234", textheight="1100", baseline="940")
+                return rewrite_package(archive, {SECTION: root})
+
+        source = with_rows(package([("0", [("1", "가😀A12뒤")]), ("0", [("0", "다음 S90")])]),
+                           [[(0, 200), (4, 1800)], [(0, 3400)]])
+        result = split_hwpx(source, 0, 0, 6, 6)
+        original, _, following = sections(result)[1][0].findall(HANGUL + "p")
+        self.assertEqual([row.get("vertpos") for row in original.find(layout)], ["200", "1800"])
+        self.assertEqual(following.get("id"), "1")
+
+        worker_output = with_rows(package([("0", [("1", "가😀A")]), ("0", [("1", "12뒤")]),
+                                           ("0", [("0", "다음 S90")])]),
+                                  [[(0, 200)], [(0, 1750)], [(0, 3450)]])
+        result = split_hwpx(source, 0, 0, 3, 3, laid_out=worker_output)
+        paragraphs = sections(result)[1][0].findall(HANGUL + "p")
+        self.assertEqual([item.get("id") for item in paragraphs], ["0", "2", "1"])
+        self.assertEqual([item.find(layout)[0].get("vertpos") for item in paragraphs], ["200", "1750", "3450"])
+        self.assertEqual([item.find(layout)[0].get("baseline") for item in paragraphs], ["940"] * 3)
+
     def test_paragraph_with_inline_tab_or_bad_caret_is_not_split(self):
         data = package([("0", [("0", "가나")])])
         with self.assertRaises(ValueError):
@@ -125,145 +169,382 @@ class SplitStructureTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), protected)
 
 
+class ParagraphExtractionTests(unittest.TestCase):
+    def test_saved_versions_and_desktop_diff_keep_both_markers(self):
+        from desktop import bridge
+        from qa.engine_contracts.document_repository import document_repository
+        from test_legacy_slides import compound_file
+
+        upper = ("0", [("0", "Upper guard 012")])
+        lower = ("0", [("0", "Lower guard 890")])
+        mixed = ("0", [("0", "가A12 mixed 한글 "), ("1", "Z89")])
+        edited = ("0", [("0", "한mixed 한글 "), ("1", "\nZ89")])
+        original = package([upper, mixed, lower], following_sections=([mixed],))
+        saved = package([upper, ("0", [("0", "가A12")]), edited, lower], following_sections=([mixed],))
+        expected_original = "Upper guard 012\n가A12 mixed 한글 Z89\nLower guard 890\n가A12 mixed 한글 Z89"
+        expected_saved = "Upper guard 012\n가A12\n한mixed 한글\nZ89\nLower guard 890\n가A12 mixed 한글 Z89"
+
+        # Accept each envelope through the HWP upload signature check and let the converter double supply its body.
+        hwp_files = tuple(compound_file({"FileHeader": b"HWP Document File", "SyntheticRevision": marker})
+                          for marker in (b"original", b"saved"))
+        converted = dict(zip(hwp_files, (original, saved), strict=True))
+
+        def export_hwpx(command, folder, *, env):
+            self.assertEqual(command, ["synthetic-rhwp", "export-hwpx", str(folder / "document.hwp"),
+                                       str(folder / "document.hwpx")])
+            self.assertEqual(env["RHWP_WEBFONT_OFFLINE"], "1")
+            (folder / "document.hwpx").write_bytes(converted[(folder / "document.hwp").read_bytes()])
+
+        for extension, files in (("hwpx", (original, saved)), ("hwp", hwp_files)):
+            with (
+                self.subTest(extension=extension),
+                TemporaryDirectory() as directory,
+                document_repository(),
+                patch("extract.subprocess.run", side_effect=CalledProcessError(1, "hwp5txt")) as pyhwp,
+                patch.object(preview, "rhwp_command", return_value="synthetic-rhwp"),
+                patch.object(preview, "run_converter", side_effect=export_hwpx) as convert,
+                patch.object(bridge, "inspect_preview", return_value=(2, None, None, 1.0, None)),
+            ):
+                initial_path = Path(directory) / f"original.{extension}"
+                saved_path = Path(directory) / f"saved.{extension}"
+                for path, data in zip((initial_path, saved_path), files, strict=True):
+                    path.write_bytes(data)
+
+                doc = bridge.OPERATIONS["register"](file=str(initial_path), title="Synthetic Hangul extraction")
+                base = bridge.OPERATIONS["detail"](doc=doc, branch="main")["branch"]["head_id"]
+                version = bridge.OPERATIONS["submit"](
+                    doc=doc, branch="main", base=base, file=str(saved_path), reason="Synthetic Enter and Shift+Enter",
+                )["id"]
+                ids = [base, version]
+                self.assertEqual([bridge.content(doc, version_id) for version_id in ids], list(files))
+                self.assertEqual([row["extracted"] for row in bridge.versions(doc, ids, text=True)],
+                                 [expected_original, expected_saved])
+                result = bridge.OPERATIONS["view"](doc=doc, ids=ids)
+                self.assertEqual(result["diff"].splitlines(), [
+                    "@@ -1,4 +1,6 @@", " Upper guard 012", "-가A12 mixed 한글 Z89", "+가A12",
+                    "+한mixed 한글", "+Z89", " Lower guard 890", " 가A12 mixed 한글 Z89",
+                ])
+                expected_calls = 2 if extension == "hwp" else 0
+                self.assertEqual((pyhwp.call_count, convert.call_count), (expected_calls, expected_calls))
+
+    def test_hwp_fallback_preserves_inline_text_tail_and_records_extraction_backends(self):
+        original = "가A12 mixed 한글 Z89"
+        converted = package([
+            ("0", [("1", "한mixed 한글 \nZ89")]),
+            ("0", [("1", original)]),
+        ])
+        binary = b"synthetic HWP sent to the converter double"
+
+        def export_hwpx(command, folder, *, env):
+            self.assertEqual(command, ["synthetic-rhwp", "export-hwpx", str(folder / "document.hwp"),
+                                       str(folder / "document.hwpx")])
+            self.assertEqual(Path(command[2]).read_bytes(), binary)
+            self.assertEqual(env["RHWP_WEBFONT_OFFLINE"], "1")
+            Path(command[3]).write_bytes(converted)
+
+        render_trace.events(clear=True)
+        self.addCleanup(render_trace.events, clear=True)
+        with patch("extract.subprocess.run", side_effect=CalledProcessError(1, "hwp5txt")), \
+                patch.object(preview, "rhwp_command", return_value="synthetic-rhwp"), \
+                patch.object(preview, "run_converter", side_effect=export_hwpx) as convert, \
+                render_trace.request("deck_save"):
+            self.assertEqual(extract_for_version("hwp", binary), (f"한mixed 한글\nZ89\n{original}", ""))
+
+        convert.assert_called_once()
+        pyhwp, rhwp, request = render_trace.events()
+        self.assertEqual([(event["name"], event["backend"], event["ok"]) for event in (pyhwp, rhwp)],
+                         [("hwp_text_converter", "pyhwp", False), ("hwp_text_converter", "rhwp", True)])
+        for event in (pyhwp, rhwp):
+            self.assertEqual(set(event), {"name", "request", "ms", "end_wall_ms", "backend", "ok"})
+            self.assertEqual(event["request"], request["request"])
+
+
+class HwpConverter:
+    """rhwp process double that maps each synthetic HWP envelope to its HWPX body."""
+
+    def __init__(self):
+        self.bodies = {}
+        self.commands = []
+
+    def envelope(self, body):
+        from test_legacy_slides import compound_file
+
+        data = compound_file({"FileHeader": b"HWP Document File", "SyntheticBody": hashlib.sha256(body).digest()})
+        self.bodies[data] = body
+        return data
+
+    def package(self, extension, data):
+        return data if extension == "hwpx" else self.bodies[data]
+
+    def __call__(self, command, folder, *, env):
+        assert command[0] == "synthetic-rhwp" and env["RHWP_WEBFONT_OFFLINE"] == "1"
+        self.commands.append(command[1])
+        match command[1:]:
+            case ["export-hwpx", source, output]:
+                Path(output).write_bytes(self.bodies[Path(source).read_bytes()])
+            case ["search", source, text, "--json"]:
+                return json.dumps({"matches": [
+                    {"section": section, "paragraph": paragraph, "charOffset": 0}
+                    for (section, paragraph), value in hwp_paragraphs(self.bodies[Path(source).read_bytes()])
+                    if value == text
+                ]}).encode()
+            case ["edit", "split-paragraph", source, "--section", section, "--para", paragraph,
+                  "--offset", offset, "-o", output]:
+                body = self.bodies[Path(source).read_bytes()]
+                Path(output).write_bytes(self.envelope(
+                    split_hwpx(body, int(section), int(paragraph), int(offset), int(offset))))
+            case _:
+                raise AssertionError(f"Unexpected rhwp command: {command!r}")
+        return b""
+
+    def render(self, editor, data, number, *, break_frame=None, **_):
+        """Publish the page state that later edits read, without layout or pixels."""
+        body = self.package(editor.extension, data)
+        editor.texts = dict(hwp_paragraphs(body))
+        editor.current_key = hashlib.sha256(data).hexdigest()
+        editor.current_page = break_frame[0]["geometry"]["page"] + 1 if break_frame else number
+        editor.hwp_move_xml = body if editor.extension == "hwp" else None
+        editor.page_objects = [{"id": hwp_id(*address), "text": text, "native_body": True}
+                               for address, text in editor.texts.items()]
+        result = {"page": editor.current_page, "edit_digest": editor.current_key, "objects": editor.page_objects}
+        if break_frame:
+            result["native_frame"] = {"edit": editor.native.last_edit}
+        return result
+
+
+class ResidentWorker:
+    """Answer one paragraph break and its frame like the macOS worker protocol."""
+
+    resident_protocol = False
+
+    def __init__(self, source, checkpoint, frame, *, paragraph_break=True, error=None):
+        self.digest = hashlib.sha256(source).hexdigest()
+        self.checkpoint, self.frame = checkpoint, frame
+        self.paragraph_break, self.error = paragraph_break, error
+        self.calls = []
+        self.last_edit = None
+        self.closed = False
+
+    def load(self, extension, data, digest):
+        assert digest == self.digest, "a verified checkpoint must not reload the document"
+
+    def edit(self, op, identity, text, first, last, *, insert):
+        self.calls.append((op, identity, text, first, last, insert))
+        if self.error:
+            raise self.error
+        self.last_edit = {"op": op, "reusedPrefixPages": 3}
+        return self.checkpoint
+
+    def render(self, number, catalog, caret, *, follow_caret):
+        self.calls.append(("render", number, catalog, caret, follow_caret))
+        return self.frame
+
+    def close(self):
+        self.closed = True
+
+
 class DesktopParagraphBreakTests(unittest.TestCase):
+    """Desktop Enter rules with worker, converter and storage doubles.
+
+    Layout, reused pixels and physical HWP/HWPX conversion are checked by the same test names in
+    ``qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py``.
+    """
+
+    BODY = "가A12 앞 문단 굵은 글 뒤 Z89"
+    TARGET = hwp_id(0, 4)
+
+    def setUp(self):
+        self.converter = HwpConverter()
+        self.enterContext(patch.dict(os.environ, DOCVERS_REQUIRE_NATIVE_HANGUL="0"))
+        self.enterContext(patch.object(PagedEditor, "render", autospec=True, side_effect=self.converter.render))
+        for module in (preview, paged_editor):
+            self.enterContext(patch.object(module, "rhwp_command", return_value="synthetic-rhwp"))
+            self.enterContext(patch.object(module, "run_converter", self.converter))
+
+    def source_package(self):
+        plain = [("0", [("0", text)]) for text in ("첫 페이지", "둘째 페이지", "셋째 페이지", "넷째 페이지")]
+        styled = ("1", [("0", "가A12 앞 문단 "), ("1", "굵은 글"), ("0", " 뒤 Z89")])
+        return package([*plain, styled, ("0", [("0", "다섯째 페이지")])], para_styles=("0", "1"))
+
+    def worker_package(self, data, *, neighbor=None):
+        """Add the stored rows that only the worker's layout supplies."""
+        with open_package(data) as archive:
+            root = parse_part(archive, SECTION)
+            for index, item in enumerate(root.findall(HANGUL + "p")):
+                rows = etree.SubElement(item, HANGUL + "linesegarray")
+                etree.SubElement(rows, HANGUL + "lineseg", textpos="0", vertpos=str(1000 * (index + 1)))
+            if neighbor is not None:
+                root.find(f"{HANGUL}p/{HANGUL}run/{HANGUL}t").text = neighbor
+            return rewrite_package(archive, {SECTION: root})
+
+    def structure(self, extension, data):
+        header, roots = sections(self.converter.package(extension, data))
+        return section_structure(header, roots[0])
+
+    @staticmethod
+    def worker_frame(catalog, *, page=4, count=6):
+        meta = {"geometry": {"page": page - 1, "pageCount": count}, "caretPage": page - 1,
+                "caret": {"rects": [[40, 60, 40, 80]]}, "treeBuilds": 1,
+                "timings": dict.fromkeys(("layoutMs", "glyphMs", "rasterMs", "catalogMs"), 1)}
+        return meta, catalog, b"synthetic pixels"
+
+    def press_enter(self, editor, offset):
+        return editor.page(4, operation="hangul_text_break", target={"id": self.TARGET},
+                           value={"digest": editor.current_key}, selection=[offset, offset])
+
+    def test_native_split_reuses_cached_prefix_and_matches_reference(self):
+        # The reference is GitDoc's own package split. Only the isolated case compares pixels and layout.
+        body = self.source_package()
+        for extension, overflow, offset in product(("hwp", "hwpx"), (False, True),
+                                                   (self.BODY.index("뒤"), len(self.BODY))):
+            with self.subTest(format=extension, overflow=overflow, offset=offset):
+                reference = split_hwpx(body, 0, 4, offset, offset)
+                laid_out = self.worker_package(reference)
+                if extension == "hwp":
+                    source = self.converter.envelope(body)
+                    # A spare sector changes the file digest and keeps every stream.
+                    checkpoint = source + bytes(512)
+                    self.converter.bodies[checkpoint] = laid_out
+                else:
+                    source, checkpoint = body, laid_out
+                page, count = (5, 7) if overflow else (4, 6)
+                worker = ResidentWorker(source, checkpoint, self.worker_frame(laid_out, page=page, count=count))
+                with closing(PagedEditor(extension, source)) as editor:
+                    editor.page(4)
+                    editor.native, editor.native_executable = worker, "/synthetic/worker"
+                    before = editor.current_key
+                    self.converter.commands.clear()
+                    result = self.press_enter(editor, offset)
+
+                    caret = {"section": 0, "paragraph": 5, "first": 0, "last": 0}
+                    self.assertEqual(worker.calls, [
+                        ("paragraphBreak", self.TARGET, self.BODY, offset, offset, ""),
+                        ("render", 4, True, caret, True),
+                    ])
+                    self.assertEqual(self.converter.commands, [])
+                    self.assertEqual((result["break_backend"], result["break_render_backend"], result["page"]),
+                                     ("native-rhwp", "native-rhwp", page))
+                    self.assertEqual(result["hangul_reuse_prefix"], {"base": before, "pages": 3})
+                    self.assertEqual((result["selected"], result["hangul_selection"]), ({"id": hwp_id(0, 5)}, [0, 0]))
+                    published = editor.data
+                    self.assertEqual(result["edit_digest"], hashlib.sha256(published).hexdigest())
+                    self.assertEqual(self.structure(extension, published), self.structure("hwpx", reference))
+                    if extension == "hwp":
+                        self.assertEqual(published, checkpoint)
+                    else:
+                        paragraphs = sections(published)[1][0].findall(HANGUL + "p")
+                        rows = [[row.get("vertpos") for row in item.iter(HANGUL + "lineseg")] for item in paragraphs]
+                        self.assertEqual(rows, [[], [], [], [], ["5000"], ["6000"], []])
+
+                    undone = editor.page(4, operation="undo")
+                    self.assertEqual(editor.data, source)
+                    self.assertEqual((undone["selected"], undone["hangul_selection"]),
+                                     ({"id": self.TARGET}, [offset, offset]))
+                    redone = editor.page(4, operation="redo")
+                    self.assertEqual(editor.data, published)
+                    self.assertEqual((redone["selected"], redone["hangul_selection"]),
+                                     ({"id": hwp_id(0, 5)}, [0, 0]))
+
+    def test_unverified_native_split_uses_the_compatibility_edit(self):
+        body = self.source_package()
+        offset = self.BODY.index("뒤")
+        reference = split_hwpx(body, 0, 4, offset, offset)
+        laid_out = self.worker_package(reference)
+        changed = self.worker_package(reference, neighbor="바뀐 페이지")
+        no_caret = self.worker_frame(laid_out)
+        del no_caret[0]["caretPage"]
+        for extension in ("hwp", "hwpx"):
+            source = body if extension == "hwpx" else self.converter.envelope(body)
+            # The HWP envelope for a changed body also changes a protected stream.
+            damaged = changed if extension == "hwpx" else self.converter.envelope(changed)
+            valid = laid_out if extension == "hwpx" else source + bytes(512)
+            for label, checkpoint, frame, options, requests in (
+                ("old worker", valid, self.worker_frame(laid_out), {"paragraph_break": False}, 0),
+                ("worker exit", valid, self.worker_frame(laid_out), {"error": BrokenPipeError()}, 1),
+                ("changed neighbor", damaged, self.worker_frame(changed), {}, 1),
+                ("missing caret", valid, no_caret, {}, 2),
+            ):
+                with self.subTest(format=extension, case=label), closing(PagedEditor(extension, source)) as editor:
+                    worker = ResidentWorker(source, checkpoint, frame, **options)
+                    editor.page(4)
+                    editor.native, editor.native_executable = worker, "/synthetic/worker"
+                    result = self.press_enter(editor, offset)
+                    self.assertEqual(len(worker.calls), requests)
+                    self.assertEqual(worker.closed, requests > 0)
+                    self.assertEqual((result["break_backend"], result["break_render_backend"]),
+                                     ("hwpx-xml" if extension == "hwpx" else "rhwp-cli", "pdf"))
+                    self.assertNotIn("hangul_reuse_prefix", result)
+                    self.assertEqual((result["selected"], result["hangul_selection"]), ({"id": hwp_id(0, 5)}, [0, 0]))
+                    self.assertEqual(self.structure(extension, editor.data), self.structure("hwpx", reference))
+
     def test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx(self):
-        from blank_documents import blank_hangul
-        from desktop.bridge import CanvasSession, detail, register, save_file
-        from desktop.exporting import convert_format
-        from desktop.paged_editor import hangul_xml, hwp_id, hwp_paragraphs
-        from editing import open_package, parse_part, rewrite_package
-        from preview import PreviewError, rhwp_command
+        from desktop.bridge import CanvasSession, content, detail, register, save_file, versions
+        from qa.engine_contracts.document_repository import document_repository
         import store
 
-        try:
-            rhwp_command(require_current=True)
-        except PreviewError as error:
-            self.skipTest(str(error))
         body = "앞문단 A12 굵은글 뒤문단 B34"
         caret = body.index("뒤문단")
-        with open_package(blank_hangul("hwpx")) as archive:
-            root = parse_part(archive, SECTION)
-            guard = root.find(HANGUL + "p")
-            if (segments := guard.find(HANGUL + "linesegarray")) is not None:
-                guard.remove(segments)
-            for index, value in enumerate(("보호 R78", body, "후속 S90")):
-                paragraph = guard if not index else etree.SubElement(root, HANGUL + "p", **dict(guard.attrib))
-                paragraph.set("id", str(index))
-                run = etree.SubElement(paragraph, HANGUL + "run", charPrIDRef="0")
-                set_text_with_breaks(etree.SubElement(run, HANGUL + "t"), value)
-            hwpx = rewrite_package(archive, {SECTION: root})
-        bold = body.index("굵은글")
-        hwpx = format_paragraph(hwpx, 0, 1, "bold", True, selection=(bold, bold + 3), original=body)
-
-        def structure(path):
-            xml = hangul_xml(path)
-            header, roots = sections(xml)
-            chars, controls, _ = section_structure(header, roots[0])
-            with open_package(xml) as archive:
-                section = parse_part(archive, SECTION)
-            texts = [text for _, text in sorted(hwp_paragraphs(xml))]
-            return texts, len(section.findall(HANGUL + "p")), len(list(section.iter(HANGUL + "lineBreak"))), chars
-
+        original = package([("0", [("0", "보호 R78")]),
+                            ("1", [("0", "앞문단 A12 "), ("1", "굵은글"), ("0", " 뒤문단 B34")]),
+                            ("0", [("0", "후속 S90")])], para_styles=("0", "1"))
+        final = ["보호 R78", body[:caret], body[caret:], "후속 S90", ""]
+        expected_text = "\n".join(line.strip() for line in final if line)
         for extension in ("hwp", "hwpx"):
-            with self.subTest(format=extension), TemporaryDirectory() as directory, patch.object(
-                store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-            ), closing(CanvasSession()) as canvas:
-                store.initialize()
+            with (
+                self.subTest(format=extension),
+                TemporaryDirectory() as directory,
+                closing(CanvasSession()) as canvas,
+                document_repository(),
+                patch("extract.subprocess.run", side_effect=CalledProcessError(1, "hwp5txt")),
+            ):
                 store.set_desktop_review(False)
-                folder = Path(directory)
-                original = hwpx if extension == "hwpx" else convert_format("hwpx", "hwp", hwpx)
-                source = folder / f"paragraphs.{extension}"
-                source.write_bytes(original)
-                _, _, _, before_chars = structure(source)
-
-                def current(stage):
-                    path = folder / f"{stage}.{extension}"
-                    path.write_bytes(canvas.working.final_data())
-                    return structure(path)
-
-                doc = register(str(source), f"Synthetic paragraph break {extension}")
+                source = original if extension == "hwpx" else self.converter.envelope(original)
+                path = Path(directory) / f"paragraphs.{extension}"
+                path.write_bytes(source)
+                before, _, _ = self.structure(extension, source)
+                doc = register(str(path), f"Synthetic paragraph break {extension}")
                 base = detail(doc, "main")["branch"]["head_id"]
-                opened = canvas.open(doc, "main", base, 1)
-                item = next(item for item in opened["objects"] if item["text"] == body)
-                self.assertEqual(item["id"], hwp_id(0, 1))
-
-                request = dict(number=1, operation="hangul_text_break", target={"id": item["id"]},
-                               value={"digest": opened["edit_digest"]}, selection=[caret, caret])
-                state = canvas.working.data, list(canvas.working.states), canvas.working.current_key
-                with patch.object(canvas.working, "hwp_shapes_allowed", False), self.assertRaisesRegex(
-                        ValueError, "보호된 한글 문서"):
-                    canvas.page(**request, text_edit={"target": {"id": item["id"]}, "text": "보호 확인"})
-                self.assertEqual((canvas.working.data, canvas.working.states, canvas.working.current_key), state)
-                self.assertEqual(detail(doc, "main")["branch"]["head_id"], base)
-
-                split = canvas.page(**request)
-                expected = ["보호 R78", body[:caret], body[caret:], "후속 S90"]
-                texts, count, breaks, chars = current("split")
-                self.assertEqual((texts, count, breaks), (expected, 4, 0))
-                self.assertEqual(chars, before_chars)
-                if extension == "hwpx":
-                    with open_package(original) as old, open_package(canvas.working.data) as new:
-                        self.assertEqual(old.namelist(), new.namelist())
-                        for part in old.namelist():
-                            if part != SECTION:
-                                self.assertEqual(old.read(part), new.read(part), part)
-                        old_paragraphs = parse_part(old, SECTION).findall(HANGUL + "p")
-                        new_paragraphs = parse_part(new, SECTION).findall(HANGUL + "p")
-                        for index, updated in ((0, 0), (2, 3)):
-                            self.assertEqual(etree.tostring(old_paragraphs[index]),
-                                             etree.tostring(new_paragraphs[updated]))
-                self.assertEqual(split["selected"], {"id": hwp_id(0, 2)})
-                self.assertEqual(split["hangul_selection"], [0, 0])
-                visible = {obj["id"]: obj for obj in split["objects"]}
-                self.assertEqual(visible[hwp_id(0, 1)]["text"], body[:caret])
-                self.assertEqual(visible[hwp_id(0, 2)]["text"], body[caret:])
-                self.assertGreater(visible[hwp_id(0, 2)]["box"][1], visible[hwp_id(0, 1)]["box"][1])
-
-                typed = canvas.page(number=1, text_edit={"target": {"id": hwp_id(0, 2)},
-                                                         "text": "새 " + body[caret:], "hangul_caret": 2})
-                self.assertEqual(typed["hangul_selection"], [2, 2])
-                self.assertEqual(current("typed")[0], ["보호 R78", body[:caret], "새 " + body[caret:], "후속 S90"])
+                canvas.open(doc, "main", base, 1)
+                for paragraph, offset in ((1, caret), (3, len("후속 S90"))):
+                    result = canvas.page(number=1, operation="hangul_text_break", target={"id": hwp_id(0, paragraph)},
+                                         value={"digest": canvas.working.current_key}, selection=[offset, offset])
+                    self.assertEqual((result["selected"], result["hangul_selection"]),
+                                     ({"id": hwp_id(0, paragraph + 1)}, [0, 0]))
                 canvas.page(number=1, operation="undo")
-                undone = canvas.page(number=1, operation="undo")
-                self.assertEqual(current("undo")[:3], (["보호 R78", body, "후속 S90"], 3, 0))
-                with self.subTest(stage="undo caret"):
-                    self.assertEqual(
-                        (undone.get("selected"), undone.get("hangul_selection")),
-                        ({"id": hwp_id(0, 1)}, [caret, caret]),
-                    )
-                redone = canvas.page(number=1, operation="redo")
-                self.assertEqual(current("redo")[:3], (expected, 4, 0))
-                with self.subTest(stage="redo caret"):
-                    self.assertEqual(redone.get("hangul_selection"), [0, 0])
                 canvas.page(number=1, operation="redo")
+                saved = canvas.save(f"Synthetic paragraph break {extension}", 1)
 
-                # Enter at a paragraph end leaves the caret in an empty paragraph.
-                tail = next(obj for obj in canvas.page(number=1)["objects"] if obj["text"] == "후속 S90")
-                ended = canvas.page(number=1, operation="hangul_text_break", target={"id": tail["id"]},
-                                    value={"digest": canvas.working.current_key}, selection=[6, 6])
-                blank = next(obj for obj in ended["objects"] if obj["id"] == ended["selected"]["id"])
-                self.assertEqual((blank["text"], blank.get("blank_caret")), ("", True))
-                final = ["보호 R78", body[:caret], "새 " + body[caret:], "후속 S90", ""]
-                self.assertEqual(current("blank")[:3], (final, 5, 0))
+                exported = Path(directory) / f"saved.{extension}"
+                save_file(doc, saved["id"], str(exported), extension, overwrite=False)
+                data = exported.read_bytes()
+                xml = self.converter.package(extension, data)
+                self.assertEqual([text for _, text in sorted(hwp_paragraphs(xml))], final)
+                self.assertEqual(self.structure(extension, data)[0], before)
+                self.assertEqual(list(sections(xml)[1][0].iter(HANGUL + "lineBreak")), [])
+                self.assertEqual(versions(doc, [saved["id"]], text=True)[0]["extracted"], expected_text)
+                self.assertEqual(content(doc, base), source)
+                self.assertEqual(path.read_bytes(), source)
 
-                # The native Shift+Enter path submits an in-paragraph text edit.
-                soft = body[:4] + "\n" + body[4:caret]
-                canvas.page(number=1, text_edit={"target": {"id": hwp_id(0, 1)},
-                                                 "text": soft, "hangul_caret": len(soft)})
-                final[1] = soft
-                self.assertEqual(current("soft-break")[:3], (final, 5, 1))
-
-                version = canvas.save(f"Synthetic paragraph break {extension}", 1)
-                exported = folder / f"saved.{extension}"
-                save_file(doc, version["id"], str(exported), extension, overwrite=False)
-                self.assertEqual(structure(exported)[:3], (final, 5, 1))
                 imported = register(str(exported), f"Reopened paragraph break {extension}")
                 head = detail(imported, "main")["branch"]["head_id"]
                 reopened = canvas.open(imported, "main", head, 1)
                 self.assertEqual(canvas.extension, extension)
-                ids = {obj["text"]: obj["id"] for obj in reopened["objects"]}
-                self.assertEqual((ids[soft], ids["새 " + body[caret:]]), (hwp_id(0, 1), hwp_id(0, 2)))
-                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual([item["text"] for item in reopened["objects"]], final)
+
+    def test_shift_enter_text_diff_keeps_both_markers(self):
+        upper = ("0", [("0", "Upper guard 012")])
+        lower = ("0", [("0", "Lower guard 890")])
+        mixed = ("0", [("0", "가A12 mixed 한글 "), ("1", "Z89")])
+        broken = ("0", [("0", "가A12 mixed 한글 "), ("1", "\nZ89")])
+        source, source_note = extract_for_version("hwpx", package([upper, mixed, lower, mixed]))
+        saved, saved_note = extract_for_version("hwpx", package([upper, broken, lower, mixed]))
+        self.assertEqual((source_note, saved_note), ("", ""))
+        self.assertEqual(source, "Upper guard 012\n가A12 mixed 한글 Z89\nLower guard 890\n가A12 mixed 한글 Z89")
+        self.assertEqual(saved, source.replace("한글 Z89", "한글\nZ89", 1))
+        rows, truncated = text_diff(source, saved)
+        self.assertFalse(truncated)
+        self.assertEqual(rows[1:], [" Upper guard 012", "-가A12 mixed 한글 Z89", "+가A12 mixed 한글",
+                                    "+Z89", " Lower guard 890", " 가A12 mixed 한글 Z89"])
 
 
 if __name__ == "__main__":

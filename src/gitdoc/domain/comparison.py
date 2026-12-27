@@ -53,8 +53,7 @@ def _anchored_diff_rows(left, right):
 
 
 def paragraph_diff(left, right, limit=600, max_chars=120000):
-    if not left or not right:
-        return [], False
+    """Compare extracted paragraphs, including a successfully read empty body."""
     return _bounded_rows(_anchored_diff_rows(left, right), limit, max_chars)
 
 

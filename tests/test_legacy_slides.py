@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from desktop import bridge
 from extract import comparison_text, extract_for_version, matches_format
 from legacy_slides import read_slides
@@ -155,7 +156,7 @@ class LegacySlideTests(unittest.TestCase):
         rendered = patch.object(bridge, "inspect_preview", side_effect=AssertionError("preview rendered"))
         self.render = rendered.start()
         self.addCleanup(rendered.stop)
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(False)
 
     def assert_no_converter(self):

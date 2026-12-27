@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 from ctypes import wintypes
 from hashlib import sha256
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -13,15 +12,16 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-from zipfile import ZipFile
 
 import fixture
 import run
 import installed
 import native
 import preview
-import store
+from gitdoc.application.use_cases import revisions
 from native import Control
+from qa.engine_contracts.memory_revisions import MemoryRevisions
+from qa.engine_contracts.release_handoff_cases import docx, handoff_cases, upload
 from verify import verify_evidence
 
 
@@ -618,18 +618,29 @@ class ConverterSandboxTests(unittest.TestCase):
                              "/private/tmp/OSL_PIPE_501_SingleOfficeIPC_22b386dabc25f78e1d164b34b6b32a")
 
 
-def docx(*runs):
-    output = BytesIO()
-    body = "".join(f'<w:r><w:rPr>{bold}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
-                   for text, bold in runs)
-    with ZipFile(output, "w") as archive:
-        archive.writestr("word/document.xml", f'<w:document xmlns:w="{fixture.W[1:-1]}">'
-                         f"<w:body><w:p>{body}</w:p></w:body></w:document>")
-    return output.getvalue()
+class ReleaseStore:
+    def __init__(self, path):
+        self.path = path
+        self.repo = MemoryRevisions()
 
+    def create(self):
+        self.path.write_bytes(b"synthetic release fixture")
+        return revisions.register(self.repo, fixture.TITLE, upload(docx(), ""))
 
-def upload(data, text):
-    return fixture.TITLE + ".docx", "docx", len(data), sha256(data).hexdigest(), "", text, data
+    def append(self, document, data, text):
+        return revisions.append(self.repo, self.repo.branch(document, "main"), upload(data, text), "QA")
+
+    def versions(self, database, *, allow_empty=False):
+        if database != self.path:
+            raise AssertionError("Controller read outside the synthetic fixture")
+        with self.repo.transaction():
+            if allow_empty and not self.repo.documents:
+                return []
+            if len(self.repo.documents) != 1:
+                raise ValueError("Expected exactly one document with the synthetic title")
+            return [fixture.Version(row["document_id"], row["id"], row["base_id"], row["version_label"],
+                                    self.repo.content(row["document_id"], row["id"]))
+                    for row in self.repo.versions.values()]
 
 
 class NewDocumentTitleTests(unittest.TestCase):
@@ -762,15 +773,14 @@ class WindowsCreateTests(unittest.TestCase):
         self.driver = run.DesktopCase(self.api, 123, window, None, self.log)
         scratch = self.enterContext(tempfile.TemporaryDirectory())
         self.database = Path(scratch) / "gitdoc-ui-qa.sqlite3"
-        self.enterContext(patch.object(store, "DATABASE", self.database))
+        self.storage = ReleaseStore(self.database)
+        self.enterContext(patch.object(fixture, "versions", self.storage.versions))
         self.enterContext(patch.object(run, "wait_for", probe_frames))
         self.enterContext(patch.object(run.time, "sleep"))
-        store.initialize()
         self.initial = None
 
     def create(self):
-        with store.database(write=True) as db:
-            store.create_document(db, fixture.TITLE, upload(docx(), ""))
+        self.storage.create()
         if self.initial is None:
             self.initial, = fixture.versions(self.database)
 
@@ -945,43 +955,30 @@ class FormatPickerTest(unittest.TestCase):
 
 class FixtureTest(unittest.TestCase):
     def test_synthetic_storage_handoff_and_regressions(self):
-        scenarios = (
-            ("valid", fixture.LEFT, fixture.NEW, fixture.RIGHT, '<w:b/>', '', False),
-            ("stale marker", fixture.LEFT, fixture.OLD, fixture.RIGHT, '<w:b/>', '', False),
-            ("changed adjacent text", "altered ", fixture.NEW, fixture.RIGHT, '<w:b/>', '', False),
-            ("formatting spilled", fixture.LEFT, fixture.NEW, fixture.RIGHT, '<w:b/>', '<w:b/>', False),
-            ("formatting disabled", fixture.LEFT, fixture.NEW, fixture.RIGHT, '<w:b w:val="0"/>', '', False),
-            ("changed original", fixture.LEFT, fixture.NEW, fixture.RIGHT, '<w:b/>', '', True),
-        )
-        for name, left, marker, right, bold, plain, change_base in scenarios:
+        for name, revised_data, text, change_base in handoff_cases():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 database = Path(directory) / "gitdoc-ui-qa.sqlite3"
-                with patch.object(store, "DATABASE", database):
-                    store.initialize()
-                    with store.database(write=True) as db:
-                        document = store.create_document(db, fixture.TITLE, upload(docx(), ""))
-                    original, = fixture.versions(database)
-                    with store.database(write=True) as db:
-                        revised = store.append_version(db, store.find_branch(db, document, "main"),
-                                                       upload(docx((left, plain), (marker, bold),
-                                                                   (right, '')), left + marker + right), "QA")
-                        if change_base:
-                            replacement = docx(("tamper", ''))
-                            replacement_hash = sha256(replacement).hexdigest()
-                            db.execute("UPDATE versions SET sha256=?, size=?, content_object=NULL, legacy_content=? WHERE id=?",
-                                       (replacement_hash, len(replacement), replacement, original.version_id))
-                    versions = fixture.versions(database)
-                    if name == "valid":
-                        target = fixture.verify(original, versions)
-                        handoff = fixture.handoff(database, original, target)
-                        self.assertEqual(handoff["database"], database.name)
-                        self.assertEqual(handoff["document_id"], document)
-                        self.assertEqual(handoff["base_version_id"], original.version_id)
-                        self.assertEqual(handoff["target_version_id"], revised)
-                        self.assertEqual(handoff["target_sha256"], versions[1].digest)
-                    else:
-                        with self.assertRaises(ValueError):
-                            fixture.verify(original, versions)
+                storage = ReleaseStore(database)
+                document = storage.create()
+                original, = storage.versions(database)
+                revised = storage.append(document, revised_data, text)
+                if change_base:
+                    replacement = docx(("tamper", ''))
+                    replacement_hash = sha256(replacement).hexdigest()
+                    storage.repo.objects[replacement_hash] = replacement
+                    storage.repo.versions[original.version_id].update(sha256=replacement_hash, size=len(replacement))
+                versions = storage.versions(database)
+                if name == "valid":
+                    target = fixture.verify(original, versions)
+                    handoff = fixture.handoff(database, original, target)
+                    self.assertEqual(handoff["database"], database.name)
+                    self.assertEqual(handoff["document_id"], document)
+                    self.assertEqual(handoff["base_version_id"], original.version_id)
+                    self.assertEqual(handoff["target_version_id"], revised)
+                    self.assertEqual(handoff["target_sha256"], versions[1].digest)
+                else:
+                    with self.assertRaises(ValueError):
+                        fixture.verify(original, versions)
 
     def test_detect_blank_page_inside_window_at_scaled_coordinates(self):
         from PIL import Image, ImageDraw
@@ -1056,6 +1053,7 @@ class ControllerTest(unittest.TestCase):
         self.output = self.root / "evidence"
         self.output.mkdir()
         self.database = self.work / "gitdoc-release-qa.sqlite3"
+        self.storage = ReleaseStore(self.database)
         self.handoff = self.work / "desktop-handoff.json"
         self.result = self.output / "desktop.json"
         home = self.work / "home"
@@ -1108,14 +1106,10 @@ class ControllerTest(unittest.TestCase):
         class SyntheticDesktop:
             def exercise(self, version, database):
                 test.assertEqual((version, database), ("0.1.9", test.database))
-                store.initialize()
-                with store.database(write=True) as db:
-                    document = store.create_document(db, fixture.TITLE, upload(docx(), ""))
+                document = test.storage.create()
                 original, = fixture.versions(database)
                 revised = docx((fixture.LEFT, ""), (fixture.NEW, "<w:b/>"), (fixture.RIGHT, ""))
-                with store.database(write=True) as db:
-                    store.append_version(db, store.find_branch(db, document, "main"),
-                                         upload(revised, fixture.AFTER), "QA")
+                test.storage.append(document, revised, fixture.AFTER)
                 return original, fixture.verify(original, fixture.versions(database))
 
             def reopen(self, version, database, saved):
@@ -1127,8 +1121,7 @@ class ControllerTest(unittest.TestCase):
                 if failure == "permission":
                     raise run.Blocked("fixture_focus_lost", "Fixture window lost foreground focus")
                 if failure == "modified":
-                    with store.database(write=True) as db:
-                        db.execute("UPDATE versions SET version_label='v9.9.9' WHERE id=?", (saved.version_id,))
+                    test.storage.repo.versions[saved.version_id]["version_label"] = "v9.9.9"
 
         @contextmanager
         def desktop(api, launch, native, env, evidence, log, name, used_pids):
@@ -1149,7 +1142,7 @@ class ControllerTest(unittest.TestCase):
 
         api = object.__new__(native.Mac if self.platform == "darwin" else native.Windows)
         with patch.object(run.sys, "platform", self.platform), patch.dict(os.environ, self.env), \
-                patch.object(store, "DATABASE", self.database), patch.object(run, "desktop", desktop), \
+                patch.object(fixture, "versions", self.storage.versions), patch.object(run, "desktop", desktop), \
                 patch.object(run, "desktop_api", return_value=api), patch.object(run, "check_office"), \
                 patch.object(run, "installed") as installer:
             self.assertEqual(run.controller_main(["--context", str(self.context_file),
@@ -1168,22 +1161,28 @@ class ControllerTest(unittest.TestCase):
             [sys.executable, "-B", "-c", """
 import json
 from pathlib import Path
+from shutil import copyfile
 import sys
+from unittest.mock import patch
 from release_driver import desktop_fixture
 
 context = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-print(json.dumps(desktop_fixture(context, context["build"], Path(sys.argv[2]))))
+destination = Path(sys.argv[2])
+with patch("release_driver.backup_database", side_effect=copyfile) as backup:
+    print(json.dumps(desktop_fixture(context, context["build"], destination)))
+backup.assert_called_once_with(Path(context["database"]).resolve(), destination)
 """, str(self.context_file), str(web_db)],
             cwd=Path(run.__file__).resolve().parents[1] / "web",
             capture_output=True, text=True, check=True, timeout=10)
         web = json.loads(result.stdout)
-        original, saved = fixture.versions(web_db)
+        original, saved = self.storage.versions(self.database)
         self.assertEqual(web["document_id"], original.document_id)
         self.assertEqual(web["original_version_id"], original.version_id)
         self.assertEqual(web["saved_version_id"], saved.version_id)
         self.assertEqual(web["original_sha256"], original.digest)
         self.assertEqual(web["saved_sha256"], saved.digest)
-        self.assertEqual(fixture.verify(original, fixture.versions(web_db)), saved)
+        self.assertEqual(web_db.read_bytes(), self.database.read_bytes())
+        self.assertEqual(fixture.verify(original, [original, saved]), saved)
 
     def test_macos_handoff_is_consumed_by_web_comparison(self):
         self.context("macos")

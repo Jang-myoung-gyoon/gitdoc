@@ -7,6 +7,7 @@ from unittest.mock import patch
 from pypdf import PdfReader, PdfWriter
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from page_alignment import comparison_pages
 from uploads import prepare_upload
 from workflow import review_revision, save_document_edit, save_proposal
@@ -29,7 +30,7 @@ class RecordedInsertionTests(unittest.TestCase):
         patcher = patch.object(store, "DATABASE", self.folder / "store.sqlite3")
         patcher.start()
         self.addCleanup(patcher.stop)
-        store.initialize()
+        self.enterContext(document_repository())
         with store.database(write=True) as db:
             self.doc = store.create_document(db, "PDF", pdf(3))
             self.base = store.find_document(db, self.doc)["current_id"]

@@ -27,6 +27,8 @@ struct Body {
 struct Display {
     input: Input,
     texture: TextureHandle,
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    generation: u64,
     body: HashMap<u64, Body>,
     composition_rects: Vec<[f32; 4]>,
 }
@@ -194,6 +196,12 @@ impl NativeInputFrame {
         self.trace.take()
     }
 
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    pub(super) fn draft_generation(&self, texture: TextureId) -> Option<u64> {
+        self.display.as_ref().filter(|display| display.texture.id() == texture)
+            .map(|display| display.generation)
+    }
+
     pub(super) fn focus_left_page(&self, edit: &Text) -> bool {
         self.focus_left_page && self.requested.as_ref().is_some_and(|input| {
             input.target == edit.target && input.text == edit.value
@@ -213,10 +221,10 @@ impl NativeInputFrame {
         elapsed: Option<f64>,
         reveal: bool,
         paragraph_marks: bool,
-    ) {
-        let Some(range) = edit.rendered_range else {
-            return;
-        };
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        evidence: Option<(&crate::hangul_display_qa::FramePaint, u64, usize)>,
+    ) -> Option<Rect> {
+        let range = edit.rendered_range?;
         // The widget may have changed the input after this frame's texture was
         // chosen. Use the geometry of the raster actually painted this frame.
         let displayed = self.display.as_ref().filter(|display| {
@@ -266,7 +274,8 @@ impl NativeInputFrame {
                 }
             }
         }
-        if edit.history.composing() {
+        let composing = edit.history.composing();
+        if composing {
             if let Some(display) = displayed
                 && display.input.composition.is_some()
                 && display.input.text == edit.value
@@ -279,12 +288,27 @@ impl NativeInputFrame {
                     );
                 }
             }
+        }
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        let shape_start = evidence.map(|_| crate::hangul_display_qa::shape_boundary(&painter));
+        if composing {
             if let (Some(rect), Some(elapsed)) = (caret, elapsed) {
                 text_selection::visuals::paint_text_cursor(ui, &painter, rect, elapsed);
             }
         } else {
             docx_selection::Row::paint(rows, ui, &painter, canvas, range, elapsed, Some(texture));
         }
+        #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+        if let (Some((evidence, epoch, slot)), Some(start)) = (evidence, shape_start)
+            && crate::hangul_display_qa::has_visible_shape(&painter, start)
+        {
+            // Geometry may come from the committed object even when the
+            // texture came from a draft. Preserve that provenance separately.
+            let draft = displayed.filter(|_| geometry.is_some()).map_or(0, |frame| frame.generation);
+            let source = crate::hangul_display_qa::body_revision(epoch, draft);
+            evidence.cursor(source, slot, range, composing);
+        }
+        elapsed.filter(|_| range.is_empty()).and(caret)
     }
 }
 
@@ -464,6 +488,8 @@ impl Editor {
         state.display = Some(Display {
             input,
             texture,
+            #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+            generation: state.generation,
             body,
             composition_rects,
         });
@@ -487,4 +513,123 @@ pub(super) fn ime_cancelled(events: &[Event]) -> bool {
             Event::Ime(ImeEvent::Commit(value) | ImeEvent::Preedit(value)) => !value.is_empty(),
             _ => false,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TARGET: Target = Target { id: 7, cell: None };
+
+    fn object() -> Object {
+        Object::read(&json!({
+            "id": TARGET.id, "box": [0.0, 0.0, 1.0, 1.0], "text": "가나", "native_body": true,
+            "hangul_rows": [[0, 0.2, [0.1, 0.15, 0.2], 0.05]],
+        })).unwrap()
+    }
+
+    fn edit(range: Option<text::CCursorRange>) -> Text {
+        Text {
+            target: TARGET,
+            original: "가나".into(),
+            value: "가나".into(),
+            focus: true,
+            cursor: None,
+            rendered_range: range,
+            caret_since: 0.0,
+            font_selection: None,
+            sizes: Vec::new(),
+            typing_size: None,
+            hangul_replacement: None,
+            history: Default::default(),
+        }
+    }
+
+    /// A draft raster whose rows sit at a different x than the committed object.
+    fn frame(ctx: &Context) -> NativeInputFrame {
+        let texture = ctx.load_texture("draft", ColorImage::new([1, 1], vec![Color32::WHITE]),
+                                       TextureOptions::LINEAR);
+        let range = text::CCursorRange::one(text::CCursor::new(1));
+        let body = Body {
+            id: TARGET.id, text: "가나".into(), fragment: [0, 2],
+            hangul_rows: vec![docx_selection::Row(0, 0.2, vec![0.5, 0.55, 0.6], 0.05)],
+        };
+        NativeInputFrame {
+            generation: 3,
+            display: Some(Display {
+                input: Input {
+                    page: 1, revision: "r".into(), target: TARGET, text: "가나".into(), range,
+                    composition: None, replacement: None,
+                },
+                texture,
+                #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                generation: 3,
+                body: HashMap::from([(TARGET.id, body)]),
+                composition_rects: Vec::new(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn paint(ctx: &Context, frame: &NativeInputFrame, texture: TextureId, edit: &Text,
+             elapsed: Option<f64>) -> Option<Rect> {
+        let canvas = Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 100.0));
+        let object = object();
+        let mut caret = None;
+        let _ = ctx.run(RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 700.0))),
+            ..Default::default()
+        }, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                caret = frame.paint(ui, canvas, texture, 1, "r", edit, &object, elapsed, false, false,
+                    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+                    None,
+                );
+            });
+        });
+        caret
+    }
+
+    #[test]
+    fn paint_reports_the_collapsed_caret_from_the_painted_raster_geometry() {
+        let ctx = Context::default();
+        let frame = frame(&ctx);
+        let draft = frame.display.as_ref().unwrap().texture.id();
+        let collapsed = edit(Some(text::CCursorRange::one(text::CCursor::new(1))));
+
+        // The Enter frame check needs the caret painted with the draft raster.
+        let caret = paint(&ctx, &frame, draft, &collapsed, Some(0.0)).unwrap();
+        assert!((caret.center().x - 65.0).abs() < 0.01, "{caret:?}");
+        // A committed page raster keeps the committed object geometry.
+        let committed = ctx.load_texture("page", ColorImage::new([1, 1], vec![Color32::WHITE]),
+                                         TextureOptions::LINEAR);
+        let caret = paint(&ctx, &frame, committed.id(), &collapsed, Some(0.0)).unwrap();
+        assert!((caret.center().x - 25.0).abs() < 0.01, "{caret:?}");
+    }
+
+    #[test]
+    fn paint_reports_no_caret_when_none_is_drawn() {
+        let ctx = Context::default();
+        let frame = frame(&ctx);
+        let draft = frame.display.as_ref().unwrap().texture.id();
+        let collapsed = edit(Some(text::CCursorRange::one(text::CCursor::new(1))));
+        let selection = edit(Some(text::CCursorRange::two(text::CCursor::new(0), text::CCursor::new(2))));
+
+        assert!(paint(&ctx, &frame, draft, &collapsed, None).is_none());
+        assert!(paint(&ctx, &frame, draft, &selection, Some(0.0)).is_none());
+        assert!(paint(&ctx, &frame, draft, &edit(None), Some(0.0)).is_none());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
+    #[test]
+    fn draft_generation_follows_only_the_displayed_draft_texture() {
+        let ctx = Context::default();
+        let frame = frame(&ctx);
+        let draft = frame.display.as_ref().unwrap().texture.id();
+        let other = ctx.load_texture("page", ColorImage::new([1, 1], vec![Color32::WHITE]),
+                                     TextureOptions::LINEAR);
+        assert_eq!(frame.draft_generation(draft), Some(3));
+        assert_eq!(frame.draft_generation(other.id()), None);
+        assert_eq!(crate::hangul_display_qa::body_revision(5, 3) & 0xff, 3);
+    }
 }

@@ -3,10 +3,9 @@
 import ast
 import asyncio
 import importlib
-import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
+from contextlib import nullcontext
 import unittest
 from unittest.mock import patch
 
@@ -27,27 +26,27 @@ class CatalogTests(unittest.TestCase):
         return set(entries)
 
     def test_registered_surfaces(self):
-        with TemporaryDirectory(prefix="gitdoc-catalog-") as tmp, patch.dict(
-            os.environ, {"DOCVERS_DB": str(Path(tmp) / "catalog.sqlite3")}
-        ):
-            from app import app
-            from desktop.bridge import OPERATIONS
-            from mcp_server import server
-            import store
+        import app as web
+        from desktop.bridge import OPERATIONS
+        from mcp_server import server
 
-            with patch.object(store, "DATABASE", Path(tmp) / "catalog.sqlite3"):
-                store.initialize()
-                self.assertEqual(app.test_client().get("/healthz").status_code, 200)
-                self.assertEqual(app.test_client().get("/").status_code, 200)
-            tools = asyncio.run(server.list_tools())
-            self.assertEqual(self.covered("mcp"), {tool.name for tool in tools})
-            routes = {
-                f"{method} {rule.rule}"
-                for rule in app.url_map.iter_rules() if rule.endpoint != "static"
-                for method in rule.methods - {"HEAD", "OPTIONS"}
-            }
-            self.assertEqual(self.covered("routes"), routes)
-            self.assertEqual(self.covered("bridge"), set(OPERATIONS))
+        with (
+            patch.object(web, "database", return_value=nullcontext(None)),
+            patch.object(web, "search_documents", return_value=[]),
+            patch.object(web, "desktop_review_enabled", return_value=False),
+        ):
+            client = web.app.test_client()
+            self.assertEqual(client.get("/healthz").status_code, 200)
+            self.assertEqual(client.get("/").status_code, 200)
+        tools = asyncio.run(server.list_tools())
+        self.assertEqual(self.covered("mcp"), {tool.name for tool in tools})
+        routes = {
+            f"{method} {rule.rule}"
+            for rule in web.app.url_map.iter_rules() if rule.endpoint != "static"
+            for method in rule.methods - {"HEAD", "OPTIONS"}
+        }
+        self.assertEqual(self.covered("routes"), routes)
+        self.assertEqual(self.covered("bridge"), set(OPERATIONS))
 
     def test_launchers_delegate_to_product_entry_points(self):
         import gitdoc_src  # noqa: F401

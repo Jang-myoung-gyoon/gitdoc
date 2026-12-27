@@ -17,7 +17,7 @@ from desktop.bug_report import draft_report
 from desktop.exporting import export_formats
 from blank_documents import BLANK_FORMATS, create_blank
 from desktop_link import checked_document_path, desktop_url, document_path
-from document_render import describe_page, preview_layout, render_page, use_pdfium, visual_difference
+from document_render import describe_page, position_changes, preview_layout, render_page, use_pdfium
 from editing import MAX_PASTE_TEXT, MODES, cell_position, read_pdf_notes
 from extract import comparison_text
 from formats import (
@@ -25,16 +25,18 @@ from formats import (
 )
 from gitdoc.bootstrap import register_document as register_revision_document
 from gitdoc.bootstrap import (
-    compare_branch_heads, compare_text, compare_versions as load_comparison, create_branch, merge_revision,
+    compare_branch_heads, compare_text, compare_versions as load_comparison, create_branch, document_reads, merge_revision,
     read_comparison_version, read_history_page, read_version as load_version,
     reset_branch, restore_revision, review_revision, save_document_edit, save_proposal, split_branch,
 )
 from gitdoc.bootstrap import comparison_layout, render_saved_hangul_page
+from gitdoc.application.use_cases.document_read import DEFAULT_BUDGET, MAX_BUDGET, MIN_BUDGET
 from gitdoc.domain.layout import LayoutFallback
 from gitdoc.domain.revisions import MissingEntity
 from gitdoc.entrypoints.desktop_bridge.server import (
     content, docx_revision_targets, edit_contents, edit_pdf_contents, odt_targets, page_path, save_file, versions,
 )
+from gitdoc.entrypoints.mcp.document_reads import DeltaPage, Scope, SnapshotPage
 from preview import PreviewError, page_dimensions
 from store import (
     branch_list, database, find_branch, find_document, initialize,
@@ -56,6 +58,10 @@ update_head = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempote
 Limit = Annotated[int, Field(ge=1, le=100)]
 Offset = Annotated[int, Field(ge=0)]
 Page = Annotated[int, Field(ge=1)]
+ExactID = Annotated[int, Field(strict=True, ge=1, lt=2**63)]
+ReadBudget = Annotated[int, Field(ge=MIN_BUDGET, le=MAX_BUDGET)]
+ReadCursor = Annotated[str, Field(max_length=74)]
+BlockIndex = Annotated[int, Field(strict=True, ge=0, le=5000)]
 
 
 def require(row, kind):
@@ -166,6 +172,54 @@ def read_version(document_id: int, version_id: int, offset: Offset = 0,
 
 
 @server.tool(annotations=read_only, structured_output=True)
+def read_document(document_id: ExactID, version_id: ExactID, mode: Literal["text", "structure"] = "structure",
+                  scope: Scope | None = None, include_locations: bool = False,
+                  block_start: BlockIndex = 0, block_end: BlockIndex | None = None,
+                  cursor: ReadCursor | None = None, limit: Limit = 40,
+                  max_bytes: ReadBudget = DEFAULT_BUDGET) -> SnapshotPage:
+    """Read blocks or UTF-8 plain text from an exact saved version.
+
+    Scope selects a sheet name or a 1-based inclusive range of pages, sections or slides.
+    Block windows are 0-based and half-open in that scope. Follow next_cursor, concatenating
+    text pages directly. Source locations are included for structure and optional for text.
+    """
+    with database(readonly=True) as db:
+        page = document_reads(db).snapshot(document_id, version_id, mode=mode, scope=scope.model_dump() if scope else None,
+                                           include_locations=include_locations, block_start=block_start,
+                                           block_end=block_end, cursor=cursor, limit=limit, max_bytes=max_bytes)
+    return SnapshotPage.model_validate(page)
+
+
+@server.tool(annotations=read_only, structured_output=True)
+def read_document_delta(document_id: ExactID, base_version_id: ExactID, target_version_id: ExactID,
+                        scope: Scope | None = None, include_context: bool = False,
+                        cursor: ReadCursor | None = None, limit: Limit = 40,
+                        max_bytes: ReadBudget = DEFAULT_BUDGET) -> DeltaPage:
+    """Return only changes between exact saved versions. Follow next_cursor before applying.
+
+    Previous and next positions distinguish content changes, reading-order moves and source
+    placement changes. Resync records identify half-open ranges to replace using read_document.
+    """
+    with database(readonly=True) as db:
+        page = document_reads(db).delta(document_id, base_version_id, target_version_id,
+                                        scope=scope.model_dump() if scope else None, include_context=include_context,
+                                        cursor=cursor, limit=limit, max_bytes=max_bytes)
+    return DeltaPage.model_validate(page)
+
+
+@server.tool(annotations=read_only, structured_output=False)
+def read_document_image(document_id: ExactID, version_id: ExactID,
+                        image_ref: Annotated[str, Field(max_length=140)],
+                        max_bytes: Annotated[int, Field(ge=1, le=2 * 1024 * 1024)] = 2 * 1024 * 1024
+                        ) -> list[TextContent | Image]:
+    """Return metadata and actual MCP image content using a reference from that exact version."""
+    with database(readonly=True) as db:
+        info, mime, data = document_reads(db).image(document_id, version_id, image_ref, max_bytes)
+    return [TextContent(type="text", text=json.dumps(info, ensure_ascii=False)),
+            Image(data=data, format=mime.split("/", 1)[1])]
+
+
+@server.tool(annotations=read_only, structured_output=True)
 def get_document_capabilities() -> dict[str, object]:
     """Identify the workspace and list GitDoc's registration, direct-edit and export formats."""
     edits = {"replace": ["replace_text"], "cell": ["edit_cell", "paste_cells"],
@@ -224,20 +278,22 @@ def list_visual_changes(document_id: int, base_version_id: int, target_version_i
                         limit: Annotated[int, Field(ge=1, le=20)] = 10) -> dict[str, object]:
     """Scan a window of aligned positions for visual changes. Follow next_offset to scan further."""
     records, paths, _, pairs, sources, footers = preview_layout(document_id, [base_version_id, target_version_id])
-    pdf_text = all(record["extension"] == "pdf" for record in records)
     prefer_pdfium = use_pdfium(paths)
     changes = []
     failures = []
     stop = min(len(pairs), offset + limit)
     for i in range(offset, stop):
         try:
-            regions, footer_only = visual_difference(paths, tuple(pairs[i]), footers[i], prefer_pdfium, pdf_text=pdf_text)
+            regions, footer_only, marks = position_changes(records, paths, pairs[i], footers[i], prefer_pdfium,
+                                                     sources[i])
         except (PreviewError, OSError) as error:
             failures.append({"position": i + 1, "error": str(error)})
             continue
         if regions:
             changes.append({**describe_page(i + 1, pairs[i], sources[i]), "footer_only": footer_only,
-                            "regions": [{"number": None if footer_only else j, "box": box}
+                            "regions": [{"number": None if footer_only else j, "box": box,
+                                         **({"version_boxes": [side and side["box"] for side in marks[j - 1]]}
+                                            if marks is not None else {})}
                                         for j, box in enumerate(regions, 1)]})
     return {"changes": changes, "failures": failures, "total_positions": len(pairs),
             "next_offset": stop if stop < len(pairs) else None}
@@ -614,6 +670,7 @@ def reset_document_branch(document_id: int, version_id: int, expected_head_id: i
 
 READ_ONLY_TOOLS = frozenset({
     "prepare_bug_report", "search_documents", "list_branches", "list_versions", "read_version",
+    "read_document", "read_document_delta", "read_document_image",
     "get_document_capabilities", "get_preview_info", "render_document_page",
     "list_visual_changes", "get_pdf_notes", "inspect_workbook", "compare_versions",
     "compare_branches", "list_editable_blocks", "list_docx_tracked_changes",

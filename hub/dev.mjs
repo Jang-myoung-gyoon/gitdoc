@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';
 import {mkdirSync} from 'node:fs';
 import worker from './dist/server/index.js';
-import {database} from './test/database.mjs';
+import {database} from './sqlite-d1.mjs';
 
 mkdirSync('.local',{recursive:true});
 const DB=database('.local/hub.sqlite');

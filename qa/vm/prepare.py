@@ -1,4 +1,21 @@
-"""Prepare synthetic document inputs in a disposable GitDoc VM job."""
+"""Prepare synthetic document inputs for a disposable VM job.
+
+Usage: python -B qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON
+The guest app must use the same job-local DOCVERS_DB as this hook. A request
+without a case list selects the PPT and DOCX cases. DOC body comparison and
+native save cases are selected by case ID or group.
+ODT body preview, native DOC reader, PPT comparison and PPT fallback output guard are
+selected by case ID. The DOC reader cases need neither the DOCX helper nor a converter.
+HWP and HWPX paragraph-break cases are selected by case ID and use guest rhwp
+to reconstruct their inputs when needed. The HWP CLI case stages its conversion
+input so export and extraction run during case execution.
+PPT fallback roundtrip and ambiguous mapping need the guest's LibreOffice or DOCVERS_SOFFICE.
+The DOCX browser preflight needs the staged candidate gitdoc-pdf helper.
+The native DOCX recipe also uses that helper when it is available. DOCX tracking,
+shared previews and the DOCX table are also selected by default. DOCM previews,
+pinned Writer, DOCM table export and physical Hangul IME use explicit case IDs.
+Hangul Enter case IDs select paired HWP/HWPX inputs and need the candidate rhwp helper.
+"""
 
 import argparse
 from hashlib import file_digest, sha256
@@ -12,9 +29,41 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+
+import office_readers
+from doc_compare_cases import CASES as DOC_CASES, prepare_cases as prepare_doc_cases
+from doc_body_save_cases import CASES as DOC_SAVE_CASES, ENV as DOC_SAVE_ENV, GROUP as DOC_SAVE_GROUP
+from doc_body_save_cases import EXCLUDED as DOC_SAVE_EXCLUDED, EXCLUDED_RUNNER, excluded_actions
+from doc_body_save_cases import prepare_cases as prepare_doc_save_cases
+from docx_reflow import BROWSER, NATIVE, prepare_cases as prepare_docx_cases
+from hangul_paragraph_break import (
+    CASE_IDS as HANGUL_BREAK_CASES, add_resume_actions, prepare_cases as prepare_hangul_break_cases,
+)
+from hangul_paragraph_cases import CASES as HANGUL_CASES, prepare_case as prepare_hangul_case
+from odt_body_cases import CASES as ODT_CASES, prepare_cases as prepare_odt_cases
+
+DOCX_CASES = {
+    NATIVE: NATIVE,
+    BROWSER: BROWSER,
+    "docx.compare.insert-reflow.native-gui": NATIVE,
+    "docx.compare.insert-reflow.browser-gui": BROWSER,
+}
+# ppt_cases imports the product store, so its case IDs are needed before that import.
+PPT_CASES = (
+    "editor.slides.binary-ppt-text",
+    "editor.slides.binary-ppt-fallback-roundtrip",
+    "editor.slides.binary-ppt-fallback-ambiguous",
+)
+PPT_COMPARE = "compare.legacy-slides"
+PPT_OUTPUT_GUARD = "editor.slides.binary-ppt-fallback-output-guard"
+PPT_VM_CASES = (*PPT_CASES, PPT_COMPARE, PPT_OUTPUT_GUARD)
+DOC_GROUPS = {"compare.doc-body", "compare.doc-body.native", "compare.doc-body.macos.native-display"}
+
+
 RECEIPT = "evidence/prepared-fixtures.json"
-NATIVE = "desktop.docx.tracking-native-input"
-CONVERTER = "desktop.docx.tracking-converter-fallback"
+TRACKING_NATIVE = "desktop.docx.tracking-native-input"
+TRACKING_CONVERTER = "desktop.docx.tracking-converter-fallback"
 FALLBACK = "desktop.docx.tracking-fallback."
 SHARED_CASES = (
     "web.docx.preview-open",
@@ -35,6 +84,11 @@ ORIGINAL_DOCM_SHA256 = "2af245d1e7a348b0d5620c061d4034caca7e627e31e4afc32b098ca0
 DEFAULT_OPC_DOCM_SHA256 = "9565fbf86d57a03bec4358d244d02c1af3660bc76812a807375dc06bdb96cb01"
 PHYSICAL_IME = "desktop.hangul.ime-physical-mac-500ms"
 
+TRACKING_CASES = (TRACKING_NATIVE, TRACKING_CONVERTER,
+                  *(FALLBACK + control for control in ("negative", "over-limit", "hangul-boundary", "ligature")))
+WORD_PREVIEW_CASES = (*TRACKING_CASES, *SHARED_CASES, TABLE_EXPORT, DOCM_TABLE, *DOCM_PREVIEW_CASES)
+DEFAULT_WORD_PREVIEWS = (*TRACKING_CASES, *SHARED_CASES, TABLE_EXPORT)
+
 
 def job_path(job, path):
     resolved = (job / path).resolve()
@@ -43,39 +97,307 @@ def job_path(job, path):
     return resolved
 
 
-def write_json(path, data):
+def scratch_database(job, path):
+    database = job_path(job, path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        job_path(job, str(database) + suffix)
+    return database
+
+
+def requested_cases(request):
+    """Return the requested case IDs, or None when the request has no case list."""
+    entries = request.get("case_ids", request.get("cases"))
+    if entries is None:
+        return None
+    if not isinstance(entries, list):
+        raise ValueError("The QA request must list its case IDs")
+    ids = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            entry = entry.get("id", entry.get("case_id"))
+        if isinstance(entry, str):
+            # Retry lists may group case IDs and append a failure report after a colon,
+            # a middle dot, a spaced em dash or a spaced bar.
+            prefix = re.split(r"[:·]|\s+[—|]\s+", entry, maxsplit=1)[0].strip()
+            group = [item.strip() for item in prefix.split(",")]
+            if all(group):
+                ids.update(group)
+                continue
+        raise ValueError("Expected a case ID for each requested case")
+    return ids
+
+
+def reader_cases(requested):
+    """Return the requested native DOC reader cases; they need no DOCX helper or converter."""
+    return [] if requested is None else [case for case in office_readers.CASE_IDS if case in requested]
+
+
+def select_word_previews(requested):
+    if requested is None:
+        return set(DEFAULT_WORD_PREVIEWS)
+    return requested.intersection(WORD_PREVIEW_CASES)
+
+
+def select_cases(requested):
+    """Resolve the grouped recipes and validate the complete request."""
+    if requested is None:
+        return set(PPT_CASES), {NATIVE: NATIVE, BROWSER: BROWSER}, [], [], [], set()
+    ppt = requested.intersection(PPT_VM_CASES)
+    docx = {case: recipe for case, recipe in DOCX_CASES.items() if case in requested}
+    doc = [case for case in DOC_CASES if case in requested]
+    if not doc and DOC_GROUPS.intersection(requested):
+        doc = list(DOC_CASES)
+    doc_save = [case for case in DOC_SAVE_CASES if case in requested]
+    if not doc_save and DOC_SAVE_GROUP in requested:
+        doc_save = list(DOC_SAVE_CASES)
+    doc.extend(doc_save)
+    odt = [case for case in ODT_CASES if case in requested]
+    hangul = [case for case in HANGUL_CASES if case in requested]
+    hangul_break = requested.intersection(HANGUL_BREAK_CASES)
+    if not (ppt or docx or doc or odt or hangul or hangul_break or reader_cases(requested)
+            or select_word_previews(requested) or PHYSICAL_IME in requested):
+        raise ValueError("The QA request contains no supported VM cases")
+    return ppt, docx, doc, odt, hangul, hangul_break
+
+
+def read_request(path):
+    request = json.loads(path.read_text(encoding="utf-8"))
+    candidate = request.get("candidate") or request.get("candidate_sha")
+    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
+        raise ValueError("Expected a full candidate SHA in the QA request")
+    return request, candidate
+
+
+def write_json(path, receipt):
     path.parent.mkdir(parents=True, exist_ok=True)
-    output = NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
-    temporary = Path(output.name)
-    try:
-        with output:
-            json.dump(data, output, ensure_ascii=False, indent=2)
-            output.write("\n")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(receipt, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def configure_workspace(database):
+    # The store reads its database configuration at import time.
     os.environ["DOCVERS_DB"] = str(database)
     sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
     import store
 
     if store.DATABASE != database:
-        raise ValueError("Product store must use the job database")
+        raise ValueError("The product store must use the disposable QA job database")
+    return store
 
 
-def requested_cases(request):
-    entries = request.get("case_ids", request.get("cases", []))
-    if not isinstance(entries, list):
-        raise ValueError("The product QA request must list its case IDs")
-    cases = set()
-    for entry in entries:
-        case = entry.get("id", entry.get("case_id")) if isinstance(entry, dict) else entry
-        if not isinstance(case, str) or not case.strip():
-            raise ValueError("Expected a case ID for each requested case")
-        cases.add(re.split(r":| [·—] ", case, maxsplit=1)[0].strip())
-    return cases
+def guest_executable(job, name, *overrides):
+    for key in overrides:
+        if configured := os.environ.get(key):
+            path = Path(configured).resolve(strict=True)
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError(f"{key} must name an executable candidate helper")
+            return str(path)
+    for directory in ("GitDoc VM QA.app/Contents/MacOS", "artifacts"):
+        path = job_path(job, Path(directory) / name)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def prepare_docx(job, receipt, pending):
+    browser = BROWSER in pending.values()
+    helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
+    launch_environment = dict(receipt.get("launch_environment", {}))
+    launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+    layout_helper = None
+    if helper:
+        layout_helper = {"path": helper, "sha256": sha256(Path(helper).read_bytes()).hexdigest()}
+        launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
+    if browser:
+        if not helper:
+            raise ValueError("The DOCX browser preflight requires the staged candidate gitdoc-pdf helper")
+        web = guest_executable(job, "gitdoc-local-web", "DOCVERS_AXUM_BIN")
+        if web:
+            launch_environment["DOCVERS_AXUM_BIN"] = web
+        trace = job_path(job, "evidence/docx-reflow-preparation.jsonl")
+        os.environ.update(DOCVERS_DOCX_LAYOUT=helper, GITDOC_RENDER_TRACE=str(trace))
+
+    import store
+
+    store.initialize()
+    prepared = prepare_docx_cases(job, job_path, pending.values())
+    receipt["cases"].update({case: dict(prepared[recipe], case_id=case, status="prepared",
+                                        docx_layout_helper=layout_helper)
+                             for case, recipe in pending.items()})
+    receipt["launch_environment"] = launch_environment
+
+
+def configure_rhwp(job):
+    helper = guest_executable(job, "rhwp", "DOCVERS_RHWP")
+    if helper:
+        os.environ["DOCVERS_RHWP"] = helper
+    return helper
+
+
+def prepare_hangul_break(job, receipt, pending):
+    converter = configure_rhwp(job)
+    if not converter:
+        raise ValueError("The Hangul fixtures require the staged candidate rhwp helper")
+    launch_environment = dict(receipt.get("launch_environment", {}), DOCVERS_RHWP=converter)
+    launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+    trace = job_path(job, "evidence/hangul-paragraph-break-preparation.jsonl")
+    os.environ["GITDOC_RENDER_TRACE"] = str(trace)
+
+    import store
+
+    fixtures = job_path(job, "inputs/hangul-paragraph-break")
+    fixtures.mkdir(parents=True, exist_ok=True)
+    store.initialize()
+    receipt["cases"].update(prepare_hangul_break_cases(job, fixtures, pending))
+    receipt["launch_environment"] = launch_environment
+
+
+def update_workspace(receipt, database):
+    from browser_viewer import workspace_info
+
+    workspace = dict(receipt.get("workspace", {}), **workspace_info())
+    workspace["desktop_label"] = f"{workspace['workspace_name']} · {workspace['workspace_id'][:8]}"
+    launch_environment = dict(receipt.get("launch_environment", {}), DOCVERS_DB=str(database))
+    receipt.update(launch_environment=launch_environment, workspace=workspace)
+
+
+def prepare(job, request, candidate):
+    requested = requested_cases(request)
+    ppt, docx, doc, odt, hangul, hangul_break = select_cases(requested)
+    readers = reader_cases(requested)
+    manifest = job_path(job, RECEIPT)
+    database = scratch_database(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
+    identity = {"candidate": candidate, "status": "prepared", "database": database.relative_to(job).as_posix()}
+    receipt = dict(identity, launch_env={}, cases={})
+    if manifest.exists():
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+        previous.setdefault("database", identity["database"])
+        if any(previous.get(key) != value for key, value in identity.items()) or not database.is_file():
+            raise ValueError("The QA job already has a mismatched fixture receipt")
+        receipt.update(previous)
+        if isinstance(receipt["cases"], list):
+            # Older guest receipts listed completed fixtures by title.
+            receipt["cases"] = {case.get("case_id") or case["title"]: case for case in receipt["cases"]}
+    cases = receipt["cases"]
+    passed = {case for case, entry in cases.items() if entry.get("status") == "passed"}
+    ppt.difference_update(passed)
+    doc = [case for case in doc if case not in passed]
+    word = select_word_previews(requested).difference(cases)
+    if requested and DOCM_BASELINE in requested:
+        baseline = cases.get(DOCM_BASELINE, {})
+        if baseline.get("status") != "passed" and baseline.get("writer_preflight", {}).get("status") != "ready":
+            word.add(DOCM_BASELINE)
+    physical_ime = bool(requested and PHYSICAL_IME in requested
+                        and cases.get(PHYSICAL_IME, {}).get("status") != "passed"
+                        and cases.get(PHYSICAL_IME, {}).get("fixture_status") != "prepared")
+    pending = {case: recipe for case, recipe in docx.items() if case not in cases}
+    doc_save = []
+    for case in doc:
+        if case in DOC_SAVE_CASES:
+            previous_case = receipt["cases"].get(case, {})
+            if (previous_case.get("status") != "prepared"
+                    or (case == DOC_SAVE_EXCLUDED and previous_case.get("runner") != EXCLUDED_RUNNER)):
+                doc_save.append(case)
+            elif case == DOC_SAVE_EXCLUDED:
+                actions = excluded_actions(job)
+                if any(previous_case.get(key) != value for key, value in actions.items()):
+                    previous_case.update(actions)
+                    write_json(manifest, receipt)
+    doc = [case for case in doc if case in DOC_CASES]
+    odt = [case for case in odt if receipt["cases"].get(case, {}).get("status") != "passed"]
+    hangul = [case for case in hangul if receipt["cases"].get(case, {}).get("status") not in {"prepared", "passed"}]
+    pending_break = hangul_break.difference(cases)
+    readers = [case for case in readers if case not in cases]
+    if not (ppt or pending or doc or doc_save or odt or hangul or pending_break or readers or word or physical_ime):
+        if add_resume_actions(job, cases, hangul_break):
+            write_json(manifest, receipt)
+        return
+
+    database.parent.mkdir(parents=True, exist_ok=True)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    store = configure_workspace(database)
+
+    # Keep evidence for each completed format when a later preparation fails.
+    if ppt:
+        from ppt_cases import prepare_ppt
+
+        launch_env = prepare_ppt(job, receipt["cases"], ppt)
+        receipt["launch_env"] = dict(receipt["launch_env"], **launch_env)
+        write_json(manifest, receipt)
+    if doc:
+        receipt["cases"].update(prepare_doc_cases(store, job, job_path, doc))
+        update_workspace(receipt, database)
+        write_json(manifest, receipt)
+    if doc_save:
+        os.environ["GITDOC_RENDER_TRACE"] = str(job_path(job, "evidence/doc-body-save-preparation.jsonl"))
+        receipt["cases"].update(prepare_doc_save_cases(store, job, job_path, doc_save))
+        update_workspace(receipt, database)
+        launch_environment = receipt["launch_environment"]
+        launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        launch_environment[DOC_SAVE_ENV] = "1"
+        receipt["launch_env"][DOC_SAVE_ENV] = "1"
+        write_json(manifest, receipt)
+    if odt:
+        store.initialize()
+        receipt["cases"].update(prepare_odt_cases(job, job_path, odt))
+        update_workspace(receipt, database)
+        receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        write_json(manifest, receipt)
+    native_docx = {case: recipe for case, recipe in pending.items() if recipe == NATIVE}
+    if native_docx:
+        prepare_docx(job, receipt, native_docx)
+        update_workspace(receipt, database)
+        write_json(manifest, receipt)
+    if hangul:
+        store.initialize()
+        update_workspace(receipt, database)
+        receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        for case in hangul:
+            receipt["cases"][case] = prepare_hangul_case(store, job, job_path, case, lambda: configure_rhwp(job))
+            write_json(manifest, receipt)
+    if readers:
+        # The native DOC reader cases register their own files in the guest app; only the schema is needed here.
+        store.initialize()
+        fixtures = job_path(job, "inputs/office-readers")
+        fixtures.mkdir(parents=True, exist_ok=True)
+        receipt["cases"].update(office_readers.prepare_cases(job, fixtures, set(readers)))
+        update_workspace(receipt, database)
+        receipt["launch_environment"].setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        write_json(manifest, receipt)
+    if word or physical_ime:
+        store.initialize()
+        update_workspace(receipt, database)
+        launch_environment = receipt["launch_environment"]
+        launch_environment.setdefault("GITDOC_RENDER_TRACE", str(job_path(job, "evidence/render.jsonl")))
+        if word:
+            helper = guest_executable(job, "gitdoc-pdf", "DOCVERS_DOCX_LAYOUT", "DOCVERS_PDF_EDITOR")
+            if helper:
+                launch_environment["DOCVERS_DOCX_LAYOUT"] = helper
+            prepare_word_previews(job, manifest, receipt, word)
+        if physical_ime:
+            helper = configure_rhwp(job)
+            if helper:
+                launch_environment["DOCVERS_RHWP"] = helper
+            cases[PHYSICAL_IME] = prepare_physical_ime(job)
+            write_json(manifest, receipt)
+
+    browser_docx = {case: recipe for case, recipe in pending.items() if recipe == BROWSER}
+    if browser_docx:
+        prepare_docx(job, receipt, browser_docx)
+        update_workspace(receipt, database)
+        write_json(manifest, receipt)
+    if pending_break:
+        prepare_hangul_break(job, receipt, pending_break)
+        update_workspace(receipt, database)
+    if add_resume_actions(job, cases, hangul_break) or pending_break:
+        write_json(manifest, receipt)
 
 
 def stage_source(job, relative, data):
@@ -106,7 +428,7 @@ def register_original(job, relative, title, data):
     }
 
 
-def prepare_tracking(job):
+def prepare_tracking(job, requested):
     from xml.etree import ElementTree as ET
 
     from test_docx_rust_layout import (
@@ -133,48 +455,54 @@ def prepare_tracking(job):
             "spacing_twip": spacing, "page_width_twip": width, "target_text": target,
         }
 
+    controls = {}
+    if requested.intersection((TRACKING_CONVERTER, FALLBACK + "negative")):
+        controls["negative"] = stage("negative", -20)
+    if requested.intersection((TRACKING_CONVERTER, FALLBACK + "over-limit")):
+        controls["over-limit"] = stage("over-limit", 61)
+    if requested.intersection((TRACKING_CONVERTER, FALLBACK + "hangul-boundary")):
+        controls["hangul-boundary"] = stage("hangul-boundary", 60, 5500)
+    if requested.intersection((TRACKING_CONVERTER, FALLBACK + "ligature")):
+        controls["ligature"] = stage("ligature", 20, ligature=True)
+
+    entries = {}
+    if TRACKING_CONVERTER in requested:
+        entries[TRACKING_CONVERTER] = {
+            "fixtures": list(controls.values()),
+            "input_recipe": "qa/vm/README.md#compatibility-preview",
+        }
+    for name, fixture in controls.items():
+        case = FALLBACK + name
+        if case not in requested:
+            continue
+        args = ["<job_dir>", name]
+        entry = {**fixture, "evidence": f"evidence/docx-tracking/{name}/result.json"}
+        if name == "negative":
+            args.append("--body-edit-only")
+            entry.update(input_recipe="qa/vm/README.md#negative-bridge-edit-retry",
+                         evidence="evidence/docx-tracking/negative/body-edit-result.json")
+        entry["action"] = {"script": "qa/vm/check_docx_fallback.py", "args": args}
+        entries[case] = entry
+    if TRACKING_NATIVE not in requested:
+        return entries
+
     native = []
     for spacing in (0, 20, 60):
         lines = (["MMMM AAAA 한글", "한글 Wrap"] if spacing == 60
                  else ["MMMM AAAA 한글 한글", "Wrap"])
         native.append({**stage(f"spacing-{spacing}", spacing), "expected_lines": lines})
 
-    controls = {
-        "negative": stage("negative", -20),
-        "over-limit": stage("over-limit", 61),
-        "hangul-boundary": stage("hangul-boundary", 60, 5500),
-        "ligature": stage("ligature", 20, ligature=True),
+    entries[TRACKING_NATIVE] = {
+        "fixtures": native, "protected_text": [ABOVE, BELOW],
+        "edit": {
+            "fixture": "spacing-60",
+            "selection": [TRACKING_TARGET.index("Wrap"), len(TRACKING_TARGET)],
+            "replacement": "Edit",
+            "expected_text": TRACKING_TARGET.replace("Wrap", "Edit"),
+        },
+        "input_recipe": "qa/vm/README.md#native-input",
     }
-    return {
-        NATIVE: {
-            "fixtures": native, "protected_text": [ABOVE, BELOW],
-            "edit": {
-                "fixture": "spacing-60",
-                "selection": [TRACKING_TARGET.index("Wrap"), len(TRACKING_TARGET)],
-                "replacement": "Edit",
-                "expected_text": TRACKING_TARGET.replace("Wrap", "Edit"),
-            },
-            "input_recipe": "qa/vm/README.md#native-input",
-        },
-        CONVERTER: {
-            "fixtures": list(controls.values()),
-            "input_recipe": "qa/vm/README.md#compatibility-preview",
-        },
-        **{
-            FALLBACK + name: {
-                **fixture,
-                "action": {"script": "qa/vm/check_docx_fallback.py", "args": ["<job_dir>", name]},
-                "evidence": f"evidence/docx-tracking/{name}/result.json",
-            }
-            for name, fixture in controls.items() if name != "negative"
-        },
-        FALLBACK + "negative": {
-            **controls["negative"],
-            "action": {"script": "qa/vm/check_docx_fallback.py", "args": ["<job_dir>", "negative", "--body-edit-only"]},
-            "input_recipe": "qa/vm/README.md#negative-bridge-edit-retry",
-            "evidence": "evidence/docx-tracking/negative/body-edit-result.json",
-        },
-    }
+    return entries
 
 
 def seed_comparison_target(job, original, data, *, relative, reason):
@@ -492,49 +820,32 @@ def prepare_physical_ime(job):
     return {**evidence, "fixture_status": "prepared", "fixtures": fixtures}
 
 
+def prepare_word_previews(job, manifest, receipt, pending):
+    cases = receipt["cases"]
+    if tracking := pending.intersection(TRACKING_CASES):
+        cases.update(prepare_tracking(job, tracking))
+        write_json(manifest, receipt)
+    if shared := pending.intersection(SHARED_CASES):
+        cases.update(prepare_shared(job, shared))
+        write_json(manifest, receipt)
+    for table in (TABLE_EXPORT, DOCM_TABLE):
+        if table in pending:
+            cases[table] = prepare_table(job, table)
+            write_json(manifest, receipt)
+    if docm := pending.intersection((DOCM_DESKTOP, DOCM_WEB)):
+        cases.update(prepare_docm(job, docm))
+        write_json(manifest, receipt)
+    if DOCM_BASELINE in pending:
+        cases.update(prepare_docm(job, {DOCM_BASELINE}))
+        write_json(manifest, receipt)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job_dir", type=Path)
     parser.add_argument("request", type=Path)
     args = parser.parse_args()
-    job = args.job_dir.resolve(strict=True)
-    request = json.loads(args.request.read_text(encoding="utf-8"))
-    candidate = request["candidate"]
-    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
-        raise ValueError("Expected a full candidate SHA in the QA request")
-    requested = requested_cases(request)
-
-    database = job_path(job, os.environ.get("DOCVERS_DB") or "artifacts/workspace.sqlite")
-    relative_db = database.relative_to(job).as_posix()
-    manifest = job_path(job, RECEIPT)
-    if manifest.exists():
-        previous = json.loads(manifest.read_text(encoding="utf-8"))
-        if (previous["candidate"], previous["database"], previous["status"]) != (
-            candidate, relative_db, "prepared"
-        ):
-            raise ValueError("The QA job already has a mismatched fixture manifest")
-        if not database.is_file():
-            raise ValueError("The prepared QA database is missing")
-    else:
-        previous = {"cases": {}}
-
-    configure_workspace(database)
-    from store import initialize
-
-    initialize()
-    cases = {} if requested == {DOCM_BASELINE} else prepare_tracking(job)
-    if not requested or requested.intersection(SHARED_CASES):
-        cases.update(prepare_shared(job, requested))
-    if not requested or TABLE_EXPORT in requested:
-        cases[TABLE_EXPORT] = prepare_table(job)
-    if docm := requested.intersection(DOCM_PREVIEW_CASES):
-        cases.update(prepare_docm(job, docm))
-    if DOCM_TABLE in requested:
-        cases[DOCM_TABLE] = prepare_table(job, DOCM_TABLE)
-    if PHYSICAL_IME in requested:
-        cases[PHYSICAL_IME] = prepare_physical_ime(job)
-    write_json(manifest, {**previous, "candidate": candidate, "database": relative_db, "status": "prepared",
-                          "cases": {**previous["cases"], **cases}})
+    prepare(args.job_dir.resolve(strict=True), *read_request(args.request))
 
 
 if __name__ == "__main__":

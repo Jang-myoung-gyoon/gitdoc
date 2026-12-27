@@ -7,15 +7,15 @@
 저장소 루트에서 GitDoc 런타임 의존성이 설치된 Python을 사용한다. 연결된 작업 트리는 주 체크아웃의 가상 환경 Python을 절대 경로로 지정할 수 있다.
 
 ```sh
-.venv/bin/python -B qa/release/web/check_local_contract.py
-.venv/bin/python -B qa/release/web/check_local_contract.py --port 48796
-.venv/bin/python -B qa/release/web/check_local_contract.py --wsgi
-.venv/bin/python -B -m unittest discover -s tests -p test_browser_workspace.py -v
+.venv/bin/python -B -m qa.engine_contracts.product_tests --command -- .venv/bin/python -B -m qa.release.web.check_local_contract
+.venv/bin/python -B -m qa.engine_contracts.product_tests --command -- .venv/bin/python -B -m qa.release.web.check_local_contract --port 48796
+.venv/bin/python -B -m qa.engine_contracts.product_tests --command -- .venv/bin/python -B -m qa.release.web.check_local_contract --wsgi
+.venv/bin/python -B -m qa.engine_contracts.product_tests -- discover -s tests -p test_browser_workspace.py -v
 ```
 
-앞의 두 명령은 각각 기본 포트와 고정 포트에서 정상 진입점인 `python app.py`를 자식 프로세스로 실행한다. 지정 포트가 비어 있고 루프백 소켓을 열 수 있는 환경에서 실행한다. 시작 로그와 `/healthz`의 작업 공간 ID를 확인한 뒤 HTTP 요청을 보낸다. 실행기는 사례별 메서드, URL, 상태, 콘텐츠 형식 및 리디렉션의 `Location`을 출력한다. 리디렉션은 자동으로 추적하지 않는다. 실행기는 시작한 서버를 종료하고 종료 코드를 기록한 뒤 임시 DB와 미리보기 캐시를 정리한다. `--wsgi`는 소켓이 제한된 환경에서 같은 앱의 처리기를 직접 호출한다. 마지막 명령은 Flask에 전달하는 시작 인자와 CLI 포트 선택 규칙을 실제 소켓 없이 검증한다.
+앞의 두 명령은 자식 프로세스에서 메모리 저장소에 합성 데이터를 등록한 뒤 앱의 `main()`을 기본 포트와 고정 포트에서 각각 실행한다. 시작 로그와 `/healthz`의 작업 공간 ID를 확인한 뒤 HTTP 요청을 보낸다. 실행기는 사례별 메서드, URL, 상태, 콘텐츠 형식과 리디렉션 위치를 출력한 뒤 시작한 서버를 종료한다. `--wsgi`는 소켓이 제한된 환경에서 같은 Flask 처리기를 실행한다. 마지막 명령은 Flask 시작 인자와 CLI 포트 선택 규칙을 검증한다.
 
-[재실행 코드](check_local_contract.py)의 `seed`는 기존 `prepare_upload`와 저장소 생성·브랜치·버전 함수를 사용한다.
+[재실행 코드](check_local_contract.py)의 `seed`는 `prepare_upload`와 등록·버전 유스케이스를 사용해 메모리 저장소를 채운다.
 
 | 합성 자료 | 기대 결과의 기준 |
 | --- | --- |

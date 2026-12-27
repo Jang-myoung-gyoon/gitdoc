@@ -31,7 +31,7 @@ use crate::event::{
     WindowEvent,
 };
 use crate::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
-use crate::platform::macos::{OptionAsAlt, KOREAN_FIRST_KEY_RETRY};
+use crate::platform::macos::{BackingLayerFactory, OptionAsAlt, KOREAN_FIRST_KEY_RETRY, NEXT_BACKING_LAYER};
 
 #[derive(Debug)]
 struct CursorState {
@@ -115,6 +115,7 @@ pub struct ViewState {
     app_delegate: Retained<ApplicationDelegate>,
 
     cursor_state: RefCell<CursorState>,
+    backing_layer: Option<BackingLayerFactory>,
     ime_position: Cell<NSPoint>,
     ime_size: Cell<NSSize>,
     modifiers: Cell<Modifiers>,
@@ -158,6 +159,16 @@ declare_class!(
     }
 
     unsafe impl WinitView {
+        #[method_id(makeBackingLayer)]
+        fn make_backing_layer(&self) -> Retained<AnyObject> {
+            if let Some(factory) = self.ivars().backing_layer {
+                // The optional factory transfers one retain of a valid CALayer.
+                unsafe { Retained::from_raw(factory().cast()).expect("backing layer factory returned nil") }
+            } else {
+                unsafe { msg_send_id![super(self), makeBackingLayer] }
+            }
+        }
+
         #[method(isFlipped)]
         fn is_flipped(&self) -> bool {
             // `winit` uses the upper-left corner as the origin.
@@ -843,6 +854,7 @@ impl WinitView {
         let this = mtm.alloc().set_ivars(ViewState {
             app_delegate: app_delegate.retain(),
             cursor_state: Default::default(),
+            backing_layer: NEXT_BACKING_LAYER.take(),
             ime_position: Default::default(),
             ime_size: Default::default(),
             modifiers: Default::default(),

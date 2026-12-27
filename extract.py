@@ -16,10 +16,13 @@ from pypdf import PdfReader
 from delimited import lines as table_lines, records
 from formats import DELIMITED_EXTENSIONS, MACRO_CONTENT_TYPES, ODF_MIMETYPES
 import gitdoc_src  # noqa: F401
+from gitdoc.adapters.documents.oxide import doc_body_lines
 from gitdoc.domain.comparison import comparison_text
 from legacy_slides import read_slides, slide_lines
+import render_trace
 
 OLE = bytes.fromhex("D0CF11E0A1B11AE1")
+HWPX_LINE_BREAK = "{http://www.hancom.co.kr/hwpml/2011/paragraph}lineBreak"
 ZIP_MARKERS = {
     "docx": "word/document.xml",
     "pptx": "ppt/presentation.xml",
@@ -89,6 +92,20 @@ def paragraph_text(root):
             for paragraph in root.findall(".//{*}p")]
 
 
+def hwpx_paragraph_lines(root):
+    for paragraph in root.findall(".//{*}p"):
+        line = []
+        for part in paragraph.findall(".//{*}t"):
+            line.append(part.text or "")
+            for token in part:
+                if token.tag == HWPX_LINE_BREAK:
+                    yield "".join(line)
+                    line.clear()
+                # HWPX stores the continuation in the inline element's XML tail.
+                line.append(token.tail or "")
+        yield "".join(line)
+
+
 def ordered_parts(package, name, item_kind, attributes):
     root = read_xml(package, name)
     folder, base = posixpath.split(name)
@@ -111,7 +128,7 @@ def office_lines(extension, data):
             sections = [name for name in package.namelist()
                         if re.fullmatch(r"Contents/section\d+\.xml", name)]
             for name in sorted(sections, key=lambda item: int(re.search(r"\d+", item).group())):
-                yield from paragraph_text(read_xml(package, name))
+                yield from hwpx_paragraph_lines(read_xml(package, name))
         elif extension in ("pptx", "pptm"):
             for number, (_, path) in enumerate(ordered_parts(package, marker, "sldId", ()), 1):
                 yield f"[슬라이드 {number}]"
@@ -198,9 +215,9 @@ def odf_lines(data, *, native_text=False, body_only=False):
             raise
         if native_text:
             text_tag = ODF_OFFICE + "text"
+            if content.tag != ODF_OFFICE + "document-content":
+                raise ValueError("Invalid ODT content root")
             if body_only:
-                if content.tag != ODF_OFFICE + "document-content":
-                    raise ValueError("Invalid ODT content root")
                 bodies = content.findall(ODF_OFFICE + "body")
                 if len(bodies) != 1 or len(bodies[0]) != 1 or bodies[0][0].tag != text_tag:
                     raise ValueError("ODT requires a single text body")
@@ -218,21 +235,55 @@ def odf_lines(data, *, native_text=False, body_only=False):
             if not native_text:
                 yield "".join(node.itertext())
                 continue
-            pieces = []
-            size = 0
-            for value in odt_paragraph_text(node):
-                size += len(value)
-                if size > paragraph_limit:
-                    if body_only:
-                        raise VersionTextLimit
-                    raise ValueError("ODT paragraph exceeds extraction limit")
-                pieces.append(value)
-            yield "".join(pieces)
+            yield bounded_odt_paragraph(node, paragraph_limit, version_limit=body_only)
+
+
+def bounded_odt_paragraph(node, limit=200000, *, version_limit=False):
+    """Join one ODT paragraph; version comparison reports the size limit as VersionTextLimit."""
+    pieces = []
+    size = 0
+    for value in odt_paragraph_text(node):
+        size += len(value)
+        if size > limit:
+            if version_limit:
+                raise VersionTextLimit
+            raise ValueError("ODT paragraph exceeds extraction limit")
+        pieces.append(value)
+    return "".join(pieces)
 
 
 ODF = "{{urn:oasis:names:tc:opendocument:xmlns:{}:1.0}}"
 ODF_DRAW, ODF_PRESENTATION, ODF_STYLE, ODF_OFFICE, ODF_TABLE = map(
     ODF.format, ("drawing", "presentation", "style", "office", "table"))
+ODT_BODY_INLINE = {ODF_TEXT + name for name in ("span", "s", "tab", "line-break")}
+
+
+def odt_body_paragraphs(data):
+    """Read plain Writer body paragraphs, or return None for the page preview path."""
+    try:
+        with ZipFile(io.BytesIO(data)) as package:
+            content = read_xml(package, "content.xml")
+        body = content.find(f"./{ODF_OFFICE}body/{ODF_OFFICE}text")
+        if content.tag != ODF_OFFICE + "document-content" or body is None or len(body) > 2500:
+            return None
+
+        result = []
+        size = 0
+        for paragraph in body:
+            if paragraph.tag != ODF_TEXT + "p" or any(
+                child.tag not in ODT_BODY_INLINE for child in paragraph.iter() if child is not paragraph
+            ):
+                return None
+            value = bounded_odt_paragraph(paragraph)
+            size += len(value)
+            if size > 500000:
+                return None
+            result.append(value)
+        return result
+    except (BadZipFile, DefusedXmlException, KeyError, RecursionError, ValueError, xml.ParseError):
+        return None
+
+
 ODP_HIDDEN_MARKER = "[숨김 슬라이드]"
 ODP_PARAGRAPHS = (ODF_TEXT + "p", ODF_TEXT + "h")
 ODP_LISTS = (ODF_TEXT + "list", ODF_TEXT + "list-item", ODF_TEXT + "list-header")
@@ -358,6 +409,8 @@ def extract(extension, data):
             yield from odp_lines(slides)
     elif extension in ODF_MIMETYPES:
         yield from odf_lines(data, native_text=extension == "odt")
+    elif extension == "doc":
+        yield from doc_body_lines(data)
     elif extension == "pdf":
         for number, text in enumerate(pdf_page_texts(PdfReader(io.BytesIO(data))), 1):
             lines = text.splitlines()
@@ -378,7 +431,7 @@ def extract(extension, data):
                             yield f"{sheet.name}!{address}  {cell.value!r}"
         finally:
             workbook.release_resources()
-    else:
+    elif extension in ("hwp", "ppt"):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             source = folder / f"document.{extension}"
@@ -389,15 +442,18 @@ def extract(extension, data):
                 command = [str(command)] if command.is_file() else [
                     sys.executable, "-B", "-c", "from hwp5.hwp5txt import main; main()"]
                 try:
-                    result = subprocess.run([*command, str(source)], capture_output=True,
-                                            check=True, timeout=20)
+                    with render_trace.span("hwp_text_converter", backend="pyhwp"):
+                        result = subprocess.run([*command, str(source)], capture_output=True,
+                                                check=True, timeout=20)
                 except (OSError, subprocess.SubprocessError):
                     from preview import rhwp_command, run_converter
 
                     output = folder / "document.hwpx"
-                    run_converter([rhwp_command(), "export-hwpx", str(source), str(output)], folder,
-                                  env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
-                    yield from office_lines("hwpx", output.read_bytes())
+                    with render_trace.span("hwp_text_converter", backend="rhwp"):
+                        run_converter([rhwp_command(), "export-hwpx", str(source), str(output)], folder,
+                                      env=dict(os.environ, RHWP_WEBFONT_OFFLINE="1"))
+                        exported = output.read_bytes()
+                    yield from office_lines("hwpx", exported)
                 else:
                     yield from result.stdout.decode("utf-8").splitlines()
             else:
@@ -405,10 +461,11 @@ def extract(extension, data):
 
                 command = executable("soffice", "DOCVERS_SOFFICE", BUNDLED_BIN / "soffice")
                 profile = office_profile(folder)
-                target = {"doc": "docx", "ppt": "pptx"}[extension]
-                run_office_converter(command, ["--headless", "--convert-to", target, "--outdir", directory,
+                run_office_converter(command, ["--headless", "--convert-to", "pptx", "--outdir", directory,
                                                str(source)], profile, folder)
-                yield from office_lines(target, (folder / f"document.{target}").read_bytes())
+                yield from office_lines("pptx", (folder / "document.pptx").read_bytes())
+    else:
+        raise ValueError(f"Unsupported extraction format: {extension}")
 
 
 def bounded_version_lines(paragraphs, *, preserve_spacing=False, keep_empty_paragraphs=False):

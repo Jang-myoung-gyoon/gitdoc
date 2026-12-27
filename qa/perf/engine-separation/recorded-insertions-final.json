@@ -1,0 +1,347 @@
+{
+  "baseline": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+  "candidate_base": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+  "python": "3.12.14",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "selection": [
+    "discover",
+    "-s",
+    "tests",
+    "-p",
+    "test_recorded_insertions.py"
+  ],
+  "repeats": 9,
+  "cache": "Fresh Python bytecode, home, application cache and synthetic DB paths per trial. OS file cache retained.",
+  "measurement": "Sequential alternating trial order. Process start through exit. Nearest-rank percentiles in seconds.",
+  "profiles": {
+    "before": [
+      {
+        "trial": 1,
+        "seconds": 1.4695480419995874,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.530s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 2,
+        "seconds": 1.3757143329994506,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.526s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 3,
+        "seconds": 1.3711936249992505,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.490s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 4,
+        "seconds": 1.412762959000247,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.492s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 5,
+        "seconds": 1.3532903340001212,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.487s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 6,
+        "seconds": 1.3946653339999102,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.502s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 7,
+        "seconds": 1.4369098750003104,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.533s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 8,
+        "seconds": 1.5361677090004378,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.565s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 9,
+        "seconds": 1.4136514590009028,
+        "exit": 0,
+        "passed": true,
+        "audit": null,
+        "summary": [
+          "Ran 4 tests in 0.484s",
+          "OK"
+        ],
+        "failures": []
+      }
+    ],
+    "after": [
+      {
+        "trial": 1,
+        "seconds": 3.0227318340002967,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 6948
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.863s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 2,
+        "seconds": 2.862090999999964,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 6977
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.597s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 3,
+        "seconds": 2.8524736669996855,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 7036
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.645s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 4,
+        "seconds": 2.771689667000828,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 7061
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.647s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 5,
+        "seconds": 2.7919522909996886,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 7130
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.641s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 6,
+        "seconds": 2.8079282499993496,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 7157
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.638s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 7,
+        "seconds": 2.856712249999873,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 7221
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.661s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 8,
+        "seconds": 2.9430580409998583,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 7233
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.747s",
+          "OK"
+        ],
+        "failures": []
+      },
+      {
+        "trial": 9,
+        "seconds": 2.8377085839993015,
+        "exit": 0,
+        "passed": true,
+        "audit": {
+          "unittest_exit": 0,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 7324
+            }
+          ]
+        },
+        "summary": [
+          "Ran 4 tests in 1.677s",
+          "OK"
+        ],
+        "failures": []
+      }
+    ]
+  },
+  "percentiles": {
+    "before": {
+      "p50": 1.412762959000247,
+      "p95": 1.5361677090004378
+    },
+    "after": {
+      "p50": 2.8524736669996855,
+      "p95": 3.0227318340002967
+    }
+  }
+}

@@ -14,7 +14,7 @@ BetterOffice의 고정 배포물은 빌드와 전이 의존성의 라이선스�
 
 ## 합성 검증
 
-`sh desktop/test-text-pixels.sh docx-rust`는 새 합성 데이터베이스와 실패 센티널로 변환 호출을 확인합니다. 지원하는 경로의 빈 편집 캐시, 대상 픽셀 변화, 보호 좌표·RGB, 서식과 개행의 OOXML 독립 판독, Undo/Redo 및 원래 확장자의 새 버전 재열기를 검사합니다. macOS의 CGL 오프스크린 단계는 실제 편집기 위젯과 브리지를 연결해 드래그·입력·화면 프레임을 검사합니다. 설치본 결과는 출시 QA 기능 목록의 플랫폼별 항목에서 확인합니다. [회귀 검사](../../tests/test_docx_rust_layout.py) [출시 QA](../../qa/release/catalog.json) [공통 픽셀 판정](text-edit-preservation.md)
+`sh desktop/test-text-pixels.sh docx-rust`는 메모리 저장소와 실패 센티널로 변환 호출을 확인합니다. 지원하는 경로의 빈 편집 캐시, 대상 픽셀 변화, 보호 좌표·RGB, 서식과 개행의 OOXML 독립 판독, Undo/Redo 및 원래 확장자의 새 버전 재열기를 검사합니다. `sh desktop/test-text-pixels.sh engine-docx-rust-canvas`의 macOS CGL 오프스크린 단계는 실제 편집기 위젯과 브리지를 연결해 드래그·입력·화면 프레임을 검사합니다. 설치본 결과는 출시 QA 기능 목록의 플랫폼별 항목에서 확인합니다. [회귀 검사](../../tests/test_docx_rust_layout.py) [출시 QA](../../qa/release/catalog.json) [공통 픽셀 판정](text-edit-preservation.md)
 
 기준 `2b109028dcc191c708716e6bca5b1839601290b3`의 그래프 작업 트리에서 다음을 확인했습니다.
 

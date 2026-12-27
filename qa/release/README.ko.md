@@ -9,10 +9,10 @@
 - `coverage`는 실제 Flask 경로, MCP 도구, 데스크톱 브리지 작업, CLI 하위 명령을 해당 케이스에 연결한다. `ui_mappings`는 형식에 따라 노출되는 대표 Rust 리본 명령과 소스 위치를 기록한다.
 - `release_required`는 현재 공통 게이트의 필수 케이스다. `source_regression`은 연결된 소스 회귀가 있으나 설치본 절차는 미확인인 케이스다. `manual`은 목록에 명시한 절차를 실행해야 하는 케이스다. 두 상태 모두 케이스별 담당 역할과 자동화 후속 작업을 `backlog`에 기록했다.
 
-빠른 검사에서는 임시 SQLite를 열어 Flask와 MCP의 등록 집합, 브리지 작업, CLI 명령, 실행 코드의 확장자 및 대표 Rust 매핑을 대조한다. 출시 게이트의 실패 조건도 합성 픽스처로 검증한다.
+빠른 검사에서는 Flask의 문서 목록 조회를 더블로 교체한 상태에서 Flask와 MCP의 등록 집합, 브리지 작업, CLI 명령, 실행 코드의 확장자 및 대표 Rust 매핑을 대조한다. 출시 게이트의 실패 조건도 합성 픽스처로 검증한다.
 
 ```sh
-python -B -m unittest discover -s qa/release -p 'test_*.py'
+python -B -m qa.engine_contracts.product_tests -- discover -s qa/release -p 'test_*.py'
 ```
 
 기능을 바꾸는 PR에서는 같은 변경에 해당 케이스와 테스트를 갱신한다. 신규 기능에는 안정적인 ID를 부여하고, 기존 동작을 확장하는 경우 포맷·조건·실패 케이스를 함께 기록한다.

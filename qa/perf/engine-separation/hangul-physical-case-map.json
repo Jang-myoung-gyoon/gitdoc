@@ -1,0 +1,190 @@
+[
+  {
+    "baseline": "tests/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_page_geometry_grows_and_undo_restores_it",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_page_geometry_grows_and_undo_restores_it"
+  },
+  {
+    "baseline": "tests/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_passive_frames_keep_the_active_revision_page_and_cell_coordinates",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_passive_frames_keep_the_active_revision_page_and_cell_coordinates"
+  },
+  {
+    "baseline": "tests/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_resident_body_then_hwp_cell_requires_an_exact_regenerated_preview",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_continuous_pages.py::HangulContinuousPagesTests.test_resident_body_then_hwp_cell_requires_an_exact_regenerated_preview"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_delete_selected_existing_table",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_delete_selected_existing_table"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_existing_adjacent_shapes_are_edited_by_source_address",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_existing_adjacent_shapes_are_edited_by_source_address"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_hangul_insertion_preserves_multiline_draft_and_restores_caret",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_hangul_insertion_preserves_multiline_draft_and_restores_caret"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_hangul_objects_insert_at_the_middle_of_rendered_text",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_hangul_objects_insert_at_the_middle_of_rendered_text"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_hangul_undo_keeps_typing_boundaries_after_leaving_the_paragraph"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_move_and_resize_the_selected_hangul_inline_shape",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_move_and_resize_the_selected_hangul_inline_shape"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_move_existing_objects_to_text_and_resize_through_the_bridge",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_move_existing_objects_to_text_and_resize_through_the_bridge"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_move_existing_page_objects_through_the_bridge",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_move_existing_page_objects_through_the_bridge"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_native_objects_save_reopen_and_render",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_native_objects_save_reopen_and_render"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_paged_canvas_find_and_replace_keep_pending_text_and_undo",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_paged_canvas_find_and_replace_keep_pending_text_and_undo"
+  },
+  {
+    "baseline": "tests/test_document_objects.py::HangulDocumentObjectTests.test_resize_of_a_natively_inserted_hwp_shape_patches_only_its_section",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_document_objects.py::HangulDocumentObjectTests.test_resize_of_a_natively_inserted_hwp_shape_patches_only_its_section"
+  },
+  {
+    "baseline": "tests/test_hangul_format.py::HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break"
+  },
+  {
+    "baseline": "tests/test_hangul_format.py::HangulFormattingTests.test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen"
+  },
+  {
+    "baseline": "tests/test_hangul_format.py::HangulFormattingTests.test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs"
+  },
+  {
+    "baseline": "tests/test_hangul_format.py::HangulFormattingTests.test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen"
+  },
+  {
+    "baseline": "tests/test_hangul_format.py::HangulFormattingTests.test_language_font_round_trip_keeps_other_slots_and_adjacent_content",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_language_font_round_trip_keeps_other_slots_and_adjacent_content"
+  },
+  {
+    "baseline": "tests/test_hangul_format.py::HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen"
+  },
+  {
+    "baseline": "tests/test_hangul_format.py::HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_format.py::HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save"
+  },
+  {
+    "baseline": "tests/test_inline_table_cells.py::InlineTableCellTests.test_hwp_and_hwpx_distinct_cells_and_empty_save",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_inline_cells.py::HangulInlineCellTests.test_hwp_and_hwpx_distinct_cells_and_empty_save"
+  },
+  {
+    "baseline": "tests/test_inline_table_cells.py::InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_inline_cells.py::HangulInlineCellTests.test_newly_inserted_hangul_table_has_editable_empty_cells"
+  },
+  {
+    "baseline": "tests/test_hangul_native_draft.py::NativeDraftFrames.test_composition_cancel_commit_and_reopen",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_composition_cancel_commit_and_reopen"
+  },
+  {
+    "baseline": "tests/test_hangul_native_draft.py::NativeDraftFrames.test_existing_breaks_use_resident_renderer_until_reopen",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_existing_breaks_use_resident_renderer_until_reopen"
+  },
+  {
+    "baseline": "tests/test_hangul_native_draft.py::NativeDraftFrames.test_late_color_edit_keeps_prefix_layout_and_pixels",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_late_color_edit_keeps_prefix_layout_and_pixels"
+  },
+  {
+    "baseline": "tests/test_hangul_native_draft.py::NativeDraftFrames.test_page_break_keeps_inline_shape_handle_in_both_formats",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_page_break_keeps_inline_shape_handle_in_both_formats"
+  },
+  {
+    "baseline": "tests/test_hangul_native_draft.py::NativeDraftFrames.test_reflow_with_inline_table_host_uses_resident_fragments",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_reflow_with_inline_table_host_uses_resident_fragments"
+  },
+  {
+    "baseline": "tests/test_hangul_native_draft.py::NativeDraftFrames.test_resident_revision_replays_after_worker_exit_and_failed_save",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_native_draft.py::NativeDraftFrames.test_resident_revision_replays_after_worker_exit_and_failed_save"
+  },
+  {
+    "baseline": "tests/test_hangul_paragraph_break.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paragraph_roundtrip.py::DesktopParagraphBreakTests.test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_cell_layout_roundtrip_regular_and_merged_in_both_formats",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_cell_layout_roundtrip_regular_and_merged_in_both_formats"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_edit_exact_cell_save_and_reopen_both_formats",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_edit_exact_cell_save_and_reopen_both_formats"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_merge_and_split_preserve_order_and_styles_in_both_formats",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_merge_and_split_preserve_order_and_styles_in_both_formats"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_native_row_and_column_edits_move_only_the_intended_cells",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_native_row_and_column_edits_move_only_the_intended_cells"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_range_format_and_table_page_mode_save_and_reopen_in_both_formats",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_range_format_and_table_page_mode_save_and_reopen_in_both_formats"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_repeated_header_toggles_second_page_in_both_formats",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_repeated_header_toggles_second_page_in_both_formats"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_subdivide_one_regular_cell_in_both_formats",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_subdivide_one_regular_cell_in_both_formats"
+  },
+  {
+    "baseline": "tests/test_hangul_table_cells.py::HangulTableCellTests.test_unsafe_tables_are_blocked_without_changing_the_snapshot",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_table_cells.py::HangulTableCellTests.test_unsafe_tables_are_blocked_without_changing_the_snapshot"
+  },
+  {
+    "baseline": "tests/test_hangul_table_clipboard.py::HangulTableClipboardTests.test_cross_format_and_style_mismatch_are_rejected",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_clipboard_roundtrip.py::HangulTableClipboardTests.test_cross_format_and_style_mismatch_are_rejected"
+  },
+  {
+    "baseline": "tests/test_hangul_table_clipboard.py::HangulTableClipboardTests.test_native_shortcuts_copy_cut_and_paste_whole_tables",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_clipboard_roundtrip.py::HangulTableClipboardTests.test_native_shortcuts_copy_cut_and_paste_whole_tables"
+  },
+  {
+    "baseline": "tests/test_hangul_table_clipboard.py::HangulTableClipboardTests.test_protected_cells_are_not_copied_as_tables",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_clipboard_roundtrip.py::HangulTableClipboardTests.test_protected_cells_are_not_copied_as_tables"
+  },
+  {
+    "baseline": "tests/test_paged_editor_rendering.py::PageRasterTests.test_hangul_pdf_fallback_reflow_saves_and_reopens",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paged_rendering.py::HangulPageRasterTests.test_hangul_pdf_fallback_reflow_saves_and_reopens"
+  },
+  {
+    "baseline": "tests/test_paged_editor_rendering.py::PageRasterTests.test_hangul_bridge_follows_wrapped_body_across_four_pages",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_paged_rendering.py::HangulPageRasterTests.test_hangul_bridge_follows_wrapped_body_across_four_pages"
+  },
+  {
+    "baseline": "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages"
+  },
+  {
+    "baseline": "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_rendered_later_line_size_and_reopened_version",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_rendered_later_line_size_and_reopened_version"
+  },
+  {
+    "baseline": "tests/test_hangul_text_edit_preservation.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property",
+    "isolated": "qa/engine_contracts/hangul_regressions/test_hangul_rendered_text.py::HangulRangePreservationTests.test_upper_line_size_preserves_each_saved_character_property"
+  }
+]

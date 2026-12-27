@@ -13,6 +13,7 @@ from delimited import SEPARATORS, TABLE_NAME, decode, table_rows, update_fields
 from desktop.bridge import detail, edit, edit_contents, register, save_file, save_worksheet, view
 from editing import SLIDE, WORD, format_block, office_blocks, open_package, parse_part, rewrite_package
 import store
+from qa.engine_contracts.document_repository import document_repository
 
 
 def export_and_reopen(directory, extension, doc, version):
@@ -48,8 +49,7 @@ class DelimitedTextPreservationTests(unittest.TestCase):
         )) + final).encode(encoding)
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
-            with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"), document_repository():
                 path = directory / f"source.{extension}"
                 path.write_bytes(before)
                 doc = register(str(path), "Synthetic row endings")
@@ -106,8 +106,7 @@ class DelimitedTextPreservationTests(unittest.TestCase):
         for extension, bom, encoding, delimiter in originals:
             with self.subTest(extension=extension), tempfile.TemporaryDirectory() as folder:
                 directory = Path(folder)
-                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
-                    store.initialize()
+                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"), document_repository():
                     self.check_round_trip(directory, extension, bom, encoding, delimiter)
 
     def check_round_trip(self, directory, extension, bom, encoding, delimiter):
@@ -146,8 +145,7 @@ class WorkbookTextPreservationTests(unittest.TestCase):
         for extension in ("xlsx", "xlsm"):
             with self.subTest(extension=extension), tempfile.TemporaryDirectory() as folder:
                 directory = Path(folder)
-                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
-                    store.initialize()
+                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"), document_repository():
                     self.check_round_trip(directory, extension)
 
     def check_round_trip(self, directory, extension):
@@ -209,8 +207,7 @@ class BlockFormTextPreservationTests(unittest.TestCase):
         for extension, part, namespace in formats:
             with self.subTest(extension=extension), tempfile.TemporaryDirectory() as folder:
                 directory = Path(folder)
-                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"):
-                    store.initialize()
+                with patch.object(store, "DATABASE", directory / "synthetic.sqlite3"), document_repository():
                     self.check_round_trip(directory, extension, part, namespace)
 
     def check_round_trip(self, directory, extension, part, namespace):

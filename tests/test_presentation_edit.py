@@ -1,6 +1,4 @@
 import io
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +13,8 @@ from pptx.util import Inches
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.office_converter import office_converter_double
 from desktop.bridge import OPERATIONS
 from desktop.presentation import Deck, save
 
@@ -201,18 +201,14 @@ class PresentationEditorTests(unittest.TestCase):
 
 
 class SlideLifecycleTests(unittest.TestCase):
+    def prepare_renderer(self):
+        # qa/engine_contracts/office_regressions overrides this to render with LibreOffice.
+        converter = self.enterContext(office_converter_double())
+        self.addCleanup(lambda: self.assertEqual(converter.unsupported, []))
+        self.addCleanup(lambda: self.assertEqual({call.target for call in converter.calls}, {"pdf"}))
+
     def test_pptx_slide_lifecycle_saves_and_reopens_through_bridge(self):
-        try:
-            preview.executable("soffice", "DOCVERS_SOFFICE", preview.BUNDLED_BIN / "soffice")
-        except preview.PreviewError as error:
-            self.skipTest(str(error))
-        if sys.platform == "darwin":
-            probe = subprocess.run(
-                ["/usr/bin/sandbox-exec", "-p", preview.MACOS_CONVERTER_SANDBOX, "/usr/bin/true"],
-                capture_output=True, timeout=10,
-            )
-            if probe.returncode:
-                self.skipTest("macOS disallows the converter's nested sandbox")
+        self.prepare_renderer()
         with tempfile.TemporaryDirectory(prefix="gitdoc-slides-qa-") as directory:
             folder = Path(directory)
             with (
@@ -250,7 +246,7 @@ class SlideLifecycleTests(unittest.TestCase):
         data = save(original)
         input_path = folder / "source.pptx"
         input_path.write_bytes(data)
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(False)
         doc = OPERATIONS["register"](file=str(input_path), title="Synthetic slides")
         base = OPERATIONS["detail"](doc=doc)["branch"]["head_id"]

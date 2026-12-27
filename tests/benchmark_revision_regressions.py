@@ -37,9 +37,11 @@ def run(tree, reader, tests, round_number, output):
     preparation = perf_counter()
     with tempfile.TemporaryDirectory(prefix="gitdoc-revisions-") as temporary, log.open("w") as stream:
         folder = Path(temporary).resolve()
+        # Newer snapshots keep the physical SQLite workflows apart from product tests.
+        modules = (tree / "tests", tree / "qa/engine_contracts/compatibility")
         env = dict(os.environ, TMPDIR=str(folder), DOCVERS_DB=str(folder / "isolated.sqlite"),
                    XDG_DATA_HOME=str(folder / "data"), XDG_CACHE_HOME=str(folder / "cache"),
-                   PYTHONPATH=str(tree / "tests"), GITDOC_VERSION_READER="python",
+                   PYTHONPATH=os.pathsep.join(map(str, modules)),GITDOC_VERSION_READER="python",
                    GITDOC_VERSION_READER_BIN=str(reader), GITDOC_SNAPSHOT_CODEC="python",
                    GITDOC_REVISION_BASELINE=str(tree), GITDOC_CONTRACT_ENGINE=str(tree))
         started = perf_counter()

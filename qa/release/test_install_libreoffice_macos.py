@@ -91,7 +91,8 @@ office.touch(mode=0o700)
             ["bash", SCRIPT],
             env={
                 **os.environ,
-                "PATH": f"{self.commands}:{Path(sys.executable).parent}:{os.defpath}",
+                "PATH": os.pathsep.join((str(self.commands), str(Path(sys.executable).parent),
+                                         os.environ.get("PATH", os.defpath))),
                 "RUNNER_TEMP": str(self.root),
                 "GITHUB_OUTPUT": str(self.output),
                 "QA_ATTEMPTS": str(self.attempts),

@@ -10,6 +10,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 from lxml import etree
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from desktop import bridge
 from editing import modify_document, open_package, parse_part
 from formats import ODF_MIMETYPES
@@ -140,8 +141,7 @@ class NativeODPReplaceTests(unittest.TestCase):
             folder = Path(tmp)
             original = folder / "synthetic.odp"
             original.write_bytes(source)
-            with patch.object(store, "DATABASE", folder / "first.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", folder / "first.sqlite3"), document_repository():
                 doc = bridge.register(str(original), "Synthetic Impress")
                 head = bridge.detail(doc)["branch"]["head_id"]
                 saved = bridge.edit(doc, "main", head, {"find": "Quarterly", "replacement": "Annual"}, "ODP edit")
@@ -154,8 +154,7 @@ class NativeODPReplaceTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), checksum)
             payload = target.read_bytes()
             self.assert_preserved(source, payload)
-            with patch.object(store, "DATABASE", folder / "reopen.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", folder / "reopen.sqlite3"), document_repository():
                 reopened = bridge.register(str(target), "Reopened Impress")
                 reopened_head = bridge.detail(reopened)["branch"]["head_id"]
                 with store.database(readonly=True) as db:

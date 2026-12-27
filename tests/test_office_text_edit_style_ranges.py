@@ -1,6 +1,6 @@
 """Check serialized Word and slide runs with the production formatters."""
 
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing
 import hashlib
 import io
 import os
@@ -24,7 +24,9 @@ from editing import WORD, office_blocks, open_package, parse_part, rewrite_packa
 from page_text import embedded_text
 from preview import preview_path
 import store
-from text_pixel_checkpoint import centered_line_offset, pixel_checkpoint
+from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.office_converter import office_converter_double, preview_cache
+from qa.engine_contracts.text_pixel_checkpoint import centered_line_offset, pixel_checkpoint
 
 
 def reopen_canvas_file(canvas, source, doc, version):
@@ -224,8 +226,7 @@ class WordRangePreservationTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas:
-            store.initialize()
+        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas, document_repository():
             store.set_desktop_review(False)
             path = Path(directory) / "line-end.docx"
             path.write_bytes(initial)
@@ -412,8 +413,7 @@ class WordRangePreservationTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas:
-            store.initialize()
+        ), patch.object(PagedEditor, "render", autospec=True, side_effect=capture), closing(CanvasSession()) as canvas, document_repository():
             store.set_desktop_review(False)
             path = Path(directory) / "mixed-runs.docx"
             path.write_bytes(original)
@@ -451,15 +451,19 @@ class SlideRangePreservationTests(unittest.TestCase):
                 return result
             return {"page": index + 1}
 
-        preview_cache = patch.object(Deck, "prime_preview", autospec=True) if frames is None else nullcontext()
         with (
             TemporaryDirectory() as directory,
             patch.object(store, "DATABASE", Path(directory) / "synthetic.sqlite3"),
             patch.object(Deck, "render", autospec=True, side_effect=capture),
-            preview_cache,
+            ExitStack() as doubles,
             closing(CanvasSession()) as canvas,
+            document_repository(),
         ):
-            store.initialize()
+            if frames is None:
+                # Opening a deck converts its base preview even though this check does not draw it.
+                doubles.enter_context(patch.object(Deck, "prime_preview", autospec=True))
+                doubles.enter_context(preview_cache(Path(directory) / "previews"))
+                converter = doubles.enter_context(office_converter_double())
             store.set_desktop_review(False)
             path = Path(directory) / "mixed-runs.pptx"
             path.write_bytes(original)
@@ -478,6 +482,10 @@ class SlideRangePreservationTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             saved_data = canvas.active().data
 
+        if frames is None:
+            self.assertEqual(converter.unsupported, [])
+            # One base preview for the original deck and one for the reopened copy.
+            self.assertEqual([(call.source, call.target) for call in converter.calls], [("pptx", "pdf")] * 2)
         for before, after in zip(through_edits, through_edits[1:]):
             self.assertNotEqual(after, before)
         self.assertEqual(rendered[len(through_edits):], [
@@ -591,8 +599,7 @@ class SlideRangePreservationTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory, patch.object(
             store, "DATABASE", Path(directory) / "synthetic.sqlite3"
-        ), closing(CanvasSession()) as canvas:
-            store.initialize()
+        ), closing(CanvasSession()) as canvas, document_repository():
             store.set_desktop_review(False)
             path = Path(directory) / "centered.pptx"
             path.write_bytes(initial)

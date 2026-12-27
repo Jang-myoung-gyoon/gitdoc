@@ -2,7 +2,9 @@
 
 Run `python3 qa/vm/prepare.py JOB_DIR PRODUCT_QA_REQUEST_JSON` with the candidate's Python dependencies in the disposable guest. Run GitDoc with the receipt's `database` path as `DOCVERS_DB`, which defaults to `JOB_DIR/artifacts/workspace.sqlite`. `JOB_DIR/evidence/prepared-fixtures.json` records the candidate, case actions, document and version IDs, input hashes, and expected values. Paths in the receipt are relative to the job directory, except for `browser_path` and `desktop_url`, which are application routes. The guest uses the candidate's `gitdoc-pdf` helper and normal converter configuration.
 
-The hook seeds tracking controls under `inputs/docx-tracking/` except for a standalone pinned Writer request. For the requested DOCX preview and export cases it stages `shared.docx`, `revised.docx`, or `table.docx` under `inputs/docx-preview/`. `shared.docx` uses the three-page keep-with-next fixture from the product's DOCX QA. `revised.docx` changes just the final run from `Tail two` to `Tail new` and is approved on `qa-target` under the same document. `table.docx` has a two-by-two Writer fallback table between two marked paragraphs.
+With no case list, the hook prepares PPT, DOCX reflow, DOCX tracking, shared DOCX preview and DOCX table fixtures. An explicit list selects the named cases and can include DOCM, DOC, ODT and Hangul recipes in the same workspace. On retry, the hook keeps recorded Word fixtures and refreshes an unfinished pinned Writer preflight when its prerequisite was unavailable.
+
+Tracking controls live under `inputs/docx-tracking/`. For DOCX preview and export cases the hook stages `shared.docx`, `revised.docx`, or `table.docx` under `inputs/docx-preview/`. `shared.docx` uses the three-page keep-with-next fixture from the product's DOCX QA. `revised.docx` changes just the final run from `Tail two` to `Tail new` and is approved on `qa-target` under the same document. `table.docx` has a two-by-two Writer fallback table between two marked paragraphs.
 
 ## Browser preview
 

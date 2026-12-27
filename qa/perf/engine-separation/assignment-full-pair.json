@@ -1,0 +1,187 @@
+{
+  "baseline": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+  "candidate_base": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+  "python": "3.12.14",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "selection": [
+    "discover",
+    "-s",
+    "tests"
+  ],
+  "repeats": 1,
+  "cache": "Fresh Python bytecode, home, application cache and synthetic DB paths per trial. OS file cache retained.",
+  "measurement": "Sequential alternating trial order. Process start through exit. Nearest-rank percentiles in seconds.",
+  "profiles": {
+    "before": [
+      {
+        "trial": 1,
+        "seconds": 133.47328291699978,
+        "exit": 1,
+        "passed": false,
+        "audit": null,
+        "summary": [
+          "Ran 476 tests in 125.711s",
+          "FAILED (errors=53, skipped=48)"
+        ],
+        "failures": [
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+          "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+          "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+          "ERROR: test_hangul_desktop_canvas_and_mcp_protocol_round_trip (test_blank_documents.BlankDocumentTests.test_hangul_desktop_canvas_and_mcp_protocol_round_trip)",
+          "ERROR: test_word_template_can_edit_undo_redo_save_and_render (test_blank_documents.BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render)",
+          "ERROR: test_confirmation_and_success_do_not_send_extra_fields_or_repeat (test_bug_report.BugReportTests.test_confirmation_and_success_do_not_send_extra_fields_or_repeat)",
+          "ERROR: test_connection_lost_after_send_is_never_retried_even_after_restart (test_bug_report.BugReportTests.test_connection_lost_after_send_is_never_retried_even_after_restart)",
+          "ERROR: test_definite_auth_failure_can_retry_after_reauth (test_bug_report.BugReportTests.test_definite_auth_failure_can_retry_after_reauth)",
+          "ERROR: test_device_poll_throttles_and_cancel_stops_requests (test_bug_report.BugReportTests.test_device_poll_throttles_and_cancel_stops_requests)",
+          "ERROR: setUpClass (test_document_objects.HangulDocumentObjectTests)",
+          "ERROR: setUpClass (test_document_objects.WordDocumentObjectTests)",
+          "ERROR: test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+          "ERROR: test_applies_a_new_font_to_pending_text_across_a_line_break (test_hangul_format.HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break) (extension='hwp')",
+          "ERROR: test_applies_a_new_font_to_pending_text_across_a_line_break (test_hangul_format.HangulFormattingTests.test_applies_a_new_font_to_pending_text_across_a_line_break) (extension='hwpx')",
+          "ERROR: test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen (test_hangul_format.HangulFormattingTests.test_hwp_and_hwpx_apply_selected_paragraph_format_after_save_and_reopen)",
+          "ERROR: test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs (test_hangul_format.HangulFormattingTests.test_hwp_and_hwpx_style_only_selected_characters_across_existing_runs)",
+          "ERROR: test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen (test_hangul_format.HangulFormattingTests.test_hwpx_formats_pending_multiline_text_and_preserves_layout_after_reopen)",
+          "ERROR: test_language_font_round_trip_keeps_other_slots_and_adjacent_content (test_hangul_format.HangulFormattingTests.test_language_font_round_trip_keeps_other_slots_and_adjacent_content)",
+          "ERROR: test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen (test_hangul_format.HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen) (extension='hwp')",
+          "ERROR: test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen (test_hangul_format.HangulFormattingTests.test_line_break_keeps_the_drawn_font_size_and_remains_editable_after_reopen) (extension='hwpx')",
+          "ERROR: test_typing_after_separate_line_breaks_preserves_font_runs_after_save (test_hangul_format.HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save) (extension='hwp')",
+          "ERROR: test_typing_after_separate_line_breaks_preserves_font_runs_after_save (test_hangul_format.HangulFormattingTests.test_typing_after_separate_line_breaks_preserves_font_runs_after_save) (extension='hwpx')",
+          "ERROR: test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles (test_hangul_table_cells.HangulTableCellTests.test_cell_appearance_roundtrip_preserves_neighbors_and_shared_styles)",
+          "ERROR: test_cell_layout_roundtrip_regular_and_merged_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_cell_layout_roundtrip_regular_and_merged_in_both_formats)",
+          "ERROR: test_edit_exact_cell_save_and_reopen_both_formats (test_hangul_table_cells.HangulTableCellTests.test_edit_exact_cell_save_and_reopen_both_formats)",
+          "ERROR: test_merge_and_split_preserve_order_and_styles_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_merge_and_split_preserve_order_and_styles_in_both_formats)",
+          "ERROR: test_native_row_and_column_edits_move_only_the_intended_cells (test_hangul_table_cells.HangulTableCellTests.test_native_row_and_column_edits_move_only_the_intended_cells)",
+          "ERROR: test_range_format_and_table_page_mode_save_and_reopen_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_range_format_and_table_page_mode_save_and_reopen_in_both_formats)",
+          "ERROR: test_repeated_header_toggles_second_page_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_repeated_header_toggles_second_page_in_both_formats)",
+          "ERROR: test_subdivide_one_regular_cell_in_both_formats (test_hangul_table_cells.HangulTableCellTests.test_subdivide_one_regular_cell_in_both_formats)",
+          "ERROR: test_unsafe_tables_are_blocked_without_changing_the_snapshot (test_hangul_table_cells.HangulTableCellTests.test_unsafe_tables_are_blocked_without_changing_the_snapshot)",
+          "ERROR: setUpClass (test_hangul_table_clipboard.HangulTableClipboardTests)",
+          "ERROR: test_hwp_later_line_growth_can_reflow_following_pages (test_hangul_text_edit_preservation.HangulRangePreservationTests.test_hwp_later_line_growth_can_reflow_following_pages)",
+          "ERROR: test_rendered_later_line_size_and_reopened_version (test_hangul_text_edit_preservation.HangulRangePreservationTests.test_rendered_later_line_size_and_reopened_version)",
+          "ERROR: test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+          "ERROR: test_hwp_and_hwpx_distinct_cells_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_hwp_and_hwpx_distinct_cells_and_empty_save)",
+          "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+          "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='hwp')",
+          "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='hwpx')",
+          "ERROR: setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+          "ERROR: setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+          "ERROR: test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+          "ERROR: test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+          "ERROR: test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+          "ERROR: test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+          "ERROR: test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+          "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+          "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')"
+        ]
+      }
+    ],
+    "after": [
+      {
+        "trial": 1,
+        "seconds": 21.782944542000223,
+        "exit": 1,
+        "passed": false,
+        "audit": {
+          "unittest_exit": 1,
+          "guard_active": true,
+          "blocked_attempts": 0,
+          "events": [
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13442
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13472
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13473
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13566
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13593
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13594
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13595
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13596
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13597
+            },
+            {
+              "event": "active",
+              "kind": "python-audit",
+              "pid": 13608
+            }
+          ]
+        },
+        "summary": [
+          "Ran 437 tests in 19.401s",
+          "FAILED (errors=22, skipped=27)"
+        ],
+        "failures": [
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+          "ERROR: test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+          "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+          "ERROR: test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+          "ERROR: test_word_template_can_edit_undo_redo_save_and_render (test_blank_documents.BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render)",
+          "ERROR: setUpClass (test_document_objects.WordDocumentObjectTests)",
+          "ERROR: test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+          "ERROR: test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+          "ERROR: test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+          "ERROR: setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+          "ERROR: setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+          "ERROR: test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+          "ERROR: test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+          "ERROR: test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+          "ERROR: test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+          "ERROR: test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+          "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+          "ERROR: test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')"
+        ]
+      }
+    ]
+  },
+  "percentiles": {
+    "before": {
+      "p50": null,
+      "p95": null
+    },
+    "after": {
+      "p50": null,
+      "p95": null
+    }
+  }
+}

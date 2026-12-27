@@ -1,0 +1,12 @@
+{
+  "unittest_exit": 0,
+  "guard_active": true,
+  "blocked_attempts": 0,
+  "events": [
+    {
+      "event": "active",
+      "kind": "python-audit",
+      "pid": 48305
+    }
+  ]
+}

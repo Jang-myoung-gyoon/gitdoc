@@ -33,7 +33,7 @@
 
 ## 합성 파일 검증
 
-`GITDOC_REQUIRE_WORD_TESTS=1 python -m unittest discover -s tests -p test_legacy_word_structure.py -v`로 재현합니다. 테스트마다 임시 SQLite와 캐시, 합성 DOC 사본을 사용합니다. 편집·저장·내보내기는 데스크톱 캔버스 브리지와 CLI 경로를 호출하고, 별도의 LibreOffice 프로필에서 저장된 DOC를 다시 엽니다.
+`python -B -m unittest qa.engine_contracts.office_regressions.test_legacy_word_structure -v`로 재현합니다. LibreOffice가 없으면 실패합니다. 테스트마다 메모리 저장소와 임시 캐시, 합성 DOC 사본을 사용합니다. 편집·저장·내보내기는 데스크톱 캔버스 브리지와 CLI 경로를 호출하고, 별도의 LibreOffice 프로필에서 저장된 DOC를 다시 엽니다.
 
 | 경로 | 재열기에서 검사하는 값 |
 | --- | --- |

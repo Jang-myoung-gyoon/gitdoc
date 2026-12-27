@@ -80,7 +80,7 @@ jobs:
         env:
           GITDOC_SPARKLE_PRIVATE_SEED: ${{ secrets.GITDOC_SPARKLE_PRIVATE_SEED || secrets.SPARKLE_PRIVATE_KEY || secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
         run: sh packaging/sparkle-appcast.sh
-      - name: Smoke test the disk image
+      - name: Verify installed package identity and entry points
         run: |
           set -eu
           image=$(ls dist/GitDoc-*-macos-arm64.dmg)
@@ -107,17 +107,25 @@ jobs:
           done
           python="$bundle/Contents/Resources/python/bin/python3"
           engine="$bundle/Contents/Resources/app"
-          for smoke in smoke.py smoke-hangul.py; do
-            status=0
-            "$python" -B "packaging/$smoke" "$engine" "$bundle" || status=$?
-            echo "Verifying the installed signature after $smoke"
-            codesign --verify --deep --strict --verbose=2 "$bundle"
-            test "$status" -eq 0 || exit "$status"
-          done
+          "$python" -B packaging/smoke.py "$engine" "$bundle"
+          codesign --verify --deep --strict --verbose=2 "$bundle"
           if [ "$GITDOC_DISTRIBUTION" = true ]; then
             spctl --assess --type execute --verbose=2 "$bundle"
           fi
-      - name: Compare native Hangul layout and resize through the shipped worker
+      - name: Run the installed SQLite and rhwp adapter contracts
+        run: |
+          set -eu
+          bundle="$RUNNER_TEMP/Applications/GitDoc.app"
+          python="$bundle/Contents/Resources/python/bin/python3"
+          engine="$bundle/Contents/Resources/app"
+          status=0
+          "$python" -B packaging/smoke.py "$engine" "$bundle" --installed-engine-contract || status=$?
+          codesign --verify --deep --strict --verbose=2 "$bundle"
+          test "$status" -eq 0
+          "$python" -B packaging/smoke-hangul.py "$engine" "$bundle" || status=$?
+          codesign --verify --deep --strict --verbose=2 "$bundle"
+          test "$status" -eq 0
+      - name: Run the installed native Hangul engine contract
         run: |
           set -euo pipefail
           bundle="$RUNNER_TEMP/Applications/GitDoc.app"
@@ -127,16 +135,26 @@ jobs:
           git rev-parse HEAD > "$evidence/commit.txt"
           uname -sm > "$evidence/platform.txt"
           shasum -a 256 "$bundle/Contents/MacOS/gitdoc-hangul-native" > "$evidence/worker.sha256"
+          shasum -a 256 "$bundle/Contents/MacOS/rhwp" > "$evidence/rhwp.sha256"
           export DOCVERS_DB="$RUNNER_TEMP/gitdoc-hangul-layout.sqlite3"
           export DOCVERS_NATIVE_HANGUL_WORKER="$bundle/Contents/MacOS/gitdoc-hangul-native"
           export DOCVERS_NATIVE_HANGUL_QA_CONVERTER="$bundle/Contents/MacOS/rhwp"
+          export DOCVERS_RHWP="$DOCVERS_NATIVE_HANGUL_QA_CONVERTER"
           export DOCVERS_NATIVE_HANGUL_QA_APP="$bundle"
           export DOCVERS_NATIVE_HANGUL_QA_OUTPUT="$evidence"
-          "$python" -B -m unittest discover -s tests -p test_layout_native_entrypoints.py -v 2>&1 |
+          PYTHONPATH="$PWD/tests" "$python" -B -m unittest discover \
+            -s qa/engine_contracts/hangul_native -p test_layout_native_entrypoints.py -v 2>&1 |
             tee "$evidence/verification.log"
+          "$python" -B -m unittest \
+            qa.engine_contracts.hangul_native.test_blank_hangul_roundtrip -v 2>&1 |
+            tee "$evidence/blank-roundtrip.log"
           export DOCVERS_REQUIRE_NATIVE_HANGUL=1
           export DOCVERS_QA_ARTIFACTS="$evidence"
-          "$python" -B -m unittest discover -s tests -p test_hangul_text_edit_preservation.py -v 2>&1 |
+          PYTHONPATH="$PWD/tests" "$python" -B -m unittest \
+            qa.engine_contracts.hangul_regressions.test_hangul_native_draft -v 2>&1 |
+            tee "$evidence/resident-draft.log"
+          PYTHONPATH="$PWD/tests" "$python" -B -m unittest \
+            qa.engine_contracts.hangul_regressions.test_hangul_rendered_text -v 2>&1 |
             tee "$evidence/character-preservation.log"
       - name: Upload native Hangul layout evidence
         if: always()
@@ -229,7 +247,9 @@ jobs:
             $run = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$fresh`"" -Wait -PassThru
             if ($run.ExitCode -ne 0) { throw "fresh install exited with $($run.ExitCode)" }
             & "$fresh\python\python.exe" packaging\smoke.py "$fresh\app" $fresh
-            if ($LASTEXITCODE -ne 0) { throw "fresh install smoke test failed" }
+            if ($LASTEXITCODE -ne 0) { throw "fresh package identity and entry points check failed" }
+            & "$fresh\python\python.exe" -B packaging\smoke.py "$fresh\app" $fresh --installed-engine-contract
+            if ($LASTEXITCODE -ne 0) { throw "fresh installed SQLite adapter contract failed" }
             $run = Start-Process "$fresh\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
             if ($run.ExitCode -ne 0) { throw "fresh install uninstall exited with $($run.ExitCode)" }
           }
@@ -272,7 +292,9 @@ jobs:
           $command = (Get-Item "$key\shell\open\command").GetValue("")
           if ($command -ne "`"$install\gitdoc-desktop.exe`" `"%1`"") { throw "gitdoc:// opens $command" }
           & "$install\python\python.exe" packaging\smoke.py "$install\app" $install
-          if ($LASTEXITCODE -ne 0) { throw "smoke test failed" }
+          if ($LASTEXITCODE -ne 0) { throw "package identity and entry points check failed" }
+          & "$install\python\python.exe" -B packaging\smoke.py "$install\app" $install --installed-engine-contract
+          if ($LASTEXITCODE -ne 0) { throw "installed SQLite adapter contract failed" }
           & "$install\python\python.exe" -B packaging\smoke-hangul.py "$install\app" $install
           if ($LASTEXITCODE -ne 0) { throw "installed Hangul smoke test failed" }
           $run = Start-Process "$install\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
@@ -300,6 +322,7 @@ jobs:
           python qa/release/installed.py build --target windows --mode candidate --version "$version" --packages dist --artifact-id $env:PACKAGE_ID
 
   installed-qa:
+    name: Installed package identity and adapter compatibility
     needs: [macos, windows]
     strategy:
       fail-fast: false
@@ -351,7 +374,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22.21.1"
-      - name: Execute installed QA against the uploaded package
+      - name: Verify installed entry points with the physical SQLite adapter
         env:
           QA_TARGET: ${{ matrix.target }}
           QA_NODE_SETUP: ${{ steps.browser-node.outcome }}

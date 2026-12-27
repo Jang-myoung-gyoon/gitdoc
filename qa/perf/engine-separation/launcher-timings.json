@@ -1,0 +1,155 @@
+{
+  "base_sha": "58b6a0387059214d3bd2e0ad3d741fa3d36f2706",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.12.14",
+  "repetitions": 9,
+  "method": "Alternating pairs with alternating first position, new bytecode prefix and temporary directory per run, no bytecode writes, OS file cache retained, includes interpreter startup and process teardown, p95 nearest rank.",
+  "scope": "The published-launcher scenario only. The after command includes the product guard startup.",
+  "commands": {
+    "before": [
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "<baseline>",
+      "-p",
+      "test_entrypoint_integration.py",
+      "-k",
+      "published_launchers"
+    ],
+    "after": [
+      "-m",
+      "qa.engine_contracts.product_tests",
+      "--",
+      "discover",
+      "-s",
+      "tests",
+      "-p",
+      "test_entrypoint_integration.py",
+      "-k",
+      "published_launchers"
+    ]
+  },
+  "results": {
+    "before": {
+      "p50_seconds": 3.7841338749999522,
+      "p95_seconds": 4.607245499999863,
+      "runs": [
+        {
+          "seconds": 4.607245499999863,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.956s\n\nOK\n"
+        },
+        {
+          "seconds": 3.9879182909999145,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.503s\n\nOK\n"
+        },
+        {
+          "seconds": 3.643840624999939,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.228s\n\nOK\n"
+        },
+        {
+          "seconds": 3.7587008749999313,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.339s\n\nOK\n"
+        },
+        {
+          "seconds": 3.7841338749999522,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.361s\n\nOK\n"
+        },
+        {
+          "seconds": 3.720444000000043,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.309s\n\nOK\n"
+        },
+        {
+          "seconds": 3.5483601250000447,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.137s\n\nOK\n"
+        },
+        {
+          "seconds": 4.117349624999861,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.693s\n\nOK\n"
+        },
+        {
+          "seconds": 4.453335040999946,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 4.016s\n\nOK\n"
+        }
+      ]
+    },
+    "after": {
+      "p50_seconds": 3.898164417000089,
+      "p95_seconds": 4.678638915999954,
+      "runs": [
+        {
+          "seconds": 4.639214792000075,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.907s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        },
+        {
+          "seconds": 4.421580582999923,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.676s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        },
+        {
+          "seconds": 4.0450212089999695,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.359s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        },
+        {
+          "seconds": 3.898164417000089,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.275s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        },
+        {
+          "seconds": 3.745697249999921,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.136s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        },
+        {
+          "seconds": 3.6575045839999802,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.065s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        },
+        {
+          "seconds": 3.768504708999899,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.158s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        },
+        {
+          "seconds": 3.7622219580000547,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.150s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        },
+        {
+          "seconds": 4.678638915999954,
+          "exit": 0,
+          "stdout": "",
+          "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 3.961s\n\nOK\nGitDoc product guard active=True blocked_attempts=0\n"
+        }
+      ]
+    }
+  }
+}

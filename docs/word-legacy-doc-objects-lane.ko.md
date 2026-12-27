@@ -28,6 +28,6 @@ macOS의 LibreOfficeDev 26.8.0.0.alpha0과 합성 SQLite에서 데스크톱 편�
 | 동일 삼각형 두 개가 있는 DOC에 PNG 세 개를 삽입한다. 세 번째 그림을 삭제하고 두 번째만 JPEG로 교체한다. | 두 번째 그림에 30 mm 너비, 네 변 자르기, 사각형 배치를 적용했다. DOC를 GitDoc 편집기로 다시 열어 두 그림의 픽셀, 크기, 자르기와 배치를 확인했다. 첫 번째 그림과 표는 유지됐다. |
 | 두 번째 삼각형에 채우기 `D6EDDB`, 윤곽선 `1B633D`를 적용하고 실행 취소와 다시 실행을 거친다. | 다시 연 DOC에는 두 번째 삼각형의 RGB가 남았다. 첫 번째 삼각형의 유형과 색, 두 도형의 크기를 확인했다. |
 
-두 왕복 테스트에서 원본 파일과 기준 버전의 바이트가 유지됐다. 테스트는 `tests/test_legacy_word_tables.py`와 `tests/test_legacy_word_objects.py`에 있다. 실제 편집 브리지와 변환기를 실행했으며, macOS GUI 클릭, Windows 및 Microsoft Word 재열기는 검증 범위에 포함되지 않는다.
+두 왕복 테스트에서 원본 파일과 기준 버전의 바이트가 유지됐다. 테스트는 `tests/test_legacy_word_tables.py`와 `tests/test_legacy_word_objects.py`에 있으며, 두 왕복 사례는 이후 격리 모듈 `qa.engine_contracts.office_regressions.test_word_and_slide_rendering`에서 실행한다. 실제 편집 브리지와 변환기를 실행했으며, macOS GUI 클릭, Windows 및 Microsoft Word 재열기는 검증 범위에 포함되지 않는다.
 
 할당 작업 트리에서 개체 테스트 7건, 기존 Word 개체 회귀 6건, 네이티브 `cargo check --offline`, `git diff --check`가 통과했다. 로컬 `origin/main`에 세 방향 병합한 임시 검증본에서 개체 테스트 7건과 #66 구조 테스트 4건이 통과했다. 같은 편집 세션에서 문서 제목을 지정한 다음 표 셀을 수정한 합성 DOC를 저장하고 다시 열어 두 변경이 모두 유지되는 것도 확인했다.

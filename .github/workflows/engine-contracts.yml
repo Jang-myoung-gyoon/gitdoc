@@ -1,0 +1,363 @@
+name: Isolated external engine contracts
+
+on:
+  workflow_dispatch:
+    inputs:
+      measure_product:
+        description: Measure full historical and guarded Python discovery on the same runner
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/engine-contracts.yml'
+      - '.github/workflows/document-objects.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/macos-hangul-worker-cache.yml'
+      - '.github/actions/macos-hangul-worker/**'
+      - '.github/scripts/install_converter_packages.sh'
+      - 'qa/engine_contracts/**'
+      - 'qa/perf/*.py'
+      - 'requirements*.txt'
+      - 'src/gitdoc/**'
+      - 'engines/**'
+      - 'hub/**'
+      - 'qa/release/web/**'
+      - 'desktop/**'
+      - 'apps/desktop/**'
+      - 'apps/local-web/**'
+      - 'packaging/**'
+      - 'tests/**'
+      - '*.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/engine-contracts.yml'
+      - '.github/workflows/document-objects.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/macos-hangul-worker-cache.yml'
+      - '.github/actions/macos-hangul-worker/**'
+      - '.github/scripts/install_converter_packages.sh'
+      - 'qa/engine_contracts/**'
+      - 'qa/perf/*.py'
+      - 'requirements*.txt'
+      - 'src/gitdoc/**'
+      - 'engines/**'
+      - 'hub/**'
+      - 'qa/release/web/**'
+      - 'desktop/**'
+      - 'apps/desktop/**'
+      - 'apps/local-web/**'
+      - 'packaging/**'
+      - 'tests/**'
+      - '*.py'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-guard:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -B -m unittest qa.engine_contracts.test_product_guard -v
+
+  sqlite:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.11"
+      - name: Prepare pinned Python and synthetic repository checks
+        run: |
+          uv python install 3.12.14
+          uv venv --python 3.12.14 .contract-env
+          uv pip install --python .contract-env/bin/python -r requirements.txt -r requirements-mcp.txt
+      - name: Run the guarded SQLite contract double
+        run: |
+          set -o pipefail
+          .contract-env/bin/python -B -m qa.engine_contracts.product_tests \
+            --evidence "$RUNNER_TEMP/sqlite-double-audit.json" \
+            -- discover -s tests -p test_revision_port_contract.py -v \
+            | tee "$RUNNER_TEMP/sqlite-double.jsonl"
+      - name: Run the SQLite reference, mutation and guard probes
+        run: |
+          set -o pipefail
+          status=0
+          .contract-env/bin/python -B -m unittest qa.engine_contracts.test_sqlite -v \
+            > "$RUNNER_TEMP/sqlite-reference.jsonl" 2> "$RUNNER_TEMP/sqlite-reference.log" || status=$?
+          cat "$RUNNER_TEMP/sqlite-reference.log"
+          test "$status" -eq 0
+          .contract-env/bin/python -B -m unittest qa.engine_contracts.test_product_guard -v \
+            2>&1 | tee "$RUNNER_TEMP/sqlite-guard.log"
+      - name: Compare SQLite reference and double observations
+        run: |
+          set -o pipefail
+          .contract-env/bin/python -B -m qa.engine_contracts.compare_observations sqlite \
+            "$RUNNER_TEMP/sqlite-reference.jsonl" "$RUNNER_TEMP/sqlite-double.jsonl" \
+            | tee "$RUNNER_TEMP/sqlite-parity.json"
+      - name: Run the PDF decoder child contract against its product double
+        run: |
+          set -o pipefail
+          .contract-env/bin/python -B -m unittest qa.engine_contracts.test_pdf_decoder -v \
+            2>&1 | tee "$RUNNER_TEMP/pdf-decoder-contract.log"
+      - name: Verify Python and Rust compatibility with synthetic repositories
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path engines/version-reader/Cargo.toml
+          cargo build --locked --manifest-path engines/version-reader/Cargo.toml
+          export GITDOC_VERSION_READER_BIN="$PWD/engines/version-reader/target/debug/gitdoc-version-reader"
+          export PYTHONPATH="$PWD/tests"
+          shasum -a 256 "$GITDOC_VERSION_READER_BIN"
+          .contract-env/bin/python -B -m unittest discover -s qa/engine_contracts/compatibility \
+            -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/sqlite-compatibility.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sqlite-engine-contract
+          path: |
+            ${{ runner.temp }}/sqlite-reference.jsonl
+            ${{ runner.temp }}/sqlite-reference.log
+            ${{ runner.temp }}/sqlite-guard.log
+            ${{ runner.temp }}/sqlite-double.jsonl
+            ${{ runner.temp }}/sqlite-double-audit.json
+            ${{ runner.temp }}/sqlite-parity.json
+            ${{ runner.temp }}/pdf-decoder-contract.log
+            ${{ runner.temp }}/sqlite-compatibility.log
+
+  rhwp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - &setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - &install-python-dependencies
+        run: python -m pip install -r requirements.txt -r requirements-mcp.txt
+      - name: Run the guarded rhwp contract double
+        run: |
+          set -o pipefail
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$RUNNER_TEMP/rhwp-double-audit.json" \
+            -- discover -s tests -p test_hangul_port_contract.py -v \
+            | tee "$RUNNER_TEMP/rhwp-double.jsonl"
+      - &prepare-pinned-rhwp
+        name: Prepare the pinned rhwp
+        run: |
+          archive="$RUNNER_TEMP/rhwp-v0.9.0-linux-x86_64.tar.gz"
+          curl --fail --location --retry 3 -o "$archive" "https://github.com/edwardkim/rhwp/releases/download/v0.9.0/rhwp-v0.9.0-linux-x86_64.tar.gz"
+          echo "837910d858162537f3f04b35ae8f5ad65fb42cc8e3582b1e174ce605b6ac7952  $archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/rhwp"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/rhwp"
+          rhwp="$(find "$RUNNER_TEMP/rhwp" -type f -name rhwp -print -quit)"
+          test -x "$rhwp"
+          echo "GITDOC_RHWP_CONTRACT_ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "DOCVERS_RHWP=$rhwp" >> "$GITHUB_ENV"
+      - name: Run the pinned rhwp contract
+        run: |
+          status=0
+          python -B -m unittest qa.engine_contracts.test_rhwp -v \
+            > "$RUNNER_TEMP/rhwp-reference.jsonl" 2> "$RUNNER_TEMP/rhwp-reference.log" || status=$?
+          cat "$RUNNER_TEMP/rhwp-reference.log"
+          exit "$status"
+      - name: Compare rhwp reference and double observations
+        run: |
+          set -o pipefail
+          python -B -m qa.engine_contracts.compare_observations rhwp \
+            "$RUNNER_TEMP/rhwp-reference.jsonl" "$RUNNER_TEMP/rhwp-double.jsonl" \
+            | tee "$RUNNER_TEMP/rhwp-parity.json"
+      - &install-converters
+        name: Install Office and PDF converters
+        run: |
+          .github/scripts/install_converter_packages.sh update office
+          .github/scripts/install_converter_packages.sh install office
+      - name: Check physical HWP/HWPX editing and reopen
+        run: |
+          set -o pipefail
+          export DOCVERS_DB="$RUNNER_TEMP/rhwp-regressions.sqlite3"
+          export PYTHONPATH="$PWD/tests"
+          export DOCVERS_QA_ARTIFACTS="$RUNNER_TEMP/rhwp-evidence"
+          mkdir -p "$DOCVERS_QA_ARTIFACTS"
+          python -B -m unittest discover -s qa/engine_contracts/hangul_regressions -p 'test_*.py' -v \
+            2>&1 | tee "$RUNNER_TEMP/rhwp-regressions.log"
+      - name: Replay physical format conversions on synthetic files
+        run: |
+          set -o pipefail
+          export DOCVERS_DB="$RUNNER_TEMP/format-regression.sqlite3"
+          python -B -m unittest qa.engine_contracts.format_regressions.test_format_replay -v \
+            2>&1 | tee "$RUNNER_TEMP/format-regression.log"
+      - name: Run the LibreOffice converter contract and isolated Office regressions
+        run: |
+          set -o pipefail
+          export DOCVERS_DB="$RUNNER_TEMP/office-contract.sqlite3"
+          export PYTHONPATH="$PWD/tests"
+          python -B -m unittest \
+            qa.engine_contracts.office_regressions.test_office_formats \
+            qa.engine_contracts.office_regressions.test_legacy_word_structure \
+            qa.engine_contracts.office_regressions.test_pdf_raster \
+            qa.engine_contracts.office_regressions.test_word_and_slide_rendering -v \
+            2>&1 | tee "$RUNNER_TEMP/office-contract.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rhwp-engine-contract
+          path: |
+            ${{ runner.temp }}/rhwp-reference.jsonl
+            ${{ runner.temp }}/rhwp-reference.log
+            ${{ runner.temp }}/rhwp-double.jsonl
+            ${{ runner.temp }}/rhwp-double-audit.json
+            ${{ runner.temp }}/rhwp-parity.json
+            ${{ runner.temp }}/rhwp-regressions.log
+            ${{ runner.temp }}/format-regression.log
+            ${{ runner.temp }}/office-contract.log
+            ${{ runner.temp }}/rhwp-evidence
+
+  measure_product:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_product }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - *setup-python
+      - *install-python-dependencies
+      - *prepare-pinned-rhwp
+      - *install-converters
+      - name: Measure full Python product discovery before and after separation
+        id: product-timing
+        run: |
+          evidence="$RUNNER_TEMP/product-timing"
+          mkdir -p "$evidence"
+          # Keep the same installed interpreter and converters for both trees.
+          # Only the archived historical suite can invoke rhwp and SQLite.
+          export DOCVERS_SOFFICE=/usr/bin/soffice
+          python -B qa/perf/measure_engine_separation.py --prepare-pdf-helper \
+            --repeats 9 --output "$evidence/timings.json"
+      - name: Upload product discovery timing and raw logs
+        if: ${{ always() && steps.product-timing.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-discovery-timing
+          path: ${{ runner.temp }}/product-timing/
+          if-no-files-found: error
+
+  native-hangul:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - *install-python-dependencies
+      - uses: ./.github/actions/macos-hangul-worker
+      - name: Stage the verified rhwp for the native Hangul contract
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/native-hangul-tools"
+          evidence="$RUNNER_TEMP/native-hangul-evidence"
+          mkdir -p "$stage/bin" "$evidence"
+          git rev-parse HEAD > "$evidence/commit.txt"
+          uname -sm > "$evidence/platform.txt"
+          python -B packaging/bundle-rhwp.py macos-arm64 "$stage/bin" "$stage/notices" \
+            2>&1 | tee "$evidence/rhwp-stage.log"
+          worker="$PWD/dist/cache/hangul-worker-ci/gitdoc-hangul-native"
+          cp "$PWD/dist/cache/hangul-worker-ci/manifest" "$evidence/worker-manifest.txt"
+          shasum -a 256 "$worker" "$stage/bin/rhwp" > "$evidence/binaries.sha256"
+          printf '%s\n' \
+            "DOCVERS_NATIVE_HANGUL_WORKER=$worker" \
+            "DOCVERS_NATIVE_HANGUL_QA_CONVERTER=$stage/bin/rhwp" \
+            "DOCVERS_RHWP=$stage/bin/rhwp" \
+            "DOCVERS_DB=$RUNNER_TEMP/native-hangul-contract.sqlite3" \
+            "DOCVERS_NATIVE_HANGUL_QA_OUTPUT=$evidence" >> "$GITHUB_ENV"
+      - name: Run the isolated native Hangul adapter checks
+        run: |
+          set -euo pipefail
+          test -x "$DOCVERS_NATIVE_HANGUL_WORKER"
+          test -x "$DOCVERS_RHWP"
+          export DOCVERS_REQUIRE_NATIVE_HANGUL=1 RHWP_WEBFONT_OFFLINE=1
+          export PYTHONPATH="$PWD/tests" DOCVERS_QA_ARTIFACTS="$DOCVERS_NATIVE_HANGUL_QA_OUTPUT"
+          python -B -m unittest \
+            qa.engine_contracts.hangul_native.test_layout_native_entrypoints.NativeEntrypointParityTests.test_native_worker_contract \
+            qa.engine_contracts.hangul_regressions.test_hangul_native_draft -v \
+            2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/contract.log"
+          python -B -m unittest \
+            qa.engine_contracts.hangul_regressions.test_hangul_rendered_text -v \
+            2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/character-preservation.log"
+          python -B -m unittest \
+            qa.engine_contracts.hangul_regressions.test_hangul_paragraph_roundtrip -v \
+            2>&1 | tee "$DOCVERS_NATIVE_HANGUL_QA_OUTPUT/paragraph-break.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-hangul-engine-contract
+          path: ${{ runner.temp }}/native-hangul-evidence/
+
+  hub-sqlite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - run: npm ci
+      - run: npm run build
+      - name: Run Hub contracts against a synthetic file database
+        run: |
+          set -o pipefail
+          npm run test:sqlite-contract 2>&1 | tee "$RUNNER_TEMP/hub-sqlite-contract.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hub-sqlite-contract
+          path: ${{ runner.temp }}/hub-sqlite-contract.log
+
+  product-guard:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt -r requirements-mcp.txt
+      # The suite jobs select files by name. This job collects every product check,
+      # so a new test cannot reach an engine without being reported.
+      - name: Run every Python product check without external engines
+        run: |
+          set -o pipefail
+          python -B -m qa.engine_contracts.product_tests \
+            --evidence "$RUNNER_TEMP/product-discovery-audit.json" \
+            -- discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/product-discovery.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-discovery-guard
+          path: |
+            ${{ runner.temp }}/product-discovery-audit.json
+            ${{ runner.temp }}/product-discovery.log

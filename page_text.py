@@ -30,7 +30,7 @@ def printable_lines(lines):
     return [line for line in lines if any(glyph[0].strip() for glyph in line)]
 
 
-def embedded_text(path, number, *, styled=False, tight=False):
+def embedded_text(path, number, *, styled=False, tight=False, visibility=False):
     with PDFIUM_LOCK, PdfDocument(path) as document:
         page = document[number - 1]
         text = page.get_textpage()
@@ -88,6 +88,10 @@ def embedded_text(path, number, *, styled=False, tight=False):
                                                      baseline_x.value, baseline_y.value, x, y)):
                         origin = (x.value / 10000, y.value / 10000)
                     glyph.extend(((font, round(size, 2), rgb), origin))
+                if visibility:
+                    obj = raw.FPDFText_GetTextObject(text, index)
+                    invisible = obj and raw.FPDFTextObj_GetTextRenderMode(obj) == raw.FPDF_TEXTRENDERMODE_INVISIBLE
+                    glyph.append(not invisible)
                 line.append(glyph)
         lines.append(line)
     return printable_lines(lines)

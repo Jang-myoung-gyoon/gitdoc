@@ -124,41 +124,45 @@ function compactRegions(regions, width, height) {
   return regions.sort((a, b) => a[1] - b[1] || a[0] - b[0] || a[3] - b[3] || a[2] - b[2]);
 }
 
-function pageChanges(pixels, footer, normalized) {
-  if (!pixels) return { regions: [null], footerOnly: false };
-  const regions = normalized
-    ? normalized.map(([left, top, right, bottom]) =>
-      [left * pixels.width, top * pixels.height, right * pixels.width, bottom * pixels.height])
-    : changeRegions(pixels);
+function pageChanges(pixels, footer, comparison) {
+  const marks = comparison?.marks;
+  if (!pixels && !marks) return { regions: [null], footerOnly: false };
+  const regions = comparison?.regions ?? changeRegions(pixels)
+    .map(([left, top, right, bottom]) =>
+      [left / pixels.width, top / pixels.height, right / pixels.width, bottom / pixels.height]);
   const footerOnly = Boolean(footer && regions.length && regions.every(([left, top, right, bottom]) =>
-    left >= footer[0] * pixels.width && top >= footer[1] * pixels.height &&
-    right <= footer[2] * pixels.width && bottom <= footer[3] * pixels.height));
-  return { regions, footerOnly };
+    left >= footer[0] && top >= footer[1] && right <= footer[2] && bottom <= footer[3]));
+  return { regions, marks, footerOnly };
 }
 
-function showMarks(sides, result, regions, highlight, selected) {
-  sides.forEach(({ canvas }, side) => {
-    canvas.hidden = !result || (!highlight && !selected);
+function showMarks(sides, regions, marks, highlight, selected) {
+  sides.forEach(({ canvas, image, side }) => {
+    const boxes = marks ? marks.map(mark => mark[side]?.box) : regions;
+    canvas.hidden = !boxes.some((box, index) => box && (highlight || index === selected));
     if (canvas.hidden) return;
-    canvas.width = result.width;
-    canvas.height = result.height;
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
     const context = canvas.getContext('2d');
+    const toPixels = ([left, top, right, bottom]) =>
+      [left * canvas.width, top * canvas.height, right * canvas.width, bottom * canvas.height];
     if (highlight) {
       context.fillStyle = side === 0 ? 'rgba(217, 48, 77, .23)' : 'rgba(30, 157, 89, .25)';
       context.beginPath();
-      for (const [left, top, right, bottom] of regions) {
+      for (const box of boxes.filter(Boolean)) {
+        const [left, top, right, bottom] = toPixels(box);
         context.rect(left, top, right - left, bottom - top);
       }
       context.fill();
     }
-    if (selected) {
+    if (boxes[selected]) {
       const pad = 5;
+      const [x0, y0, x1, y1] = toPixels(boxes[selected]);
       context.strokeStyle = '#1658b3';
       context.lineWidth = 4;
-      const left = Math.max(2, selected[0] - pad);
-      const top = Math.max(2, selected[1] - pad);
-      const right = Math.min(canvas.width - 2, selected[2] + pad);
-      const bottom = Math.min(canvas.height - 2, selected[3] + pad);
+      const left = Math.max(2, x0 - pad);
+      const top = Math.max(2, y0 - pad);
+      const right = Math.min(canvas.width - 2, x1 + pad);
+      const bottom = Math.min(canvas.height - 2, y1 + pad);
       context.strokeRect(left, top, right - left, bottom - top);
     }
   });
@@ -312,9 +316,9 @@ async function mountViewer(root) {
   }
 
   function drawMarks(number, state) {
-    if (!comparable || !state?.pixels) return;
-    showMarks(state.rendered, state.pixels, state.regions, highlight.checked && state.regions.length > 0,
-      number === pageNumber ? state.regions[activeRegion] : null);
+    if (!comparable || !state?.done) return;
+    showMarks(state.rendered, state.regions, state.marks, highlight.checked,
+      number === pageNumber ? activeRegion : -1);
   }
 
   function updateStatus() {
@@ -330,9 +334,9 @@ async function mountViewer(root) {
     else if (state.error) status.textContent = '페이지 이미지를 열 수 없습니다.';
     else if (!comparing) status.textContent = '';
     else if (!comparable) status.textContent = '양쪽에서 문서를 열 수 있을 때 시각적 차이를 표시합니다.';
-    else if (rows[pageNumber - 1].change) status.textContent = rows[pageNumber - 1].change;
+    else if (!state.marks && rows[pageNumber - 1].change) status.textContent = rows[pageNumber - 1].change;
     else if (state.footerOnly) status.textContent = '본문은 동일하며 하단 표시만 달라졌습니다.';
-    else if (!state.pixels) status.textContent = '페이지 크기가 달라 변경 위치를 겹쳐 표시할 수 없습니다.';
+    else if (!state.pixels && !state.marks) status.textContent = '페이지 크기가 달라 변경 위치를 겹쳐 표시할 수 없습니다.';
     else status.textContent = state.regions.length ? '분홍색은 기준본, 초록색은 수정본의 달라진 영역입니다.'
       : '이 페이지에서 눈에 띄는 시각적 차이가 없습니다.';
   }
@@ -382,13 +386,13 @@ async function mountViewer(root) {
 
   async function pdfRegions(number, signal, priority = 'low') {
     const [left, right] = pairs[number - 1];
-    if (!root.dataset.pdfChanges || !left || !right) return null;
+    if (!root.dataset.pdfChanges || sources[number - 1] === 'recorded') return null;
     try {
       const url = new URL(root.dataset.pdfChanges, location.href);
-      url.searchParams.set('left', left);
-      url.searchParams.set('right', right);
+      url.searchParams.set('left', left ?? 0);
+      url.searchParams.set('right', right ?? 0);
       const response = await fetch(url, { signal, priority });
-      return response.ok ? (await response.json()).regions : null;
+      return response.ok ? await response.json() : null;
     } catch {
       return null;
     }
@@ -687,10 +691,26 @@ async function mountViewer(root) {
     drawMarks(number, state);
     updateStatus();
     const region = state.regions[index];
-    if (region && state.pixels) {
-      const image = state.rendered[0].image;
+    const mark = state.marks?.[index];
+    const side = mark?.[1] ? 1 : mark?.[0] ? 0 : state.rendered[0]?.side;
+    const image = state.rendered.find(item => item.side === side)?.image;
+    if (region && image) {
       const bounds = image.getBoundingClientRect();
-      setOffset(topOf(image) + (region[1] + region[3]) * bounds.height / (2 * state.pixels.height) - scroll.clientHeight / 2);
+      setOffset(topOf(image) + (region[1] + region[3]) * bounds.height / 2 - scroll.clientHeight / 2);
+    }
+    const text = mark?.[side];
+    if (text?.line) {
+      const start = { line: text.line, offset_utf16: text.start };
+      const end = { line: text.line, offset_utf16: text.end };
+      setEditLocation({
+        kind: 'page_text', ...sides[side].version, page: pairs[number - 1][side],
+        comparison_position: number, comparison_side: side === 0 ? 'base' : 'target',
+        selected_text: text.text, start, end, box_normalized: text.box
+      }, { page: number, text_side: side, text_line: start.line, text_offset: start.offset_utf16,
+        text_end_line: end.line, text_end_offset: end.offset_utf16,
+        ...(root.dataset.printLayout === 'true' ? { view: 'pages' } : {}) });
+    } else {
+      setEditLocation(null);
     }
   }
 
@@ -698,14 +718,17 @@ async function mountViewer(root) {
     if (!scanned.has(number)) {
       scanned.set(number, (async () => {
         const row = rows[number - 1];
-        if (row.change) return pageChanges(null);
+        if (sources[number - 1] === 'reordered') return pageChanges(null);
         const state = resident.get(number);
         if (state) {
           await state.promise;
           if (state.done && !state.error) return { regions: state.regions, footerOnly: state.footerOnly };
         }
         const normalized = await pdfRegions(number);
-        if (normalized) return pageChanges({ width: 1, height: 1 }, footers[number - 1], normalized);
+        if (normalized?.marks || (normalized && !row.change)) {
+          return pageChanges({ width: 1, height: 1 }, footers[number - 1], normalized);
+        }
+        if (row.change) return pageChanges(null);
         const images = await Promise.all(row.cells.map((cell, index) => imageFor(index, cell.physicalPage)));
         return pageChanges(comparePixels(...images), footers[number - 1]);
       })());
@@ -754,7 +777,7 @@ async function mountViewer(root) {
       button.dataset.location = `${number}:${index}`;
       const row = rows[number - 1];
       const shownPage = row.cells[1]?.physicalPage ?? row.cells[0]?.physicalPage;
-      button.textContent = `${shownPage}쪽 · ${row.change || (region ? `변경 ${index + 1}` : '페이지 변경')}`;
+      button.textContent = `${shownPage}쪽 · ${region ? `변경 ${index + 1}` : row.change || '페이지 변경'}`;
       if (number === pageNumber && index === activeRegion) button.setAttribute('aria-current', 'true');
       button.addEventListener('click', () => focusRegion(number, index));
       item.append(button);

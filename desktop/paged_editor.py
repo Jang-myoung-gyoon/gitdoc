@@ -992,6 +992,11 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
 NATIVE_HANGUL_REQUIRED = "한글 문서를 편집하려면 macOS 네이티브 렌더러가 필요합니다. GitDoc을 다시 시작하거나 설치하세요."
 
 
+def hangul_history_key(state):
+    # Resident typing wraps the split package as a checkpoint with no edits.
+    return id(state.source if isinstance(state, ResidentRevision) and not state.edits else state)
+
+
 class PagedEditor:
     def __init__(self, extension, data):
         self.extension = extension
@@ -1236,6 +1241,13 @@ class PagedEditor:
             resident=(state, (frame, catalog, pixels)),
         )
 
+    def hangul_history_caret(self, index):
+        if index == self.position:
+            return None
+        key = hangul_history_key(self.states[max(index, self.position)])
+        change = self.hangul_break_history.get(key)
+        return change[index > self.position] if change is not None else None
+
     def resident_hangul_page(self, number, operation, text_edit, target, value, selection, viewport):
         state = self.states[self.position]
         resident = isinstance(state, ResidentRevision)
@@ -1244,7 +1256,8 @@ class PagedEditor:
         if operation in ("undo", "redo") and not text_edit:
             index = max(0, min(len(self.states) - 1, self.position + (1 if operation == "redo" else -1)))
             next_state = self.states[index]
-            if isinstance(next_state, ResidentRevision) and next_state.source is self.data:
+            if (isinstance(next_state, ResidentRevision) and next_state.source is self.data
+                    and self.hangul_history_caret(index) is None):
                 result = self.show_resident_hangul(next_state, number, viewport=viewport)
                 self.position = index
                 return dict(result, undo=index > 0, redo=index + 1 < len(self.states), dirty=index > 0)
@@ -1621,7 +1634,8 @@ class PagedEditor:
                     word_neighbors=neighbors, fonts={}, font_families=editor_font_families(), **search)
 
     def render(self, data, number, *, keep_inline_shape=None, table_layout=None, follow_word=None, follow_hangul=None,
-               moved_object=None, preserve_hangul_text=False, follow_word_order=None, tracking=False):
+               moved_object=None, preserve_hangul_text=False, follow_word_order=None, tracking=False,
+               break_frame=None):
         key = self.current_key if data is self.current_source else hashlib.sha256(data).hexdigest()
         changed = key != self.current_key
         # Only reuse frames when the conversion PDF predates this request.
@@ -1670,7 +1684,7 @@ class PagedEditor:
             data, number, key, changed, docx_preview, cached_pdf, keep_inline_shape=keep_inline_shape,
             table_layout=table_layout, follow_word=follow_word, moved_object=moved_object,
             follow_hangul=follow_hangul,
-            preserve_hangul_text=preserve_hangul_text,
+            preserve_hangul_text=preserve_hangul_text, break_frame=break_frame,
         )
         if self.extension == "docx":
             self.docx_layout_active = False
@@ -1700,7 +1714,7 @@ class PagedEditor:
 
     def render_page(self, data, number, key, changed, docx_preview, cached_pdf, *,
                     keep_inline_shape, table_layout, follow_word, follow_hangul, moved_object,
-                    preserve_hangul_text, passive=False, resident=None):
+                    preserve_hangul_text, passive=False, resident=None, break_frame=None):
         requested_page = number
         extension = self.source_extension
         direct_hangul_layout = True
@@ -1717,6 +1731,8 @@ class PagedEditor:
                     native_frame = self.native.render(number, False, passive=True)
                 else:
                     raise ValueError("한글 미리보기 엔진의 리비전이 변경되었습니다.")
+            elif break_frame is not None:
+                native_frame = break_frame
             elif self.native_executable:
                 native_frame = self.native_frame(data, number, key, follow_hangul)
             if native_frame:
@@ -2265,6 +2281,7 @@ class PagedEditor:
         follow_hangul = None
         hangul_break = None
         history_text = text_edit
+        break_frame = None
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             identity = (text_edit.get("target") or target or {}).get("id")
             if type(identity) is int:
@@ -2369,10 +2386,15 @@ class PagedEditor:
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
             first = (item.get("hangul_fragment") or (0, 0))[0]
             start, end = sorted(selection)
-            updated = self.split_paragraph(pending, section, paragraph, first + start, first + end)
+            start, end = first + start, first + end
             # Enter leaves the caret at the start of the new paragraph, on its page.
             follow_hangul = hwp_id(section, paragraph + 1), 0
-            hangul_break = (identity, first + start), follow_hangul
+            candidate = self.native_paragraph_break(pending, identity, start, end, number, follow_hangul)
+            if candidate is None:
+                updated = self.split_paragraph(pending, section, paragraph, start, end)
+            else:
+                updated, break_frame = candidate
+            hangul_break = (identity, start), follow_hangul
         elif operation == "undo":
             index = max(0, index-1)
             updated = self.states[index]
@@ -2505,10 +2527,8 @@ class PagedEditor:
                     and editable_office_blocks("docx", source) == editable_office_blocks("docx", updated)):
                 follow_word = identity
                 found = {"selected": target, "text_selection": selection, "text_selection_focus": True}
-        if self.extension in HANGUL_EXTENSIONS and operation in ("undo", "redo") and index != self.position:
-            change = self.hangul_break_history.get(id(self.states[max(index, self.position)]))
-            if change is not None:
-                follow_hangul = change[operation == "redo"]
+        if self.extension in HANGUL_EXTENSIONS and operation in ("undo", "redo"):
+            follow_hangul = self.hangul_history_caret(index)
         selected_shape = None
         if operation in ("shape_up", "shape_down", "shape_size") and len(value["address"]) == 3:
             selected_shape = value["address"]
@@ -2530,14 +2550,18 @@ class PagedEditor:
         render_options = dict(follow_word_order=layout_order, tracking=track_changes,
                               keep_inline_shape=selected_shape, table_layout=layout,
                               follow_word=follow_word, follow_hangul=follow_hangul, moved_object=moved_object)
+        break_backend = None
+        if hangul_break:
+            break_backend = "native-rhwp" if break_frame else {"hwp": "rhwp-cli", "hwpx": "hwpx-xml"}[self.extension]
         render_trace.record("edit_apply", (time.perf_counter() - started) * 1000, extension=self.extension,
-                            operation=operation, text_edit=bool(text_edit))
+                            operation=operation, text_edit=bool(text_edit), backend=break_backend)
         # PDF, layout analysis and raster for the exact layout of this edit version;
         # the PNG is ready on disk when this span ends, before the shell decodes it.
         previous_key = self.current_key
         with render_trace.span("frame_ready", extension=self.extension) as trace:
             try:
-                result = self.render(updated, number, preserve_hangul_text=native_format_applied, **render_options)
+                result = self.render(updated, number, preserve_hangul_text=native_format_applied,
+                                     break_frame=break_frame, **render_options)
             except (OSError, ValueError, KeyError, BadZipFile, etree.XMLSyntaxError) as error:
                 if not self.native_executable:
                     raise
@@ -2564,6 +2588,18 @@ class PagedEditor:
                 result["native_fallback"] = f"{operation}: unsupported selection or native worker unavailable"
         if text_edit and self.extension in HANGUL_EXTENSIONS:
             result["text_backend"] = "native-rhwp" if self.native_text_applied else "legacy"
+        if hangul_break:
+            result["break_backend"] = break_backend
+            result["break_render_backend"] = "native-rhwp" if result.get("native_frame") else "pdf"
+            render_trace.record("hangul_enter_revision", 0, version=render_trace.version(result["edit_digest"]),
+                                page=result["page"], edit_backend=break_backend,
+                                render_backend=result["break_render_backend"])
+            metrics = (result.get("native_frame") or {}).get("edit") or {}
+            prefix = metrics.get("reusedPrefixPages") if break_frame else None
+            if prefix and not text_edit:
+                result["hangul_reuse_prefix"] = {
+                    "base": previous_key, "pages": prefix,
+                }
         if follow_hangul:
             identity, offset = follow_hangul
             selected = next((item for item in result["objects"] if item["id"] == identity), None)
@@ -2604,9 +2640,9 @@ class PagedEditor:
                 retained = {id(state) for state in self.states}
                 self.docx_break_history = {key: val for key, val in self.docx_break_history.items() if key in retained}
             if hangul_break is not None:
-                self.hangul_break_history[id(updated)] = hangul_break
+                self.hangul_break_history[hangul_history_key(updated)] = hangul_break
             if self.hangul_break_history:
-                retained = {id(state) for state in self.states}
+                retained = {hangul_history_key(state) for state in self.states}
                 self.hangul_break_history = {key: val for key, val in self.hangul_break_history.items()
                                              if key in retained}
             if structured_export is not None:
@@ -2888,6 +2924,63 @@ class PagedEditor:
                     return after, 0
                 if prefix and visible.get(identity) == prefix:
                     return identity, offset
+
+    def native_paragraph_break(self, source, identity, start, end, number, follow):
+        """Edit the loaded rhwp document and validate its checkpoint before publishing."""
+        if not getattr(self.native, "paragraph_break", False):
+            return None
+        section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+        address = (section, paragraph)
+        key = hashlib.sha256(source).hexdigest()
+        pending_text = self.native_text_applied and self.native.digest == key and key in self.native_expected
+        if pending_text:
+            original = self.native_expected[key].get(address)
+        elif key == self.current_key and (self.native_selected({"id": identity}, None, body=True) or {}).get("native_body"):
+            original = self.texts.get(address)
+        else:
+            return None
+        if original is None or not 0 <= start <= end <= len(original) or "\n" in original:
+            return None
+        with render_trace.span("hangul_native_break", extension=self.extension) as trace:
+            try:
+                before = self.hwp_move_xml if self.extension == "hwp" else source
+                if pending_text and self.extension == "hwp":
+                    with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                        pending = Path(work) / "pending.hwp"
+                        pending.write_bytes(source)
+                        before = hangul_xml(pending)
+                # The old worker has no split opcode. Its compatibility route is selected
+                # before sending an edit, so a preview can still use that worker to render.
+                if split_plan(before, section, paragraph, start) != original:
+                    return None
+                checkpoint = self.native.edit("paragraphBreak", identity, original, start, end, insert="")
+                trace.update(typeset_pages=self.native.last_edit.get("typesetPages"),
+                             edit_ms=self.native.last_edit.get("editMs"),
+                             mutation_ms=self.native.last_edit.get("mutationMs"),
+                             checkpoint_ms=self.native.last_edit.get("checkpointMs"),
+                             reused_prefix_pages=self.native.last_edit.get("reusedPrefixPages"),
+                             layout_update=self.native.last_edit.get("layoutUpdate"))
+                if self.extension == "hwp":
+                    verify_hwp_streams(source, io.BytesIO(checkpoint), section)
+                else:
+                    # Preserve original HWPX parts and stable IDs using the package editor.
+                    checkpoint = split_hwpx(source, section, paragraph, start, end, laid_out=checkpoint)
+                self.native.digest = hashlib.sha256(checkpoint).hexdigest()
+                with render_trace.span("hangul_break_render", extension=self.extension) as render:
+                    frame = self.native_frame(checkpoint, number, self.native.digest, follow)
+                    meta, catalog, _ = frame
+                    render.update(page=meta["geometry"]["page"] + 1, tree_builds=meta["treeBuilds"],
+                                  layout_ms=meta["timings"]["layoutMs"], glyph_ms=meta["timings"]["glyphMs"],
+                                  raster_ms=meta["timings"]["rasterMs"], catalog_ms=meta["timings"]["catalogMs"])
+                if "caretPage" not in meta or not (meta.get("caret") or {}).get("rects"):
+                    raise ValueError(HANGUL_BREAK_TARGET)
+                if self.extension == "hwp":
+                    verify_split(before, catalog, section, paragraph, start, end=end)
+                return checkpoint, frame
+            except (OSError, ValueError, TypeError, KeyError, BadZipFile, PreviewError, etree.XMLSyntaxError):
+                trace["fallback"] = True
+                self.reset_hangul_worker()
+                return None
 
     def split_paragraph(self, source, section, paragraph, start, end):
         """Enter in a Hangul body paragraph: replace any selection, then start a new paragraph."""

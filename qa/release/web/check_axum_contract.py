@@ -1,10 +1,8 @@
 """Replay the local web contract through both foreground server adapters."""
 
 import argparse
-from contextlib import closing
 import os
 from pathlib import Path
-import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 
@@ -62,33 +60,27 @@ def main():
     parser.add_argument("--port", type=int, default=48796)
     args = parser.parse_args()
 
-    from check_local_contract import ROOT, foreground_viewer, replay, seed
-
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    import gitdoc_src  # noqa: F401
+    from qa.release.web.check_local_contract import foreground_viewer, replay, seed
     with TemporaryDirectory(prefix="gitdoc-axum-contract-") as directory:
         scratch = Path(directory)
-        database = scratch / "contract.sqlite3"
-        snapshot = scratch / "seed.sqlite3"
-        os.environ.update(DOCVERS_DB=str(database), DOCVERS_PORT=str(args.port))
+        os.environ.update(DOCVERS_DB=str(scratch / "contract.sqlite3"), DOCVERS_PORT=str(args.port))
         for variable in ("DOCVERS_AXUM_BIN", "DOCVERS_AXUM_TRACE", "GITDOC_VERSION_READER",
                          "GITDOC_VERSION_READER_BIN"):
             os.environ.pop(variable, None)
 
         from browser_viewer import STORE_ID, WORKSPACE_PREFIX, browser_port
+        from qa.engine_contracts.document_repository import DocumentRevisions
 
-        fixture = seed()
-        with closing(sqlite3.connect(database)) as source, closing(sqlite3.connect(snapshot)) as dest:
-            source.backup(dest)
+        fixture = seed(DocumentRevisions())
 
         port = browser_port()
         for name in ("legacy", "axum"):
             adapter = scratch / name
             adapter.mkdir()
             if name == "axum":
-                # The replay changes the review policy. Restore the seed while
-                # keeping the database path, and therefore the workspace ID.
-                with closing(sqlite3.connect(snapshot)) as source, closing(sqlite3.connect(database)) as dest:
-                    source.backup(dest)
+                # Each server's repository is seeded independently with the same identifiers.
                 os.environ.update(DOCVERS_AXUM_BIN=str(args.axum_binary), DOCVERS_AXUM_TRACE="1")
             print(f"ADAPTER {name}", flush=True)
             with foreground_viewer(adapter, port, STORE_ID) as (origin, send):

@@ -14,6 +14,7 @@ from pptx import Presentation
 from pptx.util import Inches
 
 import store
+from qa.engine_contracts.document_repository import document_repository
 from desktop import bridge
 from editing import ODP_NATIVE_BLOCK, editable_office_blocks, modify_document, office_blocks, open_package
 from extract import ODP_HIDDEN_MARKER, UnsupportedOdp, extract_for_version, odp_slides
@@ -121,7 +122,7 @@ class NativeOdpTests(unittest.TestCase):
         reader = patch.dict(os.environ, {"GITDOC_VERSION_READER": "python"})
         reader.start()
         self.addCleanup(reader.stop)
-        store.initialize()
+        self.enterContext(document_repository())
 
     def write(self, name, data):
         path = self.folder / name
@@ -202,8 +203,7 @@ class NativeOdpTests(unittest.TestCase):
             head = bridge.detail(doc)["branch"]["head_id"]
             self.assertEqual(bridge.save_file(doc, head, str(target), "odp"), "odp")
 
-            with patch.object(store, "DATABASE", self.folder / "reopen.sqlite3"):
-                store.initialize()
+            with patch.object(store, "DATABASE", self.folder / "reopen.sqlite3"), document_repository():
                 reopened = bridge.register(str(target), "다시 연 합성 ODP")
                 head = bridge.detail(reopened)["branch"]["head_id"]
                 result = bridge.view(reopened, [head])

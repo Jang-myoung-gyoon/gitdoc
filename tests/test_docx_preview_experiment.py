@@ -14,6 +14,7 @@ from desktop.bridge import CanvasSession, detail, register
 from desktop.paged_editor import PagedEditor, docx_navigation_blocks
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 
 
 def blank_pdf(destination):
@@ -48,8 +49,7 @@ class PreviewExperimentTests(unittest.TestCase):
                 store, "DATABASE", Path(folder) / "synthetic.sqlite3"
             ), patch.object(PagedEditor, "render", frame), patch.dict(
                 os.environ, {"GITDOC_DOCX_PREVIEWS": mode, "GITDOC_DOCX_REUSE_WRITER": "0"}
-            ), closing(CanvasSession()) as canvas, patch.object(canvas, "warm_preview") as warm:
-                store.initialize()
+            ), closing(CanvasSession()) as canvas, patch.object(canvas, "warm_preview") as warm, document_repository():
                 source = Path(folder) / "source.docx"
                 source.write_bytes(blank_bytes("docx"))
                 doc = register(str(source), "Synthetic draft queue")

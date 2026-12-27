@@ -1,0 +1,61 @@
+{
+  "contract": "office-converter",
+  "version": 1,
+  "engine": "LibreOffice soffice --headless --convert-to",
+  "boundary": "gitdoc.adapters.documents.external_tools.run_office_converter",
+  "semantics": [
+    "Each conversion writes <outdir>/<source stem>.<target> and the output passes extract.matches_format(target).",
+    "A legacy or ODF copy converted back to its OOXML source keeps the slide text or the worksheet text cells.",
+    "Input that the engine cannot convert produces no target file, which GitDoc reports as PreviewError."
+  ],
+  "not_modelled_by_the_double": [
+    "Formula recalculation requested by the OOXMLRecalcMode profile entry",
+    "Direct BIFF reading of a converted XLS through xlrd",
+    "Text, layout, pagination and pixels of PDF or PNG output (the double writes digest-coloured pages)",
+    "Normalization of a DOCX that Writer imports from DOC"
+  ],
+  "cases": [
+    {
+      "id": "docx-doc-text",
+      "fixture": "docx",
+      "text": "GitDoc 계약 문단",
+      "steps": [["docx", "doc"], ["doc", "docx"]],
+      "expect": {"outcome": "ok", "formats": [true, true], "content": ["GitDoc 계약 문단"]}
+    },
+    {
+      "id": "pptx-ppt-text",
+      "fixture": "pptx",
+      "text": "GitDoc 계약 슬라이드",
+      "steps": [["pptx", "ppt"], ["ppt", "pptx"]],
+      "expect": {"outcome": "ok", "formats": [true, true], "content": ["GitDoc 계약 슬라이드"]}
+    },
+    {
+      "id": "pptx-odp-text",
+      "fixture": "pptx",
+      "text": "GitDoc 계약 ODP",
+      "steps": [["pptx", "odp"], ["odp", "pptx"]],
+      "expect": {"outcome": "ok", "formats": [true, true], "content": ["GitDoc 계약 ODP"]}
+    },
+    {
+      "id": "xlsx-xls-cell",
+      "fixture": "xlsx",
+      "text": "GitDoc 계약 셀",
+      "steps": [["xlsx", "xls"], ["xls", "xlsx"]],
+      "expect": {"outcome": "ok", "formats": [true, true], "content": {"Sheet1": {"A1": "GitDoc 계약 셀"}}}
+    },
+    {
+      "id": "xlsx-ods-cell",
+      "fixture": "xlsx",
+      "text": "GitDoc 계약 ODS",
+      "steps": [["xlsx", "ods"], ["ods", "xlsx"]],
+      "expect": {"outcome": "ok", "formats": [true, true], "content": {"Sheet1": {"A1": "GitDoc 계약 ODS"}}}
+    },
+    {
+      "id": "ppt-unreadable",
+      "fixture": "invalid",
+      "text": "GitDoc synthetic invalid presentation",
+      "steps": [["ppt", "pptx"]],
+      "expect": {"outcome": "preview_error"}
+    }
+  ]
+}

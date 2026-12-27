@@ -23,6 +23,7 @@ from PIL import Image, ImageChops
 
 import preview
 import store
+from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge, docx_layout
 from desktop.document_objects import word_table
@@ -218,16 +219,10 @@ class RustRoundTripTests(unittest.TestCase):
         self.enterContext(patch.object(preview, "CACHE", self.cache))
         self.enterContext(patch.object(bridge, "CACHE", self.cache))
         self.enterContext(patch.object(store, "DATABASE", self.root / "synthetic.sqlite3"))
-        store.initialize()
+        self.enterContext(document_repository())
         store.set_desktop_review(False)
         sentinel = self.root / ("soffice.cmd" if os.name == "nt" else "soffice")
         self.sentinel_log = self.root / "soffice.log"
-        if os.name == "nt":
-            sentinel.write_text(f'@echo called>>"{self.sentinel_log}"\n@exit /b 67\n', encoding="utf-8")
-        else:
-            import shlex
-            sentinel.write_text(f"#!/bin/sh\nprintf 'called\\n' >> {shlex.quote(str(self.sentinel_log))}\nexit 67\n")
-            sentinel.chmod(0o700)
         self.enterContext(patch.dict(os.environ, {"DOCVERS_SOFFICE": str(sentinel)}))
         self.canvas = bridge.CanvasSession()
         self.addCleanup(self.canvas.shutdown)
@@ -239,11 +234,10 @@ class RustRoundTripTests(unittest.TestCase):
             paths = list(map(str, args))
             if str(sentinel) in paths:
                 self.calls.append("soffice")
-                # A deliberate failure sentinel in a local test process. macOS
-                # CI and local agents can already be inside a seatbelt sandbox.
-                paths = paths[paths.index(str(sentinel)):]
-                if os.name == "nt":
-                    paths = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(sentinel)]
+                # Observe the fallback and simulate a converter failure at its boundary.
+                with self.sentinel_log.open("a", encoding="utf-8") as log:
+                    log.write("called\n")
+                raise subprocess.CalledProcessError(67, paths)
             elif "--layout-docx" in paths:
                 self.calls.append("rust-paint" if len(paths) == 4 else "rust-layout")
             return run(paths, *positional, **kwargs)
@@ -405,6 +399,74 @@ class RustRoundTripTests(unittest.TestCase):
         self.assertEqual(len(body.findall(W + "p")), 3)
         self.assertEqual(body.findall(".//" + W + "br"), [])
         self.assertEqual(preview.conversion_log(), [])
+
+    def test_comparison_marks_only_inserted_paragraph_after_save_and_reopen(self):
+        from gitdoc.entrypoints.web.app import app
+
+        def paragraph(text):
+            return f"<w:p>{PARAGRAPH}<w:r><w:rPr>{FONT}</w:rPr><w:t>{text}</w:t></w:r></w:p>"
+
+        parts = members(blank_bytes("docx"))
+        heading = "Target 123"
+        protected = "Protected below"
+        tail = "Protected tail"
+        body = "".join(map(paragraph, (heading, protected, tail)))
+        page = PAGE.replace('w:h="15840"', 'w:h="3150"')
+        parts[WORD_PART] = xml("document", f"<w:body>{body}<w:sectPr>{page}</w:sectPr></w:body>")
+        data = pack(parts)
+        doc, base = self.register("paragraph-insertion.docx", data)
+        initial, _ = self.frame("paragraph-base", self.canvas.open, doc, "main", base, 1)
+        canvas_item(initial, protected)
+        target = {"id": canvas_item(initial, heading)["id"]}
+        broken = self.canvas.page(number=1, operation="docx_text_break", target=target,
+                                  selection=[len(heading)] * 2,
+                                  value={"digest": initial["edit_digest"], "soft": False})
+        new_paragraph = {"id": canvas_item(broken, "")["id"]}
+        edited, _ = self.frame("paragraph-inserted", self.canvas.page, number=1,
+                               text_edit={"target": new_paragraph, "text": "PARAADD"})
+        canvas_item(edited, "PARAADD")
+        saved = self.canvas.save("Synthetic paragraph insertion", 1)["id"]
+        self.canvas.close()
+
+        result = version(doc, saved)
+        self.assertEqual((result["filename"], result["extension"]), ("paragraph-insertion.docx", "docx"))
+        exported = self.root / "paragraph-reopened.docx"
+        bridge.save_file(doc, saved, exported, "docx", overwrite=False)
+        self.assertEqual(exported.read_bytes(), result["content"])
+        reopened_doc = bridge.register(exported, "Synthetic paragraph reopened")
+        reopened_head = bridge.detail(reopened_doc, "main")["branch"]["head_id"]
+        reopened, _ = self.frame("paragraph-reopened", self.canvas.open, reopened_doc, "main", reopened_head, 1)
+        self.assertEqual(reopened["objects"], edited["objects"])
+        moved, _ = self.frame("paragraph-moved", self.canvas.page, number=2)
+        canvas_item(moved, protected)
+        canvas_item(moved, tail)
+        self.assertEqual(version(doc, base)["content"], data)
+        before, after = independent_body(data), independent_body(result["content"])
+        for a, b in ((0, 0), (1, 2), (2, 3), (3, 4)):
+            self.assertEqual(ET.tostring(before[a]), ET.tostring(after[b]))
+
+        view = bridge.view(doc, [base, saved])
+        self.assertTrue(all(Path(path).parent == self.cache / "docx-rust" for path in view["paths"]), view["faults"])
+        query = f"base={base}&target={saved}"
+        with app.test_client() as client:
+            viewer = client.get(f"/documents/{doc}/compare?{query}")
+            self.assertEqual(viewer.status_code, 200)
+            self.assertIn(b"data-pdf-changes", viewer.data)
+            alignment = client.get(f"/documents/{doc}/page-alignment?{query}")
+            self.assertEqual(alignment.json["pairs"], view["pairs"])
+            marks = []
+            for pair in view["pairs"]:
+                native = bridge.pdf_changes(view["paths"], pair)
+                left, right = pair
+                response = client.get(f"/documents/{doc}/pdf-page-changes?{query}"
+                                      f"&left={left or 0}&right={right or 0}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json["marks"], [list(mark) for mark in native["marks"]])
+                self.assertEqual(response.json["regions"], native["regions"])
+                marks.extend((right, first, second) for first, second in native["marks"])
+        self.assertEqual([(page, left, right and right.get("text")) for page, left, right in marks],
+                         [(1, None, "PARAADD")])
+        self.assertEqual((marks[0][2]["start"], marks[0][2]["end"]), (0, 7))
 
     def test_kept_pair_reflows_downstream_and_reuses_saved_frame(self):
         data = keep_next_fixture()
@@ -829,6 +891,89 @@ class RustRoundTripTests(unittest.TestCase):
                     self.canvas.open(doc, "main", base, 1)
                 self.assertEqual(self.calls.count("soffice"), before + 1)
                 self.assertEqual(version(doc, base)["content"], source)
+
+    def test_reader_comparison_marks_character_spacing_after_reflow(self):
+        from gitdoc.bootstrap import save_proposal
+        from gitdoc.entrypoints.web.app import app
+        from uploads import prepare_upload
+
+        self.refuse_office_discovery()
+        original, spaced = tracking_fixture(0), tracking_fixture(60)
+        doc, base = self.register("tracking.docx", original)
+        target = save_proposal(doc, "main", base, prepare_upload("tracking.docx", spaced),
+                               "Expand character spacing")
+        view = bridge.view(doc, [base, target])
+        self.assertEqual(view["pairs"], [[1, 1]], view["faults"])
+        changes = bridge.pdf_changes(view["paths"], (1, 1))
+        with app.test_client() as client:
+            response = client.get(f"/documents/{doc}/pdf-page-changes?"
+                                  f"base={base}&target={target}&left=1&right=1")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json["marks"], [list(mark) for mark in changes["marks"]])
+        self.assertEqual(
+            [[pair[side]["text"] for pair in changes["marks"] if pair[side]] for side in (0, 1)],
+            [["MMMM AAAA 한글 한글", "Wrap"], ["MMMM AAAA 한글", "한글 Wrap"]],
+        )
+        self.assertEqual((version(doc, base)["content"], version(doc, target)["content"]), (original, spaced))
+        self.assertEqual(self.calls, ["rust-layout"] * 2)
+
+    def test_reader_comparison_marks_source_edits_across_layout_changes(self):
+        from gitdoc.bootstrap import read_original, save_proposal
+        from gitdoc.entrypoints.web.app import app
+        from uploads import load_local_file
+
+        self.refuse_office_discovery()
+        initial = members(fixture(short=True))
+        initial[WORD_PART] = initial[WORD_PART].replace(b"<w:pPr>", b"<w:pPr><w:keepLines/>")
+        for name, edit, expected in (
+            ("paragraph", f"<w:t>Target 123</w:t></w:r></w:p><w:p>{PARAGRAPH}"
+                          f"<w:r><w:rPr>{FONT}</w:rPr><w:t>삽입</w:t>", [(None, "삽입")]),
+            ("line", "<w:t>삽입</w:t><w:br/><w:t>Target 123</w:t>", [(None, "삽입")]),
+            ("delete", "<w:t>Target 13</w:t>", [("2", None)]),
+            ("replace", "<w:t>Target 1X3</w:t>", [("2", "X")]),
+            ("macro-replace", "<w:t>Target 1X3</w:t>", [("2", "X")]),
+            ("underline", f"<w:t>T</w:t></w:r><w:r><w:rPr>{FONT}<w:sz w:val='24'/>"
+                          f"<w:u w:val='single'/></w:rPr><w:t>a</w:t></w:r><w:r>"
+                          f"<w:rPr>{FONT}<w:sz w:val='24'/></w:rPr><w:t>rget 123</w:t>", [("a", "a")]),
+        ):
+            with self.subTest(name=name):
+                parts = initial.copy()
+                parts[WORD_PART] = parts[WORD_PART].replace(b"<w:t>Target 123</w:t>", edit.encode())
+                is_macro = name == "macro-replace"
+                extension = "docm" if is_macro else "docx"
+                original, updated = pack(initial), pack(parts)
+                if is_macro:
+                    original, updated = macro_document(original), macro_document(updated)
+                doc, base = self.register(f"{name}-base.{extension}", original)
+                path = self.root / f"{name}-target.{extension}"
+                path.write_bytes(updated)
+                target = save_proposal(doc, "main", base, load_local_file(str(path)), "Synthetic " + name)
+                comparison = bridge.view(doc, [base, target])
+                self.assertTrue(all(comparison["paths"]), comparison["faults"])
+                self.assertTrue(all(Path(path).parent == self.cache / "docx-rust" for path in comparison["paths"]))
+                if is_macro:
+                    # A warm PDF cache must recover missing source comparison metadata.
+                    sidecar = Path(comparison["paths"][1]).with_suffix(".text.json")
+                    sidecar.unlink()
+                    count = self.calls.count("rust-layout")
+                    comparison = bridge.view(doc, [base, target])
+                    self.assertTrue(sidecar.is_file())
+                    self.assertEqual(self.calls.count("rust-layout"), count + 1)
+                results = []
+                with app.test_client() as client:
+                    query = f"base={base}&target={target}"
+                    for pair in comparison["pairs"]:
+                        native = bridge.pdf_changes(comparison["paths"], pair)
+                        left, right = pair
+                        web = client.get(f"/documents/{doc}/pdf-page-changes?{query}"
+                                         f"&left={left or 0}&right={right or 0}")
+                        self.assertEqual(web.status_code, 200)
+                        self.assertEqual(web.json["marks"], [list(mark) for mark in native["marks"]])
+                        results.extend(tuple(mark and mark["text"] for mark in change) for change in native["marks"])
+                self.assertEqual(results, expected)
+                self.assertEqual((read_original(doc, base), read_original(doc, target)), (original, updated))
+        self.assertEqual(preview.conversion_log(), [])
+        self.assertFalse(self.sentinel_log.exists())
 
     def test_unsupported_table_uses_converter_and_sentinel_records_it(self):
         doc, base = self.register("table.docx", fixture(table=True))

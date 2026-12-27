@@ -17,7 +17,8 @@ from desktop.bridge import detail, edit, edit_pdf_contents, pdf_objects, registe
 from pdf_objects import text_form
 from pdf_text_edit import pdf_text_targets, render
 import store
-from text_pixel_checkpoint import pixel_checkpoint, region
+from qa.engine_contracts.document_repository import document_repository
+from qa.engine_contracts.text_pixel_checkpoint import pixel_checkpoint, region
 
 
 def sample(*, paragraph=False, near_page_end=False):
@@ -120,8 +121,7 @@ class PdfColorPreservationTests(unittest.TestCase):
     def check_range(self, *, same_line):
         with tempfile.TemporaryDirectory() as folder, patch.object(
             store, "DATABASE", Path(folder) / "synthetic.sqlite3"
-        ):
-            store.initialize()
+        ), document_repository():
             original = mixed_language_sample()
             path = Path(folder) / "range.pdf"
             path.write_bytes(original)
@@ -218,8 +218,7 @@ class PdfTextReplacementPreservationTests(unittest.TestCase):
     def test_line_near_page_end_accepts_a_replacement_without_reflowing_to_next_page(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(
             store, "DATABASE", Path(folder) / "synthetic.sqlite3"
-        ):
-            store.initialize()
+        ), document_repository():
             original = sample(near_page_end=True)
             path = Path(folder) / "page-end.pdf"
             path.write_bytes(original)
@@ -259,8 +258,7 @@ class PdfTextReplacementPreservationTests(unittest.TestCase):
     def test_replaces_embedded_korean_body_text_and_keeps_mixed_style_neighbors(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(
             store, "DATABASE", Path(folder) / "synthetic.sqlite3"
-        ):
-            store.initialize()
+        ), document_repository():
             original = mixed_language_sample()
             path = Path(folder) / "mixed-language.pdf"
             path.write_bytes(original)
@@ -306,8 +304,7 @@ class PdfTextReplacementPreservationTests(unittest.TestCase):
     def check_replacement(self, *, paragraph):
         with tempfile.TemporaryDirectory() as folder, patch.object(
             store, "DATABASE", Path(folder) / "synthetic.sqlite3"
-        ):
-            store.initialize()
+        ), document_repository():
             original = sample(paragraph=paragraph)
             path = Path(folder) / "replacement.pdf"
             path.write_bytes(original)
@@ -349,8 +346,7 @@ class PdfTextBoxPreservationTests(unittest.TestCase):
     def test_multiline_insertion_keeps_existing_body_in_preview_and_after_reopen(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(
             store, "DATABASE", Path(folder) / "synthetic.sqlite3"
-        ):
-            store.initialize()
+        ), document_repository():
             path = Path(folder) / "textbox.pdf"
             path.write_bytes(sample())
             doc = register(str(path), "Synthetic PDF text box")

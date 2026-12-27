@@ -192,6 +192,14 @@ def compare_versions(db, document_id, base, target, *, content=False):
     return history.compare_versions(SQLiteRevisions(db), document_id, base, target, content=content)
 
 
+def document_reads(db):
+    from gitdoc.adapters.documents.document_structure import extract_structure
+    from gitdoc.adapters.documents.structure_source import MAX_IMAGE, MAX_SOURCE
+    from gitdoc.application.use_cases.document_read import DocumentReads
+
+    return DocumentReads(SQLiteRevisions(db), extract_structure, MAX_SOURCE, MAX_IMAGE)
+
+
 def compare_branch_heads(db, target, source):
     return history.compare_branches(SQLiteRevisions(db), target, source)
 

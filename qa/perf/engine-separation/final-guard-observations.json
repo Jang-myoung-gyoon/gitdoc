@@ -1,0 +1,421 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.12.14",
+  "suites": {
+    "full_product": {
+      "summary": [
+        "Ran 437 tests in 22.393s",
+        "FAILED (errors=22, skipped=27)",
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "audit": {
+        "unittest_exit": 1,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6215
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6241
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6242
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6341
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6363
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6364
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6365
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6366
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6367
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6378
+          }
+        ]
+      },
+      "errors": [
+        {
+          "test": "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ppt')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='odp')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='xls')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (extension='ods')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='xls')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_libreoffice_formats_create_edit_and_reopen (test_additional_formats.AdditionalFormatTests.test_libreoffice_formats_create_edit_and_reopen) (recalculates='ods')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='docx')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_blank_preview_and_object_insertion (test_blank_documents.BlankDocumentTests.test_blank_preview_and_object_insertion) (extension='pptx')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_word_template_can_edit_undo_redo_save_and_render (test_blank_documents.BlankDocumentTests.test_word_template_can_edit_undo_redo_save_and_render)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "setUpClass (test_document_objects.WordDocumentObjectTests)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_canvas_records_new_revisions_and_reopens_the_same_docx (test_docx_tracked_changes.DocxTrackedChangeTests.test_canvas_records_new_revisions_and_reopens_the_same_docx)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_docx_distinct_cells_mixed_runs_and_empty_save (test_inline_table_cells.InlineTableCellTests.test_docx_distinct_cells_mixed_runs_and_empty_save)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_newly_inserted_table_has_editable_empty_cells (test_inline_table_cells.InlineTableCellTests.test_newly_inserted_table_has_editable_empty_cells) (extension='docx')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "setUpClass (test_legacy_word_review.LegacyWordReviewTests)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "setUpClass (test_legacy_word_text.LegacyWordTextTests)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_desktop_canvas_save_review_and_reopen (test_pdf_objects.PdfObjectsTests.test_desktop_canvas_save_review_and_reopen)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor (test_pdf_text_edit.PdfTextEditTests.test_paragraph_saves_changed_lines_in_one_draft_and_preserves_neighbor)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_recolor_middle_of_second_duplicate_and_reopen_draft (test_pdf_text_edit.PdfTextEditTests.test_recolor_middle_of_second_duplicate_and_reopen_draft)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_recolor_through_desktop_bridge_preserves_text_and_the_original_version (test_pdf_text_edit.PdfTextEditTests.test_recolor_through_desktop_bridge_preserves_text_and_the_original_version)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_same_text_separate_objects_with_original_format_draft_and_render (test_pdf_text_edit.PdfTextEditTests.test_same_text_separate_objects_with_original_format_draft_and_render)",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='xls')",
+          "converter_exit_codes": [
+            71
+          ]
+        },
+        {
+          "test": "test_xls_and_ods_expose_and_preserve_formulas_through_round_trip (test_worksheet_desktop.WorksheetDesktopTests.test_xls_and_ods_expose_and_preserve_formulas_through_round_trip) (extension='ods')",
+          "converter_exit_codes": [
+            71
+          ]
+        }
+      ]
+    },
+    "targeted_product": {
+      "summary": [
+        "Ran 77 tests in 5.187s",
+        "OK (skipped=1)",
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "audit": {
+        "unittest_exit": 0,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6513
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6705
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6741
+          }
+        ]
+      }
+    },
+    "release_qa": {
+      "summary": [
+        "Ran 21 tests in 2.751s",
+        "OK",
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "audit": {
+        "unittest_exit": 0,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6514
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6543
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6547
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6553
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6557
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6561
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6566
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6574
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6581
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6589
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6594
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6599
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6608
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6618
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6628
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6634
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6640
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6645
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6657
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6665
+          }
+        ]
+      }
+    },
+    "desktop_release_controller": {
+      "summary": [
+        "Ran 64 tests in 1.663s",
+        "OK",
+        "GitDoc product guard active=True blocked_attempts=0"
+      ],
+      "audit": {
+        "unittest_exit": 0,
+        "guard_active": true,
+        "blocked_attempts": 0,
+        "events": [
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6685
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6702
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6710
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6711
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6712
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6713
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6716
+          },
+          {
+            "event": "active",
+            "kind": "python-audit",
+            "pid": 6723
+          }
+        ]
+      }
+    }
+  },
+  "sqlite_and_guard": {
+    "unittest_tests": 12,
+    "sqlite_cases": 7,
+    "result": "passed"
+  },
+  "hub_d1": {
+    "product_tests": 3,
+    "reference_tests": 2,
+    "result": "passed",
+    "sqlite_attempts": 0
+  },
+  "native_link_probe": {
+    "symbol": "rusqlite::connection_open",
+    "exit": 1,
+    "executed": false
+  },
+  "pinned_rhwp_download": {
+    "curl_exit": 6,
+    "host": "github.com"
+  }
+}

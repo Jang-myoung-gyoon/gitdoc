@@ -97,7 +97,7 @@ F137의 모델·브리지 [선택 회귀][selection-test]는 macOS의 새 합성
 [docxt]: ../tests/test_docx_commands.py
 [docmt]: ../tests/test_office_docm_editing.py
 [doc-text]: ../desktop/legacy_word_text.py
-[doc-structure]: ../tests/test_legacy_word_structure.py
+[doc-structure]: ../qa/engine_contracts/office_regressions/test_legacy_word_structure.py
 [doc-table]: ../desktop/legacy_word_tables.py
 [doc-picture]: ../desktop/legacy_word_pictures.py
 [doc-review]: ../tests/test_legacy_word_review.py
