@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from blank_documents import blank_hangul
 from desktop import paged_editor
 from desktop.bridge import CanvasSession, content, detail, register
 from desktop.hangul_native import NativeHangul, native_worker
@@ -95,6 +96,9 @@ class ResidentEntry(EditEntry):
                 self.assertEqual(opened["native_frame"]["revision"], digest)
                 self.assertEqual(opened["native_frame"]["calls"]["open"], 1)
                 self.assertGreater(Path(opened["native_frame"]["path"]).stat().st_size, 0)
+                repeated = canvas.open(doc, "main", base, 1)
+                self.assertEqual(repeated["native_frame"], opened["native_frame"])
+                self.assertEqual(self.workers, [worker])
 
                 texts = [item["text"] for item in opened["objects"]]
                 target = next(item["id"] for item in opened["objects"] if item["text"] == original)
@@ -113,6 +117,47 @@ class ResidentEntry(EditEntry):
                 self.assertEqual(len(self.workers), 2)
                 self.assertEqual(self.workers[1].calls["open"], 1)
                 self.assertFalse(worker.alive())
+                self.assertEqual((path.read_bytes(), content(doc, base)), (source, source))
+
+    def test_first_input_and_enter_in_a_blank_document_stay_in_the_worker(self):
+        store.set_desktop_review(False)
+        for extension in FORMATS:
+            with self.subTest(format=extension), closing(CanvasSession()) as canvas:
+                self.workers.clear()
+                path = self.folder / f"blank.{extension}"
+                source = blank_hangul(extension)
+                path.write_bytes(source)
+                doc, base = self.add(path)
+                opened = canvas.open(doc, "main", base, 1)
+                worker, = self.workers
+                first, = opened["objects"]
+                self.assertEqual(first["text"], "")
+                self.assertTrue(first["native_body"])
+                pending_text = "첫 입력 A12"
+                with patch.object(paged_editor.PagedEditor, "split_paragraph",
+                                  side_effect=AssertionError("Enter used the compatibility editor")):
+                    split = canvas.page(
+                        number=1, operation="hangul_text_break", target={"id": first["id"]},
+                        value={"digest": opened["edit_digest"]}, selection=[len(pending_text)] * 2,
+                        text_edit={"target": {"id": first["id"]}, "text": pending_text,
+                                   "hangul_replacement": [0, 0]},
+                    )
+                self.assertEqual((split["text_backend"], split["break_backend"], split["break_render_backend"]),
+                                 ("native-rhwp",) * 3)
+                self.assertEqual(split["native_frame"]["revision"], split["edit_digest"])
+                self.assertEqual(split["hangul_selection"], [0, 0])
+                self.assertEqual([obj["text"] for obj in split["objects"]], [pending_text, ""])
+                typed = canvas.page(number=1, text_edit={"target": split["selected"], "text": "다음 B34",
+                                                         "hangul_replacement": [0, 0]})
+                self.assertEqual(typed["text_backend"], "native-rhwp")
+                saved = canvas.save("Synthetic blank document", 1)
+                self.assertEqual(self.workers, [worker])
+                self.assertEqual({op: worker.calls[op] for op in ("open", "text", "paragraphBreak")},
+                                 {"open": 1, "text": 2, "paragraphBreak": 1})
+                reopened = canvas.open(doc, "main", saved["id"], 1)
+                self.assertEqual([obj["text"] for obj in reopened["objects"]], [pending_text, "다음 B34"])
+                self.assertEqual(len(self.workers), 2)
+                self.assertEqual(self.workers[1].calls["open"], 1)
                 self.assertEqual((path.read_bytes(), content(doc, base)), (source, source))
 
 

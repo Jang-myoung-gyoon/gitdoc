@@ -669,6 +669,7 @@ class CanvasSession:
     saved_preview = None
     saved_docx_frames = None
     frame = None
+    native_edit_frame = None
     generation = None
     preview_sequence = 0
     edit_sequence = 0
@@ -677,15 +678,26 @@ class CanvasSession:
         if self.extension in ("docx", "hwp", "hwpx") and ("image" in result or "native_frame" in result):
             self.frame = {key: result[key] for key in ("image", "native_frame", "page", "edit_digest")
                           if key in result}
+        if getattr(self.working, "native_required", False):
+            self.native_edit_frame = dict(result)
         return result
 
     @traced("deck_open")
     def open(self, doc, branch, base, number, generation=None):
-        self.close()
+        destination = doc, branch, base
+        working = self.working
+        reuse_native = (working is not None and self.native_edit_frame is not None and destination == self.destination
+                        and working.native is not None and working.native.alive())
+        if not reuse_native:
+            self.close()
         with database(readonly=True) as db:
             active = require(find_branch(db, doc, branch), "브랜치")
             if active["head_id"] != base:
                 raise ValueError("새 확정본에서 다시 편집하세요.")
+            if reuse_native:
+                # Open requests are serialized. A repeat can share the active frame without
+                # clearing selection, draft state, or the owning editor's request sequence.
+                return self.native_edit_frame
             original = item(db, doc, base, "filename, extension, sha256, content")
         extension = original["extension"]
         if extension == "pptx":
@@ -712,7 +724,7 @@ class CanvasSession:
             raise
         self.working = working
         self.generation = generation
-        self.destination = doc, branch, base
+        self.destination = destination
         self.filename = original["filename"]
         self.extension = extension
         return self.remember_frame(result)
@@ -846,6 +858,7 @@ class CanvasSession:
             self.saved_preview.close()
             self.saved_preview = None
         self.frame = None
+        self.native_edit_frame = None
         if self.working is not None:
             self.working.close()
             self.working = None

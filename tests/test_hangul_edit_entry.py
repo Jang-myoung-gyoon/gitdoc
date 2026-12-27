@@ -145,6 +145,23 @@ class HangulEditEntryTests(unittest.TestCase):
                     self.assertEqual((path.read_bytes(), content(doc, base)), (original, original))
         self.assertEqual(self.frames, [])
 
+    def test_duplicate_active_destination_keeps_the_owner_and_worker(self):
+        for extension in FORMATS:
+            with self.subTest(format=extension), closing(CanvasSession()) as canvas:
+                self.fleet.workers.clear()
+                self.frames.clear()
+                doc, base, path = self.document(extension)
+                canvas.open(doc, "main", base, 1, generation=5)
+                active_frame = canvas.page(number=2, generation=5, sequence=3)
+                repeated = canvas.open(doc, "main", base, 1)
+                worker, = self.fleet.workers
+                self.assertEqual(worker.loads, [(extension, path.read_bytes())])
+                self.assertEqual(self.frames, [worker, worker])
+                self.assertEqual(repeated["page"], active_frame["page"])
+                self.assertEqual((canvas.generation, canvas.edit_sequence), (5, 3))
+                canvas.close(generation=5)
+                self.assertFalse(worker.alive())
+
     def test_unsupported_source_never_starts_the_worker(self):
         for extension in FORMATS:
             for label, data in (("protected", synthetic(extension, protected=True)),

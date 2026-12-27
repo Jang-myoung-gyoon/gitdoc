@@ -990,6 +990,7 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
 
 
 NATIVE_HANGUL_REQUIRED = "한글 문서를 편집하려면 macOS 네이티브 렌더러가 필요합니다. GitDoc을 다시 시작하거나 설치하세요."
+NATIVE_HANGUL_BREAK_UNSUPPORTED = "네이티브 워커에서 이 한글 문단을 나눌 수 없습니다."
 
 
 def hangul_history_key(state):
@@ -1308,7 +1309,12 @@ class PagedEditor:
                 state.source, state.source_key, state.edits, state.texts, state.blank)
         else:
             source, source_key, edits = self.data, self.current_key, ()
-            base_texts, blank = dict(self.texts), frozenset(self.hangul_blank_paragraphs)
+            base_texts = dict(self.texts)
+            # A section's empty first paragraph can carry layout controls and still accept text.
+            blank = frozenset(self.hangul_blank_paragraphs | {
+                (item["id"] >> 32, (item["id"] & 0xffffffff) - 1)
+                for item in self.page_objects if item.get("blank_caret") and item.get("native_body")
+            })
         base_state = ResidentRevision(source, source_key, source_key, (), base_texts, blank)
         def advance(*commands):
             return ResidentRevision(source, source_key, uuid4().hex, (*edits, *commands), base_texts, blank)
@@ -2153,13 +2159,15 @@ class PagedEditor:
         if native_frame:
             editable_paragraphs = {
                 glyph["paragraph"]: glyph for glyph in native["glyphs"]
-                if glyph["rows"] and native_body_text(glyph["text"])
+                if (glyph["rows"] or glyph["text"] == "") and native_body_text(glyph["text"])
                 and ("\n" not in glyph["text"] or glyph.get("softBreakAddresses"))
             }
             for item in objects:
                 address = item["id"] >> 32, (item["id"] & 0xffffffff) - 1
                 glyph = editable_paragraphs.get(address[1])
-                if (native.get("draftProtocol") == 1 and address in formatting and glyph
+                if (native.get("draftProtocol") == 1 and glyph
+                        and (address in formatting or item.get("blank_caret") and glyph["text"] == ""
+                             or resident is not None and address in state.blank)
                         and glyph["text"] == texts.get(address)
                         and item["text"] == glyph["text"][glyph["first"]:glyph["last"]]
                         and self.native_soft_break_source(data, item["id"], glyph["text"])):
@@ -2408,7 +2416,8 @@ class PagedEditor:
                 raise ValueError(HANGUL_BREAK_TARGET)
             if not self.hwp_shapes_allowed:
                 raise ValueError("보호된 한글 문서의 문단을 나눌 수 없습니다.")
-            pending = self.apply(source, None, text_edit, target, None) if text_edit else source
+            pending = (self.apply(source, None, text_edit, target, None, native_text_only=self.native_required)
+                       if text_edit else source)
             break_base = pending
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
             first = (item.get("hangul_fragment") or (0, 0))[0]
@@ -2418,6 +2427,10 @@ class PagedEditor:
             follow_hangul = hwp_id(section, paragraph + 1), 0
             candidate = self.native_paragraph_break(pending, identity, start, end, number, follow_hangul)
             if candidate is None:
+                if self.native_required:
+                    if self.native_text_applied:
+                        self.reset_hangul_worker()
+                    raise PreviewError(NATIVE_HANGUL_BREAK_UNSUPPORTED)
                 updated = self.split_paragraph(pending, section, paragraph, start, end)
             else:
                 updated, break_frame = candidate
@@ -3026,7 +3039,7 @@ class PagedEditor:
                 source = self.replace_hangul_text(source, hwp_id(section, paragraph), text, text[:start] + text[end:])
             return split_hangul_paragraph(folder, self.extension, source, section, paragraph, start)
 
-    def replace_hangul_text(self, source, identity, original, edited, ranges=(), replacement=None):
+    def replace_hangul_text(self, source, identity, original, edited, ranges=(), replacement=None, *, native_only=False):
         sizes = valid_size_runs(ranges, edited, 7, 72)
         if sizes and not self.hwp_shapes_allowed:
             raise ValueError("보호된 한글 문서의 글자 크기를 바꿀 수 없습니다.")
@@ -3034,6 +3047,10 @@ class PagedEditor:
             raise PreviewError(NATIVE_HANGUL_REQUIRED)
         if not sizes and self.native and (native := self.native_text(source, identity, original, edited, replacement)):
             return native
+        if native_only:
+            if not sizes and edited == original:
+                return source
+            raise PreviewError(NATIVE_HANGUL_BREAK_UNSUPPORTED)
         section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
         if (self.extension == "hwp" and sizes and original == edited
                 and self.native_selected({"id": identity}, source)):
@@ -3315,7 +3332,7 @@ class PagedEditor:
             verify_cell(expected, hangul_xml(current), native, tuple(coordinate), inline=True)
             return current.read_bytes()
 
-    def apply(self, source, operation, text_edit, target, value, selection=None):
+    def apply(self, source, operation, text_edit, target, value, selection=None, *, native_text_only=False):
         if operation == "edit_inline_cell":
             if text_edit:
                 raise ValueError(UNSAFE_CELL)
@@ -3614,7 +3631,8 @@ class PagedEditor:
                     start, end, _ = native_text_replacement(original[first:last], edited, replacement)
                     replacement = [first + start, first + end]
                 edited = valid_text(original[:first] + edited + original[last:], 20000, multiline=True)
-            return self.replace_hangul_text(source, identity, original, edited, sizes, replacement)
+            return self.replace_hangul_text(source, identity, original, edited, sizes, replacement,
+                                            native_only=native_text_only)
         legacy_format = self.extension == "doc" and operation in (
             legacy_word_text.CHARACTER | legacy_word_text.PARAGRAPH | {legacy_word_text.PASTE_FORMAT})
         if legacy_format and text_edit and (target or {}).get("id") != identity:
