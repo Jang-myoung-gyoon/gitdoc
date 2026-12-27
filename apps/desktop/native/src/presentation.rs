@@ -3195,6 +3195,32 @@ impl Editor {
                 .interactive(can_type && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
+            // egui publishes focus from memory, so the focused body ID must
+            // also exist in this frame's accessibility tree during a drag.
+            if paint_only
+                && ctx
+                    .accesskit_node_builder(id, |node| {
+                        let rect = rendered.response.rect;
+                        node.set_bounds(accesskit::Rect {
+                            x0: rect.min.x.into(),
+                            y0: rect.min.y.into(),
+                            x1: rect.max.x.into(),
+                            y1: rect.max.y.into(),
+                        });
+                        node.set_value(edit.value.as_str());
+                    })
+                    .is_some()
+            {
+                ctx.accesskit_node_builder(rendered.response.id, |node| node.set_hidden());
+                text_selection::accesskit_text::update_accesskit_for_text_widget(
+                    &ctx,
+                    id,
+                    edit.rendered_range,
+                    accesskit::Role::MultilineTextInput,
+                    emath::TSTransform::from_translation(rendered.galley_pos.to_vec2()),
+                    &rendered.galley,
+                );
+            }
             if hangul && can_type && !mapped_pointer && !picking {
                 hangul_pages::keep_ime_on_clipped_page(ui, &rendered);
             } else if can_type && paint_only {

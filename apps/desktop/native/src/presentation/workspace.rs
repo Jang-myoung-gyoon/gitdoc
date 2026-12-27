@@ -3314,6 +3314,70 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     }
 
     #[test]
+    fn hangul_reverse_drag_keeps_accessible_body_focus_and_mixed_marks() {
+        let size = vec2(1080.0, 820.0);
+        for extension in ["HWP", "HWPX"] {
+            let ctx = Context::default();
+            ctx.enable_accesskit();
+            let mut editor = fixture(Format::Hangul, &ctx);
+            editor.extension = extension.into();
+            editor.objects[0] = Object::read(&json!({
+                "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": "가A나B다C",
+                "hangul_format": true, "native_body": true,
+                "hangul_rows": [[0, 0.30, [0.20, 0.22, 0.24, 0.27, 0.29, 0.32, 0.34], 0.03]],
+                "text_marks": [[0, 0], [1, 15], [3, 0]],
+            })).unwrap();
+            let id = crate::presentation::text_id(editor.session, editor.history_page, editor.objects[0].target);
+            let body_id = accesskit::NodeId(id.value());
+            let texture = editor.image.as_ref().unwrap().id();
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
+                _ => None,
+            }).expect("rendered page texture");
+            let point = |x| canvas.min + canvas.size() * vec2(x, 0.30);
+            let from = point(0.29); // After B
+            let to = point(0.24); // After A
+            let button = |pos, pressed| Event::PointerButton {
+                pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+
+            // Focus the body with a click before dragging, as in the VM.
+            for (events, body_selection) in [
+                (vec![Event::PointerMoved(from), button(from, true)], None),
+                (vec![button(from, false)], Some((4, 4))),
+                (vec![], Some((4, 4))),
+                (vec![button(from, true)], None),
+                (vec![Event::PointerMoved(to)], None),
+                (vec![button(to, false)], Some((4, 2))),
+            ] {
+                let (display, command) = frame(&ctx, &mut editor, size, events);
+                assert!(command.is_none());
+                let tree = display.platform_output.accesskit_update.unwrap();
+                let (_, focused) = tree.nodes.iter().find(|(node_id, _)| *node_id == tree.focus)
+                    .unwrap_or_else(|| panic!("{extension}: focus points outside the accessibility tree"));
+                if let Some(expected) = body_selection {
+                    assert_eq!(tree.focus, body_id, "{extension}: body lost focus");
+                    assert_eq!(focused.role(), accesskit::Role::MultilineTextInput);
+                    let selection = focused.text_selection().unwrap();
+                    assert_eq!((selection.anchor.character_index, selection.focus.character_index), expected);
+                }
+            }
+
+            let range = editor.text_range(&ctx).unwrap();
+            assert_eq!((range.secondary.index, range.primary.index), (4, 2));
+            let (display, _) = frame(&ctx, &mut editor, size, vec![]);
+            let tree = display.platform_output.accesskit_update.unwrap();
+            assert_eq!(tree.focus, body_id);
+            for label in ["진하게", "기울임", "밑줄", "취소선"] {
+                let node = tree.nodes.iter().find_map(|(_, node)| (node.label() == Some(label)).then_some(node))
+                    .unwrap_or_else(|| panic!("{extension}: missing {label}"));
+                assert_eq!(node.toggled(), Some(accesskit::Toggled::Mixed));
+            }
+        }
+    }
+
+    #[test]
     fn hangul_strike_click_formats_the_first_inserted_character() {
         let size = vec2(1080.0, 820.0);
         for extension in ["HWP", "HWPX"] {
