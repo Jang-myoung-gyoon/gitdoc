@@ -403,7 +403,9 @@ impl Editor {
         ctx.request_repaint();
     }
 
-    pub(super) fn hangul_strip(&mut self, ui: &mut Ui, mut scroll: ScrollArea) -> Option<Command> {
+    pub(super) fn hangul_strip(
+        &mut self, ui: &mut Ui, mut scroll: ScrollArea, keep_body_focus: bool,
+    ) -> Option<Command> {
         if self.count == 0 || self.image.is_none() {
             return None;
         }
@@ -477,7 +479,7 @@ impl Editor {
                 }
             }
 
-            let preserve_focus = on_scroll_bar || click.is_some() && self.hangul_composing();
+            let preserve_focus = keep_body_focus || on_scroll_bar || click.is_some() && self.hangul_composing();
             if let Some(command) = self
                 .resolve_hangul_click(ui, active)
                 .or_else(|| click.and_then(|click| self.begin_hangul_click(ui.ctx(), click)))

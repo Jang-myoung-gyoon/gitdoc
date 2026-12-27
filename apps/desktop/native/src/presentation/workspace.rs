@@ -123,6 +123,23 @@ impl Editor {
             .is_some_and(|ime| toolbar.response.rect.contains(ime.rect.center())));
         let restore_focus = !popup_open && !toolbar_input
             && (toolbar_click || popup_closed || dismiss_menu);
+        let hangul_mark_click = self.format == Format::Hangul && toolbar_click
+            && action.as_ref().is_some_and(|(name, _)| super::text_marks::OPERATIONS.contains(name));
+        if hangul_mark_click {
+            // The canvas runs before the toolbar command. Replay input that followed
+            // the click only after its new typing style and focus are in place.
+            ui.input_mut(|input| {
+                if let Some(release) = input.events.iter().rposition(|event| matches!(event,
+                    Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. }
+                        if toolbar.response.rect.contains(*pos)
+                )) {
+                    let mut tail = input.events.split_off(release + 1);
+                    let deferred = super::docx_selection::defer_widget_input(&mut tail);
+                    input.events.append(&mut tail);
+                    self.docx_selection.deferred_input.splice(..0, deferred);
+                }
+            });
+        }
         let match_count = self.word_find.visible.map(|(_, count)| count)
             .or(self.word_find.missed.then_some(0));
         let (find_action, closed, query_changed) = self.find_replace.show(
@@ -228,7 +245,7 @@ impl Editor {
                             )
                             .auto_shrink([false; 2]);
                         if hangul {
-                            command = self.hangul_strip(ui, paper);
+                            command = self.hangul_strip(ui, paper, hangul_mark_click);
                         } else {
                             paper.show(ui, |ui| {
                                 ui.add_space(12.0);
@@ -792,6 +809,14 @@ mod tests {
         editor
     }
 
+    fn page_rect(mesh: &epaint::Mesh) -> Rect {
+        // Recover the logical page from a quad that may show only part of its texture.
+        let first = mesh.vertices.first().unwrap();
+        let last = mesh.vertices.last().unwrap();
+        let size = (last.pos - first.pos) / (last.uv - first.uv);
+        Rect::from_min_size(first.pos - first.uv.to_vec2() * size, size)
+    }
+
     fn frame(
         ctx: &Context,
         editor: &mut Editor,
@@ -1018,7 +1043,7 @@ mod tests {
             let (initial, _) = frame(&ctx, &mut editor, area, vec![]);
             let texture = editor.image.as_ref().unwrap().id();
             let canvas = initial.shapes.iter().find_map(|entry| match &entry.shape {
-                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
                 _ => None,
             }).unwrap();
             let start = canvas.min + canvas.size() * vec2(0.242, 0.31);
@@ -1436,15 +1461,17 @@ mod tests {
         editor.update(&ctx, &open(base)).unwrap();
         let size = vec2(1200.0, 1000.0);
         let paper_rect = |editor: &mut Editor| {
+            let texture = editor.image.as_ref().unwrap().id();
             frame(&ctx, editor, size, vec![])
                 .0
                 .shapes
-                .into_iter()
-                .filter_map(|entry| match entry.shape {
-                    Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture
+                        && mesh.vertices.iter().all(|vertex| vertex.color == Color32::WHITE) =>
+                        Some(page_rect(mesh)),
                     _ => None,
                 })
-                .max_by(|a, b| a.area().total_cmp(&b.area()))
                 .unwrap()
         };
         let paper = paper_rect(&mut editor);
@@ -2779,7 +2806,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             frame(&ctx, &mut editor, size, vec![]);
             let (display, _) = frame(&ctx, &mut editor, size, vec![]);
             let (canvas, clip) = display.shapes.iter().find_map(|entry| match &entry.shape {
-                Shape::Mesh(mesh) if mesh.texture_id == texture => Some((mesh.calc_bounds(), entry.clip_rect)),
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some((page_rect(mesh), entry.clip_rect)),
                 _ => None,
             }).unwrap();
             let mut point = canvas.min + canvas.size() * position;
@@ -3228,7 +3255,8 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let buttons = ["B 진하게", "I 기울임", "U 밑줄", "취소선"];
         let size = vec2(560.0, 700.0);
         for (format, extension) in [
-            (Format::Hangul, "HWP"), (Format::Hangul, "HWPX"), (Format::Word, "DOCX"),
+            (Format::Hangul, "HWP"), (Format::Hangul, "HWPX"),
+            (Format::Word, "DOCX"), (Format::Word, "DOCM"),
         ] {
             let controls = if format == Format::Hangul { buttons } else { ["B", "I", "U", "S"] };
             for bit in 0..4 {
@@ -3277,6 +3305,81 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                     assert_eq!(editor.text_range(&ctx), Some(range));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hangul_strike_click_replays_same_frame_input_with_the_new_typing_style() {
+        let ctx = Context::default();
+        let size = vec2(1080.0, 820.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.extension = "HWPX".into();
+        editor.objects[0] = Object::read(&json!({
+            "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": "가A나B다C",
+            "hangul_format": true, "native_body": true,
+            "hangul_rows": [[0, 0.30, [0.20, 0.22, 0.24, 0.27, 0.29, 0.32, 0.34], 0.03]],
+            "text_marks": [[0, 0], [1, 15], [3, 0]],
+        })).unwrap();
+        let target = editor.objects[0].target;
+        editor.start_text(target, Some(2));
+        frame(&ctx, &mut editor, size, vec![]);
+        let (before, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.selection(&ctx), Some([2, 2]));
+        let strike = find_text(&before.shapes, "취소선");
+        let button = |pressed| Event::PointerButton {
+            pos: strike, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, size, vec![Event::PointerMoved(strike), button(true)]);
+        let (_, command) = frame(&ctx, &mut editor, size, vec![button(false), Event::Text("9".into())]);
+        assert!(command.is_none());
+
+        let (_, command) = frame(&ctx, &mut editor, size, vec![]);
+        let Some(Command::Page(request)) = command else { panic!("styled input was not submitted") };
+        assert_eq!(request["text_edit"]["text"], "가A9나B다C");
+        assert_eq!(request["text_edit"]["marks"], json!([[2, 3, 8, 0]]));
+        assert_eq!(request["text_edit"]["hangul_caret"], 3);
+        assert!(editor.docx_selection.deferred_input.is_empty());
+    }
+
+    #[test]
+    fn expanded_word_ribbon_keeps_the_page_quad_and_selected_text_visible() {
+        let size = vec2(720.0, 570.0);
+        for extension in ["DOCX", "DOCM"] {
+            let ctx = Context::default();
+            let mut editor = fixture(Format::Word, &ctx);
+            editor.extension = extension.into();
+            editor.objects[0] = Object::read(&json!({
+                "id": 1, "box": [0.2, 0.12, 0.8, 0.16], "text": "가A나B다C",
+                "glyph_boxes": [[0, [0.20, 0.12, 0.22, 0.16]], [1, [0.22, 0.12, 0.24, 0.16]],
+                    [2, [0.24, 0.12, 0.26, 0.16]]],
+                "text_marks": [[0, 0], [1, 15], [3, 0]],
+            })).unwrap();
+            let target = editor.objects[0].target;
+            let range = text::CCursorRange::two(text::CCursor::new(2), text::CCursor::new(1));
+            editor.start_text(target, None);
+            editor.text.as_mut().unwrap().rendered_range = Some(range);
+            editor.toolbar_collapsed = true;
+            frame(&ctx, &mut editor, size, vec![]);
+            assert!(press_control(&ctx, &mut editor, size, "도구 펼치기").is_none());
+            let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+            assert_eq!(editor.text_range(&ctx), Some(range));
+
+            let texture = editor.image.as_ref().unwrap().id();
+            let (page, clip) = output.shapes.iter().find_map(|entry| match &entry.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == texture
+                    && mesh.vertices.iter().all(|v| v.color == Color32::WHITE)
+                    && mesh.calc_bounds().width() > 200.0 => Some((mesh, entry.clip_rect)),
+                _ => None,
+            }).expect("page raster behind the selection");
+            let page_area = page.calc_bounds();
+            let full_page = page_rect(page);
+            assert!(clip.contains_rect(page_area));
+            assert!(full_page.bottom() > clip.bottom());
+            let marker = super::super::project(full_page, [0.20, 0.12, 0.22, 0.16]);
+            assert!(page_area.contains_rect(marker), "adjacent text outside the visible raster");
+            let selected = output.shapes.iter().find(|entry| super::super::is_selection_highlight(&entry.shape))
+                .expect("highlight above the page raster");
+            assert!(page_area.contains_rect(selected.clip_rect));
         }
     }
 
@@ -3600,7 +3703,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let (screen, _) = frame(&ctx, &mut editor, size, vec![]);
         let texture = editor.image.as_ref().unwrap().id();
         let canvas = screen.shapes.iter().find_map(|entry| match &entry.shape {
-            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
             _ => None,
         }).unwrap();
         let position = |target, offset| {
@@ -3708,7 +3811,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
         let paper = |editor: &Editor, screen: &FullOutput| {
             let texture = editor.image.as_ref().unwrap().id();
             screen.shapes.iter().find_map(|entry| match &entry.shape {
-                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
                 _ => None,
             }).unwrap()
         };
@@ -3925,7 +4028,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             let (screen, _) = frame_at(&ctx, editor, size, vec![], Some(after_double_click));
             let texture = editor.image.as_ref().unwrap().id();
             let canvas = screen.shapes.iter().find_map(|entry| match &entry.shape {
-                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
                 _ => None,
             }).unwrap();
             let item = page["objects"].as_array().unwrap().iter().find(|item| item["text"] == value).unwrap();
@@ -4267,7 +4370,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             let (output, _) = frame(&ctx, &mut editor, size, vec![]);
             let texture = editor.image.as_ref().unwrap().id();
             let canvas = output.shapes.iter().find_map(|entry| match &entry.shape {
-                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
                 _ => None,
             }).unwrap();
             let hit = canvas.min + canvas.size() * vec2(0.135, 0.46);
@@ -4847,7 +4950,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             .shapes
             .iter()
             .find_map(|entry| match &entry.shape {
-                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
                 _ => None,
             })
             .unwrap();
@@ -6385,7 +6488,7 @@ for extension in sys.argv[2:]:
                 .shapes
                 .iter()
                 .find_map(|entry| match &entry.shape {
-                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
                     _ => None,
                 })
                 .unwrap();
@@ -6698,7 +6801,7 @@ for extension in sys.argv[2:]:
         frame(&ctx, &mut editor, size, vec![]);
         let (display, _) = frame(&ctx, &mut editor, size, vec![]);
         let canvas = display.shapes.iter().find_map(|entry| match &entry.shape {
-            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
             _ => None,
         }).expect("rendered page texture");
         let point = |x, y| canvas.min + canvas.size() * vec2(x, y);

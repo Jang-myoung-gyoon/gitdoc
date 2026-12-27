@@ -2572,10 +2572,21 @@ impl Editor {
             );
         }
         if let Some(texture) = texture {
+            // Keep the Word page quad within the scroll viewport. An expanded
+            // ribbon can leave most of a tall page outside the framebuffer.
+            let visible = if self.format == Format::Word {
+                canvas.intersect(ui.clip_rect())
+            } else {
+                canvas
+            };
+            if !visible.is_positive() {
+                return;
+            }
+            let page_uv = |point: Pos2| ((point - canvas.min) / canvas.size()).to_pos2();
             ui.painter().image(
                 texture,
-                canvas,
-                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                visible,
+                Rect::from_min_max(page_uv(visible.min), page_uv(visible.max)),
                 Color32::WHITE,
             );
         } else {
