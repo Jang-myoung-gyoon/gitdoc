@@ -7105,7 +7105,9 @@ for extension in sys.argv[2:]:
             Event::Ime(ImeEvent::Disabled),
             Event::Text("끝".into()),
         ];
+        let input_count = input.len();
         assert!(frame(&ctx, &mut editor, size, input).1.is_none());
+        assert_eq!(editor.hangul_queued_input.len(), input_count);
         let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
         editor.update_background(&ctx, &json!({
             "page": 2, "count": 2, "edit_digest": "wrapped",
@@ -7115,9 +7117,15 @@ for extension in sys.argv[2:]:
             "selected": {"id": 1}, "hangul_selection": [3, 3],
         }), Some(page)).unwrap();
         assert_eq!((editor.page, editor.count), (2, 2));
+        assert_eq!(editor.selection(&ctx), Some([3, 3]));
         let (_, command) = frame(&ctx, &mut editor, size, vec![]);
-        assert!(matches!(command, Some(Command::Page(request))
-            if request["text_edit"]["text"] == "마바사한글끝" && request["text_edit"]["hangul_caret"] == 6));
+        let Some(Command::Page(request)) = command else {
+            panic!("confirmed input must be submitted in the first frame at the new caret");
+        };
+        assert_eq!(request["text_edit"]["text"], "마바사한글끝");
+        assert_eq!(request["text_edit"]["hangul_caret"], 6);
+        assert!(editor.hangul_queued_input.is_empty());
+        assert!(editor.docx_selection.deferred_input.is_empty());
     }
 
     #[test]

@@ -2936,14 +2936,20 @@ impl Editor {
                 && ctx.memory(|memory| memory.has_focus(id));
             if track_history && hangul && edit.target.cell.is_none() && !edit.history.composing()
                 && !ctx.memory(|memory| memory.had_focus_last_frame(id))
-                && ctx.input(|input| input.events.iter().any(|event| matches!(
-                    event, Event::Ime(ImeEvent::Enabled | ImeEvent::Preedit(_) | ImeEvent::Commit(_))
-                )))
+                && ctx.input(|input| {
+                    input.events.iter().rev().find_map(|event| match event {
+                        Event::Ime(ImeEvent::Enabled | ImeEvent::Preedit(_)) => Some(true),
+                        Event::Ime(ImeEvent::Commit(value)) => {
+                            Some(value.is_empty() || matches!(value.as_str(), "\r" | "\n"))
+                        }
+                        _ => None,
+                    }).unwrap_or(false)
+                })
             {
-                // The mapped caret already accepts OS input, but egui clears its
-                // marked range and removes IME events when this widget gains focus.
-                // Replay this batch once focus is established so the next preedit
-                // replaces the first jamo instead of inserting after it.
+                // egui clears an open IME range on focus gain. Keep unfinished
+                // input for the next frame so later preedits replace the first jamo.
+                // A complete commit closes the range before egui clears it, so a
+                // batch replayed at a new caret can be applied immediately.
                 ui.input_mut(|input| {
                     let deferred = docx_selection::defer_widget_input(&mut input.events);
                     self.docx_selection.deferred_input.splice(..0, deferred);

@@ -1,6 +1,6 @@
 use super::{Command, Editor, Format, Object, Target, hangul_input_frame};
 use eframe::egui::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub(super) const OPERATIONS: [&str; 6] = [
     "bold",
@@ -269,7 +269,7 @@ impl Editor {
         if on || mixed {
             button = button
                 .fill(selection.bg_fill)
-                .stroke(Stroke::new(if on { 2.0 } else { 1.0 }, foreground));
+                .stroke(Stroke::new(if on { 2.0_f32 } else { 1.0_f32 }, foreground));
         }
         let enabled = summary.is_some() && self.engine_ready() && !self.saving && !self.closing;
         let tip = if mixed {
