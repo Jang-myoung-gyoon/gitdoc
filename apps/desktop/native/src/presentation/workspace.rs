@@ -123,14 +123,14 @@ impl Editor {
             .is_some_and(|ime| toolbar.response.rect.contains(ime.rect.center())));
         let restore_focus = !popup_open && !toolbar_input
             && (toolbar_click || popup_closed || dismiss_menu);
-        let hangul_mark = action.as_ref().map(|(name, _)| *name).filter(|name| {
-            self.format == Format::Hangul && super::text_marks::OPERATIONS.contains(name)
+        let body_mark = action.as_ref().map(|(name, _)| *name).filter(|name| {
+            (self.format == Format::Hangul || self.is_docx()) && super::text_marks::OPERATIONS.contains(name)
         });
-        if hangul_mark.is_some_and(|name| self.apply_caret_mark(ui.ctx(), name)) {
+        if body_mark.is_some_and(|name| self.apply_caret_mark(ui.ctx(), name)) {
             // A caret toggle changes the input style before the canvas consumes
             // this frame's text, including when the platform batches it with the click.
             action = None;
-        } else if hangul_mark.is_some() && toolbar_click {
+        } else if body_mark.is_some() && toolbar_click {
             // A range toggle needs the authoritative page before typing can replace
             // the preserved selection. Keep input following the click for that page.
             ui.input_mut(|input| {
@@ -250,7 +250,7 @@ impl Editor {
                             )
                             .auto_shrink([false; 2]);
                         if hangul {
-                            command = self.hangul_strip(ui, paper, hangul_mark.is_some());
+                            command = self.hangul_strip(ui, paper, body_mark.is_some());
                         } else {
                             paper.show(ui, |ui| {
                                 ui.add_space(12.0);
@@ -7098,6 +7098,7 @@ for extension in sys.argv[2:]:
         };
         assert_eq!(request["text_edit"]["hangul_caret"], 562);
         assert_eq!(request["text_edit"]["text"], format!("시작{paste}"));
+        let request = editor.sequence_request(request);
         let input = vec![
             Event::Ime(ImeEvent::Enabled),
             Event::Ime(ImeEvent::Preedit("한".into())),
@@ -7109,13 +7110,19 @@ for extension in sys.argv[2:]:
         assert!(frame(&ctx, &mut editor, size, input).1.is_none());
         assert_eq!(editor.hangul_queued_input.len(), input_count);
         let page = std::sync::Arc::new(ColorImage::filled([16, 16], Color32::WHITE));
-        editor.update_background(&ctx, &json!({
+        let reply = json!({
             "page": 2, "count": 2, "edit_digest": "wrapped",
+            "request_sequence": request["sequence"],
             "hangul_body_bottom": 0.88,
             "objects": [{"id": 1, "text": "마바사", "size": 14, "box": [0.2, 0.2, 0.8, 0.24],
                          "hangul_fragment": [559, 562]}],
             "selected": {"id": 1}, "hangul_selection": [3, 3],
-        }), Some(page)).unwrap();
+        });
+        let mut wrong = reply.clone();
+        wrong["hangul_selection"] = json!([2, 2]);
+        assert!(editor.update_background(&ctx, &wrong, Some(page.clone())).is_err());
+        assert_eq!(editor.page, 1);
+        editor.update_background(&ctx, &reply, Some(page)).unwrap();
         assert_eq!((editor.page, editor.count), (2, 2));
         assert_eq!(editor.selection(&ctx), Some([3, 3]));
         let (_, command) = frame(&ctx, &mut editor, size, vec![]);
@@ -7258,6 +7265,62 @@ for extension in sys.argv[2:]:
         assert_eq!(editor.viewport_page(), 99);
         assert!(editor.text.as_ref().unwrap().target == first);
         assert!(editor.text.as_ref().unwrap().history.composing());
+    }
+
+    #[test]
+    fn hwpx_passive_page_click_keeps_ime_on_until_the_new_caret() {
+        let ctx = Context::default();
+        let size = vec2(1100.0, 900.0);
+        let mut editor = fixture(Format::Hangul, &ctx);
+        editor.extension = "HWPX".into();
+        editor.zoom = 55.0;
+        let pixels = std::sync::Arc::new(ColorImage::filled([30, 40], Color32::WHITE));
+        let reply = |page| json!({
+            "page": page, "count": 2, "edit_digest": "synthetic", "width": 612, "height": 792,
+            "objects": [{"id": page, "box": [0.20, 0.22, 0.8, 0.26], "text": "B",
+                         "ink": [0.20, 0.22, 0.25, 0.26],
+                         "glyph_boxes": [[0, [0.20, 0.22, 0.25, 0.26]]]}],
+        });
+        editor.update_background(&ctx, &reply(1), Some(pixels.clone())).unwrap();
+        editor.scroll_to_hangul_page(&ctx, 2);
+        frame(&ctx, &mut editor, size, vec![]);
+        assert_eq!(editor.hangul_preview_request().unwrap()["number"], 2);
+        editor.hangul_preview_reply(&ctx, Ok(reply(2)), Some(pixels.clone()));
+        let (output, _) = frame(&ctx, &mut editor, size, vec![]);
+        assert!(output.platform_output.ime.is_none());
+        let texture = editor.hangul_pages.preview_texture(2).unwrap();
+        let (paper, viewport) = hangul_page_bounds(&output, texture);
+        let point = paper.min + paper.size() * vec2(0.24, 0.24);
+        assert!(viewport.contains(point));
+        let button = |pressed| Event::PointerButton {
+            pos: point, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        let (pressed, command) = frame(&ctx, &mut editor, size, vec![
+            Event::PointerMoved(point), button(true), Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+        ]);
+        assert!(command.is_none());
+        assert!(pressed.platform_output.ime.is_some());
+        let (released, command) = frame(&ctx, &mut editor, size, vec![button(false)]);
+        let Some(Command::Page(request)) = command else { panic!("activate the clicked page") };
+        assert!(released.platform_output.ime.is_some());
+        assert_eq!(request["number"], 2);
+        let request = editor.sequence_request(request);
+        let (waiting, _) = frame(&ctx, &mut editor, size, vec![
+            Event::Ime(ImeEvent::Preedit("하".into())), Event::Ime(ImeEvent::Preedit("한".into())),
+        ]);
+        assert!(waiting.platform_output.ime.is_some());
+        let mut next = reply(2);
+        next["request_sequence"] = request["sequence"].clone();
+        editor.update_background(&ctx, &next, Some(pixels)).unwrap();
+        frame(&ctx, &mut editor, size, vec![]);
+        frame(&ctx, &mut editor, size, vec![]);
+        assert!(editor.text.as_ref().unwrap().history.composing());
+        frame(&ctx, &mut editor, size, vec![
+            Event::Ime(ImeEvent::Preedit(String::new())), Event::Ime(ImeEvent::Commit("한".into())),
+        ]);
+        assert_eq!(editor.text.as_ref().unwrap().value, "B한");
+        assert!(editor.hangul_queued_input.is_empty());
     }
 
     #[test]

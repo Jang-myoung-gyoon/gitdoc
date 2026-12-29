@@ -6,6 +6,7 @@ The macOS backend change lives in `src/platform_impl/macos/{mod,view,korean_firs
 The local opt-in in `src/platform/macos.rs` limits it to HWP/HWPX body input.
 It lets AppKit retry the original key once if Apple 2-Set Korean returns the
 initial compatibility jamo through `insertText:` without starting preedit.
-On the first canvas press, AppKit can start 2-Set input before egui publishes its
-caret. GitDoc reconciles that provisional input permission with the next UI pass.
+On the first press on a visible page canvas, AppKit can start 2-Set input before
+egui publishes its caret. GitDoc reconciles that permission with the next UI
+pass and preserves it while a clicked page becomes active.
 Remove the override when the locked 0.30 release includes this fix.

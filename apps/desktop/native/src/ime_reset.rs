@@ -96,7 +96,17 @@ pub(crate) fn register_hangul_body_click_area(ui: &eframe::egui::Ui, canvas: efr
         let pass = ctx.cumulative_pass_nr();
         let transform = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
         let rect = transform * rect;
-        ctx.data_mut(|data| data.insert_temp(hangul_click_id(), (pass, ui.layer_id(), rect)));
+        ctx.data_mut(|data| {
+            use eframe::egui::{LayerId, Rect};
+            let regions = data.get_temp_mut_or_insert_with::<(u64, Vec<(LayerId, Rect)>)>(
+                hangul_click_id(), || (pass, Vec::new()),
+            );
+            if regions.0 != pass {
+                regions.0 = pass;
+                regions.1.clear();
+            }
+            regions.1.push((ui.layer_id(), rect));
+        });
     }
 }
 
@@ -104,17 +114,18 @@ pub(crate) fn register_hangul_body_click_area(ui: &eframe::egui::Ui, canvas: efr
 fn update_hangul_body_click_area(ctx: &Context) -> bool {
     use eframe::egui::{LayerId, Rect};
 
-    let region: Option<(u64, LayerId, Rect)> = ctx.data(|data| data.get_temp(hangul_click_id()));
-    let area = region
-        .filter(|(pass, layer, _)| *pass == ctx.cumulative_pass_nr()
-            && ctx.input(|input| input.focused)
-            && ctx.memory(|memory| memory.allows_interaction(*layer))
-            && !eframe::egui::Popup::is_any_open(ctx))
-        .map(|(_, _, rect)| {
-            let scale = f64::from(ctx.pixels_per_point());
+    let regions: Option<(u64, Vec<(LayerId, Rect)>)> =
+        ctx.data_mut(|data| data.remove_temp(hangul_click_id()));
+    let scale = f64::from(ctx.pixels_per_point());
+    let areas = regions
+        .filter(|(pass, _)| *pass == ctx.cumulative_pass_nr()
+            && ctx.input(|input| input.focused) && !eframe::egui::Popup::is_any_open(ctx))
+        .into_iter().flat_map(|(_, regions)| regions)
+        .filter(|(layer, _)| ctx.memory(|memory| memory.allows_interaction(*layer)))
+        .map(|(_, rect)| {
             [rect.left(), rect.top(), rect.right(), rect.bottom()].map(|point| f64::from(point) * scale)
-        });
-    winit::platform::macos::update_korean_body_click_area(area)
+        }).collect();
+    winit::platform::macos::update_korean_body_click_areas(areas)
 }
 
 /// Allows the macOS backend to retry a first-key fallback for this body editor.

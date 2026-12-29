@@ -32,7 +32,7 @@ use crate::event::{
 };
 use crate::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
 use crate::platform::macos::{BackingLayerFactory, OptionAsAlt, KOREAN_FIRST_KEY_RETRY, NEXT_BACKING_LAYER};
-use crate::platform::macos::{KOREAN_BODY_CLICK_AREA, KOREAN_BODY_CLICK_ARMED};
+use crate::platform::macos::{KOREAN_BODY_CLICK_AREAS, KOREAN_BODY_CLICK_ARMED};
 
 #[derive(Debug)]
 struct CursorState {
@@ -922,7 +922,6 @@ impl WinitView {
     }
 
     fn prepare_korean_body_click(&self, event: &NSEvent) {
-        let Some(area) = KOREAN_BODY_CLICK_AREA.with(Cell::get) else { return };
         if self.ivars().ime_allowed.get()
             || event_mods(event).state().intersects(
                 ModifiersState::SUPER | ModifiersState::CONTROL | ModifiersState::ALT,
@@ -933,7 +932,10 @@ impl WinitView {
         }
         let point = self.convertPoint_fromView(unsafe { event.locationInWindow() }, None);
         let scale = self.scale_factor();
-        if body_click_contains(area, [point.x * scale, point.y * scale])
+        let point = [point.x * scale, point.y * scale];
+        if KOREAN_BODY_CLICK_AREAS.with(|areas| {
+            areas.borrow().iter().any(|&area| body_click_contains(area, point))
+        })
             && self.current_input_source() == TWO_SET_KOREAN
         {
             // AppKit may dispatch keyDown before egui has painted the new caret.

@@ -217,6 +217,31 @@ struct TextResume {
     docx_order: Option<usize>,
 }
 
+struct HangulPageRequest {
+    page: usize,
+    caret: Option<(Target, usize)>,
+}
+
+impl HangulPageRequest {
+    fn matches(&self, result: &Value) -> bool {
+        let count = result["count"].as_u64().unwrap_or(1).max(1) as usize;
+        if result["page"].as_u64() == Some(self.page.clamp(1, count) as u64) {
+            return true;
+        }
+        let Some((target, offset)) = self.caret else { return false };
+        let Some([first, last]) = serde_json::from_value::<[usize; 2]>(
+            result["hangul_selection"].clone(),
+        ).ok() else { return false };
+        first == last && Target::read(&result["selected"]) == Some(target)
+            && result["objects"].as_array().into_iter().flatten().any(|object| {
+                let start = object["hangul_fragment"][0].as_u64().unwrap_or(0) as usize;
+                Target::read(object) == Some(target)
+                    && start.checked_add(first) == Some(offset)
+                    && object["text"].as_str().is_some_and(|text| first <= text.chars().count())
+            })
+    }
+}
+
 struct FontPreview {
     reference: String,
     family: String,
@@ -335,6 +360,7 @@ pub struct Editor {
     typefaces: Fonts,
     text: Option<Text>,
     mark_cache: std::cell::RefCell<text_marks::Cache>,
+    pending_span_marks: Vec<(Target, Vec<(usize, u8)>)>,
     mark_history_cursor: Option<(Target, String, text::CCursorRange)>,
     next_text: Option<TextResume>,
     pending_input: Option<PendingInput>,
@@ -424,7 +450,7 @@ pub struct Editor {
     display_epoch: u64,
     #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
     display_native_page: bool,
-    hangul_requested_page: Option<usize>,
+    hangul_requested_page: Option<HangulPageRequest>,
     preview_snapshot: Option<Value>,
 }
 
@@ -452,6 +478,7 @@ impl Editor {
             typefaces: Fonts::default(),
             text: None,
             mark_cache: Default::default(),
+            pending_span_marks: Vec::new(),
             mark_history_cursor: None,
             next_text: None,
             pending_input: None,
@@ -561,11 +588,8 @@ impl Editor {
             if result["request_sequence"].as_u64() != Some(self.edit_sequence) {
                 return Ok(()); // A newer request still owns the pending input.
             }
-            if let Some(requested) = self.hangul_requested_page {
-                let count = result["count"].as_u64().unwrap_or(1).max(1) as usize;
-                if result["page"].as_u64() != Some(requested.clamp(1, count) as u64) {
-                    return Err("요청한 한글 페이지와 편집 프레임이 일치하지 않습니다.".into());
-                }
+            if self.hangul_requested_page.as_ref().is_some_and(|request| !request.matches(result)) {
+                return Err("요청한 한글 페이지와 편집 프레임이 일치하지 않습니다.".into());
             }
         }
         let trace_frame = crate::bridge::tracing().then(|| ctx.cumulative_frame_nr());
@@ -765,6 +789,7 @@ impl Editor {
             self.display_epoch += 1;
             self.display_native_page = result["native_frame"].is_object();
         }
+        self.pending_span_marks.clear();
         self.objects = objects;
         self.rust_docx = result["docx_layout_backend"] == "rust";
         self.docx_layout_fallback = result["docx_layout_fallback"].as_str().map(str::to_owned);
@@ -991,6 +1016,7 @@ impl Editor {
     }
 
     pub fn set_error(&mut self, error: String) {
+        self.restore_pending_span_marks();
         if self.word_find.navigating {
             self.word_find.clear();
         }
@@ -1050,13 +1076,23 @@ impl Editor {
 
     pub(crate) fn sequence_request(&mut self, mut request: Value) -> Value {
         if self.format == Format::Hangul {
-            // Find and Enter can move the caret to a later page.
+            // A body reflow can return the page containing the submitted caret.
+            // Explicit page navigation still expects the requested page.
             self.hangul_requested_page = if request["operation"] == "find"
                 || request["operation"] == "hangul_text_break"
             {
                 None
             } else {
-                request["number"].as_u64().map(|page| page as usize)
+                request["number"].as_u64().map(|page| HangulPageRequest {
+                    page: page as usize,
+                    caret: request["operation"].is_null().then(|| {
+                        let text = &request["text_edit"];
+                        let target = Target::read(&text["target"])?;
+                        let offset = usize::try_from(text["hangul_caret"].as_u64()?).ok()?;
+                        let object = self.objects.iter().find(|object| object.target == target)?;
+                        Some((target, object.hangul_fragment_start.checked_add(offset)?))
+                    }).flatten(),
+                })
             };
         }
         if self.is_docx() || self.format == Format::Hangul {
@@ -1300,6 +1336,13 @@ impl Editor {
 
     fn can_type(&self) -> bool {
         !self.waiting || self.pending_input.is_some() || self.pending_paragraph.is_some()
+    }
+
+    fn hangul_click_allows_ime(&self, ui: &Ui) -> bool {
+        ui.is_enabled() && self.engine_ready() && !self.saving && !self.closing
+            && self.pending_insertion.is_none() && self.inline_cell.is_none()
+            && self.cell_draft.is_none() && self.grid_removal.is_none()
+            && !self.find_replace.field_focused(ui.ctx(), self.session)
     }
 
     fn docx_commands_ready(&self) -> bool {
@@ -1995,7 +2038,9 @@ impl Editor {
     }
 
     fn show_editor(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
-        if self.hangul_pages.clicking() || self.pending_input.as_ref().is_some_and(|pending| pending.reflow) {
+        if self.hangul_pages.clicking() || self.hangul_pages.pressing_page()
+            || self.pending_input.as_ref().is_some_and(|pending| pending.reflow)
+        {
             // Give edits received during an asynchronous page change to the resolved caret.
             self.defer_hangul_input(ui.ctx());
         } else if !self.hangul_queued_input.is_empty() {
@@ -2671,11 +2716,7 @@ impl Editor {
         );
         let picking = self.pending_insertion.is_some();
         #[cfg(target_os = "macos")]
-        if self.format == Format::Hangul && ui.is_enabled() && self.engine_ready()
-            && !picking && !self.saving && !self.closing && self.inline_cell.is_none()
-            && self.cell_draft.is_none() && self.grid_removal.is_none()
-            && !self.find_replace.field_focused(ui.ctx(), self.session)
-        {
+        if self.format == Format::Hangul && self.hangul_click_allows_ime(ui) {
             crate::ime_reset::register_hangul_body_click_area(ui, canvas);
         }
         let picker_click = if picking && !self.waiting && ui.rect_contains_pointer(canvas) {
