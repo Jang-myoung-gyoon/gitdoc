@@ -3304,9 +3304,27 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                     let Some(Command::Page(params)) = click(&ctx, &mut editor, size, location) else {
                         panic!("{extension} did not route {}", controls[bit]);
                     };
-                    assert_eq!(params["operation"], super::super::text_marks::OPERATIONS[bit]);
-                    assert_eq!(params["value"], state != Toggled::True);
-                    assert_eq!(params["selection"], json!([first.min(last), first.max(last)]));
+                    let enabled = state != Toggled::True;
+                    let (start, end) = (first.min(last), first.max(last));
+                    if extension == "DOCX" {
+                        let mask = 1 << bit;
+                        assert_eq!(params["text_edit"]["target"], target.json());
+                        assert_eq!(params["text_edit"]["text"], "가A나B다");
+                        assert_eq!(params["text_edit"]["marks"],
+                            json!([[start, end, mask, if enabled { mask } else { 0 }]]));
+                        assert!(editor.waiting);
+                        let (pending, command) = frame(&ctx, &mut editor, size, vec![]);
+                        assert!(command.is_none());
+                        let tree = pending.platform_output.accesskit_update.unwrap();
+                        let toggled = tree.nodes.iter()
+                            .find(|(_, node)| node.label() == Some(labels[bit]))
+                            .and_then(|(_, node)| node.toggled());
+                        assert_eq!(toggled, Some(if enabled { Toggled::True } else { Toggled::False }));
+                    } else {
+                        assert_eq!(params["operation"], super::super::text_marks::OPERATIONS[bit]);
+                        assert_eq!(params["value"], enabled);
+                        assert_eq!(params["selection"], json!([start, end]));
+                    }
                     assert_eq!(editor.text_range(&ctx), Some(range));
                 }
             }
@@ -3446,11 +3464,11 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             assert!(press_control(&ctx, &mut editor, size, button).is_none());
             assert!(editor.text_edit().is_none());
 
-            let assert_preview = |output: &FullOutput| {
+            let assert_preview = |output: &FullOutput, phase: &str| {
                 let galley = output.shapes.iter().find_map(|entry| match &entry.shape {
                     Shape::Text(shape) if shape.galley.job.text == value => Some(&shape.galley),
                     _ => None,
-                }).expect("visible DOCX draft text");
+                }).unwrap_or_else(|| panic!("{phase}: expected visible DOCX draft {value:?}"));
                 let rendered: Vec<_> = galley.job.sections.iter().flat_map(|section| {
                     let format = &section.format;
                     assert_ne!(format.color, Color32::TRANSPARENT);
@@ -3482,22 +3500,31 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             };
             let (output, command) = frame(&ctx, &mut editor, size, vec![Event::Text(typed.into())]);
             assert!(command.is_none());
-            assert_preview(&output);
             let request = editor.text_edit().unwrap();
             assert_eq!(request["text"], value);
             assert_eq!(request["marks"], json!([[caret, caret + 1, override_bit, 0]]));
             assert_eq!(request["word_replacement"], json!([caret, caret]));
-            assert_preview(&frame(&ctx, &mut editor, size, vec![]).0);
+            assert_preview(&output, "input");
+            assert_preview(&frame(&ctx, &mut editor, size, vec![]).0, "idle");
 
             let history = |modifiers| Event::Key {
                 key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers,
             };
-            frame(&ctx, &mut editor, size, vec![history(Modifiers::COMMAND)]);
+            let (undo, command) = frame(&ctx, &mut editor, size, vec![history(Modifiers::COMMAND)]);
+            assert!(command.is_none());
             assert!(editor.text_edit().is_none());
             assert_eq!(editor.selection(&ctx), Some([caret, caret]));
-            let (redo, _) = frame(&ctx, &mut editor, size, vec![history(Modifiers::COMMAND | Modifiers::SHIFT)]);
-            assert_eq!(editor.text_edit().unwrap()["marks"], request["marks"]);
-            assert_preview(&redo);
+            assert!(!undo.shapes.iter().any(|entry| matches!(
+                &entry.shape, Shape::Text(shape) if shape.galley.job.text == value
+            )), "the undo frame still paints the draft");
+            let (redo, command) = frame(&ctx, &mut editor, size, vec![history(Modifiers::COMMAND | Modifiers::SHIFT)]);
+            assert!(command.is_none());
+            let restored = editor.text_edit().unwrap();
+            assert_eq!(restored["text"], value);
+            assert_eq!(restored["marks"], request["marks"]);
+            assert_eq!(restored["word_replacement"], request["word_replacement"]);
+            assert_eq!(editor.selection(&ctx), Some([caret + 1, caret + 1]));
+            assert_preview(&redo, "redo");
         }
     }
 

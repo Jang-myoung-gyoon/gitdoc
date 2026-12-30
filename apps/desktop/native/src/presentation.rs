@@ -2104,7 +2104,16 @@ impl Editor {
             return Some(command);
         }
         self.docx_guard_span_input(ui.ctx());
-        let history_key = self.history_shortcut(ui.ctx());
+        let mut history_key = self.history_shortcut(ui.ctx());
+        if self.is_docx() && !self.rust_docx && self.engine_ready() && self.inline_cell.is_none()
+            && let Some(redo) = history_key
+            && self.can_step_history(redo)
+            && self.step_text_history(ui.ctx(), redo)
+        {
+            // The PDF-backed editor can paint this local snapshot immediately.
+            // Restore it before the ribbon and canvas read the draft.
+            history_key = None;
+        }
         let doc_action = (doc_keys && self.engine_ready() && self.doc_canvas_has_focus(ui.ctx()))
             .then(|| self.shortcuts(ui.ctx())).flatten();
         let (mut action, command) = self.workspace(ui, title, version);
@@ -2427,23 +2436,7 @@ impl Editor {
             ctx.request_repaint();
             return None;
         }
-        if let Some(edit) = &mut self.text
-            && let Some(snapshot) = edit.history.step(redo)
-        {
-            let id = text_id(self.session, self.history_page, edit.target);
-            edit.value = snapshot.value;
-            edit.sizes = snapshot.sizes;
-            edit.marks = snapshot.marks;
-            edit.typing_marks = snapshot.typing_marks;
-            edit.mark_generation += 1;
-            edit.hangul_replacement = snapshot.replacement;
-            edit.rendered_range = Some(snapshot.cursor);
-            edit.cursor = None;
-            edit.focus = true;
-            // The restored text replaces whatever the OS input method last saw.
-            crate::ime_reset::request(ctx);
-            ctx.memory_mut(|memory| memory.request_focus(id));
-            ctx.request_repaint();
+        if self.step_text_history(ctx, redo) {
             return None;
         }
         crate::ime_reset::request(ctx);
@@ -2452,6 +2445,26 @@ impl Editor {
             Some((edit.target, edit.original.clone(), self.text_range(ctx)?))
         });
         Some(self.request(ctx, if redo { "redo" } else { "undo" }, Value::Null))
+    }
+
+    fn step_text_history(&mut self, ctx: &Context, redo: bool) -> bool {
+        let Some(edit) = &mut self.text else { return false };
+        let Some(snapshot) = edit.history.step(redo) else { return false };
+        let id = text_id(self.session, self.history_page, edit.target);
+        edit.value = snapshot.value;
+        edit.sizes = snapshot.sizes;
+        edit.marks = snapshot.marks;
+        edit.typing_marks = snapshot.typing_marks;
+        edit.mark_generation += 1;
+        edit.hangul_replacement = snapshot.replacement;
+        edit.rendered_range = Some(snapshot.cursor);
+        edit.cursor = None;
+        edit.focus = true;
+        // The restored text replaces whatever the OS input method last saw.
+        crate::ime_reset::request(ctx);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        ctx.request_repaint();
+        true
     }
 
     fn history_shortcut(&self, ctx: &Context) -> Option<bool> {

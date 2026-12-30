@@ -226,7 +226,7 @@ Click editable text and open **글꼴** to search available fonts. In HWP and HW
 
 With no text selected, the format readout at the end of the ribbon and the size and text color controls show the font, size, and color of the character just before the caret in the same paragraph or cell. At a boundary between two formats they use the earlier character. At the start of a paragraph or cell they show that paragraph's or cell's input format. A selected range shows differing values as mixed. Moving the caret does not change the text or the undo history.
 
-In the Word and Hangul body editor, the bold, italic, underline, and strikethrough buttons show which formats are active at the caret or throughout the selection. A fully formatted selection turns off on click. A mixed selection shows a dash and receives the format throughout on click. With only a caret, a toggle changes the format of subsequent input.
+In the Word and Hangul body editor, the bold, italic, underline, and strikethrough buttons show which formats are active at the caret or throughout the selection. A fully formatted selection turns off on click. A mixed selection shows a dash and receives the format throughout on click. With only a caret, a toggle changes the format of subsequent input. In the LibreOffice-backed DOCX editor, keyboard undo and redo reflect local text and its formatting in the preview immediately.
 
 In DOCX, drag across editable text blocks to apply a font or point size to the full selection. Undo and Redo each formatting change before saving a new DOCX version. See the [Word-format feature inventory](docs/word-feature-inventory.ko.md) for DOCM, DOC, and ODT coverage.
 
