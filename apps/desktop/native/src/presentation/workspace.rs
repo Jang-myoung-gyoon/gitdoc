@@ -3451,13 +3451,20 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             let backdrop = Color32::from_rgb(246, 243, 239);
             editor.pixels = Some(std::sync::Arc::new(ColorImage::filled([16, 16], backdrop)));
             let texture = editor.image.as_ref().unwrap().id();
+            // The PDF maps the blank caret to a short row. Its minimum editor
+            // height extends into the following paragraph at this font size.
+            let (bounds, next_ink) = if source.is_empty() {
+                ([0.2, 0.112, 0.8, 0.126], [0.2, 0.130, 0.4, 0.154])
+            } else {
+                ([0.2, 0.25, 0.8, 0.35], [0.2, 0.347, 0.4, 0.38])
+            };
+            let blank_rows = source.is_empty().then(|| json!([[0, 0.119, [0.2]]]));
             editor.objects[0] = Object::read(&json!({
-                "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": source, "text_marks": marks,
-                "blank_caret": source.is_empty(),
+                "id": 1, "box": bounds, "text": source, "text_marks": marks, "size": 18,
+                "blank_caret": source.is_empty(), "word_rows": blank_rows,
             })).unwrap();
             editor.objects.push(Object::read(&json!({
-                "id": 2, "text": "가A나B다C", "box": [0.2, 0.347, 0.8, 0.38],
-                "ink": [0.2, 0.347, 0.4, 0.38],
+                "id": 2, "text": "가A나B다C", "box": next_ink, "ink": next_ink,
             })).unwrap());
             editor.start_text(editor.objects[0].target, Some(caret));
             frame(&ctx, &mut editor, size, vec![]);
@@ -3465,10 +3472,11 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             assert!(editor.text_edit().is_none());
 
             let assert_preview = |output: &FullOutput, phase: &str| {
-                let galley = output.shapes.iter().find_map(|entry| match &entry.shape {
-                    Shape::Text(shape) if shape.galley.job.text == value => Some(&shape.galley),
+                let (draft, clip) = output.shapes.iter().find_map(|entry| match &entry.shape {
+                    Shape::Text(shape) if shape.galley.job.text == value => Some((shape, entry.clip_rect)),
                     _ => None,
                 }).unwrap_or_else(|| panic!("{phase}: expected visible DOCX draft {value:?}"));
+                let galley = &draft.galley;
                 let rendered: Vec<_> = galley.job.sections.iter().flat_map(|section| {
                     let format = &section.format;
                     assert_ne!(format.color, Color32::TRANSPARENT);
@@ -3489,13 +3497,17 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                         Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
                         _ => None,
                     }).expect("DOCX page raster");
-                    let neighbor_top = super::super::project(canvas, [0.25, 0.347, 0.3, 0.35]);
+                    let neighbor = super::super::project(canvas, next_ink);
+                    let ink = draft.visual_bounding_rect();
+                    assert!(ink.bottom() < neighbor.top(), "{phase}: draft reaches the next paragraph");
+                    assert!(clip.top() <= ink.top() && ink.bottom() <= clip.bottom(),
+                        "{phase}: the glyph or its decorations are clipped");
                     assert!(!output.shapes.iter().any(|entry| match &entry.shape {
                         Shape::Rect(rect) if rect.fill == backdrop => {
-                            rect.rect.intersect(entry.clip_rect).intersects(neighbor_top)
+                            rect.rect.intersect(entry.clip_rect).intersects(neighbor)
                         }
                         _ => false,
-                    }), "draft erase overlaps the next paragraph");
+                    }), "{phase}: draft erase overlaps the next paragraph");
                 }
             };
             let (output, command) = frame(&ctx, &mut editor, size, vec![Event::Text(typed.into())]);

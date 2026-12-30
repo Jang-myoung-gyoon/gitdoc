@@ -2956,8 +2956,16 @@ impl Editor {
                 Some((evidence, self.display_epoch, slot))
             });
             let localized = self.patched.contains(&object.target);
-            let (edit_box, ink_area, font_size) =
+            let (mut edit_box, ink_area, font_size) =
                 editing_rect(canvas, object, self.width, localized);
+            let blank_word_line = (docx && !rust_docx && !object.draft_covers_raster(Format::Word))
+                .then(|| BlankWordLine::new(canvas, edit_box, object, &self.objects));
+            if let Some(line) = blank_word_line {
+                // Leave room above the mapped caret for the font's ascent. The
+                // layouter below positions the actual glyph and decoration mesh.
+                edit_box.min.y = (line.center - font_size).max(line.top);
+                edit_box.max.y = edit_box.max.y.max(edit_box.min.y);
+            }
             let color = self
                 .pixels
                 .as_ref()
@@ -3154,6 +3162,9 @@ impl Editor {
                     &sizes,
                     &effects,
                 );
+                if let Some(line) = blank_word_line {
+                    return line.place(galley, edit_box.top());
+                }
                 if sizes.is_empty() {
                     let galley = object.place_lines(galley, value, canvas, edit_box.min, localized);
                     if hangul {
@@ -3182,7 +3193,10 @@ impl Editor {
                 .min
                 .y
                 .max(edit_box.top().min(ink_area.top()) - 4.0);
-            if !reflowing {
+            if let Some(line) = blank_word_line {
+                editor_visible.min.y = editor_visible.min.y.max(line.top);
+                editor_visible.max.y = line.bottom;
+            } else if !reflowing {
                 if self.format != Format::Slides || object.grow_text && object.target.cell.is_none() {
                     // Give paragraphs and autofitting text boxes room to grow during input.
                     for other in &self.objects {
@@ -3242,6 +3256,8 @@ impl Editor {
             });
             let min_height = if adding_line || reflowing && typing {
                 (editor_visible.bottom() - edit_box.top()).max(0.0)
+            } else if let Some(line) = blank_word_line {
+                (line.bottom - edit_box.top()).min(font_size * 2.0)
             } else {
                 0.0
             };
@@ -4096,6 +4112,65 @@ fn editing_rect(canvas: Rect, object: &Object, width: f32, localized: bool) -> (
     let editor = Rect::from_min_max(start, end);
     let erase = ink.unwrap_or(editor);
     (editor, erase.expand(1.5).intersect(canvas), size)
+}
+
+#[derive(Clone, Copy)]
+struct BlankWordLine {
+    center: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl BlankWordLine {
+    fn new(canvas: Rect, edit_box: Rect, object: &Object, objects: &[Object]) -> Self {
+        let center = object.word_rows.first().map_or_else(
+            || project(canvas, object.bounds).center().y,
+            |row| canvas.top() + row.1 * canvas.height(),
+        );
+        let mut top = canvas.top();
+        let mut bottom = canvas.bottom();
+        for other in objects {
+            let Some(ink) = other.ink.filter(|_| other.target != object.target) else {
+                continue;
+            };
+            let rect = project(canvas, ink);
+            if rect.left() < edit_box.right() && rect.right() > edit_box.left() {
+                // The caret box has a minimum widget height. Compare real page
+                // ink to the mapped insertion line instead of that box's bottom.
+                if rect.center().y < center {
+                    top = top.max(rect.bottom() + 1.0);
+                } else {
+                    bottom = bottom.min(rect.top() - 1.0);
+                }
+            }
+        }
+        let bottom = bottom.max(canvas.top());
+        let top = top.min(bottom);
+        Self {
+            center: center.clamp(top, bottom),
+            top,
+            bottom,
+        }
+    }
+
+    fn place(self, mut galley: std::sync::Arc<Galley>, origin: f32) -> std::sync::Arc<Galley> {
+        let ink = galley.mesh_bounds;
+        let line = galley.rows.first().map_or(galley.rect, |row| row.rect());
+        let anchor = if ink.is_positive() && galley.rows.len() == 1 { ink } else { line };
+        let mut offset = self.center - origin - anchor.center().y;
+        if ink.is_positive() {
+            let earliest = -ink.top();
+            let latest = self.bottom - origin - ink.bottom();
+            offset = offset.clamp(earliest, latest.max(earliest));
+        }
+        let galley_mut = std::sync::Arc::make_mut(&mut galley);
+        for row in &mut galley_mut.rows {
+            row.pos.y += offset;
+        }
+        galley_mut.rect.max.y = (galley_mut.rect.bottom() + offset).max(0.0);
+        galley_mut.mesh_bounds = ink.translate(vec2(0.0, offset));
+        galley
+    }
 }
 
 /// Multiplied over the page raster for a selection on unchanged text.
