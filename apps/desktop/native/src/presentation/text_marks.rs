@@ -1,4 +1,8 @@
-use super::{Command, Editor, Format, Object, PendingInput, Target, hangul_input_frame};
+use super::{
+    Command, Editor, Format, Object, PendingInput, Target, hangul_input_frame,
+    text_history::Snapshot, text_sizes,
+};
+use crate::editor_fonts::{Decorations, change_bounds};
 use eframe::egui::*;
 use serde_json::json;
 
@@ -13,6 +17,21 @@ pub(super) const OPERATIONS: [&str; 6] = [
 const LABELS: [&str; 6] = ["진하게", "기울임", "밑줄", "취소선", "위 첨자", "아래 첨자"];
 const SHORTCUTS: [&str; 3] = ["Ctrl/⌘+B", "Ctrl/⌘+I", "Ctrl/⌘+U"];
 const SCRIPT: u8 = 0b110000;
+const UNDERLINE: u8 = 1 << 2;
+const STRIKE: u8 = 1 << 3;
+
+fn source_index(index: usize, bounds: (usize, usize, usize)) -> usize {
+    let (first, old_end, new_end) = bounds;
+    if index < first {
+        index
+    } else if index >= new_end {
+        old_end + index - new_end
+    } else if first == old_end {
+        first.saturating_sub(1)
+    } else {
+        first
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Override {
@@ -74,6 +93,42 @@ impl Object {
             .text_marks
             .partition_point(|(first, _)| *first <= index);
         Some(self.text_marks.get(end.checked_sub(1)?)?.1)
+    }
+
+    pub(super) fn draft_decorations(&self, previous: &Snapshot, value: &str) -> Vec<Decorations> {
+        let reference_bounds = previous
+            .replacement
+            .and_then(|range| {
+                hangul_input_frame::matching_replacement(&self.font_reference, &previous.value, range)
+            })
+            .unwrap_or_else(|| change_bounds(&self.font_reference, &previous.value));
+        let mut marks = std::borrow::Cow::Borrowed(previous.marks.as_slice());
+        let input_bounds = (previous.value != value).then(|| {
+            // The layouter can receive the widget's new text before its marks are remapped.
+            let selection = previous.cursor.sorted_cursors().map(|cursor| cursor.index);
+            marks = std::borrow::Cow::Owned(text_sizes::remap(
+                &previous.value,
+                value,
+                &previous.marks,
+                Some(selection),
+                (previous.typing_marks != Override::default()).then_some(previous.typing_marks),
+            ));
+            hangul_input_frame::matching_replacement(&previous.value, value, selection)
+                .unwrap_or_else(|| change_bounds(&previous.value, value))
+        });
+        value
+            .chars()
+            .enumerate()
+            .map(|(index, _)| {
+                let prior = input_bounds.map_or(index, |bounds| source_index(index, bounds));
+                let inherited = self.marks_at(source_index(prior, reference_bounds)).unwrap_or_default();
+                let mask = marks.get(index).copied().flatten().unwrap_or_default().apply(inherited);
+                Decorations {
+                    underline: mask & UNDERLINE != 0,
+                    strike: mask & STRIKE != 0,
+                }
+            })
+            .collect()
     }
 
     fn range_marks(&self, first: usize, last: usize) -> Option<Summary> {
@@ -237,17 +292,7 @@ impl Editor {
         let bounds =
             (edit.value != edit.original).then(|| hangul_input_frame::replacement_bounds(edit));
         let at = |index: usize| {
-            let source = match bounds {
-                Some((_, old_end, new_end)) if index >= new_end => old_end + index - new_end,
-                Some((left, old_end, _)) if index >= left => {
-                    if old_end == left {
-                        left.saturating_sub(1)
-                    } else {
-                        left
-                    }
-                }
-                _ => index,
-            };
+            let source = bounds.map_or(index, |bounds| source_index(index, bounds));
             let inherited = object.marks_at(source)?;
             Some(
                 edit.marks
@@ -482,7 +527,6 @@ impl super::Text {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presentation::text_sizes;
     use serde_json::Value;
 
     #[test]

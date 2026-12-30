@@ -17,7 +17,7 @@ mod text_sizes;
 mod toolbar;
 mod workspace;
 
-use crate::editor_fonts::{Fonts, PreviewFont, Span, change_bounds, preview_spans};
+use crate::editor_fonts::{Decorations, Fonts, PreviewFont, Span, change_bounds, preview_spans};
 use crate::pages::PageImage;
 use eframe::egui::*;
 use serde_json::{Value, json};
@@ -2900,6 +2900,7 @@ impl Editor {
                     0,
                     None,
                     &[],
+                    &[],
                 );
                 let galley = object.place_lines(galley, text, canvas, area.min, true);
                 ui.painter().with_clip_rect(area.expand(2.0)).galley(
@@ -3054,7 +3055,10 @@ impl Editor {
                     }
                 });
             }
-            let before = (track_history || !edit.sizes.is_empty() || edit.typing_size.is_some()
+            let word_decorations = self.format == Format::Word && !rust_docx && !object.text_marks.is_empty();
+            let marked_draft = word_decorations && !edit.marks.is_empty();
+            let before = (track_history || word_decorations && edit.value != edit.original
+                || !edit.sizes.is_empty() || edit.typing_size.is_some()
                 || !edit.marks.is_empty() || edit.has_typing_marks()).then(|| edit.mark_snapshot(
                     TextEdit::load_state(&ctx, id)
                         .and_then(|state| state.cursor.char_range())
@@ -3107,12 +3111,21 @@ impl Editor {
                 let sizes = draft.map_or_else(Vec::new, |previous| {
                     text_sizes::remap(previous, value, last_sizes, draft_selection, typing_size)
                 });
-                let color = if !localized && preview.is_none() && sizes.is_empty() && value == original {
+                let color = if !localized && preview.is_none() && sizes.is_empty()
+                    && !marked_draft && value == original
+                {
                     Color32::TRANSPARENT
                 } else {
                     foreground
                 };
                 let prefix = raster_prefix(value);
+                // The PDF still contains the source runs. Paint the resolved
+                // character decorations in the live draft while it covers that raster.
+                let decorations = if word_decorations && color != Color32::TRANSPARENT {
+                    before.as_ref().map_or_else(Vec::new, |snapshot| object.draft_decorations(snapshot, value))
+                } else {
+                    Vec::new()
+                };
                 let galley = object.text_layout(
                     typefaces,
                     ui,
@@ -3125,6 +3138,7 @@ impl Editor {
                     prefix,
                     preview,
                     &sizes,
+                    &decorations,
                 );
                 if sizes.is_empty() {
                     let galley = object.place_lines(galley, value, canvas, edit_box.min, localized);
@@ -3179,7 +3193,8 @@ impl Editor {
             if native_input || hold_hangul_raster || rust_docx {
                 child.set_opacity(0.0);
             }
-            let raster_text_visible = !localized && preview.is_none() && !sized_draft && edit.value == edit.original;
+            let raster_text_visible = !localized && preview.is_none() && !sized_draft
+                && !marked_draft && edit.value == edit.original;
             let exact_geometry = raster_text_visible && !object.glyph_boxes.is_empty();
             // The canvas draws both kinds of caret so a mapped click restarts the blink.
             child.visuals_mut().text_cursor.stroke = Stroke::NONE;
@@ -3867,6 +3882,7 @@ impl Editor {
                     0,
                     None,
                     &[],
+                    &[],
                 );
                 let galley = object.place_lines(galley, &value, canvas, editor.min, localized);
                 Some(galley.cursor_from_pos(position - editor.min).index)
@@ -4338,6 +4354,7 @@ impl Object {
         raster_prefix: usize,
         preview: Option<(&str, &[Span])>,
         sizes: &[Option<u16>],
+        decorations: &[Decorations],
     ) -> std::sync::Arc<Galley> {
         let alignment = if aligned { self.align.as_slice() } else { &[] };
         let justify = !alignment.is_empty() && alignment.iter().all(|value| value == "justify");
@@ -4354,6 +4371,7 @@ impl Object {
             justify,
             raster_prefix,
             sizes,
+            decorations,
         );
         align_galley(galley, alignment, width)
     }

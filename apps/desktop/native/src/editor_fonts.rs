@@ -1,5 +1,5 @@
 use eframe::egui::{
-    Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Galley, Id, Ui, text,
+    Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Galley, Id, Stroke, Ui, text,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, env, fs, path::PathBuf, sync::Arc};
@@ -10,6 +10,12 @@ pub const PREVIEW_ALIAS: &str = "gitdoc-current-font-preview";
 
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Span(pub usize, pub String, pub f32, pub Option<[u8; 3]>);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Decorations {
+    pub underline: bool,
+    pub strike: bool,
+}
 
 struct Face {
     data: Arc<FontData>,
@@ -171,11 +177,12 @@ impl Fonts {
         justify: bool,
         raster_prefix: usize,
         sizes: &[Option<u16>],
+        decorations: &[Decorations],
     ) -> Arc<Galley> {
         let mut job = text::LayoutJob::default();
         job.wrap.max_width = width;
         job.justify = justify;
-        if spans.is_empty() && sizes.is_empty() {
+        if spans.is_empty() && sizes.is_empty() && decorations.is_empty() {
             job.append(input, 0.0, text::TextFormat::simple(fallback, color));
         } else {
             let families = ui.fonts(|fonts| fonts.families());
@@ -206,18 +213,30 @@ impl Fonts {
             if styles.is_empty() {
                 styles.push(text::TextFormat::simple(fallback, color));
             }
-            let indices = style_offsets(reference, input);
+            let indices = (!spans.is_empty()).then(|| style_offsets(reference, input));
             let style_at = |i| {
-                spans.partition_point(|span| span.0 <= indices(i)).saturating_sub(1)
+                let span = indices.as_ref().map_or(0, |index| {
+                    spans.partition_point(|span| span.0 <= index(i)).saturating_sub(1)
+                });
+                (span, i < raster_prefix, sizes.get(i).copied().flatten(),
+                    decorations.get(i).copied().unwrap_or_default())
             };
-            let style_at = |i| (style_at(i), i < raster_prefix, sizes.get(i).copied().flatten());
-            let mut append = |start, end, (index, raster, size): (usize, bool, Option<u16>)| {
+            let mut append = |start, end, (index, raster, size, effects): (usize, bool, Option<u16>, Decorations)| {
                 let mut format = styles[index].clone();
                 if let Some(points) = size {
                     format.font_id.size = (f32::from(points) * scale).clamp(4.0, 160.0);
                 }
                 if raster {
                     format.color = Color32::TRANSPARENT;
+                }
+                if format.color != Color32::TRANSPARENT && (effects.underline || effects.strike) {
+                    let stroke = Stroke::new((format.font_id.size / 16.0).max(1.0), format.color);
+                    if effects.underline {
+                        format.underline = stroke;
+                    }
+                    if effects.strike {
+                        format.strikethrough = stroke;
+                    }
                 }
                 job.append(&input[start..end], 0.0, format);
             };

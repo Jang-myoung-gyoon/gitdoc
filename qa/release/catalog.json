@@ -2580,6 +2580,7 @@
         "범위를 선택해 혼합 표시를 확인하고, 커서에서 크기를 지정한 뒤 다음 글자를 입력한다.",
         "진하게·기울임·밑줄·취소선의 켜짐·꺼짐·혼합과 다음 동작을 확인한다. 양방향 선택에서 버튼·단축키를 조작하고 선택과 나머지 서식을 대조한다.",
         "LibreOffice 미리보기를 사용하는 DOCX에서 혼합 범위에 취소선을 적용한 뒤 같은 범위에서 해제한다. 각 클릭 직후 미리보기 갱신을 기다리는 동안에도 리본과 접근성 값이 새 상태를 표시하고 선택과 주변 서식이 유지되는지 확인한다.",
+        "PDF 기반 DOCX 편집에서 네 서식이 켜진 빈 문단의 진하게만 해제하고 q를 입력한다. 입력 직후와 다시 실행 직후의 편집 화면, 저장 후 재열기 화면에서 q의 밑줄과 취소선을 확인한다. 서식 경계에서 취소선만 해제하고 같은 숫자가 연속되도록 입력한 뒤 새 숫자와 양옆 글자의 밑줄·취소선을 대조한다.",
         "macOS에서 네 서식이 모두 적용된 범위, 모두 꺼진 범위와 혼합 범위를 각각 선택한다. 네 버튼 각각의 AXValue가 적용 1, 꺼짐 0, 혼합 2인지 확인한다. 불리언으로 보고된 적용과 꺼짐은 각각 1과 0으로 해석한다.",
         "접근성이 활성화된 HWP·HWPX에서 본문을 클릭한 뒤 서식 경계를 역방향으로 드래그한다. 누름·이동·놓음에 접근성 포커스가 트리 안에 있고, 놓은 직후 본문 포커스와 역방향 선택 및 네 토글의 혼합 표시가 유지되는지 확인한다.",
         "커서에서 토글을 바꾸고 일반 입력과 한글 IME로 새 글자를 입력해 입력 서식을 확인한다. HWP·HWPX에서 취소선 버튼을 눌러 해제한 직후 대기 없이 숫자를 입력한다. 저장하고 다시 열어 그 숫자만 선택했을 때 숫자는 한 번만 들어가 있고 취소선은 꺼져 있으며, 숫자의 나머지 서식과 주변 글자 서식은 유지되는지 확인한다.",
@@ -2594,6 +2595,7 @@
       "source_evidence": [
         "apps/desktop/native/src/presentation/caret_format.rs",
         "apps/desktop/native/src/presentation/text_marks.rs",
+        "apps/desktop/native/src/editor_fonts.rs",
         "apps/desktop/native/src/presentation/toolbar.rs",
         "apps/desktop/native/src/presentation/hangul_ribbon.rs",
         "apps/desktop/native/vendor/accesskit_macos/src/node.rs",
