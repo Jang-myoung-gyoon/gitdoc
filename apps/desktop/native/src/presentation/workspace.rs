@@ -3421,22 +3421,32 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
     fn docx_pdf_draft_keeps_untoggled_decorations_through_input_and_history() {
         let size = vec2(1080.0, 820.0);
         for (source, caret, marks, button, typed, value, override_bit, expected) in [
-            ("", 0, json!([[0, 15]]), "B", "q", "q", 1, vec![(true, true)]),
+            ("", 0, json!([[0, 15]]), "B", "q", "q", 1, vec![(true, true, true)]),
             ("A9나", 1, json!([[0, 15], [1, 0], [2, 12]]), "S", "9", "A99나", 8,
-                vec![(true, true), (true, false), (false, false), (true, true)]),
+                vec![(true, true, true), (true, true, false), (false, false, false), (false, true, true)]),
+            ("A9나", 1, json!([[0, 15], [1, 0], [2, 12]]), "I", "9", "A99나", 2,
+                vec![(true, true, true), (false, true, true), (false, false, false), (false, true, true)]),
         ] {
             let ctx = Context::default();
             let mut editor = fixture(Format::Word, &ctx);
             editor.extension = "DOCX".into();
+            let backdrop = Color32::from_rgb(246, 243, 239);
+            editor.pixels = Some(std::sync::Arc::new(ColorImage::filled([16, 16], backdrop)));
+            let texture = editor.image.as_ref().unwrap().id();
             editor.objects[0] = Object::read(&json!({
                 "id": 1, "box": [0.2, 0.25, 0.8, 0.35], "text": source, "text_marks": marks,
+                "blank_caret": source.is_empty(),
             })).unwrap();
+            editor.objects.push(Object::read(&json!({
+                "id": 2, "text": "가A나B다C", "box": [0.2, 0.347, 0.8, 0.38],
+                "ink": [0.2, 0.347, 0.4, 0.38],
+            })).unwrap());
             editor.start_text(editor.objects[0].target, Some(caret));
             frame(&ctx, &mut editor, size, vec![]);
             assert!(press_control(&ctx, &mut editor, size, button).is_none());
             assert!(editor.text_edit().is_none());
 
-            let assert_decorations = |output: &FullOutput| {
+            let assert_preview = |output: &FullOutput| {
                 let galley = output.shapes.iter().find_map(|entry| match &entry.shape {
                     Shape::Text(shape) if shape.galley.job.text == value => Some(&shape.galley),
                     _ => None,
@@ -3444,22 +3454,40 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
                 let rendered: Vec<_> = galley.job.sections.iter().flat_map(|section| {
                     let format = &section.format;
                     assert_ne!(format.color, Color32::TRANSPARENT);
-                    let decoration = (format.underline != Stroke::NONE, format.strikethrough != Stroke::NONE);
-                    galley.job.text[section.byte_range.clone()].chars().map(move |_| decoration)
+                    let effects = (format.italics, format.underline != Stroke::NONE, format.strikethrough != Stroke::NONE);
+                    galley.job.text[section.byte_range.clone()].chars().map(move |_| effects)
                 }).collect();
                 assert_eq!(rendered, expected);
                 assert!(galley.rows.iter().any(|row| {
                     row.visuals.mesh.vertices.len() > row.visuals.glyph_vertex_range.end
                 }));
+                if source.is_empty() {
+                    let row = &galley.rows[0];
+                    let first = row.glyphs[0].first_vertex as usize;
+                    let vertices = &row.visuals.mesh.vertices[first..first + 4];
+                    assert!(vertices[0].pos.x > vertices[2].pos.x, "q must be visibly slanted");
+
+                    let canvas = output.shapes.iter().find_map(|entry| match &entry.shape {
+                        Shape::Mesh(mesh) if mesh.texture_id == texture => Some(page_rect(mesh)),
+                        _ => None,
+                    }).expect("DOCX page raster");
+                    let neighbor_top = super::super::project(canvas, [0.25, 0.347, 0.3, 0.35]);
+                    assert!(!output.shapes.iter().any(|entry| match &entry.shape {
+                        Shape::Rect(rect) if rect.fill == backdrop => {
+                            rect.rect.intersect(entry.clip_rect).intersects(neighbor_top)
+                        }
+                        _ => false,
+                    }), "draft erase overlaps the next paragraph");
+                }
             };
             let (output, command) = frame(&ctx, &mut editor, size, vec![Event::Text(typed.into())]);
             assert!(command.is_none());
-            assert_decorations(&output);
+            assert_preview(&output);
             let request = editor.text_edit().unwrap();
             assert_eq!(request["text"], value);
             assert_eq!(request["marks"], json!([[caret, caret + 1, override_bit, 0]]));
             assert_eq!(request["word_replacement"], json!([caret, caret]));
-            assert_decorations(&frame(&ctx, &mut editor, size, vec![]).0);
+            assert_preview(&frame(&ctx, &mut editor, size, vec![]).0);
 
             let history = |modifiers| Event::Key {
                 key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers,
@@ -3469,7 +3497,7 @@ assert len(sizes) == 2 and 'alpha' in sizes.values(), dict(sizes)
             assert_eq!(editor.selection(&ctx), Some([caret, caret]));
             let (redo, _) = frame(&ctx, &mut editor, size, vec![history(Modifiers::COMMAND | Modifiers::SHIFT)]);
             assert_eq!(editor.text_edit().unwrap()["marks"], request["marks"]);
-            assert_decorations(&redo);
+            assert_preview(&redo);
         }
     }
 

@@ -17,7 +17,7 @@ mod text_sizes;
 mod toolbar;
 mod workspace;
 
-use crate::editor_fonts::{Decorations, Fonts, PreviewFont, Span, change_bounds, preview_spans};
+use crate::editor_fonts::{Fonts, PreviewFont, RunEffects, Span, change_bounds, preview_spans};
 use crate::pages::PageImage;
 use eframe::egui::*;
 use serde_json::{Value, json};
@@ -2887,7 +2887,9 @@ impl Editor {
                 }
                 let (area, ink, size) = editing_rect(canvas, object, self.width, true);
                 let background = backdrop(pixels, canvas, ink);
-                ui.painter().rect_filled(ink, 0.0, background);
+                if object.draft_covers_raster(self.format) {
+                    ui.painter().rect_filled(ink, 0.0, background);
+                }
                 let galley = object.text_layout(
                     &self.typefaces,
                     ui,
@@ -3055,9 +3057,9 @@ impl Editor {
                     }
                 });
             }
-            let word_decorations = self.format == Format::Word && !rust_docx && !object.text_marks.is_empty();
-            let marked_draft = word_decorations && !edit.marks.is_empty();
-            let before = (track_history || word_decorations && edit.value != edit.original
+            let word_run_effects = self.format == Format::Word && !rust_docx && !object.text_marks.is_empty();
+            let marked_draft = word_run_effects && !edit.marks.is_empty();
+            let before = (track_history || word_run_effects && edit.value != edit.original
                 || !edit.sizes.is_empty() || edit.typing_size.is_some()
                 || !edit.marks.is_empty() || edit.has_typing_marks()).then(|| edit.mark_snapshot(
                     TextEdit::load_state(&ctx, id)
@@ -3119,10 +3121,9 @@ impl Editor {
                     foreground
                 };
                 let prefix = raster_prefix(value);
-                // The PDF still contains the source runs. Paint the resolved
-                // character decorations in the live draft while it covers that raster.
-                let decorations = if word_decorations && color != Color32::TRANSPARENT {
-                    before.as_ref().map_or_else(Vec::new, |snapshot| object.draft_decorations(snapshot, value))
+                // The PDF still contains the source runs. Paint the resolved effects in the draft.
+                let effects = if word_run_effects && color != Color32::TRANSPARENT {
+                    before.as_ref().map_or_else(Vec::new, |snapshot| object.draft_run_effects(snapshot, value))
                 } else {
                     Vec::new()
                 };
@@ -3138,7 +3139,7 @@ impl Editor {
                     prefix,
                     preview,
                     &sizes,
-                    &decorations,
+                    &effects,
                 );
                 if sizes.is_empty() {
                     let galley = object.place_lines(galley, value, canvas, edit_box.min, localized);
@@ -3667,7 +3668,7 @@ impl Editor {
                         paint_paragraph_mark(&painter, rect.right_center(), symbol);
                     }
                 }
-                if localized || preview.is_some() || edit.changed() {
+                if object.draft_covers_raster(self.format) && (localized || preview.is_some() || edit.changed()) {
                     let mut erase = ink_area;
                     if edit.value == edit.original && let Some((_, top, _)) = protected_size_prefix {
                         erase.min.y = erase.min.y.max(top);
@@ -4115,6 +4116,12 @@ fn contrast(color: Color32) -> Color32 {
 }
 
 impl Object {
+    fn draft_covers_raster(&self, format: Format) -> bool {
+        // A blank Word paragraph has a caret box but no mapped ink. Its box
+        // can overlap the next paragraph, whose pixels belong to the page raster.
+        format != Format::Word || !self.blank_caret || self.ink.is_some()
+    }
+
     fn size_line_boundary(&self, canvas: Rect, first: usize) -> Option<(usize, f32, f32)> {
         let line = self.baselines.partition_point(|mark| mark.0 <= first);
         if line < 2 {
@@ -4354,7 +4361,7 @@ impl Object {
         raster_prefix: usize,
         preview: Option<(&str, &[Span])>,
         sizes: &[Option<u16>],
-        decorations: &[Decorations],
+        effects: &[RunEffects],
     ) -> std::sync::Arc<Galley> {
         let alignment = if aligned { self.align.as_slice() } else { &[] };
         let justify = !alignment.is_empty() && alignment.iter().all(|value| value == "justify");
@@ -4371,7 +4378,7 @@ impl Object {
             justify,
             raster_prefix,
             sizes,
-            decorations,
+            effects,
         );
         align_galley(galley, alignment, width)
     }

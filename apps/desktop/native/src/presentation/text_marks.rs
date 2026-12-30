@@ -2,7 +2,7 @@ use super::{
     Command, Editor, Format, Object, PendingInput, Target, hangul_input_frame,
     text_history::Snapshot, text_sizes,
 };
-use crate::editor_fonts::{Decorations, change_bounds};
+use crate::editor_fonts::{RunEffects, change_bounds};
 use eframe::egui::*;
 use serde_json::json;
 
@@ -17,6 +17,7 @@ pub(super) const OPERATIONS: [&str; 6] = [
 const LABELS: [&str; 6] = ["진하게", "기울임", "밑줄", "취소선", "위 첨자", "아래 첨자"];
 const SHORTCUTS: [&str; 3] = ["Ctrl/⌘+B", "Ctrl/⌘+I", "Ctrl/⌘+U"];
 const SCRIPT: u8 = 0b110000;
+const ITALIC: u8 = 1 << 1;
 const UNDERLINE: u8 = 1 << 2;
 const STRIKE: u8 = 1 << 3;
 
@@ -95,7 +96,7 @@ impl Object {
         Some(self.text_marks.get(end.checked_sub(1)?)?.1)
     }
 
-    pub(super) fn draft_decorations(&self, previous: &Snapshot, value: &str) -> Vec<Decorations> {
+    pub(super) fn draft_run_effects(&self, previous: &Snapshot, value: &str) -> Vec<RunEffects> {
         let reference_bounds = previous
             .replacement
             .and_then(|range| {
@@ -122,8 +123,10 @@ impl Object {
             .map(|(index, _)| {
                 let prior = input_bounds.map_or(index, |bounds| source_index(index, bounds));
                 let inherited = self.marks_at(source_index(prior, reference_bounds)).unwrap_or_default();
-                let mask = marks.get(index).copied().flatten().unwrap_or_default().apply(inherited);
-                Decorations {
+                let style = marks.get(index).copied().flatten().unwrap_or_default();
+                let mask = style.apply(inherited);
+                RunEffects {
+                    italic: ((inherited | style.mask) & ITALIC != 0).then_some(mask & ITALIC != 0),
                     underline: mask & UNDERLINE != 0,
                     strike: mask & STRIKE != 0,
                 }
