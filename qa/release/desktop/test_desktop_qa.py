@@ -1142,7 +1142,8 @@ class ControllerTest(unittest.TestCase):
                 raise run.StartupFocusBlocked("Timed out waiting for foreground")
             yield SyntheticDesktop()
             if name == "first-launch":
-                shots = ("02-blank-docx.png", "03-save-dialog.png", "04-saved-version.png")
+                shots = ("02-blank-docx.png", "03-marker-selection.png", "03-bold-applied.png",
+                         "03-bold-removed.png", "03-save-dialog.png", "04-saved-version.png")
             else:
                 shots = () if failure == "missing screenshot" else ("05-reopened-docx.png",)
             for shot in shots:
@@ -1196,7 +1197,16 @@ backup.assert_called_once_with(Path(context["database"]).resolve(), destination)
         self.context("macos")
         stages, case = self.run_controller()
         self.assertEqual((stages, case["status"], case["failure_kind"]), (["first-launch", "reopen"], "pass", None))
-        self.assertEqual(len(case["evidence"]), 5)
+        self.assertEqual([entry["path"] for entry in case["evidence"]], [
+            "desktop-driver/actions.log",
+            "desktop-driver/02-blank-docx.png",
+            "desktop-driver/03-marker-selection.png",
+            "desktop-driver/03-bold-applied.png",
+            "desktop-driver/03-bold-removed.png",
+            "desktop-driver/03-save-dialog.png",
+            "desktop-driver/04-saved-version.png",
+            "desktop-driver/05-reopened-docx.png",
+        ])
         self.assert_web_consumes_handoff()
 
     def test_macos_startup_timeout_retries_only_reopen_and_preserves_handoff(self):
