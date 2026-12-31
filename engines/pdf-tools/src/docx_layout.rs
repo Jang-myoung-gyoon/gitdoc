@@ -21,6 +21,8 @@ use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 use ttf_parser::{GlyphId, OutlineBuilder};
 use unicode_linebreak::linebreaks;
 
+pub(crate) mod sheet;
+
 const SCALE: f32 = 2.0;
 const UNSUPPORTED: &str = "DOCX body exceeds the supported layout range";
 const TEXT_MARKER_HEIGHT: i64 = 4000;

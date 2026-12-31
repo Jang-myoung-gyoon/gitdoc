@@ -1,6 +1,7 @@
 # gitdoc-pdf
 
 `src/main.rs` dispatches PDF page edits, and `src/docx_layout.rs` renders DOCX layout frames.
+`src/docx_layout/sheet.rs` uses the same shaping and PDF writer for CSV and TSV print pages.
 `apps/desktop/native/Cargo.toml` builds this binary target with its locked dependencies:
 
 ```sh

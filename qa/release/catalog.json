@@ -1995,9 +1995,10 @@
         "기존 대상으로 저장 시도",
         "웹 문서 뷰어의 더보기에서 미리보기 PDF를 열어 내려받고 같은 버전의 MCP PDF와 바이트 대조",
         "실패하는 soffice 센티널을 두고 DOCM PDF를 같은 본문의 DOCX PDF와 쪽별 픽셀로 대조하고, 본문 수정 후 DOCM으로 저장·재열기",
-        "DOCX PDF를 PDFium과 Poppler 기본·레이아웃 모드로 열어 쪽별 줄과 글자 순서를 대조"
+        "DOCX PDF를 PDFium과 Poppler 기본·레이아웃 모드로 열어 쪽별 줄과 글자 순서를 대조",
+        "LibreOffice를 찾을 수 없는 상태에서 인용된 구분자·따옴표·필드 내부 줄바꿈·빈 마지막 필드·한글·선행 0이 있는 CSV·TSV를 데스크톱·웹·MCP에서 PDF로 내보내고, 쪽보다 넓은 열이 있는 CSV의 명시 실패 확인"
       ],
-      "expected_target": "원본 바이트와 PDF/호환 형식 확인 및 덮어쓰기 정책 준수. DOCX PDF의 쪽별 줄과 글자 순서는 원문과 일치. DOCM PDF의 픽셀은 DOCX와 같고 LibreOffice 호출 0회",
+      "expected_target": "원본 바이트와 PDF/호환 형식 확인 및 덮어쓰기 정책 준수. DOCX PDF의 쪽별 줄과 글자 순서는 원문과 일치. DOCM PDF의 픽셀은 DOCX와 같고 LibreOffice 호출 0회. CSV·TSV PDF는 진입점마다 같은 바이트이고 열 시작 위치와 행 순서가 유지되며 LibreOffice 탐색·호출 0회",
       "expected_unchanged_neighbor": "기존 출력과 원본 이력, DOCM의 VBA·VBA 서명 파트 바이트",
       "evidence": [
         "조작 전후 로그 또는 화면",
@@ -2007,7 +2008,10 @@
       "source_evidence": [
         "desktop/exporting.py",
         "preview.py",
+        "desktop/sheet_layout.py",
+        "engines/pdf-tools/src/docx_layout/sheet.rs",
         "tests/test_docx_rust_layout.py",
+        "tests/test_sheet_rust_layout.py",
         "tests/test_browser_workspace.py",
         "src/gitdoc/entrypoints/web/templates/viewer.html",
         "src/gitdoc/entrypoints/desktop_bridge/server.py#OPERATIONS:save",

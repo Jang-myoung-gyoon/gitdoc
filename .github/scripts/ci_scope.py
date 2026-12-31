@@ -41,6 +41,7 @@ AREA_PATHS = {
     "desktop": ("apps/desktop/*",),
     "native_pdf": ("apps/desktop/native/Cargo.*", "apps/desktop/native/build.rs",
                    "engines/pdf-tools/*", "apps/desktop/native/src/pdf*.rs", "desktop/docx_layout.py",
+                   "desktop/sheet_layout.py", "delimited.py", "tests/test_sheet_rust_layout.py",
                    "pdf_*.py", "tests/test_mcp_document_tools.py", "tests/test_docx_rust_layout.py",
                    "tests/test_paged_editor_rendering.py"),
     "pdf": ("pdf_*.py", "tests/test_pdf_*.py", "tests/test_page_*.py",

@@ -101,13 +101,26 @@ W2의 DOCX 작업은 #170의 조판 모델을 재사용해 제한된 자간 확�
 | 같은 용도 | DOC·ODT | LibreOffice | 조판 모델 입력 어댑터와 기준기 대조가 필요 |
 | 편집 캔버스 | DOC·DOCM | LibreOffice | DOCM은 편집 블록 번호와 빈 문단·줄바꿈 편집 규칙이 DOCX와 달라 좌표 연결이 필요. DOC은 DOCX 왕복 변환에 의존 |
 | 같은 용도 | PPT·PPTX·PPTM·ODP | LibreOffice. PPT·ODP의 텍스트 보기는 직접 읽기 | 활성 슬라이드 파일럿(`DOCVERS_PPTX_NATIVE_SLIDE=1`)에 마스터 상속·그림·표와 전체 덱 출력이 없음 |
-| 같은 용도 | XLS·XLSX·XLSM·ODS·CSV·TSV의 인쇄 배치 | LibreOffice. 셀 보기는 ODS를 빼고 직접 읽기 | 열 너비·병합·숨김·쪽 나눔·차트를 그리는 시트 조판이 없음 |
+| 저장 버전 미리보기·인쇄·PDF(데스크톱·웹·CLI·MCP) | CSV·TSV | Rust, 공통 미리보기 경로에 연결. [배치 규칙과 폴백](#csvtsv-인쇄-배치) | 쪽보다 큰 행·열, 한도를 넘는 표, 지원 범위 밖의 문자 |
+| 같은 용도 | XLS·XLSX·XLSM·ODS의 인쇄 배치 | LibreOffice. 셀 보기는 ODS를 빼고 직접 읽기 | 저장된 열 너비·병합·숨김·서식·쪽 나눔·차트를 읽는 시트 조판이 없음. CSV·TSV의 쪽 나눔을 재사용할 수 있음 |
 | ODS 셀 보기 | ODS | LibreOffice, `GITDOC_ODS_DIRECT_READ=1`이면 단순 시트를 직접 읽기 | 설치본 열기→보기 검증과 서식·수식 |
 | 호환 변환과 레거시 편집 저장 | DOC·ODT·PPT·ODP·XLS·ODS와 OOXML 상호 변환 | LibreOffice | 형식·방향별 직렬화기가 없음. 매크로·서명 문서는 [convert_for_edit](../src/gitdoc/adapters/documents/conversion.py)에서 계속 거부 |
 
 Writer 나머지, Impress, Calc는 각각 별도 구현 단위로 남아 있다. 이 문서의 LibreOffice 런타임 제거 판정은 계속 **보류**다.
 
 이관 이후 웹과 데스크톱의 공통 PDF 요청은 [preview_version](../src/gitdoc/entrypoints/formats.py#L12), 호환 내보내기는 [export_version](../src/gitdoc/entrypoints/formats.py#L26), 형식별 변환은 [convert_format](../src/gitdoc/adapters/documents/conversion.py#L57)에서 이어진다. CSV·TSV의 내보내기 선택지는 각 원본과 PDF다. DOCM·PPTM·XLSM 역시 원본과 PDF를 선택할 수 있다. 인쇄·PDF 내보내기의 Writer 공통 변환, Impress 전체 덱 출력과 원래 형식 왕복, Calc 통합문서 인쇄와 원래 형식 왕복은 각각 후속 검증이 필요하다. [형식·방향 표](../src/gitdoc/domain/formats.py#L32)
+
+### CSV·TSV 인쇄 배치
+
+후보 `bb8b32b56d4be1c410849e15459b97b18ff3acd3`의 VM 기준 검사에서 LibreOffice를 찾을 수 없을 때 합성 CSV 미리보기가 첫 요청과 재요청 모두 실패했다. 이제 [표 입력](../desktop/sheet_layout.py)과 [Rust 시트 조판](../engines/pdf-tools/src/docx_layout/sheet.rs)이 PDF를 만든다. 기존 `preview_path` 안에서 선택하므로 데스크톱·웹·CLI·MCP가 같은 결과와 캐시를 쓴다. 이미 저장된 LibreOffice PDF 캐시는 그대로 쓴다.
+
+- 기존 변환은 모든 필드를 텍스트로 가져왔다. Rust 경로도 선행 0과 수식 모양의 문자열을 원문 그대로 왼쪽 정렬한다.
+- 용지는 A4, 여백은 2cm, 글자는 10pt다. 머리글·바닥글 자리를 0.75cm씩 비운다. 행 높이는 12.8pt 이상, 열 너비는 가장 긴 줄에 맞추고 빈 열은 64pt다. 아래 방향으로 쪽을 넘긴 뒤 오른쪽 열로 이동하며 글자가 없는 쪽은 건너뛴다.
+- 글꼴은 Liberation Sans와 글꼴 대체 규칙, 설치된 산세리프, 한글 산세리프, 번들 나눔명조 순으로 글자마다 고른다.
+- 변환용 임시 파일 이름인 `document` 머리글은 넣지 않는다. 바닥글에는 쪽 번호만 표시한다.
+- 25,000셀 또는 500,000자를 넘는 표, 한 쪽보다 큰 행·열, 탭·결합 문자·오른쪽에서 왼쪽으로 쓰는 글자, 글꼴에 없는 글자는 기존 변환기로 넘긴다. 변환기도 없으면 오류를 표시하고 원본은 바꾸지 않는다. 폴백은 `sheet_reader_fallback` 계측에 남는다.
+
+위 수치는 Calc 기본 쪽 양식을 바탕으로 정한 값이며 고정 버전 LibreOffice의 출력과 아직 대조하지 않았다. 쪽 수·셀 위치·픽셀 비교, macOS·Windows 설치본 실행, 냉간·재실행 시간은 미실행이다. 회귀 검사는 [test_sheet_rust_layout.py](../tests/test_sheet_rust_layout.py)에 있다.
 
 ## 공통 엔진 연결과 제거 판정
 

@@ -364,6 +364,19 @@ jobs:
           python -B -m qa.engine_contracts.product_tests --evidence "$evidence/canvas-engine-audit.json" \
             -- discover -s tests -p test_paged_editor_rendering.py \
             -k test_rust_word_format_preserves_other_page_and_persists -v 2>&1 | tee "$evidence/canvas.log"
+      - name: Verify native CSV and TSV print pages
+        if: needs.scope.outputs.native_pdf == 'true'
+        env:
+          DOCVERS_DOCX_LAYOUT: ${{ github.workspace }}/apps/desktop/native/target/debug/gitdoc-pdf
+        run: |
+          set -o pipefail
+          evidence="$DOCVERS_QA_ARTIFACTS/sheet-rust"
+          test -x "$DOCVERS_DOCX_LAYOUT"
+          mkdir -p "$evidence"
+          export DOCVERS_DB="$evidence/unused.sqlite3"
+          export GITDOC_SHEET_RUST_EVIDENCE="$evidence"
+          python -B -m qa.engine_contracts.product_tests --evidence "$evidence/engine-audit.json" \
+            -- discover -s tests -p test_sheet_rust_layout.py -v 2>&1 | tee "$evidence/tests.log"
       - name: Upload desktop pixel evidence
         if: ${{ always() && env.DOCVERS_QA_ARTIFACTS != '' }}
         uses: actions/upload-artifact@v4

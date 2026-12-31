@@ -150,7 +150,7 @@ In the browser, select text on a rendered page, navigate to a text change, or cl
 | PPT (unencrypted PowerPoint 97–2003) | In the desktop app, read slide text, display order, and hidden state directly without LibreOffice. Comparisons match slides by slide ID, so a moved or hidden slide still lines up with itself. Other PPT files use the LibreOffice path above. |
 | ODP with text-only slides | In the desktop app, read slide text, stored order, and hidden state directly without LibreOffice. Hidden slides are marked in the comparison. Slides with tables, embedded objects, macros, or signatures use LibreOffice conversion. |
 | XLS, XLSX, XLSM, ODS | Compare cell values, merges, and some formatting by sheet and address. Print-layout preview is also available. |
-| CSV, TSV | View and compare literal cell values. Compare by row number or by a shared unique header selected in the desktop app or passed as `--row-key`. |
+| CSV, TSV | View and compare literal cell values. Compare by row number or by a shared unique header selected in the desktop app or passed as `--row-key`. The bundled Rust layout produces A4 pages for the print layout and PDF export without LibreOffice. Tables with a row or column larger than a page, more than 25,000 cells or 500,000 characters, right-to-left text, or combining marks use LibreOffice. |
 
 The paged reader compares text across PDF, Word, Hangul, and ODT previews in document order when the text is available. It highlights changed text and supported formatting on each version where the change occurs. Existing text that wraps or moves to another line or page stays out of the change list. Graphic changes use the raster comparison. Eligible DOCX comparisons use the same Rust body layout in the desktop and browser readers.
 

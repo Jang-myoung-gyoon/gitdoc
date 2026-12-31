@@ -22,7 +22,7 @@ from pypdfium2 import PdfDocument, PdfiumError, raw
 import render_trace
 from delimited import SEPARATORS, normalized_table
 from font_policy import font_directories, font_environment, generic_fallback, office_replacements, policy_key
-from gitdoc.adapters.documents.docx_worker import docx_layout_worker, render_docx_layout
+from gitdoc.adapters.documents.docx_worker import docx_layout_worker, render_docx_layout, render_sheet_layout
 from gitdoc.adapters.documents.external_tools import (
     BUNDLED_BIN, CONVERTER_TIMEOUT, MACOS_CONVERTER_SANDBOX, MACOS_OFFICE_BIND, MAX_PREVIEW, WORKERS,
     PreviewError, converter_args, executable, macos_office_socket, office_profile, run_converter, run_office_converter,
@@ -366,11 +366,32 @@ def render_converted_source(extension, content, destination, *, hangul_editor, w
         convert(source, destination, extension, hangul_editor=hangul_editor)
 
 
+def compose_delimited(extension, content, destination):
+    """Lay out a CSV or TSV table in Rust. False leaves the file to the existing converter."""
+    worker = docx_layout_worker()
+    if worker is None:
+        return False
+    from desktop import sheet_layout
+    try:
+        render_sheet_layout(worker, sheet_layout.model(extension, content), destination, extension)
+        read_page_dimensions(destination)
+        return True
+    except (ValueError, PreviewError, OSError, subprocess.SubprocessError) as error:
+        destination.unlink(missing_ok=True)
+        render_trace.record("sheet_reader_fallback", 0, extension=extension, error=type(error).__name__)
+        return False
+
+
+def render_spreadsheet_source(extension, content, destination, *, hangul_editor, writer):
+    if extension not in DELIMITED_EXTENSIONS or not compose_delimited(extension, content, destination):
+        render_converted_source(extension, content, destination, hangul_editor=hangul_editor, writer=writer)
+
+
 PREVIEW_RENDERERS = {
     "word": render_converted_source,
     "hangul": render_converted_source,
     "presentation": render_converted_source,
-    "spreadsheet": render_converted_source,
+    "spreadsheet": render_spreadsheet_source,
     "pdf": render_pdf_source,
     "odf": render_converted_source,
 }
