@@ -16,7 +16,9 @@ import docvers
 from blank_documents import blank_bytes
 from desktop import bridge, legacy_word_text
 from desktop.exporting import convert_format
-from desktop.legacy_word import WordStructure, grid_signature, signed_grid_spacing
+from desktop.legacy_word import (
+    WordStructure, doc_streams, grid_signature, restore_section_grid, section_grids, signed_grid_spacing,
+)
 from desktop.paged_editor import PagedEditor
 from editing import WORD, XML_SPACE, editable_office_blocks, office_blocks, open_package, parse_part, rewrite_package
 from preview import BUNDLED_BIN, executable, office_profile, run_office_converter
@@ -203,6 +205,25 @@ class LegacyWordTextChecks:
             self.assertEqual(set(root.xpath("w:body/w:p[1]/w:r/w:rPr/w:sz/@w:val", namespaces=NS)), {"28"})
             _, _, _, _, _, para, runs = next(office_blocks(saved, "docx"))
             self.assertFalse(legacy_word_text.mark_spans(*legacy_word_text.style_catalog(saved), para, runs)[-1][1] & 2)
+
+    def test_drifted_section_grid_is_restored_without_other_byte_changes(self):
+        with open_package(fixture()) as package:
+            root = parse_part(package, "word/document.xml")
+            section = root.find(f"{W}body/{W}sectPr")
+            grid = section.find(W + "docGrid")
+            if grid is None:
+                grid = etree.SubElement(section, W + "docGrid")
+            grid.attrib.update({W + "type": "default", W + "linePitch": "200", W + "charSpace": "-4097"})
+            binary = convert_format("docx", "doc", rewrite_package(package, {"word/document.xml": root}))
+        output = io.BytesIO(binary)
+        with olefile.OleFileIO(output, write_mode=True) as container:
+            word, table = doc_streams(container)
+            drifted = bytearray(word)
+            offset, size = section_grids(word, table)[-1][0x7030]
+            drifted[offset:offset + size] = (-4302).to_bytes(4, "little", signed=True)
+            container.write_stream("WordDocument", bytes(drifted))
+        self.assertNotEqual(output.getvalue(), binary)
+        self.assertEqual(restore_section_grid(binary, output.getvalue()), binary)
 
     def test_case_conversion_updates_the_selection_and_preserves_runs_in_doc(self):
         self.start_bridge(convert_format("docx", "doc", fixture(case_sample=True)))
@@ -520,6 +541,30 @@ class LegacyWordPackageTests(unittest.TestCase):
             self.assertEqual([section.find(W + "docGrid").get(W + "charSpace")
                               for section in document.sections()], ["-4097", "6144"])
             self.assertIsNone(signed_grid_spacing(document))
+
+    def test_section_grid_operands_are_located_in_each_binary_section(self):
+        def sprm(code, operand):
+            return code.to_bytes(2, "little") + operand
+
+        spacing = (-4097).to_bytes(4, "little", signed=True)
+        grid = (sprm(0x5032, b"\1\0") + sprm(0xD202, b"\3abc") + sprm(0x3009, b"\2")
+                + sprm(0x9031, b"\xc8\0") + sprm(0x7030, spacing))
+        word = bytearray(0x200)
+        first = len(word)
+        word += len(grid).to_bytes(2, "little") + grid
+        table = b"pad!" + b"".join(cp.to_bytes(4, "little") for cp in (0, 10, 20))
+        for sepx in (first, 0xFFFFFFFF):
+            table += bytes(2) + sepx.to_bytes(4, "little") + bytes(6)
+        word[0xCA:0xCE] = (4).to_bytes(4, "little")
+        word[0xCE:0xD2] = (len(table) - 4).to_bytes(4, "little")
+        located = section_grids(bytes(word), table)
+        self.assertEqual([{code: bytes(word[offset:offset + size]) for code, (offset, size) in section.items()}
+                          for section in located],
+                         [{0x5032: b"\1\0", 0x9031: b"\xc8\0", 0x7030: spacing}, {}])
+        with self.assertRaisesRegex(ValueError, "구역 정보"):
+            section_grids(bytes(word[:-1]), table)
+        with self.assertRaisesRegex(ValueError, "구역 정보"):
+            section_grids(bytes(word), table[:-1])
 
     def test_character_mark_toggle_uses_selected_runs_and_leaves_neighbors(self):
         data = fixture()

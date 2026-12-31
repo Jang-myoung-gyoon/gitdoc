@@ -27,6 +27,9 @@ TYPES = "[Content_Types].xml"
 SETTINGS = "word/settings.xml"
 CUSTOM_PROPERTIES = "docProps/custom.xml"
 DOCUMENT_SUMMARY = "\x05DocumentSummaryInformation"
+# sprmSClm, sprmSDyaLinePitch and sprmSDxtCharSpace hold the section's document grid.
+GRID_SPRMS = {0x5032, 0x9031, 0x7030}
+SPRM_SIZES = (1, 1, 2, 4, 2, 2, None, 3)  # Operand bytes by spra; None is length-prefixed.
 FLOW = ("keepNext", "keepLines", "pageBreakBefore", "widowControl", "suppressAutoHyphens")
 CORE_TITLE = "{http://purl.org/dc/elements/1.1/}title"
 CORE_CREATED = "{http://purl.org/dc/terms/}created"
@@ -1018,6 +1021,66 @@ def restore_document_summary(source, binary):
     return output.getvalue()
 
 
+def section_grids(word, table):
+    """Locate the document grid operands of each section in a Word 97+ binary (MS-DOC PlcfSed)."""
+    def number(data, offset, size):
+        if offset < 0 or offset + size > len(data):
+            raise ValueError("DOC의 구역 정보를 읽을 수 없습니다.")
+        return int.from_bytes(data[offset:offset + size], "little")
+
+    start, length = number(word, 0xCA, 4), number(word, 0xCE, 4)
+    if length < 20 or (length - 4) % 16 or start + length > len(table):
+        raise ValueError("DOC의 구역 정보를 읽을 수 없습니다.")
+    count = (length - 4) // 16
+    sections = []
+    for index in range(count):
+        operands = {}
+        sepx = number(table, start + 4 * (count + 1) + 12 * index + 2, 4)
+        if sepx != 0xFFFFFFFF:
+            offset = sepx + 2
+            end = offset + number(word, sepx, 2)
+            while offset < end:
+                sprm = number(word, offset, 2)
+                offset += 2
+                size = SPRM_SIZES[sprm >> 13]
+                if size is None:
+                    size = 1 + number(word, offset, 1)
+                if offset + size > min(end, len(word)):
+                    raise ValueError("DOC의 구역 정보를 읽을 수 없습니다.")
+                if sprm in GRID_SPRMS:
+                    operands[sprm] = (offset, size)  # The last occurrence applies.
+                offset += size
+        sections.append(operands)
+    return sections
+
+
+def doc_streams(container):
+    word = container.openstream("WordDocument").read()
+    table = "1Table" if int.from_bytes(word[10:12], "little") & 0x0200 else "0Table"
+    return word, container.openstream(table).read()
+
+
+def restore_section_grid(source, binary):
+    # Writer stores the grid as a rounded character width, so another DOCX to DOC
+    # pass can move its spacing. A character toggle cannot change the grid: put the
+    # original operands back. The caller still verifies the reopened document.
+    with olefile.OleFileIO(io.BytesIO(source)) as original:
+        source_word, source_table = doc_streams(original)
+    output = io.BytesIO(binary)
+    with olefile.OleFileIO(output, write_mode=True, raise_defects=olefile.DEFECT_INCORRECT) as exported:
+        word, table = doc_streams(exported)
+        before, after = section_grids(source_word, source_table), section_grids(word, table)
+        if len(before) != len(after):
+            return binary
+        restored = bytearray(word)
+        for left, right in zip(before, after):
+            for sprm in left.keys() & right.keys():
+                (origin, size), (target, _) = left[sprm], right[sprm]
+                restored[target:target + size] = source_word[origin:origin + size]
+        exported.write_stream("WordDocument", bytes(restored))
+    return output.getvalue()
+
+
 def verified_roundtrip(data, *, structure=True, verify_review=False, mark_source=None):
     from editing import open_package
 
@@ -1037,8 +1100,12 @@ def verified_roundtrip(data, *, structure=True, verify_review=False, mark_source
     if mark_source is not None:
         with open_package(reopened_data) as reopened:
             restore_summary = custom_properties(reopened) != expected_custom
+            restore_grid = grid_signature(WordStructure(reopened)) != expected_grid
         if restore_summary:
             binary = restore_document_summary(mark_source, binary)
+        if restore_grid:
+            binary = restore_section_grid(mark_source, binary)
+        if restore_summary or restore_grid:
             validate_doc(binary, exported=True)
             reopened_data = convert_for_edit("doc", "docx", binary)
     with open_package(data) as intended, open_package(reopened_data) as reopened:
