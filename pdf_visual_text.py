@@ -273,8 +273,9 @@ def docx_paragraph_glyphs(path, rendered):
     source = []
     for paragraph, runs in paragraphs:
         tokens = []
-        for text, font, size, color, underline in runs:
-            style = (font, size, color, underline, paragraph)
+        for text, font, size, color, underline, *character_spacing in runs:
+            spacing = character_spacing[0] if character_spacing else 0
+            style = (font, size, color, underline, spacing, paragraph)
             tokens.extend((char, style) for char in text)
         # A terminator on every paragraph keeps an inserted or deleted paragraph
         # self-contained, including at either end of the document.

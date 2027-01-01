@@ -128,7 +128,7 @@ fn update_hangul_body_click_area(ctx: &Context) -> bool {
     winit::platform::macos::update_korean_body_click_areas(areas)
 }
 
-/// Allows the macOS backend to retry a first-key fallback for this body editor.
+/// Allows the macOS backend to retry the first key in an HWP/HWPX or Rust DOCX body.
 #[cfg(target_os = "macos")]
 pub(crate) fn accept_hangul_body_input(ctx: &Context) {
     let pass = ctx.cumulative_pass_nr();

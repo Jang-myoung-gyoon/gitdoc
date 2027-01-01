@@ -716,6 +716,7 @@ fn render(
     let reused = params["reused"] == true && paths.len() == 2;
     let compare = request.op == "changes" || params["comparable"] == true;
     let native_hangul = params["native_hangul"] == true && paths.len() == 1;
+    let delimited_pages = params["delimited_pages"] == true;
     let pdf_difference = (params["text_comparison"] == true
         && !reused
         && compare
@@ -749,12 +750,15 @@ fn render(
             renderer.image(
                 path,
                 number as usize,
-                native_hangul || params["substitute_fonts"] == true,
+                native_hangul || delimited_pages || params["substitute_fonts"] == true,
                 || {
                     let mut args = json!({"path":path, "number":number});
                     if native_hangul {
                         args["doc"] = params["doc"].clone();
                         args["version"] = params["ids"][0].clone();
+                    }
+                    if delimited_pages {
+                        args["prefer_pdfium"] = json!(true);
                     }
                     let result = call("font_raster", &args).ok()?;
                     let rgba = image::open(result.as_str()?).ok()?.into_rgba8();

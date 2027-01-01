@@ -11,16 +11,21 @@ from fontTools.ttLib import TTFont, TTLibError
 from lxml import etree
 
 from editing import (
-    OPC_REL, OPC_TYPE, WORD, WORD_PART, WORD_REL, XML_SPACE,
+    OPC_REL, OPC_TYPE, VBA_REL, WORD, WORD_PART, WORD_REL, XML_SPACE,
     docx_paragraph_runs, office_blocks, office_parts, open_package, parse_part,
 )
 from font_policy import EDITOR_FONTS, face_index, family_key, installed_fonts
+from formats import MACRO_CONTENT_TYPES
 
 W = f"{{{WORD}}}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 W14 = "{http://schemas.microsoft.com/office/word/2010/wordml}"
 BODY_LIMIT = 40_000
 SUPPORTED_CHARACTERS = re.compile(r"[\x20-\x7e\n\u00a0\u2013\u2014\u2018-\u201d\u3000\uac00-\ud7a3]*")
+MAIN_CONTENT_TYPES = {
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    "docm": MACRO_CONTENT_TYPES["docm"],
+}
 PAPER = (12240, 15840)
 MARGINS = (1440, 1440, 1440, 1440)
 
@@ -77,6 +82,7 @@ class Character:
     bold: bool = False
     italic: bool = False
     underline: bool = False
+    spacing: float = 0
 
 
 @dataclass(frozen=True)
@@ -95,7 +101,7 @@ def character_format(node, base):
     if node is None:
         return base
     attributes(node)
-    props = children(node, "rFonts", "b", "i", "u", "sz", "szCs", "color", "lang")
+    props = children(node, "rFonts", "b", "i", "u", "sz", "szCs", "color", "lang", "spacing")
     changes = {}
     if "rFonts" in props:
         fonts = leaf(props["rFonts"], "ascii", "hAnsi", "eastAsia", "cs", "hint")
@@ -114,6 +120,11 @@ def character_format(node, base):
         changes["size"] = integer(leaf(props["sz"], "val").get("val"), 12, 240) / 2
     if "szCs" in props:
         integer(leaf(props["szCs"], "val").get("val"), 12, 240)
+    if "spacing" in props:
+        value = leaf(props["spacing"], "val").get("val", "")
+        require(re.fullmatch(r"\+?[0-9]{1,6}", value) is not None and int(value) <= 60,
+                "지원 범위 밖의 글자 간격")
+        changes["spacing"] = int(value) / 20
     if "color" in props:
         value = leaf(props["color"], "val").get("val")
         require(value == "auto" or value is not None and re.fullmatch("[0-9a-fA-F]{6}", value),
@@ -208,10 +219,10 @@ def dimensions(section):
     return width, height, bounds
 
 
-def package_body(archive):
+def package_body(archive, extension):
     # Reuse the editor's story and block validation. Explicit relationships
     # can introduce content even when the usual Word part filenames are absent.
-    _, stories = office_parts(archive, "docx")
+    _, stories = office_parts(archive, extension)
     require(stories == [WORD_PART], "머리글·바닥글 또는 다른 Word 본문 영역")
     relations = parse_part(archive, "_rels/.rels")
     main = [node for node in relations.findall(OPC_REL + "Relationship")
@@ -220,8 +231,8 @@ def package_body(archive):
             and not main[0].get("TargetMode"), "Word 패키지 본문 경로")
     types = parse_part(archive, "[Content_Types].xml")
     require(any(node.get("PartName") == "/" + WORD_PART and
-                node.get("ContentType") == "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-                for node in types.findall(OPC_TYPE + "Override")), "DOCX 패키지 형식")
+                node.get("ContentType") == MAIN_CONTENT_TYPES[extension]
+                for node in types.findall(OPC_TYPE + "Override")), "Word 패키지 형식")
     if "word/_rels/document.xml.rels" in archive.namelist():
         rels = parse_part(archive, "word/_rels/document.xml.rels")
         targets = {
@@ -229,9 +240,11 @@ def package_body(archive):
             "fontTable": "fontTable.xml", "theme": "theme/theme1.xml",
             "numbering": "numbering.xml", "webSettings": "webSettings.xml",
         }
-        prefix = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
-        require(all(rel.get("Type", "").startswith(prefix)
-                    and targets.get(rel.get("Type", "").removeprefix(prefix)) == rel.get("Target")
+        targets = {WORD_REL + name: target for name, target in targets.items()}
+        if extension == "docm":
+            # The macro project does not affect layout. It is neither read nor run here.
+            targets[VBA_REL] = "vbaProject.bin"
+        require(all(targets.get(rel.get("Type")) == rel.get("Target")
                     and rel.get("Target") is not None and not rel.get("TargetMode") for rel in rels),
                 "복합 Word 관계")
     if "word/fontTable.xml" in archive.namelist():
@@ -319,7 +332,8 @@ def run_content(paragraph, default, mark, register):
                 piece = "".join(letters)
                 family = style.korean if korean else style.latin
                 item = dict(text=piece, font=register(family, style.bold, style.italic),
-                            size=style.size, color=style.color, underline=style.underline)
+                            size=style.size, color=style.color, underline=style.underline,
+                            spacing=style.spacing)
                 # Word can split equivalent formatting into several XML runs.
                 # Shape the equivalent adjacent parts together.
                 if runs and all(runs[-1][key] == item[key] for key in item if key != "text") and previous_script == korean:
@@ -337,13 +351,14 @@ def run_content(paragraph, default, mark, register):
         style = character_format(mark, default)
         family = style.latin
         runs.append(dict(text="", font=register(family, style.bold, style.italic),
-                         size=style.size, color=style.color, underline=style.underline))
+                         size=style.size, color=style.color, underline=style.underline,
+                         spacing=style.spacing))
         spans.append([0, family, style.size, style.color])
         names.append([0, family])
     return runs, spans, names
 
 
-def model(data):
+def model(data, extension="docx"):
     fonts, font_indexes, items, layout = [], {}, [], []
     total = 0
 
@@ -358,9 +373,11 @@ def model(data):
 
     try:
         with open_package(data) as archive:
-            paragraphs, section = package_body(archive)
+            paragraphs, section = package_body(archive, extension)
             width, height, margins = dimensions(section)
             default, default_paragraph, style_id = default_formats(archive)
+            # DOCM shares this body markup. Its editor numbers blocks differently,
+            # so these IDs serve only the saved-version pages for that format.
             blocks = list(office_blocks(archive, "docx", include_empty="stable"))
             require(len(blocks) == len(paragraphs), "독립적으로 편집할 수 없는 문단")
             for (identity, group, _, _, _, _, _), paragraph in zip(blocks, paragraphs):

@@ -5,12 +5,15 @@ import json
 import math
 import os
 import platform
+import re
+import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
@@ -24,9 +27,10 @@ from qa.engine_contracts.document_repository import document_repository
 from blank_documents import blank_bytes
 from desktop import bridge, docx_layout
 from desktop.document_objects import word_table
-from editing import WORD_PART
+from editing import OPC_REL, OPC_TYPE, VBA_REL, WORD_PART
+from formats import MACRO_CONTENT_TYPES
 from page_text import embedded_text
-from test_office_docm_editing import W, members, pack, xml
+from test_office_docm_editing import MAIN_RELS, VBA_RELS, W, members, pack, xml
 
 ABOVE = "Protected 위 012"
 TARGET = "작업 Target 123"
@@ -57,6 +61,42 @@ def fixture(*, table=False, short=False, extra=""):
     return pack(parts)
 
 
+TRACKING_TARGET = "MMMM AAAA 한글 한글 Wrap"
+
+
+def tracking_fixture(spacing, *, width=5300):
+    parts = members(fixture())
+    root = ET.fromstring(parts[WORD_PART])
+    body = root.find(W + "body")
+    target = body[1]
+    target.remove(target.findall(W + "r")[1])
+    run = target.find(W + "r")
+    run.find(W + "t").text = TRACKING_TARGET
+    props = run.find(W + "rPr")
+    for element in ("sz", "szCs"):
+        ET.SubElement(props, W + element, {W + "val": "22"})
+    ET.SubElement(props, W + "spacing", {W + "val": str(spacing)})
+    body.find(W + "sectPr").find(W + "pgSz").set(W + "w", str(width))
+    parts[WORD_PART] = ET.tostring(root, encoding="utf-8")
+    return fixed_package(parts)
+
+
+def fixed_package(parts):
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        for name, content in parts.items():
+            info = ZipInfo(name)
+            info.create_system = 3  # Make the same ZIP headers on macOS and Windows.
+            archive.writestr(info, content)
+    return output.getvalue()
+
+
+def canvas_lines(item):
+    text = item["text"]
+    starts = [row[0] for row in item["word_rows"]] + [len(text)]
+    return [text[first:last].rstrip() for first, last in zip(starts, starts[1:])]
+
+
 KEEP_TARGET = TARGET
 KEEP_CARET = 7
 KEEP_EDITED = KEEP_TARGET[:KEEP_CARET] + "\n" + KEEP_TARGET[KEEP_CARET:]
@@ -84,13 +124,30 @@ def keep_next_fixture():
     body += para(BELOW) + para("Tail one") + para("Tail two")
     page = PAGE.replace('w:h="15840"', 'w:h="3600"')
     parts[WORD_PART] = xml("document", f"<w:body>{body}<w:sectPr>{page}</w:sectPr></w:body>")
-    output = io.BytesIO()
-    with ZipFile(output, "w") as archive:
-        for name, content in parts.items():
-            info = ZipInfo(name)
-            info.create_system = 3  # Make the same ZIP headers on macOS and Windows.
-            archive.writestr(info, content)
-    return output.getvalue()
+    return fixed_package(parts)
+
+
+TYPES = "[Content_Types].xml"
+MACRO_PARTS = {"word/vbaProject.bin": b"synthetic opaque VBA project\x00",
+               "word/vbaProjectSignature.bin": b"synthetic opaque VBA project signature\x00"}
+
+
+def macro_document(source, *, project="vbaProject.bin"):
+    """The same Word body in a DOCM package with inert macro and signature parts."""
+    parts = members(source)
+    types, relations = ET.fromstring(parts[TYPES]), ET.fromstring(parts[MAIN_RELS])
+    main = next(node for node in types if node.get("PartName") == "/" + WORD_PART)
+    main.set("ContentType", MACRO_CONTENT_TYPES["docm"])
+    for name in MACRO_PARTS:
+        kind = Path(name).stem
+        ET.SubElement(types, OPC_TYPE + "Override", PartName="/" + name,
+                      ContentType="application/vnd.ms-office." + kind)
+    ET.SubElement(relations, OPC_REL + "Relationship", Id="rIdVba", Type=VBA_REL, Target=project)
+    signature = ET.Element(OPC_REL + "Relationships")
+    ET.SubElement(signature, OPC_REL + "Relationship", Id="rIdSignature", Type=VBA_REL + "Signature",
+                  Target="vbaProjectSignature.bin")
+    return fixed_package(parts | MACRO_PARTS | {
+        TYPES: ET.tostring(types), MAIN_RELS: ET.tostring(relations), VBA_RELS: ET.tostring(signature)})
 
 
 def canvas_item(frame, text):
@@ -122,6 +179,30 @@ class EligibilityTests(unittest.TestCase):
                      fixture(extra='<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>')):
             with self.subTest(data=len(data)), self.assertRaises(docx_layout.UnsupportedDocx):
                 docx_layout.model(data)
+
+    def test_docm_uses_the_docx_model_and_rejects_other_packages(self):
+        source = fixture()
+        macro = macro_document(source)
+        self.assertEqual(docx_layout.model(macro, "docm")[0], docx_layout.model(source)[0])
+        signed = members(macro) | {"_xmlsignatures/origin.sigs": b""}
+        missing = {name: data for name, data in members(macro).items() if name != "word/vbaProject.bin"}
+        for label, extension, data in (
+            ("DOCX content in DOCM", "docm", source), ("DOCM content in DOCX", "docx", macro),
+            ("package signature", "docm", pack(signed)), ("missing macro project", "docm", pack(missing)),
+            ("remote macro project", "docm", macro_document(source, project="https://example.invalid/vba.bin")),
+            ("table", "docm", macro_document(fixture(table=True))),
+        ):
+            with self.subTest(label=label), self.assertRaises(docx_layout.UnsupportedDocx):
+                docx_layout.model(data, extension)
+
+    def test_character_spacing_accepts_small_expansion_and_rejects_unsupported_values(self):
+        for value, expected in (("+60", 3), (20, 1), (0, 0)):
+            with self.subTest(value=value):
+                model, _ = docx_layout.model(tracking_fixture(value))
+                self.assertTrue(all(run["spacing"] == expected for run in model["paragraphs"][1]["runs"]))
+        for value in ("", "1.5", "6pt", 61, -20):
+            with self.subTest(value=value), self.assertRaises(docx_layout.UnsupportedDocx):
+                docx_layout.model(tracking_fixture(value))
 
 
 @unittest.skipUnless(preview.docx_layout_worker(), "Build the Rust helper for DOCX rendering checks")
@@ -543,35 +624,341 @@ class RustRoundTripTests(unittest.TestCase):
         self.assertNotIn("soffice", self.calls)
         self.assertFalse(self.sentinel_log.exists())
 
+    def refuse_office_discovery(self):
+        executable = preview.executable
+
+        def find(name, *args):
+            self.assertNotEqual(name, "soffice", "Rust path tried to find LibreOffice")
+            return executable(name, *args)
+
+        self.enterContext(patch.object(preview, "executable", side_effect=find))
+
+    def test_web_mcp_print_and_pdf_export_share_native_pages_without_office(self):
+        from pypdf import PdfReader
+        from pypdfium2 import PdfDocument
+
+        import app
+        import docvers
+        import mcp_server
+
+        self.refuse_office_discovery()
+        source = keep_next_fixture()
+        doc, base = self.register("shared.docx", source)
+        printed = bridge.print_preview(doc, base)
+        path = Path(printed["path"])
+        self.assertEqual(path.parent, self.cache / "docx-rust")
+        pdf_bytes = path.read_bytes()
+
+        web = app.app.test_client()
+        prefix = f"/documents/{doc}/versions/{base}/preview"
+        info = web.get(prefix)
+        self.assertEqual(info.status_code, 200, info.get_data(as_text=True))
+        self.assertEqual((info.json["pages"], info.json["requires_poppler"]), (3, False))
+        with web.get(prefix + "/2.png") as image:
+            self.assertEqual((image.status_code, image.mimetype), (200, "image/png"))
+            with Image.open(io.BytesIO(image.data)) as page:
+                self.assertIsNotNone(ImageChops.invert(page.convert("L")).getbbox())
+        with web.get(prefix + "/export.pdf") as exported:
+            self.assertEqual(exported.data, pdf_bytes)
+
+        self.assertEqual(len(mcp_server.get_preview_info(doc, base)["pages"]), 3)
+        mcp_pdf = self.root / "mcp.pdf"
+        mcp_server.export_document(document_id=doc, version_id=base, output_path=str(mcp_pdf))
+        self.assertEqual(mcp_pdf.read_bytes(), pdf_bytes)
+        bridge.save_file(doc, base, self.root / "desktop.pdf", "pdf", overwrite=False)
+        self.assertEqual((self.root / "desktop.pdf").read_bytes(), pdf_bytes)
+        if os.name != "nt":
+            from types import SimpleNamespace
+
+            with patch("shutil.which", return_value="/synthetic/lp"), patch.object(subprocess, "run") as spooled:
+                docvers.print_document(SimpleNamespace(document_id=doc, version_id=base, printer=None))
+            self.assertEqual(spooled.call_args.args[0], ["/synthetic/lp", "-t", "shared.docx", str(path)])
+
+        # One layout serves every entry point, and the saved version is untouched.
+        self.assertEqual(self.calls, ["rust-layout"])
+        self.assertEqual(version(doc, base)["content"], source)
+        self.assertEqual(preview.conversion_log(), [])
+        self.assertFalse(self.sentinel_log.exists())
+
+        reader = PdfReader(path)
+        self.assertTrue(reader.trailer["/Root"]["/MarkInfo"]["/Marked"])
+        tags = reader.trailer["/Root"]["/StructTreeRoot"]["/K"]["/K"]
+        self.assertEqual([tag.get_object()["/S"] for tag in tags], ["/P"] * 8)
+        for page in reader.pages:
+            drawn = page["/Resources"]["/XObject"].values()
+            self.assertEqual({item.get_object()["/Subtype"] for item in drawn}, {"/Form"})
+
+        expected = [
+            [ABOVE, "Protected second line", "Protected end"],
+            ["Before heading", "Heading", TARGET],
+            [BELOW, "Tail one", "Tail two"],
+        ]
+
+        def lines(text):
+            return [line.strip() for line in text.splitlines() if line.strip()]
+
+        pdfium_pages = []
+        with preview.PDFIUM_LOCK, PdfDocument(mcp_pdf) as document:
+            for page_number in range(len(document)):
+                with closing(document[page_number]) as page, closing(page.get_textpage()) as text_page:
+                    pdfium_pages.append(text_page.get_text_bounded())
+        (self.root / "pdfium.txt").write_text("\f".join(pdfium_pages), encoding="utf-8")
+        self.assertEqual([lines(page) for page in pdfium_pages], expected)
+
+        # Geometric extractors merge rows when the nominal text size reaches the line pitch.
+        # Check the stored text matrices on every host, including those without Poppler.
+        number = rb"(-?[\d.]+)"
+        matrix = re.compile(rb"/T\d+ 1 Tf " + number + rb" 0 0 " + rb" ".join([number] * 3) + rb" Tm <")
+        for page, page_lines in zip(reader.pages, expected, strict=True):
+            rows = {}
+            for match in matrix.finditer(page.get_contents().get_data()):
+                _, size, x, y = map(float, match.groups())
+                rows.setdefault(y, []).append((x, size))
+            positions = list(rows)
+            self.assertEqual(positions, sorted(positions, reverse=True))
+            self.assertEqual([len(row) for row in rows.values()], [len(line) for line in page_lines])
+            for row in rows.values():
+                self.assertEqual(row, sorted(row))
+            pitch = min(above - below for above, below in zip(positions, positions[1:]))
+            self.assertLess(max(size for row in rows.values() for _, size in row), pitch / 2)
+
+        # The macOS CI job installs Poppler and stops if it is missing.
+        pdftotext = shutil.which("pdftotext")
+        if not pdftotext:
+            print("Poppler extraction not run: pdftotext is not installed")
+        for mode in ([], ["-layout"]) if pdftotext else ():
+            with self.subTest(extractor="Poppler", mode=mode or "default"):
+                result = subprocess.run([pdftotext, *mode, "-enc", "UTF-8", mcp_pdf, "-"],
+                                        check=True, capture_output=True, encoding="utf-8", timeout=15)
+                name = "poppler-layout.txt" if mode else "poppler.txt"
+                (self.root / name).write_text(result.stdout, encoding="utf-8")
+                self.assertEqual([lines(page) for page in result.stdout.rstrip("\f").split("\f")], expected)
+
+    def test_vector_pdf_matches_the_editing_canvas(self):
+        from pypdfium2 import PdfDocument
+
+        doc, base = self.register("vector.docx", fixture())
+        frame, canvas = self.frame("vector-canvas", self.canvas.open, doc, "main", base, 1)
+        path = Path(bridge.print_preview(doc, base)["path"])
+        with preview.PDFIUM_LOCK, PdfDocument(path) as document:
+            with closing(document[0]) as page, closing(page.get_textpage()) as text_page:
+                left, top, right, bottom = canvas_item(frame, ABOVE)["glyph_boxes"][0][1]
+                width, height = page.get_size()
+                selection = (left * width, (1 - bottom) * height, right * width, (1 - top) * height)
+                for expected, actual in zip(selection, text_page.get_charbox(0)):
+                    self.assertAlmostEqual(expected, actual, delta=0.01)
+                rendered = page.render(scale=2).to_pil().convert("RGB")
+        rendered.save(self.root / "vector-pdf.png")
+        self.assertEqual(rendered.size, canvas.size)
+        ImageChops.difference(rendered, canvas.convert("RGB")).save(self.root / "vector-difference.png")
+
+        def ink(image, item):
+            # Ignore the faintest antialiasing, which differs between rasterizers.
+            rows = round(item["ink"][1] * image.height), round(item["ink"][3] * image.height)
+            strip = ImageChops.invert(image.convert("L").crop((0, rows[0], image.width, rows[1])))
+            mask = strip.point([0] * 64 + [255] * 192)
+            return mask.getbbox(), mask.histogram()[255]
+
+        for text in (ABOVE, TARGET, BELOW):
+            with self.subTest(text=text):
+                item = canvas_item(frame, text)
+                (expected, weight), (actual, actual_weight) = ink(canvas, item), ink(rendered, item)
+                self.assertIsNotNone(actual)
+                for first, second in zip(expected, actual):
+                    self.assertLessEqual(abs(first - second), 2)
+                self.assertLess(abs(weight - actual_weight), weight * 0.25)
+
+    def test_docm_preview_print_and_pdf_match_docx_and_keep_macro_parts(self):
+        import app
+        import mcp_server
+
+        self.refuse_office_discovery()
+        plain = keep_next_fixture()
+        source = macro_document(plain)
+        docx, docx_base = self.register("plain.docx", plain)
+        doc, base = self.register("macro.docm", source)
+        reference = Path(bridge.print_preview(docx, docx_base)["path"])
+        path = Path(bridge.print_preview(doc, base)["path"])
+        self.assertEqual(path.parent, self.cache / "docx-rust")
+        self.assertNotEqual(path, reference)
+        self.assertEqual(preview.page_dimensions(path), preview.page_dimensions(reference))
+        for number in (1, 2, 3):
+            self.assertEqual(preview.pdfium_png(path, number), preview.pdfium_png(reference, number))
+
+        view = bridge.view(doc, [base])
+        self.assertEqual((view["pages"], view["paths"]), (3, [str(path)]), view["faults"])
+        prefix = f"/documents/{doc}/versions/{base}/preview"
+        web = app.app.test_client()
+        reader = web.get(f"/documents/{doc}?version={base}&branch=main").get_data(as_text=True)
+        link = re.search(r'<a href="([^"]+)">미리보기 PDF 열기', reader)
+        self.assertIsNotNone(link)
+        self.assertEqual(link[1], prefix + "/export.pdf")
+        with web.get(link[1]) as exported:
+            self.assertEqual((exported.status_code, exported.mimetype), (200, "application/pdf"))
+            self.assertIn("macro.pdf", exported.headers["Content-Disposition"])
+            self.assertEqual(exported.data, path.read_bytes())
+        target = self.root / "macro.pdf"
+        mcp_server.export_document(document_id=doc, version_id=base, output_path=str(target))
+        self.assertEqual(target.read_bytes(), path.read_bytes())
+        self.assertEqual(self.calls, ["rust-layout"] * 2)
+
+        edited = bridge.edit(doc, "main", base, {"find": "Target", "replacement": "Edited"}, "")["id"]
+        saved = self.root / "edited.docm"
+        bridge.save_file(doc, edited, saved, "docm", overwrite=False)
+        before, after = members(source), members(saved.read_bytes())
+        self.assertEqual(before.keys(), after.keys())
+        self.assertEqual([name for name in before if before[name] != after[name]], [WORD_PART])
+        self.assertEqual({name: after[name] for name in MACRO_PARTS}, MACRO_PARTS)
+        self.assertEqual(version(doc, base)["content"], source)
+
+        reopened, head = self.register("edited.docm", saved.read_bytes())
+        page = bridge.print_preview(reopened, head)["path"]
+        text = "\n".join("".join(char for char, _ in line) for line in embedded_text(Path(page), 2))
+        self.assertIn(EDITED, text)
+        self.assertEqual(self.calls, ["rust-layout"] * 3)
+        self.assertEqual(preview.conversion_log(), [])
+        self.assertFalse(self.sentinel_log.exists())
+
+    def test_shared_pdf_falls_back_once_and_preserves_unsupported_documents(self):
+        table = fixture(table=True)
+        for extension, source in (("docx", table), ("docm", macro_document(table))):
+            doc, base = self.register("shared-table." + extension, source)
+            target = self.root / (extension + "-table.pdf")
+            self.calls.clear()
+            for attempt in (1, 2):
+                with self.subTest(extension=extension, attempt=attempt):
+                    with patch.object(docx_layout, "model", wraps=docx_layout.model) as parsed, \
+                            self.assertRaises(preview.PreviewError):
+                        bridge.save_file(doc, base, target, "pdf", overwrite=False)
+                    self.assertEqual(parsed.call_count, 1 if attempt == 1 else 0)
+                    self.assertEqual(self.calls, ["soffice"] * attempt)
+            self.assertFalse(target.exists())
+            self.assertEqual(version(doc, base)["content"], source)
+
+    def test_character_spacing_wraps_and_survives_edit_save_and_reopen(self):
+        self.refuse_office_discovery()
+        cases = (
+            (0, ["MMMM AAAA 한글 한글", "Wrap"]),
+            (20, ["MMMM AAAA 한글 한글", "Wrap"]),
+            (60, ["MMMM AAAA 한글", "한글 Wrap"]),
+        )
+        advance = {}
+        for spacing, expected in cases:
+            with self.subTest(spacing=spacing):
+                source = tracking_fixture(spacing)
+                doc, base = self.register(f"tracking-{spacing}.docx", source)
+                initial = self.frame(f"tracking-{spacing}", self.canvas.open, doc, "main", base, 1)
+                item = canvas_item(initial[0], TRACKING_TARGET)
+                self.assertEqual(canvas_lines(item), expected)
+                boundaries = item["word_rows"][0][2]
+                advance[spacing] = (boundaries[1] - boundaries[0]) * 265
+        self.assertAlmostEqual(advance[60] - advance[0], 3, places=3)
+        self.assertAlmostEqual(advance[20] - advance[0], 1, places=3)
+
+        target = {"id": item["id"]}
+        changed = TRACKING_TARGET.replace("Wrap", "Edit")
+        edited = self.frame("tracking-edited", self.canvas.page, number=1,
+                            text_edit={"target": target, "text": changed})
+        self.assertEqual(canvas_lines(canvas_item(edited[0], changed)), ["MMMM AAAA 한글", "한글 Edit"])
+        difference = self.assert_neighbors(initial, edited)
+        self.assertIsNotNone(difference.getbbox())
+        difference.save(self.root / "tracking-difference.png")
+        saved = self.canvas.save("Preserve tracking", 1)["id"]
+        saved_record = version(doc, saved)
+        self.assertEqual(saved_record["extension"], "docx")
+        self.assertEqual(version(doc, base)["content"], source)
+        before, after = independent_body(source), independent_body(saved_record["content"])
+        self.assertEqual([ET.tostring(after[i]) for i in (0, 2, 3)],
+                         [ET.tostring(before[i]) for i in (0, 2, 3)])
+        self.assertEqual([node.get(W + "val") for node in after[1].iter(W + "spacing")
+                          if W + "val" in node.attrib], ["60"])
+        self.canvas.close()
+        reopened = self.frame("tracking-reopened", self.canvas.open, doc, "main", saved, 1)
+        self.assertEqual(reopened[0]["objects"], edited[0]["objects"])
+        self.assertIsNone(ImageChops.difference(reopened[1], edited[1]).getbbox())
+        reader = bridge.view(doc, [saved])
+        self.assertEqual(reader["pages"], 1, reader["faults"])
+        self.assertEqual(preview.conversion_log(), [])
+        self.assertNotIn("soffice", self.calls)
+
+    def test_unsupported_character_spacing_keeps_fallback(self):
+        for spacing in (-20, 60):
+            with self.subTest(spacing=spacing):
+                source = tracking_fixture(spacing, width=5500)
+                doc, base = self.register(f"tracking-fallback-{spacing}.docx", source)
+                before = self.calls.count("soffice")
+                with self.assertRaises(preview.PreviewError):
+                    self.canvas.open(doc, "main", base, 1)
+                self.assertEqual(self.calls.count("soffice"), before + 1)
+                self.assertEqual(version(doc, base)["content"], source)
+
+    def test_reader_comparison_marks_character_spacing_after_reflow(self):
+        from gitdoc.bootstrap import save_proposal
+        from gitdoc.entrypoints.web.app import app
+        from uploads import prepare_upload
+
+        self.refuse_office_discovery()
+        original, spaced = tracking_fixture(0), tracking_fixture(60)
+        doc, base = self.register("tracking.docx", original)
+        target = save_proposal(doc, "main", base, prepare_upload("tracking.docx", spaced),
+                               "Expand character spacing")
+        view = bridge.view(doc, [base, target])
+        self.assertEqual(view["pairs"], [[1, 1]], view["faults"])
+        changes = bridge.pdf_changes(view["paths"], (1, 1))
+        with app.test_client() as client:
+            response = client.get(f"/documents/{doc}/pdf-page-changes?"
+                                  f"base={base}&target={target}&left=1&right=1")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json["marks"], [list(mark) for mark in changes["marks"]])
+        self.assertEqual(
+            [[pair[side]["text"] for pair in changes["marks"] if pair[side]] for side in (0, 1)],
+            [["MMMM AAAA 한글 한글", "Wrap"], ["MMMM AAAA 한글", "한글 Wrap"]],
+        )
+        self.assertEqual((version(doc, base)["content"], version(doc, target)["content"]), (original, spaced))
+        self.assertEqual(self.calls, ["rust-layout"] * 2)
+
     def test_reader_comparison_marks_source_edits_across_layout_changes(self):
         from gitdoc.bootstrap import read_original, save_proposal
         from gitdoc.entrypoints.web.app import app
         from uploads import load_local_file
 
+        self.refuse_office_discovery()
         initial = members(fixture(short=True))
         initial[WORD_PART] = initial[WORD_PART].replace(b"<w:pPr>", b"<w:pPr><w:keepLines/>")
-        original = pack(initial)
         for name, edit, expected in (
             ("paragraph", f"<w:t>Target 123</w:t></w:r></w:p><w:p>{PARAGRAPH}"
                           f"<w:r><w:rPr>{FONT}</w:rPr><w:t>삽입</w:t>", [(None, "삽입")]),
             ("line", "<w:t>삽입</w:t><w:br/><w:t>Target 123</w:t>", [(None, "삽입")]),
             ("delete", "<w:t>Target 13</w:t>", [("2", None)]),
             ("replace", "<w:t>Target 1X3</w:t>", [("2", "X")]),
+            ("macro-replace", "<w:t>Target 1X3</w:t>", [("2", "X")]),
             ("underline", f"<w:t>T</w:t></w:r><w:r><w:rPr>{FONT}<w:sz w:val='24'/>"
                           f"<w:u w:val='single'/></w:rPr><w:t>a</w:t></w:r><w:r>"
                           f"<w:rPr>{FONT}<w:sz w:val='24'/></w:rPr><w:t>rget 123</w:t>", [("a", "a")]),
         ):
             with self.subTest(name=name):
-                parts = members(original)
+                parts = initial.copy()
                 parts[WORD_PART] = parts[WORD_PART].replace(b"<w:t>Target 123</w:t>", edit.encode())
-                updated = pack(parts)
-                doc, base = self.register(f"{name}-base.docx", original)
-                path = self.root / f"{name}-target.docx"
+                is_macro = name == "macro-replace"
+                extension = "docm" if is_macro else "docx"
+                original, updated = pack(initial), pack(parts)
+                if is_macro:
+                    original, updated = macro_document(original), macro_document(updated)
+                doc, base = self.register(f"{name}-base.{extension}", original)
+                path = self.root / f"{name}-target.{extension}"
                 path.write_bytes(updated)
                 target = save_proposal(doc, "main", base, load_local_file(str(path)), "Synthetic " + name)
                 comparison = bridge.view(doc, [base, target])
                 self.assertTrue(all(comparison["paths"]), comparison["faults"])
                 self.assertTrue(all(Path(path).parent == self.cache / "docx-rust" for path in comparison["paths"]))
+                if is_macro:
+                    # A warm PDF cache must recover missing source comparison metadata.
+                    sidecar = Path(comparison["paths"][1]).with_suffix(".text.json")
+                    sidecar.unlink()
+                    count = self.calls.count("rust-layout")
+                    comparison = bridge.view(doc, [base, target])
+                    self.assertTrue(sidecar.is_file())
+                    self.assertEqual(self.calls.count("rust-layout"), count + 1)
                 results = []
                 with app.test_client() as client:
                     query = f"base={base}&target={target}"
@@ -585,6 +972,8 @@ class RustRoundTripTests(unittest.TestCase):
                         results.extend(tuple(mark and mark["text"] for mark in change) for change in native["marks"])
                 self.assertEqual(results, expected)
                 self.assertEqual((read_original(doc, base), read_original(doc, target)), (original, updated))
+        self.assertEqual(preview.conversion_log(), [])
+        self.assertFalse(self.sentinel_log.exists())
 
     def test_unsupported_table_uses_converter_and_sentinel_records_it(self):
         doc, base = self.register("table.docx", fixture(table=True))
