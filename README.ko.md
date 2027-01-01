@@ -118,6 +118,12 @@ Apple Silicon 패키지는 고정된 rhwp 릴리스 소스와 Skia 라이브러�
 
 `python docvers.py open --browser`로 로컬 문서함을 열 수 있습니다. Codex 내장 브라우저에서 확인하려면 데스크톱 앱의 **웹 링크 복사** 또는 **웹 문서함 링크 복사**로 얻은 주소를 붙여넣으세요. GitDoc MCP의 `open_browser_view`나 CLI의 `--url`도 같은 작업 공간의 주소를 반환합니다. 로컬 앱과 웹의 상단에서 작업 공간 이름과 ID를 확인할 수 있습니다. 데스크톱 앱에서 저장한 내용은 웹 뷰어를 새로고침하면 확인할 수 있습니다. 전체 화면을 지원하는 브라우저에서는 뷰어 상단의 **전체 화면**을 누르면 화면 전체로 펼쳐집니다. 좁은 화면에서는 **더보기**에 있으며, **전체 화면 종료** 또는 Esc로 돌아올 수 있습니다.
 
+도구 모음에서 **인쇄**를 선택하세요. 좁은 화면에서는 **더보기**에 있습니다. 비교 화면에서는 원하는 버전 아래의 **인쇄**를 선택하세요. GitDoc은 해당 버전의 전체 페이지를 준비한 뒤 브라우저 인쇄 미리보기를 엽니다. 스프레드시트는 저장된 인쇄 범위와 쪽 나눔을 따릅니다. 시스템 인쇄창에서 프린터, 쪽 범위, 용지, 방향과 배율을 선택할 수 있습니다. 인쇄창에서 저장한 PDF에도 이 설정이 적용되며 본문 위치와 여백이 달라질 수 있습니다. GitDoc은 Safari 인쇄용 페이지를 일반적인 A4·Letter 프린터 여백 안에 들어가도록 조정합니다. Safari는 선택한 용지에 맞춰 본문을 회전할 수 있습니다. 스프레드시트는 여러 쪽에 공통으로 비어 있는 바깥 여백을 먼저 줄인 뒤 필요한 만큼만 본문을 축소합니다. 더 작은 용지를 사용한다면 미리보기에서 확인해 배율을 줄이세요.
+
+쪽별 원본 크기, 방향과 여백을 유지하려면 **더보기 → 원본 용지 크기로 PDF 저장**을 선택하세요. 비교 화면에서는 인쇄 대화상자의 원하는 버전 아래에서 같은 버튼을 선택하세요. PDF가 바로 다운로드됩니다.
+
+인쇄 미리보기를 취소하면 읽던 위치로 돌아가며 인쇄를 시작한 버튼에 초점이 돌아옵니다. 인쇄할 페이지나 원본 용지 크기 PDF를 준비하지 못하면 뷰어에 이유가 표시됩니다. 읽던 위치에서 다시 시도할 수 있습니다. GitDoc의 한글 엔진이 조판한 본문과 표 값은 원본 용지 크기 PDF와 Safari 인쇄창에서 저장한 PDF에서 검색할 수 있습니다.
+
 ```sh
 python docvers.py open 1 --version 2 --page 3 --browser --url
 python docvers.py open 1 --base 2 --target 3 --browser --url
@@ -158,7 +164,7 @@ python docvers.py open 1 --base 2 --target 3 --browser --url
 
 PDF, Word, 한글, ODT의 페이지 보기에서 텍스트를 읽을 수 있으면 문서 순서대로 비교합니다. 내용이나 지원하는 서식이 바뀐 구간은 해당 버전에서 강조합니다. 줄이 바뀌거나 다음 페이지로 밀린 기존 문구는 변경 목록에서 제외합니다. 그림 변경은 래스터 비교로 확인합니다. 지원 범위에 드는 DOCX는 데스크톱과 브라우저 비교 화면에서 같은 Rust 본문 조판을 사용합니다.
 
-네이티브 앱은 PDFium으로 페이지를 렌더링합니다. Python 브리지는 캐시된 PDF의 경로, 문서 정보와 페이지 보기의 텍스트 비교 영역을 전달합니다. 데스크톱의 나머지 페이지 비교 영역은 Rust 작업 스레드에서 계산합니다. Poppler가 없는 환경에서는 데스크톱 PDF 비교가 내장 PDFium을 사용합니다. GitDoc은 저장된 페이지 지문을 브라우저와 데스크톱 앱에서 함께 사용합니다. 브라우저는 일반 PDF 미리보기에 PDFium을 사용하고, 양식이나 글꼴 대체가 필요한 경우 Poppler의 `pdftoppm`를 사용합니다. 비교할 때 어느 한쪽이라도 Poppler가 필요하면 양쪽에 적용합니다. LibreOffice의 `soffice`는 PATH와 일반 설치 경로에서 찾습니다. 설치본은 HWP와 HWPX에 내장 [rhwp](https://github.com/edwardkim/rhwp)를 사용합니다. 소스 체크아웃과 이전 설치본은 PATH나 GitDoc 데이터 폴더의 `tools/rhwp/rhwp`(Windows는 `rhwp.exe`)를 사용할 수 있습니다. 도구 경로는 `DOCVERS_PDFTOPPM`, `DOCVERS_SOFFICE`, `DOCVERS_RHWP`로 직접 지정할 수 있습니다.
+네이티브 앱은 PDFium으로 페이지를 렌더링합니다. Python 브리지는 캐시된 PDF의 경로, 문서 정보와 페이지 보기의 텍스트 비교 영역을 전달합니다. 데스크톱의 나머지 페이지 비교 영역은 Rust 작업 스레드에서 계산합니다. Poppler가 없는 환경에서는 데스크톱 PDF 비교가 내장 PDFium을 사용합니다. GitDoc은 저장된 페이지 지문을 브라우저와 데스크톱 앱에서 함께 사용합니다. 브라우저는 일반 PDF 미리보기에 PDFium을 사용하고, 양식이나 글꼴 대체가 필요한 경우 Poppler의 `pdftoppm`를 사용합니다. 비교할 때 어느 한쪽이라도 Poppler가 필요하면 양쪽에 적용합니다. Poppler가 없으면 브라우저 미리보기, 인쇄, 비교에 내장 PDFium을 사용합니다. LibreOffice의 `soffice`는 PATH와 일반 설치 경로에서 찾습니다. 설치본은 HWP와 HWPX에 내장 [rhwp](https://github.com/edwardkim/rhwp)를 사용합니다. 소스 체크아웃과 이전 설치본은 PATH나 GitDoc 데이터 폴더의 `tools/rhwp/rhwp`(Windows는 `rhwp.exe`)를 사용할 수 있습니다. 도구 경로는 `DOCVERS_PDFTOPPM`, `DOCVERS_SOFFICE`, `DOCVERS_RHWP`로 직접 지정할 수 있습니다.
 
 렌더링된 페이지의 글자를 드래그한 뒤 macOS에서는 **Cmd+C**, Windows에서는 **Ctrl+C**로 복사하세요. 두 버전을 비교할 때도 양쪽에서 선택할 수 있습니다. 내장 텍스트를 우선 사용하며, 스캔이나 윤곽선으로 된 글자는 페이지를 표시한 뒤 OCR로 준비합니다. macOS 앱 빌드에는 Apple Vision OCR 도구가 포함됩니다. 이 도구 없이 OCR을 쓰려면 한글·영어 언어 데이터가 포함된 Tesseract를 설치해 PATH에 추가하거나 `DOCVERS_TESSERACT`를 지정하세요. `DOCVERS_OCR_LANGUAGES`로 언어를 바꿀 수 있으며 기본값은 `kor+eng`입니다. OCR 결과에는 오인식이 있을 수 있습니다.
 
