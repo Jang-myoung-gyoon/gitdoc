@@ -34,7 +34,7 @@ impl Selection {
     }
 }
 
-fn page_box(image: Rect, [left, top, right, bottom]: [f32; 4]) -> Rect {
+pub fn page_box(image: Rect, [left, top, right, bottom]: [f32; 4]) -> Rect {
     Rect::from_min_max(
         image.min + vec2(left * image.width(), top * image.height()),
         image.min + vec2(right * image.width(), bottom * image.height()),
