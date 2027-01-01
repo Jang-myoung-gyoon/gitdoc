@@ -275,6 +275,7 @@ impl Editor {
             edit.rendered_range = Some(range);
             edit.font_selection = None;
             edit.typing_size = None;
+            edit.clear_typing_marks();
             edit.history.break_group();
             edit.focus = true;
             self.focus_text(ctx);

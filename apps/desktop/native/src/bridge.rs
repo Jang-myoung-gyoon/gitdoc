@@ -390,6 +390,23 @@ fn native_canvas_rejects_pixels_from_another_draft_generation() {
     assert_ne!(decode_canvas_preview(&value).unwrap_err(), generation_error);
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn development_and_installed_engines_require_the_native_hangul_worker() {
+    let root = std::env::temp_dir().join(format!("gitdoc-native-required-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    for packaged in [false, true] {
+        if packaged {
+            std::fs::write(root.join("PACKAGED"), "").unwrap();
+        }
+        let command = engine_command(&root, "python3".into(), None);
+        assert!(command.get_envs().any(|(name, value)| {
+            name == "DOCVERS_REQUIRE_NATIVE_HANGUL" && value == Some(std::ffi::OsStr::new("1"))
+        }), "packaged: {packaged}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 pub(crate) fn engine_command(
     root: &std::path::Path,
     executable: OsString,
@@ -399,9 +416,10 @@ pub(crate) fn engine_command(
     // A release package ignores the user's own Python settings and packages, and writes no bytecode.
     if root.join("PACKAGED").is_file() {
         command.args(["-E", "-s", "-B"]);
-        #[cfg(target_os = "macos")]
-        command.env("DOCVERS_REQUIRE_NATIVE_HANGUL", "1");
     }
+    // Installed and development runs both edit HWP/HWPX only in the native worker.
+    #[cfg(target_os = "macos")]
+    command.env("DOCVERS_REQUIRE_NATIVE_HANGUL", "1");
     if let Some(checkout) = shared_checkout {
         command.env("DOCVERS_SHARED_CHECKOUT", checkout);
     }
@@ -698,6 +716,7 @@ fn render(
     let reused = params["reused"] == true && paths.len() == 2;
     let compare = request.op == "changes" || params["comparable"] == true;
     let native_hangul = params["native_hangul"] == true && paths.len() == 1;
+    let delimited_pages = params["delimited_pages"] == true;
     let pdf_difference = (params["text_comparison"] == true
         && !reused
         && compare
@@ -731,12 +750,15 @@ fn render(
             renderer.image(
                 path,
                 number as usize,
-                native_hangul || params["substitute_fonts"] == true,
+                native_hangul || delimited_pages || params["substitute_fonts"] == true,
                 || {
                     let mut args = json!({"path":path, "number":number});
                     if native_hangul {
                         args["doc"] = params["doc"].clone();
                         args["version"] = params["ids"][0].clone();
+                    }
+                    if delimited_pages {
+                        args["prefer_pdfium"] = json!(true);
                     }
                     let result = call("font_raster", &args).ok()?;
                     let rgba = image::open(result.as_str()?).ok()?.into_rgba8();

@@ -15,7 +15,7 @@ BUNDLED_FONT = "NanumMyeongjo"
 TEXT_LIMIT = 500_000
 # Left-to-right scripts that need neither combining marks nor contextual shaping.
 SUPPORTED_TEXT = re.compile(
-    "[\n\x20-\x7e\u00a0-\u00ac\u00ae-\u024f\u0370-\u0482\u048a-\u052f\u1e00-\u1fff"
+    "[\t\n\x20-\x7e\u00a0-\u00ac\u00ae-\u024f\u0370-\u0482\u048a-\u052f\u1e00-\u1fff"
     "\u2010-\u2027\u2030-\u205e\u20a0-\u20c0\u2100-\u2bff\u3000-\u3029\u3030-\u3098"
     "\u309b-\u318e\u3190-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff01-\uffee]*")
 
@@ -83,8 +83,8 @@ def model(extension, data):
                 raise UnsupportedSheet("지원 범위 밖의 문자")
             runs = []
             for char in value:
-                # Spaces and line breaks continue the surrounding text.
-                font = (runs[-1][1] if runs else font_for(" ")) if char in " \n" else font_for(char)
+                # A quoted tab stays in its field and uses the surrounding font's spacing.
+                font = (runs[-1][1] if runs else font_for(" ")) if char in " \t\n" else font_for(char)
                 if runs and runs[-1][1] == font:
                     runs[-1][0].append(char)
                 else:

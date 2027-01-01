@@ -940,6 +940,9 @@ def format_block(tag, paragraph, runs, style):
             value = style[name]
             if word:
                 prop = properties.find(tag + attribute)
+                if name == "underline" and value and prop is not None and (
+                        prop.get(tag + "val", "single") not in ("0", "false", "off", "none")):
+                    continue
                 if prop is None:
                     prop = etree.SubElement(properties, tag + attribute)
                 if name == "font":
@@ -978,10 +981,21 @@ def format_block(tag, paragraph, runs, style):
             ):
                 if name not in style:
                     continue
+                if name == "strike" and style["strike"]:
+                    double_strike = properties.find(tag + "dstrike")
+                    if double_strike is not None and double_strike.get(tag + "val", "1") not in (
+                        "0", "false", "off", "none"
+                    ):
+                        continue
                 prop = properties.find(tag + attribute)
                 if prop is None:
                     prop = etree.SubElement(properties, tag + attribute)
                 prop.set(tag + "val", value)
+                if name == "strike" and not style["strike"]:
+                    double_strike = properties.find(tag + "dstrike")
+                    if double_strike is None:
+                        double_strike = etree.SubElement(properties, tag + "dstrike")
+                    double_strike.set(tag + "val", "0")
         if "color" in style:
             color = style["color"].upper()
             if word:
@@ -1060,7 +1074,8 @@ def word_mark_active(operation, runs):
 
 
 def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, include_empty=False,
-                          font_selection=None, character_sizes=(), toggle_word_mark=None):
+                          font_selection=None, character_sizes=(), toggle_word_mark=None,
+                          character_marks=(), anchored_replacement=None, paged_marks=False):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 1000:
         raise ValueError("한 번에 변경할 텍스트 단락은 1~1,000개까지 선택하세요.")
     edits = {}
@@ -1069,7 +1084,7 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
         if type(block_id) is not int or block_id < 1 or block_id in edits:
             raise ValueError("단락 번호를 확인하세요.")
         style = change.get("style", {})
-        if any(type(style.get(key, False)) is not bool for key in ("bold", "italic", "underline")) or (
+        if any(type(style.get(key, False)) is not bool for key in ("bold", "italic", "underline", "strike")) or (
             "align" in style and style["align"] not in ("left", "center", "right", "justify")
         ) or ("size" in style and (type(style["size"]) is not int or not 6 <= style["size"] <= 120)):
             raise ValueError("단락 서식을 확인하세요.")
@@ -1078,6 +1093,8 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
         if "color" in style and not re.fullmatch(r"[0-9A-Fa-f]{6}", style["color"]):
             raise ValueError("글자 색을 확인하세요.")
         supported = {"bold", "italic", "underline", "align", "size", "font", "color"}
+        if extension == "docx" and paged_marks:
+            supported.add("strike")
         if extension == "docm":
             supported.update(("strike", "script", "highlight", "paragraph"))
             if "paragraph" in style:
@@ -1108,10 +1125,20 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
             if not runs and (replacement or style):
                 content = paragraph.find(f"{tag}r/{tag}t")
                 if content is None:
-                    run = etree.Element(tag + "r")
-                    end_properties = paragraph.find(tag + "endParaRPr")
-                    paragraph.insert(paragraph.index(end_properties) if end_properties is not None else len(paragraph), run)
+                    run = paragraph.find(tag + "r")
+                    if run is None:
+                        run = etree.Element(tag + "r")
+                        end_properties = paragraph.find(tag + "endParaRPr")
+                        paragraph.insert(paragraph.index(end_properties) if end_properties is not None else len(paragraph), run)
+                    if tag == f"{{{WORD}}}" and run.find(tag + "rPr") is None:
+                        inherited = paragraph.find(f"{tag}pPr/{tag}rPr")
+                        if inherited is not None:
+                            run.insert(0, deepcopy(inherited))
                     content = etree.SubElement(run, tag + "t", {XML_SPACE: "preserve"})
+                elif tag == f"{{{WORD}}}" and content.getparent().find(tag + "rPr") is None:
+                    inherited = paragraph.find(f"{tag}pPr/{tag}rPr")
+                    if inherited is not None:
+                        content.getparent().insert(0, deepcopy(inherited))
                 content.text = replacement
                 runs = [content]
             elif original != replacement:
@@ -1120,6 +1147,15 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
                 starts = [0]
                 for run in runs:
                     starts.append(starts[-1] + len(run.text))
+                if anchored_replacement is not None:
+                    first, last = anchored_replacement
+                    remaining = len(original) - last
+                    if not (0 <= first <= last <= len(original)
+                            and first + remaining <= len(replacement)
+                            and original[:first] == replacement[:first]
+                            and original[last:] == replacement[len(replacement) - remaining:]):
+                        raise ValueError("편집할 글자 위치를 다시 확인하세요.")
+                    prefix, suffix = first, remaining
                 old_middle = original[prefix:len(original) - suffix]
                 new_middle = replacement[prefix:len(replacement) - suffix]
                 if insertions := multiline_insertions(old_middle, new_middle):
@@ -1134,6 +1170,13 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
             if "paragraph" in style and WORD_FLOW.keys() & style["paragraph"].keys() and (
                     path != WORD_PART or paragraph.getparent().tag != tag + "body"):
                 raise ValueError("페이지 흐름은 DOCM의 최상위 본문 문단에서 설정하세요.")
+            for first, last, mask, enabled in character_marks:
+                runs, targets = split_selected_word_runs(tag, runs, (first, last))
+                marks = {name: bool(enabled & (1 << bit)) for bit, name in
+                         enumerate(("bold", "italic", "underline", "strike")) if mask & (1 << bit)}
+                if mask & 48:
+                    marks["script"] = {16: "superscript", 32: "subscript"}.get(enabled & 48, "baseline")
+                format_block(tag, paragraph, targets, marks)
             if style or toggle_word_mark:
                 targets = runs
                 if font_selection is not None:
@@ -1157,7 +1200,7 @@ def replace_office_blocks(extension, data, changes, *, allow_line_breaks=False, 
                         current = etree.Element(tag + "t", {XML_SPACE: "preserve"})
                         current.text = text
                         line_break.addnext(current)
-            if original != replacement or style or character_sizes:
+            if original != replacement or style or character_sizes or character_marks:
                 parts[path] = root
         if edits or not parts:
             raise ValueError("편집할 단락 또는 변경 내용을 확인하세요.")

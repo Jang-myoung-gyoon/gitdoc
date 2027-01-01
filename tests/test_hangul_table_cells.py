@@ -12,9 +12,10 @@ from zipfile import ZipFile
 
 from desktop.document_objects import HANGUL
 from desktop.hangul_cells import (
-    STALE_CELL, TABLE_PAGINATION_ERROR, cell_catalog, grid_cells, replace_cell, set_repeated_header,
+    STALE_CELL, TABLE_PAGINATION_ERROR, UNSAFE_SPAN, cell_catalog, grid_cells, replace_cell, set_repeated_header,
     set_table_page_mode, source_table, verify_cell,
 )
+from desktop.paged_editor import PagedEditor
 from editing import open_package, parse_part
 
 SECTION = "Contents/section0.xml"
@@ -135,6 +136,11 @@ class HangulTableCellTests(unittest.TestCase):
             replace_cell(protected, table_ref(), (0, 1), "변경")
         duplicate = [table_ref(), dict(table_ref(), control=1)]
         self.assertEqual(cell_catalog(table_package(), duplicate), {})
+
+    def test_split_of_an_unmerged_cell_reports_the_span_rule(self):
+        editor = PagedEditor.__new__(PagedEditor)
+        with self.assertRaisesRegex(ValueError, UNSAFE_SPAN):
+            editor.change_span(b"", {}, [1, 0], {"span": None}, {"change": "split"})
 
 
 if __name__ == "__main__":

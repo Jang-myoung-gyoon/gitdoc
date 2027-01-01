@@ -83,6 +83,11 @@ fn status_bar(ctx: &Context, notice: &str, error: bool) {
     });
 }
 
+/// macOS keeps the reader until the native Hangul worker returns its first frame.
+fn native_hangul(extension: &str) -> bool {
+    cfg!(target_os = "macos") && matches!(extension, "hwp" | "hwpx")
+}
+
 fn cell_editable(extension: &str) -> bool {
     matches!(extension, "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv")
 }
@@ -532,6 +537,7 @@ impl GitDoc {
                 "footer":self.pane.data["footers"][page - 1], "reused": self.pane.data["reused"][page - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
                 "native_hangul":self.pane.data["native_hangul"],
+                "delimited_pages":self.pane.data["delimited_pages"],
                 "text_comparison":self.pane.data["text_comparison"],
                 "recorded":self.pane.data["sources"][page - 1] == "recorded",
                 "paths":self.pane.data["paths"],"pdfium_directory":self.pane.data["pdfium_directory"],
@@ -579,7 +585,8 @@ impl GitDoc {
         if self.opening_canvas.is_some() || self.deck.is_some() {
             return true;
         }
-        let keep_reader = from_reader && matches!(extension, "docx" | "hwpx");
+        let keep_reader = native_hangul(extension)
+            || (from_reader && matches!(extension, "docx" | "hwpx"));
         let label = extension.to_ascii_uppercase();
         self.canvas_generation += 1;
         let args = json!({"doc": self.doc, "branch": self.branch, "base": self.head(), "number": page});
@@ -992,7 +999,12 @@ impl GitDoc {
                     .find(|name| *name != self.branch)
                     .unwrap_or("")
                     .into();
-                if place.edit_new && self.open_canvas_editor(1, false) {
+                let native = self.record(self.head()).is_some_and(|row| native_hangul(text(&row["extension"])));
+                if place.edit_new && native {
+                    // A refused edit leaves the new document readable.
+                    self.open_view(ids, Destination { edit_new: false, ..place });
+                    self.open_canvas_editor(1, false);
+                } else if place.edit_new && self.open_canvas_editor(1, false) {
                     self.ids = ids;
                     self.selection = Destination { edit_new: false, ..place };
                 } else {
@@ -2143,9 +2155,10 @@ impl GitDoc {
             if let Some((preview, texture)) =
                 preview.and_then(|page| Some((page, page.textures.get(side)?.as_ref()?)))
             {
-                let image = ui
-                    .put(rect, Image::new(texture).fit_to_exact_size(rect.size()))
-                    .rect;
+                // The paper layout already positions and reserves this page.
+                // Paint into that rectangle so selection and marks share its coordinates.
+                let image = rect.round_to_pixels(ui.pixels_per_point());
+                Image::new(texture).paint_at(ui, image);
                 let shade = if side == 0 {
                     Color32::from_rgba_unmultiplied(207, 49, 65, 59)
                 } else {
@@ -2188,7 +2201,7 @@ impl GitDoc {
             } else if let Some(saved) = self.committed_canvas.as_ref().filter(|saved| {
                 self.ids[side] == saved.version && pair[side] == Some(saved.page)
             }) {
-                ui.put(rect, Image::new(&saved.texture).fit_to_exact_size(rect.size()));
+                Image::new(&saved.texture).paint_at(ui, rect);
             } else {
                 ui.painter()
                     .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
@@ -2275,6 +2288,7 @@ impl GitDoc {
             json!({"number":number, "pages":self.pane.page_pairs.get(number - 1), "paths":self.pane.data["paths"],
                 "footer":self.pane.data["footers"][number - 1],
                 "substitute_fonts":self.pane.data["substitute_fonts"],
+                "delimited_pages":self.pane.data["delimited_pages"],
                 "text_comparison":self.pane.data["text_comparison"],
                 "recorded":self.pane.data["sources"][number - 1] == "recorded",
                 "pdfium_directory":self.pane.data["pdfium_directory"]}),
@@ -4090,6 +4104,43 @@ mod tests {
         assert_eq!(app.ids, vec![83]);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refused_native_hangul_edit_keeps_the_reader() {
+        let ctx = Context::default();
+        for (extension, edit_new) in [("hwp", false), ("hwpx", false), ("hwp", true), ("hwpx", true)] {
+            let (send, requests) = std::sync::mpsc::channel();
+            let (_, read) = std::sync::mpsc::channel();
+            let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+            let icon = ctx.load_texture("test icon", ColorImage::filled([1, 1], Color32::WHITE),
+                                        TextureOptions::LINEAR);
+            let mut app = GitDoc::new(Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon);
+            let detail = json!({"title":"Synthetic","branch":{"name":"main","head_id":82},"branches":[],
+                                "versions":[{"id":82,"extension":extension}]});
+            app.open_doc(5, Destination { edit_new, ..Default::default() });
+            while requests.try_recv().is_ok() {}
+            app.receive(&ctx, None, Reply {
+                op: "detail", scope: app.epoch, result: Ok(detail), images: vec![], page: None, preview_font: None,
+            });
+            if !edit_new {
+                app.open_editor();
+            }
+            // Reopening the editor while the worker starts shares the pending request.
+            app.open_editor();
+            let sent: Vec<_> = requests.try_iter().map(|request| request.op).collect();
+            assert_eq!(sent, ["view", "deck_open"], "{extension}");
+            assert!(app.opening_canvas.is_some() && app.deck.is_none(), "{extension}");
+
+            app.receive(&ctx, None, Reply {
+                op: "deck_open", scope: app.canvas_generation, result: Err("Synthetic worker failure".into()),
+                images: vec![], page: Some(1), preview_font: None,
+            });
+            assert!(app.opening_canvas.is_none() && app.deck.is_none(), "{extension}");
+            assert_eq!((app.notice.as_str(), app.error), ("Synthetic worker failure", true));
+            assert_eq!(app.ids, vec![82]);
+        }
+    }
+
     #[test]
     fn refused_ppt_edit_does_not_keep_an_earlier_save_notice() {
         let (send, _requests) = std::sync::mpsc::channel();
@@ -4313,6 +4364,59 @@ mod tests {
             click(&mut format, option);
             assert_eq!(format, expected);
         }
+    }
+
+    #[test]
+    fn saved_delimited_print_layout_displays_the_requested_page() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(std::path::Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        app.detail = json!({"title":"Synthetic TSV", "branch":{"head_id":82}, "versions":[
+            {"id":82,"extension":"tsv","filename":"quoted.tsv"}
+        ]});
+        app.open_view(vec![82], Destination { pages: true, page: 4, ..Default::default() });
+        let view = requests.try_recv().unwrap();
+        assert_eq!(view.params["mode"], "pages");
+        assert_eq!(view.params["ids"], json!([82]));
+        app.receive(&ctx, None, Reply {
+            op: "view", scope: view.scope, images: vec![], page: None, preview_font: None,
+            result: Ok(json!({
+                "pages":4, "counts":[4], "pairs":[[1],[2],[3],[4]], "workbook":true,
+                "delimited_pages":true, "paths":["quoted.pdf"], "versions":["v1.0.1"],
+                "ratios":[[1.4,1.4,1.4,1.4]], "sources":[null,null,null,null],
+                "footers":[null,null,null,null], "reused":[false,false,false,false]
+            })),
+        });
+        let frame = |app: &mut GitDoc| ctx.run(RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 768.0))),
+            ..Default::default()
+        }, |ctx| app.central(ctx));
+        frame(&mut app);
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "page");
+        assert_eq!(request.params["pages"], json!([4]));
+        assert_eq!(request.params["delimited_pages"], true);
+        let mut raster = ColorImage::filled([50, 70], Color32::WHITE);
+        raster.pixels[5 * 50 + 5] = Color32::BLACK;
+        app.receive(&ctx, None, Reply {
+            op: "page", scope: request.scope, page: Some(4), preview_font: None,
+            result: Ok(json!({"regions":[]})), images: vec![Some(std::sync::Arc::new(raster))],
+        });
+        let texture = app.pane.previews[&4].as_ref().unwrap().textures[0].as_ref().unwrap().id();
+        let display = frame(&mut app);
+        assert!(display.shapes.iter().any(|entry| matches!(&entry.shape, Shape::Mesh(mesh)
+            if mesh.texture_id == texture && entry.clip_rect.contains(
+                mesh.calc_bounds().min + mesh.calc_bounds().size() * 0.12
+            ))), "page 4 must paint inside the visible paper area");
     }
 
     #[test]

@@ -6,6 +6,7 @@ import signal
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import lru_cache, wraps
 from pathlib import Path
 from time import perf_counter
@@ -34,6 +35,7 @@ from extract import (
 )
 from formats import DELIMITED_EXTENSIONS, WORD_OOXML_EXTENSIONS, WORKBOOK_EXTENSIONS
 from gitdoc.adapters.documents import native_doc_body
+from gitdoc.adapters.documents.hangul_worker import native_editing_required
 from gitdoc.adapters.documents.oxide import doc_body_lines
 from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, create_branch as create_document_branch, merge_revision,
@@ -285,6 +287,7 @@ def view(doc, ids, mode="auto", row_key=None):
                 layouts=layouts,
                 footers=footer_regions(paths, pairs), reused=reused_pages(paths, pairs),
                 substitute_fonts=poppler_available() and any(path and unembedded_fonts(Path(path)) for path in paths),
+                delimited_pages=all(row["extension"] in DELIMITED_EXTENSIONS for row in records),
                 pdfium_directory=str(Path(pypdfium2_raw.__file__).resolve().parent),
                 text_comparison=len(records) == 2 and all(
                     row["extension"] in REFLOW_COMPARE_EXTENSIONS for row in records),
@@ -339,7 +342,7 @@ def cached_preview_pdf(path):
     return path.suffix == ".pdf" and path.parent in (cache, cache / "docx-rust", cache / "hangul-native")
 
 
-def font_raster(path, number, doc=None, version=None):
+def font_raster(path, number, doc=None, version=None, prefer_pdfium=False):
     source = Path(path).resolve()
     if not cached_preview_pdf(source):
         raise ValueError("미리보기 파일 경로를 확인하세요.")
@@ -354,7 +357,7 @@ def font_raster(path, number, doc=None, version=None):
         if layout.page is not None:
             png = layout.page.png
     if png is None:
-        png = preview_png(source, number, prefer_pdfium=source.parent != CACHE.resolve())
+        png = preview_png(source, number, prefer_pdfium=prefer_pdfium or source.parent != CACHE.resolve())
     output = Path(font_raster_folder().name) / "page.png"
     output.write_bytes(png)
     return str(output)
@@ -651,11 +654,23 @@ def traced(operation):
     return decorate
 
 
+@contextmanager
+def named_native_failure(original):
+    """Tell the reader which HWP/HWPX file stayed read-only and why."""
+    try:
+        yield
+    except PreviewError as error:
+        if not native_editing_required(original["extension"]):
+            raise
+        raise PreviewError(f"‘{original['filename']}’ 편집을 시작할 수 없습니다. {error}") from error
+
+
 class CanvasSession:
     working = None
     saved_preview = None
     saved_docx_frames = None
     frame = None
+    native_edit_frame = None
     generation = None
     preview_sequence = 0
     edit_sequence = 0
@@ -664,15 +679,26 @@ class CanvasSession:
         if self.extension in ("docx", "hwp", "hwpx") and ("image" in result or "native_frame" in result):
             self.frame = {key: result[key] for key in ("image", "native_frame", "page", "edit_digest")
                           if key in result}
+        if getattr(self.working, "native_required", False):
+            self.native_edit_frame = dict(result)
         return result
 
     @traced("deck_open")
     def open(self, doc, branch, base, number, generation=None):
-        self.close()
+        destination = doc, branch, base
+        working = self.working
+        reuse_native = (working is not None and self.native_edit_frame is not None and destination == self.destination
+                        and working.native is not None and working.native.alive())
+        if not reuse_native:
+            self.close()
         with database(readonly=True) as db:
             active = require(find_branch(db, doc, branch), "브랜치")
             if active["head_id"] != base:
                 raise ValueError("새 확정본에서 다시 편집하세요.")
+            if reuse_native:
+                # Open requests are serialized. A repeat can share the active frame without
+                # clearing selection, draft state, or the owning editor's request sequence.
+                return self.native_edit_frame
             original = item(db, doc, base, "filename, extension, sha256, content")
         extension = original["extension"]
         if extension == "pptx":
@@ -680,7 +706,8 @@ class CanvasSession:
             working = Deck(original["content"], original["sha256"])
         elif extension in ("doc", *WORD_OOXML_EXTENSIONS, "hwp", "hwpx"):
             from desktop.paged_editor import PagedEditor
-            working = PagedEditor(extension, original["content"])
+            with named_native_failure(original):
+                working = PagedEditor(extension, original["content"])
         else:
             raise ValueError("캔버스 편집을 지원하는 문서를 선택하세요.")
         if self.saved_docx_frames is not None:
@@ -691,13 +718,14 @@ class CanvasSession:
             else:
                 frames.close()
         try:
-            result = working.page(number)
+            with named_native_failure(original):
+                result = working.page(number)
         except BaseException:
             working.close()
             raise
         self.working = working
         self.generation = generation
-        self.destination = doc, branch, base
+        self.destination = destination
         self.filename = original["filename"]
         self.extension = extension
         return self.remember_frame(result)
@@ -784,7 +812,9 @@ class CanvasSession:
             self.page(number=number, text_edit=text_edit, generation=generation, sequence=sequence)
         if working.position == 0:
             raise ValueError("저장할 변경이 없습니다.")
-        slide = self.extension == "pptx"
+        if self.extension in ("hwp", "hwpx"):
+            working.require_native()
+        slide =self.extension == "pptx"
         content = working.data if slide else working.final_data()
         if self.extension == "doc":
             working.verify_saved_objects(content)
@@ -829,6 +859,7 @@ class CanvasSession:
             self.saved_preview.close()
             self.saved_preview = None
         self.frame = None
+        self.native_edit_frame = None
         if self.working is not None:
             self.working.close()
             self.working = None

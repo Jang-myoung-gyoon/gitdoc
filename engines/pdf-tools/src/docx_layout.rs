@@ -110,6 +110,15 @@ fn shape(face: &Face<'_>, text: &str, style: RunStyle) -> Result<Shaped> {
     if !(0.0..=3.0).contains(&style.spacing) {
         return Err(UNSUPPORTED.into());
     }
+    // A literal tab in a sheet cell has a space's advance. Keep the source run
+    // intact for the PDF's Unicode mapping. Both characters occupy one byte.
+    let display_text;
+    let text = if text.contains('\t') {
+        display_text = text.replace('\t', " ");
+        display_text.as_str()
+    } else {
+        text
+    };
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
     buffer.set_direction(rustybuzz::Direction::LeftToRight);

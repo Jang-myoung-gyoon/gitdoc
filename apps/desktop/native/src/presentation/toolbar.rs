@@ -221,7 +221,6 @@ impl Editor {
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(self.selection(ui.ctx()).is_some_and(|[a, b]| a < b), |ui| {
                     self.docx_menu(ui, action, "글자 효과", &[
-                        ("취소선", "strike"), ("취소선 없애기", "no_strike"),
                         ("노란색 강조", "highlight"), ("강조 없애기", "no_highlight"),
                         ("위 첨자", "superscript"), ("아래 첨자", "subscript"), ("기준선", "baseline"),
                     ]);
@@ -400,26 +399,22 @@ impl Editor {
                 }
             });
             size_button.on_hover_text("글자 크기");
-            for (label, tip, op) in [
-                ("B", "굵게 · Cmd/Ctrl+B", "bold"),
-                ("I", "기울임 · Cmd/Ctrl+I", "italic"),
-                ("U", "밑줄 · Cmd/Ctrl+U", "underline"),
-            ] {
-                if ui
-                    .button(RichText::new(label).strong())
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    *action = Some((op, Value::Null));
+            if self.paged_marks() {
+                for (bit, label) in ["B", "I", "U", "S", "X²", "X₂"].into_iter().enumerate() {
+                    if bit >= 4 && self.extension != "DOCM" {
+                        break;
+                    }
+                    if self.mark_button(ui, bit, label) {
+                        *action = Some((super::text_marks::OPERATIONS[bit], Value::Null));
+                    }
                 }
-            }
-            if self.extension == "DOCM" {
+            } else {
                 for (label, tip, operation) in [
-                    ("S", "취소선", "strike"),
-                    ("X²", "위 첨자", "superscript"),
-                    ("X₂", "아래 첨자", "subscript"),
+                    ("B", "굵게 · Cmd/Ctrl+B", "bold"),
+                    ("I", "기울임 · Cmd/Ctrl+I", "italic"),
+                    ("U", "밑줄 · Cmd/Ctrl+U", "underline"),
                 ] {
-                    if ui.button(label).on_hover_text(tip).clicked() {
+                    if ui.button(RichText::new(label).strong()).on_hover_text(tip).clicked() {
                         *action = Some((operation, Value::Null));
                     }
                 }
@@ -427,7 +422,6 @@ impl Editor {
             if legacy {
                 ui.menu_button("글자 효과", |ui| {
                     for (label, operation, value) in [
-                        ("취소선", "strike", Value::Null),
                         ("위 첨자", "word_script", json!("superscript")),
                         ("아래 첨자", "word_script", json!("subscript")),
                         ("첨자 해제", "word_script", json!("baseline")),

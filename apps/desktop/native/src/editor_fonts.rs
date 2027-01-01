@@ -1,5 +1,5 @@
 use eframe::egui::{
-    Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Galley, Id, Ui, text,
+    Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Galley, Id, Stroke, Ui, text,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, env, fs, path::PathBuf, sync::Arc};
@@ -11,9 +11,17 @@ pub const PREVIEW_ALIAS: &str = "gitdoc-current-font-preview";
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Span(pub usize, pub String, pub f32, pub Option<[u8; 3]>);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunEffects {
+    pub italic: Option<bool>,
+    pub underline: bool,
+    pub strike: bool,
+}
+
 struct Face {
     data: Arc<FontData>,
     family: FontFamily,
+    slanted: bool,
 }
 
 pub struct PreviewFont {
@@ -33,14 +41,17 @@ fn load_face(path: &str, index: u32, key: &str, source: &Value, budget: usize) -
         return None;
     }
     let bytes = fs::read(path).ok()?;
-    if bytes.len() > budget || ttf_parser::Face::parse(&bytes, index).is_err() {
+    if bytes.len() > budget {
         return None;
     }
+    let face = ttf_parser::Face::parse(&bytes, index).ok()?;
+    let slanted = face.is_italic() || face.is_oblique();
     let mut data = FontData::from_owned(bytes);
     data.index = index;
     Some(Face {
         data: Arc::new(data),
         family: FontFamily::Name(key.into()),
+        slanted,
     })
 }
 
@@ -171,24 +182,24 @@ impl Fonts {
         justify: bool,
         raster_prefix: usize,
         sizes: &[Option<u16>],
+        effects: &[RunEffects],
     ) -> Arc<Galley> {
         let mut job = text::LayoutJob::default();
         job.wrap.max_width = width;
         job.justify = justify;
-        if spans.is_empty() && sizes.is_empty() {
+        if spans.is_empty() && sizes.is_empty() && effects.is_empty() {
             job.append(input, 0.0, text::TextFormat::simple(fallback, color));
         } else {
             let families = ui.fonts(|fonts| fonts.families());
             let mut styles: Vec<_> = spans
                 .iter()
                 .map(|Span(_, name, size, ink)| {
-                    let family = self
+                    let face = self
                         .names
                         .get(name)
                         .and_then(|(key, _)| self.resources.get(key))
-                        .map(|face| face.family.clone())
-                        .filter(|family| families.contains(family))
-                        .unwrap_or_else(|| fallback.family.clone());
+                        .filter(|face| families.contains(&face.family));
+                    let family = face.map_or_else(|| fallback.family.clone(), |face| face.family.clone());
                     let size = if size.is_finite() && *size > 0.0 {
                         (size * scale).clamp(4.0, 160.0)
                     } else {
@@ -199,25 +210,44 @@ impl Fonts {
                     } else {
                         ink.map_or(color, |[r, g, b]| Color32::from_rgb(r, g, b))
                     };
-                    text::TextFormat::simple(FontId::new(size, family), color)
+                    (text::TextFormat::simple(FontId::new(size, family), color), face.is_some_and(|face| face.slanted))
                 })
                 .collect();
 
             if styles.is_empty() {
-                styles.push(text::TextFormat::simple(fallback, color));
+                styles.push((text::TextFormat::simple(fallback.clone(), color), false));
             }
-            let indices = style_offsets(reference, input);
+            let indices = (!spans.is_empty()).then(|| style_offsets(reference, input));
             let style_at = |i| {
-                spans.partition_point(|span| span.0 <= indices(i)).saturating_sub(1)
+                let span = indices.as_ref().map_or(0, |index| {
+                    spans.partition_point(|span| span.0 <= index(i)).saturating_sub(1)
+                });
+                (span, i < raster_prefix, sizes.get(i).copied().flatten(),
+                    effects.get(i).copied().unwrap_or_default())
             };
-            let style_at = |i| (style_at(i), i < raster_prefix, sizes.get(i).copied().flatten());
-            let mut append = |start, end, (index, raster, size): (usize, bool, Option<u16>)| {
-                let mut format = styles[index].clone();
+            let mut append = |start, end, (index, raster, size, effects): (usize, bool, Option<u16>, RunEffects)| {
+                let (mut format, slanted) = styles[index].clone();
                 if let Some(points) = size {
                     format.font_id.size = (f32::from(points) * scale).clamp(4.0, 160.0);
                 }
+                if let Some(italic) = effects.italic {
+                    format.italics = italic && !slanted;
+                    if !italic && slanted {
+                        // The saved PDF face still has the italic style that the draft removed.
+                        format.font_id.family = fallback.family.clone();
+                    }
+                }
                 if raster {
                     format.color = Color32::TRANSPARENT;
+                }
+                if format.color != Color32::TRANSPARENT && (effects.underline || effects.strike) {
+                    let stroke = Stroke::new((format.font_id.size / 16.0).max(1.0), format.color);
+                    if effects.underline {
+                        format.underline = stroke;
+                    }
+                    if effects.strike {
+                        format.strikethrough = stroke;
+                    }
                 }
                 job.append(&input[start..end], 0.0, format);
             };

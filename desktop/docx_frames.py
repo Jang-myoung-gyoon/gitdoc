@@ -92,8 +92,12 @@ class DocxFrames:
         # the page plan and its glyph positions are identical.
         key = revision.page_keys.get(number)
         if key is None:
+            # The editor adds selection marks to locations after painting. The
+            # native plan already contains the formatting used for the raster.
+            geometry = [{name: value for name, value in item.items() if name != "text_marks"}
+                        for item in revision.locations[number - 1]]
             key = (revision.policy, number, sha256(plan.read_bytes()).digest(),
-                   sha256(json.dumps(revision.locations[number - 1]).encode()).digest())
+                   sha256(json.dumps(geometry).encode()).digest())
             revision.page_keys[number] = key
         if cached := self.images.get(key):
             self.images.move_to_end(key)

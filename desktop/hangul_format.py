@@ -15,6 +15,15 @@ HH = "{http://www.hancom.co.kr/hwpml/2011/head}"
 ALIGNMENTS = {"left": "LEFT", "center": "CENTER", "right": "RIGHT",
               "justify": "JUSTIFY", "distribute": "DISTRIBUTE"}
 TOGGLES = {"bold": "bold", "italic": "italic", "underline": "underline", "strike": "strikeout"}
+MARK_FLAGS = {"underline": "type", "strike": "shape"}
+
+
+def mark_active(node, operation):
+    prop = node.find(HH + TOGGLES[operation])
+    flag = MARK_FLAGS.get(operation)
+    return prop is not None and (flag is None or prop.get(flag, "NONE") not in ("", "NONE"))
+
+
 PARTIAL_CHARACTER = {"script", "shade"}
 FONT_LANGUAGES = ("hangul", "latin", "hanja", "japanese", "other", "symbol", "user")
 CHARACTER = {*TOGGLES, *PARTIAL_CHARACTER, "size", "color", "font", "font_language", "width", "tracking"}
@@ -47,7 +56,7 @@ def plain_runs(paragraph):
         if any(child.tag != HANGUL + "lineBreak" for node in nodes for child in node) or (
                 nodes and len(nodes) != len(run)):
             return []
-        if any(text_with_breaks(node).strip() for node in nodes):
+        if any(text_with_breaks(node) for node in nodes):
             texts.append(run)
     return texts
 
@@ -113,10 +122,19 @@ def declared_character_readers(data):
     heights = {node.get("id"): int(height) / 100 for node in char_properties
                if (height := node.get("height", "")).isascii() and height.isdigit() and len(height) <= 7}
 
-    def runs_at(identity):
+    marks = {node.get("id"): sum(1 << bit for bit, op in enumerate(TOGGLES)
+                                if mark_active(node, op)) for node in char_properties}
+    styles = {node.get("id"): node.get("charPrIDRef") for node in
+              header.findall(f"{HH}refList/{HH}styles/{HH}style")}
+
+    def paragraph_at(identity):
         section, index = identity >> 32, (identity & 0xffffffff) - 1
         paragraphs = read_paragraphs(section)
-        return paragraphs[index].findall(HANGUL + "run") if 0 <= index < len(paragraphs) else []
+        return paragraphs[index] if 0 <= index < len(paragraphs) else None
+
+    def runs_at(identity):
+        paragraph = paragraph_at(identity)
+        return paragraph.findall(HANGUL + "run") if paragraph is not None else []
 
     def names_at(identity, expected):
         runs = runs_at(identity)
@@ -156,7 +174,27 @@ def declared_character_readers(data):
             chunks.append(value)
         return spans if "".join(chunks) == expected else []
 
-    return names_at, effects_at, sizes_at
+    def marks_at(identity, expected):
+        spans, chunks, offset = [], [], 0
+        for run in runs_at(identity):
+            value = "".join(text_with_breaks(node) for node in run.findall(HANGUL + "t"))
+            mask = marks.get(run.get("charPrIDRef"))
+            if value:
+                if mask is None or len(run) != 1:
+                    return []
+                if not spans or spans[-1][1] != mask:
+                    spans.append((offset, mask))
+                chunks.append(value)
+                offset += len(value)
+        if "".join(chunks) != expected:
+            return []
+        if not expected and (paragraph := paragraph_at(identity)) is not None:
+            run = paragraph.find(HANGUL + "run")
+            ref = run.get("charPrIDRef") if run is not None else styles.get(paragraph.get("styleIDRef"))
+            return [(0, marks.get(ref, 0))]
+        return spans
+
+    return names_at, effects_at, sizes_at, marks_at
 
 
 def has_character_effects(node):
@@ -171,7 +209,7 @@ def has_character_effects(node):
 
 
 def declared_font_names(data, identity, expected):
-    names_at, _, _ = declared_character_readers(data)
+    names_at, _, _, _ = declared_character_readers(data)
     return names_at(identity, expected)
 
 
@@ -211,26 +249,29 @@ def property_signature(node):
     return (node.tag, dict(node.attrib), node.text, tuple(property_signature(child) for child in node))
 
 
-def verify_partial_character_format(original, expected, reopened, section):
+def verify_partial_character_format(original, expected, reopened, section, *, coalesce_text_runs=False):
     from desktop.hangul_cells import xml_signature
+    from desktop.hangul_paragraphs import style_signature as semantic_style
+
+    def style_signature(node):
+        if coalesce_text_runs:
+            return semantic_style(node, independent_effects={HH + tag for tag in TOGGLES.values()})
+        clone = deepcopy(node)
+        clone.attrib.pop("id")
+        return etree.tostring(clone, method="c14n", exclusive=True)
 
     part = f"Contents/section{section}.xml"
     with open_package(original) as before, open_package(expected) as planned, open_package(reopened) as saved:
         old_header, new_header = (parse_part(archive, HEADER) for archive in (before, saved))
         _, old = property_nodes(old_header, "char")
         group, new = property_nodes(new_header, "char")
-        if any(key not in new or property_signature(node) != property_signature(new[key])
-               for key, node in old.items()):
+        compare = style_signature if coalesce_text_runs else property_signature
+        if any(key not in new or compare(node) != compare(new[key]) for key, node in old.items()):
             raise ValueError(UNSUPPORTED)
         if xml_signature(old_header, skip={group.tag}) != xml_signature(new_header, skip={group.tag}):
             raise ValueError(UNSUPPORTED)
         _, wanted = property_nodes(parse_part(planned, HEADER), "char")
         # Binary HWP allocates new character property IDs independently of the XML plan.
-        def style_signature(node):
-            clone = deepcopy(node)
-            clone.attrib.pop("id")
-            return etree.tostring(clone, method="c14n", exclusive=True)
-
         expected_styles = {key: style_signature(prop) for key, prop in wanted.items()}
         canonical_ids = {signature: key for key, signature in expected_styles.items()}
 
@@ -242,6 +283,20 @@ def verify_partial_character_format(original, expected, reopened, section):
                 if ref is None:
                     raise ValueError(UNSUPPORTED)
                 run.set("charPrIDRef", ref)
+            if coalesce_text_runs:
+                # HWP stores equal adjacent character runs as a single style transition.
+                # Canonicalize only text-only runs. All control nodes stay in the comparison.
+                for paragraph in root.iter(HANGUL + "p"):
+                    prior = None
+                    for run in list(paragraph):
+                        if (run.tag != HANGUL + "run" or len(run) != 1 or run[0].tag != HANGUL + "t"
+                                or run[0].attrib or any(node.tag != HANGUL + "lineBreak" for node in run[0])):
+                            prior = None
+                        elif prior is not None and prior.attrib == run.attrib:
+                            set_text_with_breaks(prior[0], text_with_breaks(prior[0]) + text_with_breaks(run[0]))
+                            paragraph.remove(run)
+                        else:
+                            prior = run
             return xml_signature(root, skip={HANGUL + "linesegarray"}, synthetic_ids=True)
 
         saved_styles = {key: expected_styles[key] if key in old else style_signature(prop)
@@ -330,7 +385,14 @@ def character_update(node, operation, value, active, fonts):
     elif operation == "underline":
         underline = node.find(HH + "underline")
         if underline is None:
-            raise ValueError(UNSUPPORTED)
+            underline = etree.Element(HH + "underline", shape="SOLID", color="#000000")
+            following = next((child for child in node if child.tag in {
+                HH + name for name in ("strikeout", "outline", "shadow", "emboss", "engrave")
+            }), None)
+            if following is None:
+                node.append(underline)
+            else:
+                following.addprevious(underline)
         underline.set("type", "BOTTOM" if active else "NONE")
     elif operation == "strike":
         strike = node.find(HH + "strikeout")
@@ -414,7 +476,7 @@ def selected_runs(paragraph, selection, original):
         yield run
 
 
-def format_paragraph(data, section, index, operation, value, *, selection=None, original=None, character_sizes=()):
+def format_paragraph(data, section, index, operation, value, *, selection=None, original=None, character_sizes=(), character_marks=()):
     part = f"Contents/section{section}.xml"
     with open_package(data) as archive:
         if any("signature" in name.lower() for name in archive.namelist()
@@ -427,7 +489,7 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
             raise ValueError(UNSUPPORTED)
         paragraph = paragraphs[index]
         runs = plain_runs(paragraph)
-        if character_sizes:
+        if character_sizes or character_marks:
             group, nodes = property_nodes(header, "char")
             changed = False
             for first, last, size in character_sizes:
@@ -436,6 +498,19 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
                     raise ValueError(UNSUPPORTED)
                 changed |= clone_properties(group, nodes, targets, "charPrIDRef",
                                             lambda node: character_update(node, "size", size, True, {}))
+            for first, last, mask, enabled in character_marks:
+                targets = list(selected_runs(paragraph, (first, last), original))
+                if not targets:
+                    raise ValueError(UNSUPPORTED)
+
+                def apply_marks(node):
+                    for bit, op in enumerate(TOGGLES):
+                        if mask & (1 << bit):
+                            active = bool(enabled & (1 << bit))
+                            if mark_active(node, op) != active:
+                                character_update(node, op, None, active, {})
+
+                changed |= clone_properties(group, nodes, targets, "charPrIDRef", apply_marks)
         elif operation in PARAGRAPH:
             group, nodes = property_nodes(header, "para")
             changed = clone_properties(group, nodes, [paragraph], "paraPrIDRef",
@@ -445,7 +520,7 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
                 raise ValueError(UNSUPPORTED)
             if not runs and operation == "font" and original == "" and selection is None:
                 runs = paragraph.findall(HANGUL + "run")
-            if not runs:
+            if not runs and selection is None:
                 raise ValueError(UNSUPPORTED)
             if selection is not None:
                 runs = list(selected_runs(paragraph, selection, original))
@@ -462,12 +537,14 @@ def format_paragraph(data, section, index, operation, value, *, selection=None, 
                 properties = [nodes.get(run.get("charPrIDRef")) for run in runs]
                 if any(prop is None for prop in properties):
                     raise ValueError(UNSUPPORTED)
-                tags = [prop.find(HH + TOGGLES[operation]) for prop in properties]
-                flag = {"underline": "type", "strike": "shape"}.get(operation)
-                active = not all(tag is not None and (flag is None or tag.get(flag, "NONE") != "NONE")
-                                 for tag in tags)
-            changed = clone_properties(group, nodes, runs, "charPrIDRef",
-                             lambda node: character_update(node, operation, value, active, fonts))
+                active = value if type(value) is bool else not all(
+                    mark_active(prop, operation) for prop in properties)
+
+            def update(node):
+                if operation not in TOGGLES or mark_active(node, operation) != active:
+                    character_update(node, operation, value, active, fonts)
+
+            changed = clone_properties(group, nodes, runs, "charPrIDRef", update)
         else:
             raise ValueError(UNSUPPORTED)
         if not changed:

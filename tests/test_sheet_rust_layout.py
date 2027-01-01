@@ -2,14 +2,18 @@
 
 import csv
 import io
+import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
 from pypdf import PdfReader
 
 import preview
@@ -22,7 +26,7 @@ from desktop import bridge, sheet_layout
 FIELDS = [
     ["번호", "name", "note"],
     ["007", '쉼표, "인용"', "첫째 줄\n둘째 줄"],
-    ["008", "한글 ABC", ""],
+    ["008", "한글\tABC", ""],
     ["009", "", "tail"],
 ]
 MATRIX = re.compile(rb"/T\d+ 1 Tf [\d.]+ 0 0 [\d.]+ ([\d.]+) ([\d.]+) Tm <")
@@ -47,7 +51,7 @@ class SheetModelTests(unittest.TestCase):
                 self.assertLessEqual(used, set(range(len(model["fonts"]))))
 
     def test_model_rejects_text_it_cannot_shape(self):
-        for label, value in (("right-to-left", "שלום"), ("combining", "e\u0301"), ("tab", "a\tb"),
+        for label, value in (("right-to-left", "שלום"), ("combining", "e\u0301"), ("control", "a\x0bb"),
                              ("unassigned", "\u2fff\U000e0001")):
             with self.subTest(label=label), self.assertRaises(sheet_layout.UnsupportedSheet):
                 sheet_layout.model("csv", table_bytes("csv", [[value]]))
@@ -103,8 +107,22 @@ class SheetPreviewTests(unittest.TestCase):
         """Text matrix origin of every character, in reading order."""
         return [tuple(map(float, match)) for match in MATRIX.findall(page.get_contents().get_data())]
 
+    def check_desktop_pages(self, doc, version, path, page_count):
+        view = bridge.view(doc, [version], mode="pages")
+        self.assertEqual((view["paths"], view["counts"]), ([str(path)], [page_count]))
+        self.assertEqual(view["pairs"], [[page] for page in range(1, page_count + 1)])
+        self.assertTrue(view["delimited_pages"])
+        for (number,) in view["pairs"]:
+            raster = bridge.font_raster(view["paths"][0], number, prefer_pdfium=view["delimited_pages"])
+            with Image.open(raster) as image:
+                # Require ink in the sheet body, excluding the page-number band.
+                width, height = image.size
+                body = image.crop((0, height // 12, width, height * 9 // 10)).convert("L")
+                self.assertLess(body.getextrema()[0], 128, f"empty desktop page {number}")
+
     def test_every_entry_point_prints_fields_without_office(self):
         import app
+        import docvers
         import mcp_server
 
         web = app.app.test_client()
@@ -116,6 +134,7 @@ class SheetPreviewTests(unittest.TestCase):
                 path = Path(bridge.print_preview(doc, base)["path"])
                 self.assertEqual(bridge.print_preview(doc, base)["path"], str(path))
                 data = path.read_bytes()
+                self.check_desktop_pages(doc, base, path, 1)
 
                 prefix = f"/documents/{doc}/versions/{base}/preview"
                 info = web.get(prefix)
@@ -126,6 +145,12 @@ class SheetPreviewTests(unittest.TestCase):
                 target = self.root / f"mcp-{extension}.pdf"
                 mcp_server.export_document(document_id=doc, version_id=base, output_path=str(target))
                 self.assertEqual(target.read_bytes(), data)
+                cli_target = self.root / f"cli-{extension}.pdf"
+                args = dict(document_id=doc, version_id=base, output_path=str(cli_target))
+                with patch.object(sys, "argv", ["docvers", "tool", "export_document", "--json", json.dumps(args)]):
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(docvers.main(), 0)
+                self.assertEqual(cli_target.read_bytes(), data)
                 bridge.save_file(doc, base, self.root / f"desktop-{extension}.pdf", "pdf", overwrite=False)
                 self.assertEqual((self.root / f"desktop-{extension}.pdf").read_bytes(), data)
 
@@ -140,6 +165,7 @@ class SheetPreviewTests(unittest.TestCase):
 
     def check_positions(self, path):
         page, = PdfReader(path).pages
+        self.assertIn("한글\tABC", page.extract_text())
         placed = self.characters(page)
         rows, columns, used = {}, {}, 0
         for row, record in enumerate(FIELDS):
@@ -169,8 +195,11 @@ class SheetPreviewTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 doc, base = self.register(f"{name}.csv", table_bytes("csv", rows))
-                pages = PdfReader(bridge.print_preview(doc, base)["path"]).pages
+                path = Path(bridge.print_preview(doc, base)["path"])
+                pages = PdfReader(path).pages
                 self.assertEqual([len({y for _, y in self.characters(page)}) for page in pages], expected)
+                if name == "wide":
+                    self.check_desktop_pages(doc, base, path, 4)
         self.assertEqual(self.searches, 0)
 
     def test_text_that_does_not_fit_keeps_the_existing_converter(self):

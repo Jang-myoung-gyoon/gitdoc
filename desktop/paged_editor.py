@@ -29,7 +29,7 @@ from desktop.docx_commands import (
     BREAK_TARGET, SHAPE as DOCX_SHAPE_COMMANDS, TABLE as DOCX_TABLE_COMMANDS, apply_docx_command,
     break_ordinal, break_target, insert_text_break, require_docx_formatting,
 )
-from desktop.edit_history import TextCheckpoint, append_edit, valid_size_runs
+from desktop.edit_history import TextCheckpoint, append_edit, valid_mark_runs, valid_size_runs
 from desktop.editor_fonts import use_rendered_fonts
 from desktop.exporting import convert_format
 from desktop.find_replace import find_next, replace_all
@@ -44,7 +44,7 @@ from desktop.hangul_cell_appearance import (
 from desktop.hangul_cells import (
     CELL_LAYOUT_COMMANDS, GRID_MISMATCH, GRID_OPERATIONS, LAYOUT_MISMATCH, MAX_SUBDIVISION, SPAN_MISMATCH,
     STALE_CELL, SUBDIVISION_MISMATCH, TABLE_PAGINATION_ERROR, TABLE_PAGE_MODES,
-    UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SUBDIVISION,
+    UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SPAN, UNSAFE_SUBDIVISION,
     cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, replace_inline_cell, set_repeated_header,
     set_table_page_mode,
     subdivision_axes, subdivision_children,
@@ -53,7 +53,7 @@ from desktop.hangul_cells import (
 from desktop.hangul_cells import grid_cells, xml_signature
 from desktop.hangul_format import (
     CHARACTER, HEADER as HANGUL_HEADER, HH, OPERATIONS as HANGUL_FORMATS, PARAGRAPH,
-    PARTIAL_CHARACTER, declared_character_readers,
+    PARTIAL_CHARACTER, TOGGLES as HANGUL_MARKS, declared_character_readers,
     format_paragraph, formatting_catalog, language_font_catalog, text_with_breaks, verify_partial_character_format,
 )
 from desktop import legacy_word_text
@@ -63,9 +63,9 @@ from desktop.hangul_paragraphs import (
 )
 from desktop.hangul_native import (
     HWP_READ_ONLY, NativeHangul, ResidentEdit, ResidentRevision, draft_page_frame, hwp_id,
-    native_body_replacement, native_body_text,
+    native_body_replacement, native_body_text, native_editing_required, native_failure,
     native_fonts, native_frame_rects, native_glyph_lines,
-    native_text_replacement, native_visual_rows, native_worker, supported_source,
+    native_text_replacement, native_visual_rows, native_worker, source_problem, worker_problem,
 )
 from font_policy import editor_font_families, editor_hangul_font_families
 from desktop.shape_editor import (
@@ -359,6 +359,60 @@ def format_docx_span(data, locations, endpoints, style, range_error):
                     return rewrite_package(archive, parts)
                 break
     raise ValueError(range_error)
+
+
+def attach_word_marks(data, extension, pages):
+    visible = {item["id"]: item for page in pages for item in page}
+    if not visible:
+        return
+    with open_package(data) as archive:
+        if extension != "doc":
+            try:
+                require_docx_formatting(archive, writing=True)
+            except ValueError:
+                return
+        source_extension = "docx" if extension == "doc" else extension
+        empty = "stable" if extension == "docx" else extension == "docm"
+        blocks = office_blocks(archive, source_extension, include_empty=empty)
+        if extension == "doc" and all(not item["text"] for item in visible.values()):
+            blank = blank_word_block(archive)
+            blocks = (blank,) if blank else ()
+        root, styles = legacy_word_text.style_catalog(archive)
+        fields = None
+        for identity, _, path, document, _, paragraph, runs in blocks:
+            item = visible.get(identity)
+            if item is None or path != "word/document.xml":
+                continue
+            if fields is None:
+                fields = docm_field_paragraphs(document)
+            if (paragraph in fields or not docm_editable_paragraph(paragraph)
+                    or "".join(map(office_run_text, runs)) != item["text"].replace("\v", "\n")):
+                continue
+            item["text_marks"] = legacy_word_text.mark_spans(root, styles, paragraph, runs)
+            if extension == "doc":
+                item["word_character_sizes"] = legacy_word_text.size_spans(root, styles, paragraph, runs)
+
+
+def resident_mark_spans(spans, edits, identity):
+    """Carry the source marks through resident edits without exporting the worker's catalog."""
+    for edit in edits:
+        if edit.op != "text" or edit.identity != identity or not spans:
+            continue
+        first, last = edit.first, edit.last
+        new_end = len(edit.edited_text) - (len(edit.text) - last)
+        at = lambda offset: next(mask for start, mask in reversed(spans) if start <= offset)
+        pieces = [(start, mask) for start, mask in spans if start < first]
+        if first < new_end:
+            pieces.append((first, at(max(first - 1, 0))))
+        if last < len(edit.text):
+            pieces.append((new_end, at(last)))
+            pieces.extend((start - last + new_end, mask) for start, mask in spans if start > last)
+        result = []
+        for start, mask in pieces or [(0, at(0))]:
+            if not result or result[-1][1] != mask:
+                result.append((start, mask))
+        spans = result
+    return spans
 
 
 def word_locations(data, pdf, count, extension="docx", *, binary_word=False, cell_probes=None):
@@ -830,6 +884,20 @@ def verify_hwp_streams(source, output, section, message=GRID_MISMATCH, *, doc_in
             raise ValueError(message)
 
 
+def checkpoint_hwp_marks(source, original_xml, planned_xml, section):
+    message = "HWP 글자 서식 변경에서 다른 문서 데이터를 보존할 수 없습니다."
+    converted = convert_format("hwpx", "hwp", planned_xml)
+    try:
+        verify_hwp_streams(source, io.BytesIO(converted), section, message, doc_info=True)
+    except ValueError:
+        converted = object_move.hwp_section_patch(source, converted, section, message, doc_info=True)
+        verify_hwp_streams(source, io.BytesIO(converted), section, message, doc_info=True)
+    verify_partial_character_format(original_xml, planned_xml,
+                                    convert_format("hwp", "hwpx", converted), section,
+                                    coalesce_text_runs=True)
+    return converted
+
+
 def hangul_text_offset(source, original, section, paragraph):
     """Engine offset of the paragraph's first editable character."""
     if not original:
@@ -858,21 +926,11 @@ def split_hangul_paragraph(folder, extension, data, section, paragraph, caret):
     return output.read_bytes()
 
 
-def change_hwp(source, original, value, section, paragraph):
+def change_hwp(source, original, value, section, paragraph, replacement=None):
     folder = source.parent
     offset = hangul_text_offset(source, original, section, paragraph)
-    left = 0
-    for a, b in zip(original, value):
-        if a != b:
-            break
-        left += 1
-    right = 0
-    for a, b in zip(reversed(original[left:]), reversed(value[left:])):
-        if a != b:
-            break
-        right += 1
-    before = original[left:len(original)-right]
-    after = value[left:len(value)-right]
+    left, last, after = native_text_replacement(original, value, replacement)
+    before = original[left:last]
     if not before and not after:
         return source.read_bytes()
     coordinates = ["--section", str(section), "--para", str(paragraph)]
@@ -990,6 +1048,7 @@ def insert_hangul_object(folder, extension, data, operation, value, section, par
 
 
 NATIVE_HANGUL_REQUIRED = "한글 문서를 편집하려면 macOS 네이티브 렌더러가 필요합니다. GitDoc을 다시 시작하거나 설치하세요."
+NATIVE_HANGUL_BREAK_UNSUPPORTED = "네이티브 워커에서 이 한글 문단을 나눌 수 없습니다."
 
 
 def hangul_history_key(state):
@@ -1000,6 +1059,13 @@ def hangul_history_key(state):
 class PagedEditor:
     def __init__(self, extension, data):
         self.extension = extension
+        self.native_executable = native_worker() if extension in HANGUL_EXTENSIONS else None
+        self.native_required = native_editing_required(extension)
+        if self.native_required:
+            if problem := worker_problem(self.native_executable):
+                raise PreviewError(f"{problem} {NATIVE_HANGUL_REQUIRED}")
+            if problem := source_problem(extension, data):
+                raise PreviewError(problem)
         self.source_extension = "docx" if extension == "doc" else extension
         if extension == "docm":
             try:
@@ -1010,6 +1076,8 @@ class PagedEditor:
             except (BadZipFile, KeyError, etree.XMLSyntaxError, OSError, NotImplementedError) as error:
                 raise ValueError(DOCM_STRUCTURE) from error
         self.data = open_doc(data) if extension == "doc" else data
+        self.word_binary_source = data if extension == "doc" else None
+        self.word_mark_states = set()
         self.structured_word_states = set()
         self.structured_word_export = None
         self.states = [self.data]
@@ -1061,7 +1129,6 @@ class PagedEditor:
         self.word_headings = []
         self.hwp_shapes_allowed = True
         self.native = None
-        self.native_executable = native_worker() if extension in HANGUL_EXTENSIONS else None
         self.native_fallback = None
         # Body texts expected after a resident-worker edit, keyed by the checkpoint digest.
         self.native_expected = {}
@@ -1074,9 +1141,6 @@ class PagedEditor:
             with olefile.OleFileIO(io.BytesIO(data)) as document:
                 header = document.openstream("FileHeader").read(40)
                 self.hwp_shapes_allowed = len(header) == 40 and not int.from_bytes(header[36:40], "little") & HWP_READ_ONLY
-        self.native_required = (sys.platform == "darwin" and os.environ.get("DOCVERS_REQUIRE_NATIVE_HANGUL") == "1"
-                                and extension in HANGUL_EXTENSIONS and self.hwp_shapes_allowed
-                                and supported_source(extension, data))
 
     def doc_object_check(self):
         state = self.states[self.position]
@@ -1101,7 +1165,8 @@ class PagedEditor:
             return self.structured_word_export[1]
         if digest in self.structured_word_states:
             return verified_roundtrip(self.data)[0]
-        return verified_roundtrip(self.data, structure=False)[0]
+        mark_source = self.word_binary_source if id(state) in self.word_mark_states else None
+        return verified_roundtrip(self.data, structure=False, mark_source=mark_source)[0]
 
     def close(self):
         self.close_writer()
@@ -1162,10 +1227,28 @@ class PagedEditor:
             self.native = None
         if self.native_required:
             print(f"GitDoc native Hangul {phase} failed: {type(error).__name__}", file=sys.stderr)
-            raise PreviewError(NATIVE_HANGUL_REQUIRED) from error
+            raise PreviewError(f"{native_failure(error)} {NATIVE_HANGUL_REQUIRED}") from error
         self.native_fallback = f"{phase}: {type(error).__name__}"
         print(f"GitDoc native Hangul fallback ({self.native_fallback})", file=sys.stderr)
         self.native_executable = None
+
+    def require_native(self):
+        """Hold the current revision in a live worker, or stop before an edit or save."""
+        if not self.native_required:
+            return
+        if self.native is not None and not self.native.alive():
+            self.reset_hangul_worker()
+        if self.native is not None:
+            return
+        try:
+            state = self.states[self.position]
+            if isinstance(state, ResidentRevision):
+                self.activate_hangul(state)
+            else:
+                self.native = NativeHangul(self.native_executable)
+                self.native.load(self.extension, self.data, hashlib.sha256(self.data).hexdigest())
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.disable_native("open", error)
 
     def native_frame(self, data, number, key, follow_hangul=None):
         if not self.native_executable or not self.hwp_shapes_allowed:
@@ -1229,9 +1312,14 @@ class PagedEditor:
                 number, False, caret, follow_caret=follow, passive=passive, viewport=viewport)
         except (OSError, TimeoutError, KeyError, ValueError):
             self.reset_hangul_worker()
-            self.activate_hangul(state)
-            frame, catalog, pixels = self.native.render(
-                number, False, caret, follow_caret=follow, passive=passive, viewport=viewport)
+            try:
+                self.activate_hangul(state)
+                frame, catalog, pixels = self.native.render(
+                    number, False, caret, follow_caret=follow, passive=passive, viewport=viewport)
+            except OSError as error:
+                if self.native_required:
+                    self.disable_native("replay", error)
+                raise
         if catalog or frame.get("timings", {}).get("catalogExports") != 0:
             raise ValueError("resident Hangul frame returned a serialized catalog")
         return self.render_page(
@@ -1282,7 +1370,12 @@ class PagedEditor:
                 state.source, state.source_key, state.edits, state.texts, state.blank)
         else:
             source, source_key, edits = self.data, self.current_key, ()
-            base_texts, blank = dict(self.texts), frozenset(self.hangul_blank_paragraphs)
+            base_texts = dict(self.texts)
+            # A section's empty first paragraph can carry layout controls and still accept text.
+            blank = frozenset(self.hangul_blank_paragraphs | {
+                (item["id"] >> 32, (item["id"] & 0xffffffff) - 1)
+                for item in self.page_objects if item.get("blank_caret") and item.get("native_body")
+            })
         base_state = ResidentRevision(source, source_key, source_key, (), base_texts, blank)
         def advance(*commands):
             return ResidentRevision(source, source_key, uuid4().hex, (*edits, *commands), base_texts, blank)
@@ -1366,7 +1459,7 @@ class PagedEditor:
                     return None
                 span = [0, last - first]
             return ResidentEdit(operation, identity, original, first + span[0], first + span[1], value)
-        if text_edit and operation in (None, "page") and not text_edit.get("sizes"):
+        if text_edit and operation in (None, "page") and not (text_edit.get("sizes") or text_edit.get("marks")):
             selected = self.native_selected(text_edit.get("target") or target, None, body=True)
             if selected is None or not selected.get("native_body"):
                 return None
@@ -1615,6 +1708,8 @@ class PagedEditor:
         self.current_source, self.current_key, self.current_preview = data, key, None
         self.current_page, self.page_count = number, len(locations)
         self.current_page_size = width, height
+        if changed:
+            attach_word_marks(data, "docx", locations)
         self.page_objects = locations[number - 1]
         self.locations = locations
         self.tables, self.shapes, self.page_shapes, self.word_tables = [], [], [], []
@@ -2004,6 +2099,8 @@ class PagedEditor:
                         page_width, page_height = sizes[page - 1]
                         attach_docx_cell_paragraphs([cell for _, cell in probes], locations[page - 1],
                                                     page_width, page_height)
+                if changed:
+                    attach_word_marks(data, self.extension, locations)
                 if follow_word is not None:
                     number = next((page for page, items in enumerate(locations, 1)
                                    if any(item["id"] == follow_word for item in items)), number)
@@ -2096,10 +2193,32 @@ class PagedEditor:
         if keep_inline_shape is not None and not any(
                 shape["address"] == keep_inline_shape for shape in page_shapes):
             raise ValueError("도형을 현재 쪽의 같은 문단 안에 배치할 수 없어 변경을 적용하지 않았습니다.")
-        font_xml = data if extension == "hwpx" else (hwp_move_xml if native_frame else shape_xml)
+        font_xml = data if extension == "hwpx" else (hwp_move_xml or shape_xml)
         declared_fonts = None
         if font_xml:
-            declared_fonts, has_effects, declared_sizes = declared_character_readers(font_xml)
+            declared_fonts, has_effects, declared_sizes, declared_marks = declared_character_readers(font_xml)
+            if self.hwp_shapes_allowed:
+                for item in objects:
+                    if not (item.get("hangul_format") or item.get("blank_caret")
+                            or "hangul_fragment" in item):
+                        continue
+                    identity = item["id"]
+                    address = identity >> 32, (identity & 0xffffffff) - 1
+                    if "hangul_fragment" in item and address not in formatting:
+                        continue
+                    original = state.texts.get(address) if resident is not None else texts.get(address)
+                    if original is None:
+                        continue
+                    marks = declared_marks(identity, original)
+                    if resident is not None:
+                        marks = resident_mark_spans(marks, state.edits, identity)
+                    if marks and (fragment := item.get("hangul_fragment")):
+                        first, last = fragment
+                        mask = next(mask for start, mask in reversed(marks) if start <= first)
+                        marks = [(0, mask)] + [(start - first, mask) for start, mask in marks
+                                               if first < start < last]
+                    if marks:
+                        item["text_marks"] = marks
             names_at = declared_fonts
             fragment_spans = {item["id"]: item["hangul_fragment"] for item in objects
                               if "hangul_fragment" in item}
@@ -2127,13 +2246,15 @@ class PagedEditor:
         if native_frame:
             editable_paragraphs = {
                 glyph["paragraph"]: glyph for glyph in native["glyphs"]
-                if glyph["rows"] and native_body_text(glyph["text"])
+                if (glyph["rows"] or glyph["text"] == "") and native_body_text(glyph["text"])
                 and ("\n" not in glyph["text"] or glyph.get("softBreakAddresses"))
             }
             for item in objects:
                 address = item["id"] >> 32, (item["id"] & 0xffffffff) - 1
                 glyph = editable_paragraphs.get(address[1])
-                if (native.get("draftProtocol") == 1 and address in formatting and glyph
+                if (native.get("draftProtocol") == 1 and glyph
+                        and (address in formatting or item.get("blank_caret") and glyph["text"] == ""
+                             or resident is not None and address in state.blank)
                         and glyph["text"] == texts.get(address)
                         and item["text"] == glyph["text"][glyph["first"]:glyph["last"]]
                         and self.native_soft_break_source(data, item["id"], glyph["text"])):
@@ -2243,6 +2364,7 @@ class PagedEditor:
                 and (font_revision != self.current_key or number != self.current_page)):
             raise ValueError("문서가 변경되었습니다. 글꼴을 바꿀 범위를 다시 선택하세요.")
         if self.extension in HANGUL_EXTENSIONS:
+            self.require_native()
             state = self.states[self.position]
             if frame := self.resident_hangul_page(number, operation, text_edit, target, value,
                                                   selection, hangul_viewport):
@@ -2299,8 +2421,10 @@ class PagedEditor:
                         if not isinstance(value := step.get("text"), str):
                             raise ValueError("편집 이력의 본문을 확인하세요.")
                         sizes = valid_size_runs(step.get("sizes", ()), value, 7, 72)
+                        marks = valid_mark_runs(step.get("marks", ()), value, 15)
                         return dict(step, text=text_anchor[:first] + value + text_anchor[last:],
-                                    sizes=[(a + first, b + first, size) for a, b, size in sizes])
+                                    sizes=[(a + first, b + first, size) for a, b, size in sizes],
+                                    marks=[(a + first, b + first, mask, active) for a, b, mask, active in marks])
 
                     steps = []
                     for step in text_edit.get("undo") or ():
@@ -2328,7 +2452,8 @@ class PagedEditor:
             if self.extension == "doc" and value != track_changes:
                 updated = set_tracking(updated, value)
             track_changes = value
-        elif self.extension == "docx" and operation in ("color", "font", "size") and text_span is not None:
+        elif self.extension == "docx" and operation in (
+                "color", "font", "size", *legacy_word_text.CHARACTER_MARKS) and text_span is not None:
             if text_edit:
                 raise ValueError("입력을 반영한 뒤 글자 범위를 다시 선택하세요.")
             if operation == "color":
@@ -2340,6 +2465,8 @@ class PagedEditor:
                     raise ValueError("글꼴 이름을 확인하세요.")
                 if operation == "size" and (type(value) is not int or not 6 <= value <= 120):
                     raise ValueError("글자 크기를 확인하세요.")
+                if operation in legacy_word_text.CHARACTER_MARKS and type(value) is not bool:
+                    raise ValueError(DOCX_FONT_RANGE)
                 updated = format_docx_span(source, self.locations, text_span, {operation: value}, DOCX_FONT_RANGE)
         elif operation == "docx_text_break":
             identity = (target or {}).get("id")
@@ -2381,7 +2508,8 @@ class PagedEditor:
                 raise ValueError(HANGUL_BREAK_TARGET)
             if not self.hwp_shapes_allowed:
                 raise ValueError("보호된 한글 문서의 문단을 나눌 수 없습니다.")
-            pending = self.apply(source, None, text_edit, target, None) if text_edit else source
+            pending = (self.apply(source, None, text_edit, target, None, native_text_only=self.native_required)
+                       if text_edit else source)
             break_base = pending
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
             first = (item.get("hangul_fragment") or (0, 0))[0]
@@ -2391,6 +2519,10 @@ class PagedEditor:
             follow_hangul = hwp_id(section, paragraph + 1), 0
             candidate = self.native_paragraph_break(pending, identity, start, end, number, follow_hangul)
             if candidate is None:
+                if self.native_required:
+                    if self.native_text_applied:
+                        self.reset_hangul_worker()
+                    raise PreviewError(NATIVE_HANGUL_BREAK_UNSUPPORTED)
                 updated = self.split_paragraph(pending, section, paragraph, start, end)
             else:
                 updated, break_frame = candidate
@@ -2482,11 +2614,12 @@ class PagedEditor:
         else:
             updated = source
         if isinstance(updated, TextCheckpoint):
-            draft = {"target": updated.target, "text": updated.value, "sizes": updated.sizes}
+            draft = {"target": updated.target, "text": updated.value,
+                     "sizes": updated.sizes, "marks": updated.marks}
             if self.extension in HANGUL_EXTENSIONS:
                 identity = updated.target["id"]
                 updated = self.replace_hangul_text(updated.source, identity, updated.anchor, updated.value,
-                                                   updated.sizes)
+                                                   updated.sizes, marks=updated.marks)
             else:
                 updated = self.apply(updated.source, None, draft, None, None)
         new_doc_object_edit = self.extension == "doc" and (
@@ -2630,10 +2763,19 @@ class PagedEditor:
         result.update(found)
         changed = index == self.position and updated != source
         if changed:
+            preserves_word_marks = self.extension == "doc" and (
+                id(source) in self.word_mark_states
+                or operation in legacy_word_text.CHARACTER_MARKS and type(value) is bool
+                or bool(text_edit and text_edit.get("marks"))
+            )
             history_input = None if self.track_changes else history_text
             index = append_edit(self.states, index, source, updated, history_input, anchor=text_anchor,
                                 separate_operation=operation not in (None, "page", "find"),
                                 operation_base=break_base)
+            if preserves_word_marks:
+                self.word_mark_states.add(id(updated))
+            if self.word_mark_states:
+                self.word_mark_states.intersection_update(map(id, self.states))
             if break_selection is not None:
                 self.docx_break_history[id(updated)] = break_selection
             if self.docx_break_history:
@@ -2977,7 +3119,9 @@ class PagedEditor:
                 if self.extension == "hwp":
                     verify_split(before, catalog, section, paragraph, start, end=end)
                 return checkpoint, frame
-            except (OSError, ValueError, TypeError, KeyError, BadZipFile, PreviewError, etree.XMLSyntaxError):
+            except (OSError, ValueError, TypeError, KeyError, BadZipFile, PreviewError, etree.XMLSyntaxError) as error:
+                if self.native_required:
+                    self.disable_native("paragraph break", error)
                 trace["fallback"] = True
                 self.reset_hangul_worker()
                 return None
@@ -2997,16 +3141,23 @@ class PagedEditor:
                 source = self.replace_hangul_text(source, hwp_id(section, paragraph), text, text[:start] + text[end:])
             return split_hangul_paragraph(folder, self.extension, source, section, paragraph, start)
 
-    def replace_hangul_text(self, source, identity, original, edited, ranges=(), replacement=None):
+    def replace_hangul_text(self, source, identity, original, edited, ranges=(), replacement=None, *,
+                            marks=(), native_only=False):
         sizes = valid_size_runs(ranges, edited, 7, 72)
-        if sizes and not self.hwp_shapes_allowed:
+        marks = valid_mark_runs(marks, edited, 15)
+        if (sizes or marks) and not self.hwp_shapes_allowed:
             raise ValueError("보호된 한글 문서의 글자 크기를 바꿀 수 없습니다.")
         if self.native_required and self.native is None:
             raise PreviewError(NATIVE_HANGUL_REQUIRED)
-        if not sizes and self.native and (native := self.native_text(source, identity, original, edited, replacement)):
+        native = self.native_text(source, identity, original, edited, replacement) if not sizes and self.native else None
+        if native and not marks:
             return native
+        if native_only:
+            if sizes or not native and edited != original:
+                raise PreviewError(NATIVE_HANGUL_BREAK_UNSUPPORTED)
+            return self.native_marks(native or source, identity, edited, marks) if marks else source
         section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
-        if (self.extension == "hwp" and sizes and original == edited
+        if (self.extension == "hwp" and sizes and not marks and original == edited
                 and self.native_selected({"id": identity}, source)):
             try:
                 data = self.native.sizes(identity, original, sizes)
@@ -3019,18 +3170,49 @@ class PagedEditor:
             folder = Path(work)
             input_file = folder / f"document.{self.extension}"
             input_file.write_bytes(source)
-            if original != edited:
-                changed = change_hwp(input_file, original, edited, section, paragraph)
+            if native:
+                changed = native
+            elif original != edited:
+                changed = change_hwp(input_file, original, edited, section, paragraph, replacement if marks else None)
             else:
                 changed = source
-            if not sizes:
+            if not sizes and not marks:
                 return changed
-            if self.extension == "hwp":
-                input_file.write_bytes(changed)
-                changed = hangul_xml(input_file)
-            result = format_paragraph(changed, section, paragraph, "size", None,
-                                      original=edited, character_sizes=sizes)
-            return convert_format("hwpx", "hwp", result) if self.extension == "hwp" else result
+        return self.format_hangul_text(changed, identity, edited, sizes, marks)
+
+    def format_hangul_text(self, source, identity, text, sizes, marks):
+        """Apply pending character sizes and marks to a paragraph that already contains the text."""
+        section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
+        xml = source
+        if self.extension == "hwp":
+            with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
+                input_file = Path(work) / "document.hwp"
+                input_file.write_bytes(source)
+                xml = hangul_xml(input_file)
+        result = format_paragraph(xml, section, paragraph, "size", None,
+                                  original=text, character_sizes=sizes, character_marks=marks)
+        if self.extension != "hwp" or result == xml:
+            return source if result == xml else result
+        if marks:
+            return checkpoint_hwp_marks(source, xml, result, section)
+        return convert_format("hwpx", "hwp", result)
+
+    def native_marks(self, source, identity, text, marks):
+        """Format pending input, then hold that revision in the worker for the Enter that follows."""
+        try:
+            data = self.format_hangul_text(source, identity, text, (), marks)
+        except Exception:
+            # The worker may already hold the typed text. The next request reloads the published revision.
+            self.reset_hangul_worker()
+            raise
+        key = hashlib.sha256(data).hexdigest()
+        try:
+            self.native.load(self.extension, data, key)
+        except (OSError, ValueError, KeyError) as error:
+            self.disable_native("marks", error)
+        self.native_expected = {key: {**self.texts, (identity >> 32, (identity & 0xffffffff) - 1): text}}
+        self.native_text_applied = True
+        return data
 
     def change_cell_layout(self, source, chosen, coordinate, value):
         change, amount = value.get("change"), value.get("value")
@@ -3286,7 +3468,7 @@ class PagedEditor:
             verify_cell(expected, hangul_xml(current), native, tuple(coordinate), inline=True)
             return current.read_bytes()
 
-    def apply(self, source, operation, text_edit, target, value, selection=None):
+    def apply(self, source, operation, text_edit, target, value, selection=None, *, native_text_only=False):
         if operation == "edit_inline_cell":
             if text_edit:
                 raise ValueError(UNSAFE_CELL)
@@ -3335,16 +3517,24 @@ class PagedEditor:
             draft_format = text_edit and (text_edit.get("target") or {}).get("id") == identity
             capability = "hangul_paragraph_format" if operation in PARAGRAPH else "hangul_format"
             blank_font = operation == "font" and selected and selected.get("blank_caret")
+            explicit_mark = operation in HANGUL_MARKS and type(value) is bool
+            supported_mark = explicit_mark and selected and "text_marks" in selected
             if (type(identity) is not int or not selected or not self.hwp_shapes_allowed
                     or (text_edit and not draft_format)
-                    or not (selected.get(capability) or blank_font or (draft_format and not selected["text"]))):
+                    or not (selected.get(capability) or blank_font or supported_mark
+                            or (draft_format and not selected["text"]))):
                 raise ValueError("서식을 적용할 수 있는 본문 문단을 선택하세요.")
             section, paragraph = identity >> 32, (identity & 0xffffffff) - 1
-            data = self.shape_xml if self.extension == "hwp" else source
+            data = (self.shape_xml or self.hwp_move_xml) if self.extension == "hwp" else source
             text = self.texts[(section, paragraph)]
+            fragment = selected.get("hangul_fragment") if explicit_mark else None
+            if explicit_mark and (not supported_mark or not isinstance(selection, list)
+                                  or len(selection) != 2 or selection[0] == selection[1]):
+                raise ValueError("서식을 적용할 한글 글자 범위를 다시 선택하세요.")
             if draft_format:
                 source = self.apply(source, None, text_edit, target, None)
-                text = valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
+                edited = valid_text(text_edit["text"].replace("\t", " "), 20000, multiline=True)
+                text = (text[:fragment[0]] + edited + text[fragment[1]:]) if fragment else edited
                 if self.extension == "hwp":
                     with tempfile.TemporaryDirectory(dir=self.directory.name) as work:
                         document = Path(work) / "draft.hwp"
@@ -3352,6 +3542,11 @@ class PagedEditor:
                         data = hangul_xml(document)
                 else:
                     data = source
+            if fragment and all(type(index) is int for index in selection):
+                limit = len(edited) if draft_format else len(selected["text"])
+                if not 0 <= selection[0] < selection[1] <= limit:
+                    raise ValueError("서식을 적용할 한글 글자 범위를 다시 선택하세요.")
+                selection = [fragment[0] + index for index in selection]
             if operation in CHARACTER and selection is not None:
                 if (not isinstance(selection, list) or len(selection) != 2
                         or any(type(index) is not int for index in selection)
@@ -3393,7 +3588,11 @@ class PagedEditor:
                     verify_hwp_streams(source, output, section, doc_info=True)
                     verify_partial_character_format(data, changed, hangul_xml(output), section)
                     return output.read_bytes()
-            return convert_format("hwpx", "hwp", changed) if self.extension == "hwp" else changed
+            if self.extension != "hwp":
+                return changed
+            if explicit_mark:
+                return checkpoint_hwp_marks(source, data, changed, section)
+            return convert_format("hwpx", "hwp", changed)
         if operation in SHAPE_EDITS:
             address = value.get("address") if isinstance(value, dict) else None
             chosen = next((shape for shape in self.page_shapes
@@ -3576,16 +3775,19 @@ class PagedEditor:
                 raise ValueError("편집할 한글 문단을 확인하세요.")
             sizes = text_edit.get("sizes", ())
             replacement = text_edit.get("hangul_replacement")
+            marks = valid_mark_runs(text_edit.get("marks", ()), edited, 15)
             item = next((obj for obj in self.page_objects if obj["id"] == identity), {})
             if fragment := item.get("hangul_fragment"):
                 first, last = fragment
                 sizes = [(start + first, end + first, size)
                          for start, end, size in valid_size_runs(sizes, edited)]
+                marks = [(a + first, b + first, mask, active) for a, b, mask, active in marks]
                 if replacement is not None:
                     start, end, _ = native_text_replacement(original[first:last], edited, replacement)
                     replacement = [first + start, first + end]
                 edited = valid_text(original[:first] + edited + original[last:], 20000, multiline=True)
-            return self.replace_hangul_text(source, identity, original, edited, sizes, replacement)
+            return self.replace_hangul_text(source, identity, original, edited, sizes, replacement, marks=marks,
+                                            native_only=native_text_only)
         legacy_format = self.extension == "doc" and operation in (
             legacy_word_text.CHARACTER | legacy_word_text.PARAGRAPH | {legacy_word_text.PASTE_FORMAT})
         if legacy_format and text_edit and (target or {}).get("id") != identity:
@@ -3600,7 +3802,7 @@ class PagedEditor:
                 original = item["text"]
                 if edited is not None and (not edited.strip() or "\n" in edited):
                     raise ValueError("입력한 문단 변경을 먼저 반영한 뒤 서식을 적용하세요.")
-                if original != edited or text_edit.get("sizes"):
+                if original != edited or text_edit.get("sizes") or text_edit.get("marks"):
                     source = self.apply(source, None, text_edit, target, None)
             return legacy_word_text.apply_format(source, identity, operation, value, selection, self.word_format_copied)
         with open_package(source) as archive:
@@ -3615,6 +3817,13 @@ class PagedEditor:
             if block is None:
                 raise ValueError("편집할 Word 문단을 확인하세요.")
             runs = block[-1]
+            explicit_mark = (operation in (*legacy_word_text.CHARACTER_MARKS, "superscript", "subscript")
+                             and type(value) is bool)
+            if explicit_mark or text_edit and text_edit.get("marks"):
+                if self.extension != "doc":
+                    require_docx_formatting(archive, writing=True)
+                if not any(item["id"] == identity and "text_marks" in item for item in self.page_objects):
+                    raise ValueError("서식을 적용할 편집 가능한 본문을 다시 선택하세요.")
             original = "".join(map(office_run_text, runs))
             if self.track_changes and edited is not None and edited != original:
                 if operation not in (None, "page") or valid_size_runs(text_edit.get("sizes", ()), edited):
@@ -3629,7 +3838,9 @@ class PagedEditor:
                 character_operations.update(toggle)
                 character_operations.update(("color", "highlight"))
             elif self.extension == "docx":
-                character_operations.update(("bold", "italic", "underline", "color"))
+                character_operations.update(("bold", "italic", "underline", "color", "strike"))
+                if explicit_mark:
+                    toggle["strike"] = "strike"
             content = original if edited is None else edited
             character_selection = None
             if operation in character_operations and selection is not None:
@@ -3645,7 +3856,14 @@ class PagedEditor:
                 if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Fa-f]{6}", value):
                     raise ValueError("글자 색을 확인하세요.")
             toggle_word_mark = None
-            if operation in toggle and self.source_extension != "docm":
+            if explicit_mark and operation in toggle:
+                if character_selection is None:
+                    raise ValueError("서식을 적용할 글자 범위를 다시 선택하세요.")
+                if operation in ("superscript", "subscript"):
+                    style["script"] = operation if value else "baseline"
+                else:
+                    style[operation] = value
+            elif operation in toggle and self.source_extension != "docm":
                 if character_selection is None:
                     style[operation] = not word_mark_active(operation, runs)
                 else:
@@ -3676,10 +3894,14 @@ class PagedEditor:
             elif operation == "word_paragraph" and self.source_extension == "docm":
                 style["paragraph"] = value
         sizes = valid_size_runs(text_edit.get("sizes", ()), content) if text_edit else ()
-        if not style and not toggle_word_mark and not sizes and content == original:
+        marks = valid_mark_runs(text_edit.get("marks", ()), content,
+                                63 if self.extension == "docm" else 15) if text_edit else ()
+        replacement = text_edit.get("word_replacement") if text_edit else None
+        if not style and not toggle_word_mark and not sizes and not marks and content == original:
             return source
         return replace_office_blocks(
             self.source_extension, source, [{"id": identity, "text": content, "style": style}],
             allow_line_breaks=True, include_empty=include_empty, font_selection=character_selection,
-            character_sizes=sizes, toggle_word_mark=toggle_word_mark,
+            character_sizes=sizes, toggle_word_mark=toggle_word_mark, character_marks=marks,
+            anchored_replacement=replacement, paged_marks=explicit_mark,
         )

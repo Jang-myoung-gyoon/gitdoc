@@ -12,11 +12,12 @@ mod shape_tools;
 mod table_cells;
 mod table_clipboard;
 mod text_history;
+mod text_marks;
 mod text_sizes;
 mod toolbar;
 mod workspace;
 
-use crate::editor_fonts::{Fonts, PreviewFont, Span, change_bounds, preview_spans};
+use crate::editor_fonts::{Fonts, PreviewFont, RunEffects, Span, change_bounds, preview_spans};
 use crate::pages::PageImage;
 use eframe::egui::*;
 use serde_json::{Value, json};
@@ -78,14 +79,21 @@ struct Object {
     hangul_fragment: bool,
     hangul_character_effects: bool,
     hangul_character_sizes: Vec<(usize, f32)>,
+    word_character_sizes: Vec<(usize, Option<f32>)>,
     fonts: Vec<Span>,
     font_names: Vec<(usize, String)>,
     baselines: Vec<(usize, f32, f32)>,
     glyph_boxes: Vec<(usize, [f32; 4])>,
     font_reference: String,
+    text_marks: Vec<(usize, u8)>,
 }
 
 impl Object {
+    fn word_character_size(&self, index: usize) -> Option<f32> {
+        let end = self.word_character_sizes.partition_point(|(offset, _)| *offset <= index);
+        self.word_character_sizes.get(end.checked_sub(1)?)?.1
+    }
+
     fn read(value: &Value) -> Option<Self> {
         Some(Self {
             target: Target::read(value)?,
@@ -114,11 +122,13 @@ impl Object {
             hangul_fragment: value["hangul_fragment"].is_array(),
             hangul_character_effects: value["hangul_character_effects"] == true,
             hangul_character_sizes: serde_json::from_value(value["hangul_character_sizes"].clone()).unwrap_or_default(),
+            word_character_sizes: serde_json::from_value(value["word_character_sizes"].clone()).unwrap_or_default(),
             align: serde_json::from_value(value["align"].clone()).unwrap_or_default(),
             fonts: serde_json::from_value(value["fonts"].clone()).unwrap_or_default(),
             font_names: serde_json::from_value(value["font_names"].clone()).unwrap_or_default(),
             baselines: serde_json::from_value(value["baselines"].clone()).unwrap_or_default(),
             glyph_boxes: serde_json::from_value(value["glyph_boxes"].clone()).unwrap_or_default(),
+            text_marks: serde_json::from_value(value["text_marks"].clone()).unwrap_or_default(),
             font_reference: value["text"].as_str().unwrap_or("").replace('\u{000b}', "\n"),
         })
     }
@@ -158,6 +168,9 @@ struct Text {
     font_selection: Option<text::CCursorRange>,
     sizes: Vec<Option<u16>>,
     typing_size: Option<u16>,
+    marks: Vec<Option<text_marks::Override>>,
+    typing_marks: text_marks::Override,
+    mark_generation: u64,
     hangul_replacement: Option<[usize; 2]>,
     history: text_history::History,
 }
@@ -181,14 +194,17 @@ impl Text {
     }
 
     fn changed(&self) -> bool {
-        self.value != self.original || !self.sizes.is_empty()
+        self.value != self.original || !self.sizes.is_empty() || !self.marks.is_empty()
     }
 
     fn request(&self) -> Value {
+        let replacement = hangul_input_frame::replacement(self);
         json!({
             "sizes": text_sizes::runs(&self.sizes),
+            "marks": text_marks::runs(&self.marks),
+            "word_replacement": if self.marks.is_empty() { None } else { replacement },
             "target": self.target.json(), "text": self.value,
-            "hangul_replacement": hangul_input_frame::replacement(self),
+            "hangul_replacement": replacement,
             "undo": self.history.committed_steps(&self.original),
         })
     }
@@ -201,6 +217,31 @@ struct TextResume {
     docx_order: Option<usize>,
 }
 
+struct HangulPageRequest {
+    page: usize,
+    caret: Option<(Target, usize)>,
+}
+
+impl HangulPageRequest {
+    fn matches(&self, result: &Value) -> bool {
+        let count = result["count"].as_u64().unwrap_or(1).max(1) as usize;
+        if result["page"].as_u64() == Some(self.page.clamp(1, count) as u64) {
+            return true;
+        }
+        let Some((target, offset)) = self.caret else { return false };
+        let Some([first, last]) = serde_json::from_value::<[usize; 2]>(
+            result["hangul_selection"].clone(),
+        ).ok() else { return false };
+        first == last && Target::read(&result["selected"]) == Some(target)
+            && result["objects"].as_array().into_iter().flatten().any(|object| {
+                let start = object["hangul_fragment"][0].as_u64().unwrap_or(0) as usize;
+                Target::read(object) == Some(target)
+                    && start.checked_add(first) == Some(offset)
+                    && object["text"].as_str().is_some_and(|text| first <= text.chars().count())
+            })
+    }
+}
+
 struct FontPreview {
     reference: String,
     family: String,
@@ -211,6 +252,7 @@ struct FontPreview {
 struct PendingInput {
     submitted: String,
     sizes: Vec<Option<u16>>,
+    marks: Vec<Option<text_marks::Override>>,
     font: Option<FontPreview>,
     history: Option<text_history::History>,
     reflow: bool,
@@ -317,6 +359,9 @@ pub struct Editor {
     patched: HashSet<Target>,
     typefaces: Fonts,
     text: Option<Text>,
+    mark_cache: std::cell::RefCell<text_marks::Cache>,
+    pending_span_marks: Vec<(Target, Vec<(usize, u8)>)>,
+    mark_history_cursor: Option<(Target, String, text::CCursorRange)>,
     next_text: Option<TextResume>,
     pending_input: Option<PendingInput>,
     pending_paragraph: Option<Text>,
@@ -405,7 +450,7 @@ pub struct Editor {
     display_epoch: u64,
     #[cfg(all(target_os = "macos", feature = "hangul-display-qa"))]
     display_native_page: bool,
-    hangul_requested_page: Option<usize>,
+    hangul_requested_page: Option<HangulPageRequest>,
     preview_snapshot: Option<Value>,
 }
 
@@ -432,6 +477,9 @@ impl Editor {
             patched: HashSet::new(),
             typefaces: Fonts::default(),
             text: None,
+            mark_cache: Default::default(),
+            pending_span_marks: Vec::new(),
+            mark_history_cursor: None,
             next_text: None,
             pending_input: None,
             pending_paragraph: None,
@@ -540,17 +588,15 @@ impl Editor {
             if result["request_sequence"].as_u64() != Some(self.edit_sequence) {
                 return Ok(()); // A newer request still owns the pending input.
             }
-            if let Some(requested) = self.hangul_requested_page {
-                let count = result["count"].as_u64().unwrap_or(1).max(1) as usize;
-                if result["page"].as_u64() != Some(requested.clamp(1, count) as u64) {
-                    return Err("요청한 한글 페이지와 편집 프레임이 일치하지 않습니다.".into());
-                }
+            if self.hangul_requested_page.as_ref().is_some_and(|request| !request.matches(result)) {
+                return Err("요청한 한글 페이지와 편집 프레임이 일치하지 않습니다.".into());
             }
         }
         let trace_frame = crate::bridge::tracing().then(|| ctx.cumulative_frame_nr());
         if let Some(current) = trace_frame {
             self.trace_drawn_frames(current);
         }
+        self.mark_cache.get_mut().take();
         self.word_find.load_pages(&result["word_search_pages"]);
         self.docx_selection.break_pending = false;
         self.find_replace.hit = result["find_hit"].as_u64().map(|index| index as usize);
@@ -620,7 +666,7 @@ impl Editor {
         // even if that paragraph no longer has an editable object on it.
         let completed_reflow = reflow.is_some_and(|pending| {
             preview.is_some() && self.text.as_ref().is_some_and(|edit| {
-                pending.submitted == edit.value && pending.sizes == edit.sizes
+                pending.submitted == edit.value && pending.sizes == edit.sizes && pending.marks == edit.marks
             })
         });
         let resume_hangul = completed_reflow && result["hangul_selection"].is_array();
@@ -743,6 +789,7 @@ impl Editor {
             self.display_epoch += 1;
             self.display_native_page = result["native_frame"].is_object();
         }
+        self.pending_span_marks.clear();
         self.objects = objects;
         self.rust_docx = result["docx_layout_backend"] == "rust";
         self.docx_layout_fallback = result["docx_layout_fallback"].as_str().map(str::to_owned);
@@ -798,6 +845,17 @@ impl Editor {
         self.selected = Target::read(&result["selected"])
             .or(self.pending_target.take())
             .filter(|target| self.objects.iter().any(|item| item.target == *target));
+        // Once the inserted glyphs carry the chosen marks, ordinary typing
+        // can inherit them from the new page just like any other text.
+        let marks_committed = completed_reflow
+            && pending_input.as_ref().is_some_and(|pending| !pending.marks.is_empty());
+        let typing_marks = if !marks_committed
+            && (docx_input || result["docx_text_break"] == true || resume_hangul)
+        {
+            self.text.as_ref().map(|edit| edit.typing_marks).unwrap_or_default()
+        } else {
+            Default::default()
+        };
         let typing_size = if docx_input || result["docx_text_break"] == true || resume_hangul {
             self.text.as_ref().and_then(|edit| edit.typing_size)
         } else {
@@ -805,6 +863,7 @@ impl Editor {
         };
         self.text = None;
         let find_selection = result["text_selection"].is_array();
+        let mark_history = self.mark_history_cursor.take();
         let next_text = self.next_text.take().or_else(|| {
             if find_selection || self.format == Format::Hangul && result["hangul_selection"].is_array()
             {
@@ -814,6 +873,10 @@ impl Editor {
                     font_changed: false,
                     docx_order: None,
                 })
+            } else if let Some((target, original, range)) = mark_history
+                && self.objects.iter().any(|item| item.target == target && item.font_reference == original)
+            {
+                Some(TextResume { target, range: Some(range), font_changed: false, docx_order: None })
             } else {
                 None
             }
@@ -826,9 +889,13 @@ impl Editor {
                 }
             }
             if let Some(pending) = pending_input
-                && pending.submitted == edit.value && pending.sizes == edit.sizes
+                && pending.submitted == edit.value && pending.sizes == edit.sizes && pending.marks == edit.marks
             {
                 edit.sizes.clear();
+                if !edit.marks.is_empty() {
+                    edit.marks.clear();
+                    edit.clear_typing_marks();
+                }
             }
             let baseline = self
                 .objects
@@ -874,6 +941,7 @@ impl Editor {
                 && let Some(range) = range
             {
                 edit.typing_size = typing_size;
+                edit.typing_marks = typing_marks;
                 let limit = edit.value.chars().count();
                 let range = text::CCursorRange {
                     primary: text::CCursor {
@@ -948,6 +1016,7 @@ impl Editor {
     }
 
     pub fn set_error(&mut self, error: String) {
+        self.restore_pending_span_marks();
         if self.word_find.navigating {
             self.word_find.clear();
         }
@@ -975,6 +1044,7 @@ impl Editor {
             self.failed_paragraph = Some(previous);
         }
         self.next_text = None;
+        self.mark_history_cursor = None;
         if self.docx_selection.span.is_some_and(|[_, caret]| Some(caret.target) != self.selected) {
             self.docx_selection.span = None;
         }
@@ -1006,13 +1076,23 @@ impl Editor {
 
     pub(crate) fn sequence_request(&mut self, mut request: Value) -> Value {
         if self.format == Format::Hangul {
-            // Find and Enter can move the caret to a later page.
+            // A body reflow can return the page containing the submitted caret.
+            // Explicit page navigation still expects the requested page.
             self.hangul_requested_page = if request["operation"] == "find"
                 || request["operation"] == "hangul_text_break"
             {
                 None
             } else {
-                request["number"].as_u64().map(|page| page as usize)
+                request["number"].as_u64().map(|page| HangulPageRequest {
+                    page: page as usize,
+                    caret: request["operation"].is_null().then(|| {
+                        let text = &request["text_edit"];
+                        let target = Target::read(&text["target"])?;
+                        let offset = usize::try_from(text["hangul_caret"].as_u64()?).ok()?;
+                        let object = self.objects.iter().find(|object| object.target == target)?;
+                        Some((target, object.hangul_fragment_start.checked_add(offset)?))
+                    }).flatten(),
+                })
             };
         }
         if self.is_docx() || self.format == Format::Hangul {
@@ -1258,6 +1338,13 @@ impl Editor {
         !self.waiting || self.pending_input.is_some() || self.pending_paragraph.is_some()
     }
 
+    fn hangul_click_allows_ime(&self, ui: &Ui) -> bool {
+        ui.is_enabled() && self.engine_ready() && !self.saving && !self.closing
+            && self.pending_insertion.is_none() && self.inline_cell.is_none()
+            && self.cell_draft.is_none() && self.grid_removal.is_none()
+            && !self.find_replace.field_focused(ui.ctx(), self.session)
+    }
+
     fn docx_commands_ready(&self) -> bool {
         self.text_edit().is_none() && !self.track_changes
     }
@@ -1327,6 +1414,7 @@ impl Editor {
             self.pending_input = Some(PendingInput {
                 submitted: if defer_draft { edit.original.clone() } else { edit.value.clone() },
                 sizes: if defer_draft { Vec::new() } else { edit.sizes.clone() },
+                marks: if defer_draft { Vec::new() } else { edit.marks.clone() },
                 font,
                 history: (!defer_draft).then(|| std::mem::take(&mut edit.history)),
                 reflow: false,
@@ -1345,10 +1433,14 @@ impl Editor {
         value: Value,
         insertion_point: Option<(Target, usize)>,
     ) -> Command {
-        let word_span = (self.is_docx() && matches!(operation, "color" | "font" | "size"))
+        let mark_command = value.is_boolean() && text_marks::OPERATIONS.contains(&operation);
+        let word_span = (self.is_docx() && (mark_command || matches!(operation, "color" | "font" | "size")))
             .then(|| self.docx_selection.payload())
             .flatten();
-        if operation != "color" && word_span.is_none() {
+        let preserve_mark_selection = self.paged_marks() && mark_command;
+        if operation != "color" && word_span.is_none() && !preserve_mark_selection
+            && self.mark_history_cursor.is_none()
+        {
             self.docx_selection.span = None;
             self.docx_selection.x = None;
         }
@@ -1481,6 +1573,7 @@ impl Editor {
         }
         let value = value.replace('\u{000b}', "\n");
         self.selected = Some(target);
+        self.mark_cache.get_mut().take();
         self.docx_selection.draft_rows.clear();
         self.hangul_draft_layout = None;
         self.native_input_frame.begin_target();
@@ -1495,6 +1588,9 @@ impl Editor {
             font_selection: None,
             sizes: Vec::new(),
             typing_size: None,
+            marks: Vec::new(),
+            typing_marks: Default::default(),
+            mark_generation: 0,
             hangul_replacement: None,
             history: text_history::History::default(),
         });
@@ -1635,6 +1731,7 @@ impl Editor {
             let range = text::CCursorRange::two(if span.is_some() { cursor } else { anchor }, cursor);
             if edit.rendered_range != Some(range) {
                 edit.typing_size = None;
+                edit.clear_typing_marks();
             }
             edit.cursor = None;
             edit.rendered_range = Some(range);
@@ -1643,6 +1740,9 @@ impl Editor {
             let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             state.cursor.set_char_range(Some(range));
             state.store(ui.ctx(), id);
+            if hangul && (released || !down) {
+                ui.ctx().memory_mut(|memory| memory.request_focus(id));
+            }
         }
         if released || !down {
             self.text_drag = None;
@@ -1732,6 +1832,7 @@ impl Editor {
                 edit.cursor = Some(cursor);
                 edit.rendered_range = None;
                 edit.typing_size = None;
+                edit.clear_typing_marks();
                 edit.focus = true;
             }
             self.focus_text(ctx);
@@ -1937,7 +2038,9 @@ impl Editor {
     }
 
     fn show_editor(&mut self, ui: &mut Ui, title: &str, version: &str) -> Option<Command> {
-        if self.hangul_pages.clicking() || self.pending_input.as_ref().is_some_and(|pending| pending.reflow) {
+        if self.hangul_pages.clicking() || self.hangul_pages.pressing_page()
+            || self.pending_input.as_ref().is_some_and(|pending| pending.reflow)
+        {
             // Give edits received during an asynchronous page change to the resolved caret.
             self.defer_hangul_input(ui.ctx());
         } else if !self.hangul_queued_input.is_empty() {
@@ -2001,7 +2104,16 @@ impl Editor {
             return Some(command);
         }
         self.docx_guard_span_input(ui.ctx());
-        let history_key = self.history_shortcut(ui.ctx());
+        let mut history_key = self.history_shortcut(ui.ctx());
+        if self.is_docx() && !self.rust_docx && self.engine_ready() && self.inline_cell.is_none()
+            && let Some(redo) = history_key
+            && self.can_step_history(redo)
+            && self.step_text_history(ui.ctx(), redo)
+        {
+            // The PDF-backed editor can paint this local snapshot immediately.
+            // Restore it before the ribbon and canvas read the draft.
+            history_key = None;
+        }
         let doc_action = (doc_keys && self.engine_ready() && self.doc_canvas_has_focus(ui.ctx()))
             .then(|| self.shortcuts(ui.ctx())).flatten();
         let (mut action, command) = self.workspace(ui, title, version);
@@ -2125,6 +2237,7 @@ impl Editor {
                     edit.rendered_range = Some(range);
                     edit.font_selection = None;
                     edit.typing_size = None;
+                    edit.clear_typing_marks();
                 }
                 self.focus_text(ui.ctx());
                 ui.ctx().request_repaint();
@@ -2167,6 +2280,9 @@ impl Editor {
                     }
                     Some(command)
                 }
+            }
+            Some((operation, _)) if self.paged_marks() && text_marks::OPERATIONS.contains(&operation) => {
+                self.apply_mark(ui.ctx(), operation)
             }
             Some(("size", value)) if self.is_docx() && self.docx_selection.span.is_some() => {
                 Some(self.request(ui.ctx(), "size", value))
@@ -2246,6 +2362,7 @@ impl Editor {
                 };
                 item.hangul_character_sizes.iter().rev().find(|span| span.0 <= index)
                     .map(|span| span.1)
+                    .or_else(|| item.word_character_size(index))
                     .or_else(|| item.fonts.iter().rev().find(|span| span.0 <= index).map(|span| span.2))
             })
             .map_or(self.font_size, |size| size.round() as i32)
@@ -2264,16 +2381,11 @@ impl Editor {
             if first.index >= last {
                 edit.typing_size = Some(size);
             } else {
-                let before = text_history::Snapshot {
-                    value: edit.value.clone(), cursor: range, sizes: edit.sizes.clone(),
-                    replacement: edit.hangul_replacement,
-                };
+                let before = edit.mark_snapshot(range);
                 edit.sizes.resize(edit.sizes.len().max(last), None);
                 edit.sizes[first.index..last].fill(Some(size));
-                edit.history.record(before, text_history::Snapshot {
-                    value: edit.value.clone(), cursor: range, sizes: edit.sizes.clone(),
-                    replacement: edit.hangul_replacement,
-                }, &[]);
+                let after = edit.mark_snapshot(range);
+                edit.history.record(before, after, &[]);
             }
         }
         self.focus_text(ctx);
@@ -2324,24 +2436,35 @@ impl Editor {
             ctx.request_repaint();
             return None;
         }
-        if let Some(edit) = &mut self.text
-            && let Some(snapshot) = edit.history.step(redo)
-        {
-            let id = text_id(self.session, self.history_page, edit.target);
-            edit.value = snapshot.value;
-            edit.sizes = snapshot.sizes;
-            edit.hangul_replacement = snapshot.replacement;
-            edit.rendered_range = Some(snapshot.cursor);
-            edit.cursor = None;
-            edit.focus = true;
-            // The restored text replaces whatever the OS input method last saw.
-            crate::ime_reset::request(ctx);
-            ctx.memory_mut(|memory| memory.request_focus(id));
-            ctx.request_repaint();
+        if self.step_text_history(ctx, redo) {
             return None;
         }
         crate::ime_reset::request(ctx);
+        self.mark_history_cursor = self.text.as_ref().and_then(|edit| {
+            self.objects.iter().find(|item| item.target == edit.target && !item.text_marks.is_empty())?;
+            Some((edit.target, edit.original.clone(), self.text_range(ctx)?))
+        });
         Some(self.request(ctx, if redo { "redo" } else { "undo" }, Value::Null))
+    }
+
+    fn step_text_history(&mut self, ctx: &Context, redo: bool) -> bool {
+        let Some(edit) = &mut self.text else { return false };
+        let Some(snapshot) = edit.history.step(redo) else { return false };
+        let id = text_id(self.session, self.history_page, edit.target);
+        edit.value = snapshot.value;
+        edit.sizes = snapshot.sizes;
+        edit.marks = snapshot.marks;
+        edit.typing_marks = snapshot.typing_marks;
+        edit.mark_generation += 1;
+        edit.hangul_replacement = snapshot.replacement;
+        edit.rendered_range = Some(snapshot.cursor);
+        edit.cursor = None;
+        edit.focus = true;
+        // The restored text replaces whatever the OS input method last saw.
+        crate::ime_reset::request(ctx);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        ctx.request_repaint();
+        true
     }
 
     fn history_shortcut(&self, ctx: &Context) -> Option<bool> {
@@ -2441,7 +2564,7 @@ impl Editor {
         if doc && self.pending_insertion.is_some() {
             return None;
         }
-        if self.selected.is_some() && (self.format != Format::Hangul || self.can_format_hangul()) {
+        if self.selected.is_some() && (!self.paged_marks() || self.can_toggle_marks(ctx)) {
             for (key, tool) in [(Key::B, "bold"), (Key::I, "italic"), (Key::U, "underline")] {
                 if (self.text.is_some() || doc && self.has_selected_text()) && consume(primary, key) {
                     return Some((tool, Value::Null));
@@ -2515,10 +2638,21 @@ impl Editor {
             );
         }
         if let Some(texture) = texture {
+            // Keep the Word page quad within the scroll viewport. An expanded
+            // ribbon can leave most of a tall page outside the framebuffer.
+            let visible = if self.format == Format::Word {
+                canvas.intersect(ui.clip_rect())
+            } else {
+                canvas
+            };
+            if !visible.is_positive() {
+                return;
+            }
+            let page_uv = |point: Pos2| ((point - canvas.min) / canvas.size()).to_pos2();
             ui.painter().image(
                 texture,
-                canvas,
-                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                visible,
+                Rect::from_min_max(page_uv(visible.min), page_uv(visible.max)),
                 Color32::WHITE,
             );
         } else {
@@ -2594,6 +2728,10 @@ impl Editor {
             Sense::click_and_drag(),
         );
         let picking = self.pending_insertion.is_some();
+        #[cfg(target_os = "macos")]
+        if self.format == Format::Hangul && self.hangul_click_allows_ime(ui) {
+            crate::ime_reset::register_hangul_body_click_area(ui, canvas);
+        }
         let picker_click = if picking && !self.waiting && ui.rect_contains_pointer(canvas) {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             ui.input(|input| {
@@ -2762,7 +2900,9 @@ impl Editor {
                 }
                 let (area, ink, size) = editing_rect(canvas, object, self.width, true);
                 let background = backdrop(pixels, canvas, ink);
-                ui.painter().rect_filled(ink, 0.0, background);
+                if object.draft_covers_raster(self.format) {
+                    ui.painter().rect_filled(ink, 0.0, background);
+                }
                 let galley = object.text_layout(
                     &self.typefaces,
                     ui,
@@ -2774,6 +2914,7 @@ impl Editor {
                     true,
                     0,
                     None,
+                    &[],
                     &[],
                 );
                 let galley = object.place_lines(galley, text, canvas, area.min, true);
@@ -2815,8 +2956,16 @@ impl Editor {
                 Some((evidence, self.display_epoch, slot))
             });
             let localized = self.patched.contains(&object.target);
-            let (edit_box, ink_area, font_size) =
+            let (mut edit_box, ink_area, font_size) =
                 editing_rect(canvas, object, self.width, localized);
+            let blank_word_line = (docx && !rust_docx && !object.draft_covers_raster(Format::Word))
+                .then(|| BlankWordLine::new(canvas, edit_box, object, &self.objects));
+            if let Some(line) = blank_word_line {
+                // Leave room above the mapped caret for the font's ascent. The
+                // layouter below positions the actual glyph and decoration mesh.
+                edit_box.min.y = (line.center - font_size).max(line.top);
+                edit_box.max.y = edit_box.max.y.max(edit_box.min.y);
+            }
             let color = self
                 .pixels
                 .as_ref()
@@ -2850,16 +2999,22 @@ impl Editor {
             }
             let track_history = can_type && !mapped_pointer && !picking
                 && ctx.memory(|memory| memory.has_focus(id));
-            if track_history && hangul && object.native_body && !edit.history.composing()
+            if track_history && hangul && edit.target.cell.is_none() && !edit.history.composing()
                 && !ctx.memory(|memory| memory.had_focus_last_frame(id))
-                && ctx.input(|input| input.events.iter().any(|event| matches!(
-                    event, Event::Ime(ImeEvent::Enabled | ImeEvent::Preedit(_))
-                )))
+                && ctx.input(|input| {
+                    input.events.iter().rev().find_map(|event| match event {
+                        Event::Ime(ImeEvent::Enabled | ImeEvent::Preedit(_)) => Some(true),
+                        Event::Ime(ImeEvent::Commit(value)) => {
+                            Some(value.is_empty() || matches!(value.as_str(), "\r" | "\n"))
+                        }
+                        _ => None,
+                    }).unwrap_or(false)
+                })
             {
-                // The mapped caret already accepts OS input, but egui clears its
-                // marked range and removes IME events when this widget gains focus.
-                // Replay this batch once focus is established so the next preedit
-                // replaces the first jamo instead of inserting after it.
+                // egui clears an open IME range on focus gain. Keep unfinished
+                // input for the next frame so later preedits replace the first jamo.
+                // A complete commit closes the range before egui clears it, so a
+                // batch replayed at a new caret can be applied immediately.
                 ui.input_mut(|input| {
                     let deferred = docx_selection::defer_widget_input(&mut input.events);
                     self.docx_selection.deferred_input.splice(..0, deferred);
@@ -2896,6 +3051,9 @@ impl Editor {
             {
                 edit.value = snapshot.value;
                 edit.sizes = snapshot.sizes;
+                edit.marks = snapshot.marks;
+                edit.typing_marks = snapshot.typing_marks;
+                edit.mark_generation += 1;
                 edit.hangul_replacement = snapshot.replacement;
                 edit.rendered_range = Some(snapshot.cursor);
                 let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
@@ -2920,16 +3078,16 @@ impl Editor {
                     }
                 });
             }
-            let before = (track_history || !edit.sizes.is_empty() || edit.typing_size.is_some())
-                .then(|| text_history::Snapshot {
-                value: edit.value.clone(),
-                sizes: edit.sizes.clone(),
-                    replacement: edit.hangul_replacement,
-                cursor: TextEdit::load_state(&ctx, id)
-                    .and_then(|state| state.cursor.char_range())
-                    .or(edit.rendered_range)
-                    .unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(edit.value.chars().count()))),
-            });
+            let word_run_effects = self.format == Format::Word && !rust_docx && !object.text_marks.is_empty();
+            let marked_draft = word_run_effects && !edit.marks.is_empty();
+            let before = (track_history || word_run_effects && edit.value != edit.original
+                || !edit.sizes.is_empty() || edit.typing_size.is_some()
+                || !edit.marks.is_empty() || edit.has_typing_marks()).then(|| edit.mark_snapshot(
+                    TextEdit::load_state(&ctx, id)
+                        .and_then(|state| state.cursor.char_range())
+                        .or(edit.rendered_range)
+                        .unwrap_or_else(|| text::CCursorRange::one(text::CCursor::new(edit.value.chars().count())))
+                ));
             let scale = canvas.width() / self.width;
             let typefaces = &self.typefaces;
             let original = &edit.original;
@@ -2976,12 +3134,20 @@ impl Editor {
                 let sizes = draft.map_or_else(Vec::new, |previous| {
                     text_sizes::remap(previous, value, last_sizes, draft_selection, typing_size)
                 });
-                let color = if !localized && preview.is_none() && sizes.is_empty() && value == original {
+                let color = if !localized && preview.is_none() && sizes.is_empty()
+                    && !marked_draft && value == original
+                {
                     Color32::TRANSPARENT
                 } else {
                     foreground
                 };
                 let prefix = raster_prefix(value);
+                // The PDF still contains the source runs. Paint the resolved effects in the draft.
+                let effects = if word_run_effects && color != Color32::TRANSPARENT {
+                    before.as_ref().map_or_else(Vec::new, |snapshot| object.draft_run_effects(snapshot, value))
+                } else {
+                    Vec::new()
+                };
                 let galley = object.text_layout(
                     typefaces,
                     ui,
@@ -2994,7 +3160,11 @@ impl Editor {
                     prefix,
                     preview,
                     &sizes,
+                    &effects,
                 );
+                if let Some(line) = blank_word_line {
+                    return line.place(galley, edit_box.top());
+                }
                 if sizes.is_empty() {
                     let galley = object.place_lines(galley, value, canvas, edit_box.min, localized);
                     if hangul {
@@ -3023,7 +3193,10 @@ impl Editor {
                 .min
                 .y
                 .max(edit_box.top().min(ink_area.top()) - 4.0);
-            if !reflowing {
+            if let Some(line) = blank_word_line {
+                editor_visible.min.y = editor_visible.min.y.max(line.top);
+                editor_visible.max.y = line.bottom;
+            } else if !reflowing {
                 if self.format != Format::Slides || object.grow_text && object.target.cell.is_none() {
                     // Give paragraphs and autofitting text boxes room to grow during input.
                     for other in &self.objects {
@@ -3048,7 +3221,8 @@ impl Editor {
             if native_input || hold_hangul_raster || rust_docx {
                 child.set_opacity(0.0);
             }
-            let raster_text_visible = !localized && preview.is_none() && !sized_draft && edit.value == edit.original;
+            let raster_text_visible = !localized && preview.is_none() && !sized_draft
+                && !marked_draft && edit.value == edit.original;
             let exact_geometry = raster_text_visible && !object.glyph_boxes.is_empty();
             // The canvas draws both kinds of caret so a mapped click restarts the blink.
             child.visuals_mut().text_cursor.stroke = Stroke::NONE;
@@ -3082,6 +3256,8 @@ impl Editor {
             });
             let min_height = if adding_line || reflowing && typing {
                 (editor_visible.bottom() - edit_box.top()).max(0.0)
+            } else if let Some(line) = blank_word_line {
+                (line.bottom - edit_box.top()).min(font_size * 2.0)
             } else {
                 0.0
             };
@@ -3093,8 +3269,13 @@ impl Editor {
             });
             let widget = TextEdit::multiline(&mut edit.value);
             let widget = if docx { widget.return_key(None) } else { widget };
+            // Keep the real widget's focus and IME state while the canvas maps the selection.
+            let paint_only = hangul && mapped_pointer && body_pointer && !picking;
+            if paint_only && ctx.memory(|memory| memory.has_focus(id)) {
+                ctx.check_for_id_clash(id, edit_box, "Hangul body caret");
+            }
             let rendered = widget
-                .id(id)
+                .id(if paint_only { id.with("paint-only") } else { id })
                 .font(FontId::proportional(font_size))
                 .margin(0)
                 .frame(false)
@@ -3106,10 +3287,36 @@ impl Editor {
                 .interactive(can_type && !mapped_pointer && !picking)
                 .layouter(&mut layout)
                 .show(&mut child);
+            // egui publishes focus from memory, so the focused body ID must
+            // also exist in this frame's accessibility tree during a drag.
+            if paint_only
+                && ctx
+                    .accesskit_node_builder(id, |node| {
+                        let rect = rendered.response.rect;
+                        node.set_bounds(accesskit::Rect {
+                            x0: rect.min.x.into(),
+                            y0: rect.min.y.into(),
+                            x1: rect.max.x.into(),
+                            y1: rect.max.y.into(),
+                        });
+                        node.set_value(edit.value.as_str());
+                    })
+                    .is_some()
+            {
+                ctx.accesskit_node_builder(rendered.response.id, |node| node.set_hidden());
+                text_selection::accesskit_text::update_accesskit_for_text_widget(
+                    &ctx,
+                    id,
+                    edit.rendered_range,
+                    accesskit::Role::MultilineTextInput,
+                    emath::TSTransform::from_translation(rendered.galley_pos.to_vec2()),
+                    &rendered.galley,
+                );
+            }
             if hangul && can_type && !mapped_pointer && !picking {
                 hangul_pages::keep_ime_on_clipped_page(ui, &rendered);
-            } else if hangul && can_type && mapped_pointer && body_pointer && !picking {
-                hangul_pages::keep_ime_through_caret_click(ui, &rendered);
+            } else if can_type && paint_only {
+                hangul_pages::keep_ime_through_caret_click(ui, &rendered, edit.rendered_range);
             }
             if !native_input && std::mem::take(&mut self.hangul_reveal_caret)
                 && let Some(range) = rendered.cursor_range
@@ -3150,7 +3357,7 @@ impl Editor {
             // retry Apple 2-Set drops the first jamo, so r then k composes ㅏ alone and
             // the committed compatibility jamo leaves the Rust layout range.
             #[cfg(target_os = "macos")]
-            if ((hangul && native_input) || rust_docx) && can_type && !picking
+            if ((hangul && edit.target.cell.is_none()) || rust_docx) && can_type && !picking
                 && (focused || mapped_pointer && body_pointer && viewport_focused)
             {
                 crate::ime_reset::accept_hangul_body_input(&ctx);
@@ -3159,20 +3366,24 @@ impl Editor {
                 edit.sizes = text_sizes::remap(
                     &before.value, &edit.value, &before.sizes, draft_selection, typing_size,
                 );
+                if before.value != edit.value {
+                    edit.marks = text_sizes::remap(
+                        &before.value, &edit.value, &before.marks, draft_selection,
+                        edit.has_typing_marks().then_some(edit.typing_marks),
+                    );
+                    edit.mark_generation += 1;
+                }
                 if track_history && let Some(cursor) = rendered.cursor_range {
-                    if object.native_body && before.value != edit.value {
+                    if (object.native_body || !object.text_marks.is_empty()) && before.value != edit.value {
                         edit.hangul_replacement =
                             hangul_input_frame::track_replacement(edit, &before, cursor);
                     }
                     if before.value == edit.value && before.cursor != cursor {
                         edit.typing_size = None;
+                        edit.clear_typing_marks();
                     }
-                    ctx.input(|input| edit.history.record(before, text_history::Snapshot {
-                        value: edit.value.clone(),
-                        cursor,
-                        sizes: edit.sizes.clone(),
-                        replacement: edit.hangul_replacement,
-                    }, &input.events));
+                    let after = edit.mark_snapshot(cursor);
+                    ctx.input(|input| edit.history.record(before, after, &input.events));
                 }
             }
             if !mapped_pointer && focused && let Some(range) = rendered.cursor_range {
@@ -3218,7 +3429,8 @@ impl Editor {
                 }
                 if !self.waiting && !self.saving && !self.closing && !edit.history.composing()
                     && edit.changed()
-                    && (self.native_input_frame.focus_left_page(edit)
+                    && (!edit.marks.is_empty() && (self.error.is_none() || rendered.response.changed())
+                        || self.native_input_frame.focus_left_page(edit)
                         || !hangul_input_frame::native_replacement(edit))
                 {
                     let mut request = edit.request();
@@ -3226,7 +3438,7 @@ impl Editor {
                         request["hangul_caret"] = json!(range.primary.index);
                     }
                     self.pending_input = Some(PendingInput {
-                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), font: None,
+                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), marks: edit.marks.clone(), font: None,
                         history: Some(std::mem::take(&mut edit.history)), reflow: true,
                     });
                     self.waiting = true;
@@ -3295,7 +3507,7 @@ impl Editor {
                     request["docx_caret"] = json!(edit.rendered_range
                         .map_or_else(|| edit.value.chars().count(), |range| range.primary.index));
                     self.pending_input = Some(PendingInput {
-                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), font: None,
+                        submitted: edit.value.clone(), sizes: edit.sizes.clone(), marks: edit.marks.clone(), font: None,
                         history: Some(std::mem::take(&mut edit.history)), reflow: true,
                     });
                     self.waiting = true;
@@ -3312,7 +3524,7 @@ impl Editor {
                         && !self.saving && !self.closing
                         && !edit.history.composing()
                         && edit.changed()
-                        && (object.hangul_fragment || draft_bottom >= bottom
+                        && (!edit.marks.is_empty() || object.hangul_fragment || draft_bottom >= bottom
                             || (line_break_changed || height_changed)
                                 && (self.page < self.count
                                     || self.objects.iter().any(|other| {
@@ -3341,6 +3553,7 @@ impl Editor {
                         reflow_command = Some((params, PendingInput {
                             submitted: edit.value.clone(),
                             sizes: edit.sizes.clone(),
+                            marks: edit.marks.clone(),
                             font: None,
                             history: Some(std::mem::take(&mut edit.history)),
                             reflow: true,
@@ -3377,6 +3590,7 @@ impl Editor {
                         self.pending_input = Some(PendingInput {
                             submitted: edit.value.clone(),
                             sizes: edit.sizes.clone(),
+                            marks: edit.marks.clone(),
                             font: None,
                             history: Some(std::mem::take(&mut edit.history)),
                             reflow: true,
@@ -3486,7 +3700,7 @@ impl Editor {
                         paint_paragraph_mark(&painter, rect.right_center(), symbol);
                     }
                 }
-                if localized || preview.is_some() || edit.changed() {
+                if object.draft_covers_raster(self.format) && (localized || preview.is_some() || edit.changed()) {
                     let mut erase = ink_area;
                     if edit.value == edit.original && let Some((_, top, _)) = protected_size_prefix {
                         erase.min.y = erase.min.y.max(top);
@@ -3701,6 +3915,7 @@ impl Editor {
                     0,
                     None,
                     &[],
+                    &[],
                 );
                 let galley = object.place_lines(galley, &value, canvas, editor.min, localized);
                 Some(galley.cursor_from_pos(position - editor.min).index)
@@ -3902,6 +4117,65 @@ fn editing_rect(canvas: Rect, object: &Object, width: f32, localized: bool) -> (
     (editor, erase.expand(1.5).intersect(canvas), size)
 }
 
+#[derive(Clone, Copy)]
+struct BlankWordLine {
+    center: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl BlankWordLine {
+    fn new(canvas: Rect, edit_box: Rect, object: &Object, objects: &[Object]) -> Self {
+        let center = object.word_rows.first().map_or_else(
+            || project(canvas, object.bounds).center().y,
+            |row| canvas.top() + row.1 * canvas.height(),
+        );
+        let mut top = canvas.top();
+        let mut bottom = canvas.bottom();
+        for other in objects {
+            let Some(ink) = other.ink.filter(|_| other.target != object.target) else {
+                continue;
+            };
+            let rect = project(canvas, ink);
+            if rect.left() < edit_box.right() && rect.right() > edit_box.left() {
+                // The caret box has a minimum widget height. Compare real page
+                // ink to the mapped insertion line instead of that box's bottom.
+                if rect.center().y < center {
+                    top = top.max(rect.bottom() + 1.0);
+                } else {
+                    bottom = bottom.min(rect.top() - 1.0);
+                }
+            }
+        }
+        let bottom = bottom.max(canvas.top());
+        let top = top.min(bottom);
+        Self {
+            center: center.clamp(top, bottom),
+            top,
+            bottom,
+        }
+    }
+
+    fn place(self, mut galley: std::sync::Arc<Galley>, origin: f32) -> std::sync::Arc<Galley> {
+        let ink = galley.mesh_bounds;
+        let line = galley.rows.first().map_or(galley.rect, |row| row.rect());
+        let anchor = if ink.is_positive() && galley.rows.len() == 1 { ink } else { line };
+        let mut offset = self.center - origin - anchor.center().y;
+        if ink.is_positive() {
+            let earliest = -ink.top();
+            let latest = self.bottom - origin - ink.bottom();
+            offset = offset.clamp(earliest, latest.max(earliest));
+        }
+        let galley_mut = std::sync::Arc::make_mut(&mut galley);
+        for row in &mut galley_mut.rows {
+            row.pos.y += offset;
+        }
+        galley_mut.rect.max.y = (galley_mut.rect.bottom() + offset).max(0.0);
+        galley_mut.mesh_bounds = ink.translate(vec2(0.0, offset));
+        galley
+    }
+}
+
 /// Multiplied over the page raster for a selection on unchanged text.
 const SELECTION_TINT: Color32 = Color32::from_rgb(196, 218, 255);
 /// Selection colors for draft text drawn on the page. They do not follow the
@@ -3933,6 +4207,12 @@ fn contrast(color: Color32) -> Color32 {
 }
 
 impl Object {
+    fn draft_covers_raster(&self, format: Format) -> bool {
+        // A blank Word paragraph has a caret box but no mapped ink. Its box
+        // can overlap the next paragraph, whose pixels belong to the page raster.
+        format != Format::Word || !self.blank_caret || self.ink.is_some()
+    }
+
     fn size_line_boundary(&self, canvas: Rect, first: usize) -> Option<(usize, f32, f32)> {
         let line = self.baselines.partition_point(|mark| mark.0 <= first);
         if line < 2 {
@@ -4172,6 +4452,7 @@ impl Object {
         raster_prefix: usize,
         preview: Option<(&str, &[Span])>,
         sizes: &[Option<u16>],
+        effects: &[RunEffects],
     ) -> std::sync::Arc<Galley> {
         let alignment = if aligned { self.align.as_slice() } else { &[] };
         let justify = !alignment.is_empty() && alignment.iter().all(|value| value == "justify");
@@ -4188,6 +4469,7 @@ impl Object {
             justify,
             raster_prefix,
             sizes,
+            effects,
         );
         align_galley(galley, alignment, width)
     }
