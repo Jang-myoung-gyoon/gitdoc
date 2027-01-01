@@ -50,8 +50,11 @@ def regular_faces():
 
 
 def model(extension, data):
-    """Return the Rust layout input. Raise ValueError when the existing converter must be used."""
-    table = table_rows(extension, data)
+    """Return the Rust layout input or raise UnsupportedSheet for the existing converter."""
+    try:
+        table = table_rows(extension, data)
+    except ValueError as error:
+        raise UnsupportedSheet(str(error)) from error
     if sum(len(value) for record in table for value in record) > TEXT_LIMIT:
         raise UnsupportedSheet("지원 범위 밖의 표 길이")
     candidates = regular_faces()
@@ -83,8 +86,13 @@ def model(extension, data):
                 raise UnsupportedSheet("지원 범위 밖의 문자")
             runs = []
             for char in value:
-                # A quoted tab stays in its field and uses the surrounding font's spacing.
-                font = (runs[-1][1] if runs else font_for(" ")) if char in " \t\n" else font_for(char)
+                if char in " \t\n":
+                    # Tabs are shaped as spaces. A subset font may lack that glyph.
+                    font = runs[-1][1] if runs else font_for(" ")
+                    if char != "\n" and ord(" ") not in coverage[font]:
+                        font = font_for(" ")
+                else:
+                    font = font_for(char)
                 if runs and runs[-1][1] == font:
                     runs[-1][0].append(char)
                 else:

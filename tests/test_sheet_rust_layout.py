@@ -58,6 +58,16 @@ class SheetModelTests(unittest.TestCase):
         with patch.object(sheet_layout, "TEXT_LIMIT", 3), self.assertRaises(sheet_layout.UnsupportedSheet):
             sheet_layout.model("csv", b"ab,cd\r\n")
 
+    def test_quoted_tab_uses_a_font_with_a_space_glyph(self):
+        faces = [({"path": "latin"}, set(map(ord, " PZ"))), ({"path": "cjk"}, {ord("한")})]
+        with patch.object(sheet_layout, "regular_faces", return_value=iter(faces)):
+            model = sheet_layout.model("tsv", table_bytes("tsv", [["한\t한", "Z"]]))
+        first, neighbor = model["cells"]
+        self.assertEqual((first["row"], first["column"], first["runs"]),
+                         (0, 0, [("한", 1), ("\t", 0), ("한", 1)]))
+        self.assertEqual((neighbor["row"], neighbor["column"], neighbor["runs"]),
+                         (0, 1, [("Z", 0)]))
+
 
 @unittest.skipUnless(preview.docx_layout_worker(), "Build the Rust helper for CSV and TSV rendering checks")
 class SheetPreviewTests(unittest.TestCase):
@@ -113,7 +123,11 @@ class SheetPreviewTests(unittest.TestCase):
         self.assertEqual(view["pairs"], [[page] for page in range(1, page_count + 1)])
         self.assertTrue(view["delimited_pages"])
         for (number,) in view["pairs"]:
+            before = len(render_trace.events())
             raster = bridge.font_raster(view["paths"][0], number, prefer_pdfium=view["delimited_pages"])
+            backends = [event["backend"] for event in render_trace.events()[before:]
+                        if event["name"] == "raster"]
+            self.assertEqual(backends, ["pdfium"], f"desktop page {number}")
             with Image.open(raster) as image:
                 # Require ink in the sheet body, excluding the page-number band.
                 width, height = image.size

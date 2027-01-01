@@ -96,9 +96,16 @@ fn layout(request: &Request, places: &[(usize, usize)], faces: &[Face<'_>]) -> R
     let mut widths = vec![0.0_f32; columns];
     let mut cells = Vec::with_capacity(places.len());
     for (paragraph, &(row, column)) in request.paragraphs.iter().zip(places) {
-        let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+        // Shape quoted tabs with a space's advance. A space occupies the same byte
+        // and character counts, so PDF text can still map back to the literal tab.
+        let display_text: String = paragraph
+            .runs
+            .iter()
+            .flat_map(|run| run.text.chars())
+            .map(|ch| if ch == '\t' { ' ' } else { ch })
+            .collect();
         // Columns grow to fit, so only line breaks inside the field start a line.
-        let lines = paragraph_lines(paragraph, &text, faces, f32::MAX)?;
+        let lines = paragraph_lines(paragraph, &display_text, faces, f32::MAX)?;
         let width = lines.iter().map(|line| line.width).fold(0.0, f32::max);
         let height: f32 = lines.iter().map(|line| line.ascent + line.descent).sum();
         widths[column] = widths[column].max(width + 2.0 * PADDING + COLUMN_GAP);
@@ -180,7 +187,9 @@ fn layout(request: &Request, places: &[(usize, usize)], faces: &[Face<'_>]) -> R
 }
 
 pub(crate) fn run() -> Result<Value> {
-    let output = env::args_os().nth(2).ok_or("A table PDF path is required")?;
+    let output = env::args_os()
+        .nth(2)
+        .ok_or("A table PDF path is required")?;
     let table: Table = serde_json::from_reader(io::stdin().lock())?;
     let mut places = Vec::with_capacity(table.cells.len());
     let mut paragraphs = Vec::with_capacity(table.cells.len());
