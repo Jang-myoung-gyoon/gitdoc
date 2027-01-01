@@ -8,7 +8,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, url_for
+from pypdf import PdfWriter
 from pypdf.errors import PyPdfError
+from pypdf.generic import (
+    ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NameObject, RectangleObject, TextStringObject,
+)
 from werkzeug.exceptions import SecurityError
 
 from browser_viewer import HOST, STORE_ID, WORKSPACE_PREFIX, browser_port, workspace_info
@@ -16,10 +20,13 @@ from delimited import aligned_rows, key_columns, lines as table_lines, sheet as 
 from document_render import comparison_marks, use_pdfium, visual_difference
 from editing import read_pdf_notes
 from extract import comparison_text
-from formats import DELIMITED_EXTENSIONS, REFLOW_COMPARE_EXTENSIONS, WORKBOOK_EXTENSIONS
+from formats import DELIMITED_EXTENSIONS, FORMAT_FAMILY, REFLOW_COMPARE_EXTENSIONS, WORKBOOK_EXTENSIONS
 from page_alignment import comparison_pages, footer_regions
 from page_text import page_text
-from preview import PreviewError, page_dimensions, preview_png, requires_poppler
+from preview import (
+    PreviewError, page_dimensions, preview_png, print_page_geometry, requires_poppler, workbook_print_blank_insets,
+    workbook_print_path,
+)
 from workbook import read_workbook
 from store import (
     VERSION_FIELDS, branch_list, database, desktop_review_enabled,
@@ -30,7 +37,7 @@ from gitdoc.bootstrap import (
     compare_branch_heads, compare_text, comparison_history, read_comparison_version, read_full_history,
     read_original, render_saved_hangul_page, resolve_view_branch, review_revision, save_document_edit,
 )
-from gitdoc.domain.layout import LayoutFallback, fallback, uses_hangul_layout
+from gitdoc.domain.layout import NATIVE_ENGINE, LayoutFallback, fallback, uses_hangul_layout
 from gitdoc.domain.revisions import MissingEntity
 from gitdoc.entrypoints.formats import preview_version, preview_version_with_layout
 from version_objects import CorruptVersion
@@ -42,6 +49,7 @@ app.jinja_env.globals.update(workbook_extensions=WORKBOOK_EXTENSIONS,
                              reflow_compare_extensions=REFLOW_COMPARE_EXTENSIONS, workspace=workspace_info())
 app.config["TRUSTED_HOSTS"] = ["localhost", "127.0.0.1"]
 REVIEW_KEY = secrets.token_bytes(32)
+CALC_PRINT_EXTENSIONS = frozenset(WORKBOOK_EXTENSIONS).difference(DELIMITED_EXTENSIONS)
 
 flask_app = app.wsgi_app
 
@@ -64,6 +72,14 @@ app.wsgi_app = workspace_routes
 def security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-store"
+    if request.endpoint == "print_dialog_pdf" and response.mimetype == "application/pdf":
+        # Safari wraps the framed PDF in its own document, which embeds the same
+        # URL as a plugin and styles it inline. This policy also governs that wrapper.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; "
+            "frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+        )
+        return response
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' blob:; style-src 'self'; form-action 'self'; "
         "frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
@@ -344,19 +360,23 @@ def workbook(document_id, version_id):
     return jsonify(sheets=sheets)
 
 
-def document_preview(document_id, version_id, *, with_layout=False):
+def document_preview(document_id, version_id, *, with_layout=False, print_pages=False):
     with database(readonly=True) as db:
         item = version(db, document_id, version_id, "filename, extension, sha256")
+    if item["extension"] not in FORMAT_FAMILY:
+        raise PreviewError("이 파일 형식은 페이지 렌더링을 지원하지 않습니다.")
 
     def original_content():
         with database(readonly=True) as db:
             return version(db, document_id, version_id, "content")["content"]
 
-    if with_layout and uses_hangul_layout(item["extension"]):
+    if print_pages and item["extension"] in CALC_PRINT_EXTENSIONS:
+        path, layout = workbook_print_path(item["extension"], item["sha256"], original_content), None
+    elif with_layout and uses_hangul_layout(item["extension"]):
         path, layout = preview_version_with_layout(item["extension"], item["sha256"], original_content)
-        return item, path, layout
-    path = preview_version(item["extension"], item["sha256"], original_content)
-    return (item, path, None) if with_layout else (item, path)
+    else:
+        path, layout = preview_version(item["extension"], item["sha256"], original_content), None
+    return (item, path, layout) if with_layout else (item, path)
 
 
 @app.get("/documents/<int:document_id>/page-alignment")
@@ -395,17 +415,70 @@ def pdf_page_changes(document_id):
     return jsonify(regions=regions)
 
 
+def preserve_hangul_print_text(writer):
+    # The Hangul renderer may paint each glyph separately. On sparse pages,
+    # PDFium's page-level orientation heuristic can split horizontal words
+    # and numbers into separate lines. Keep the existing vector page together
+    # as an isolated form so Quartz also keeps it grouped when saving a PDF.
+    group = DictionaryObject({
+        NameObject("/S"): NameObject("/Transparency"),
+        NameObject("/I"): BooleanObject(True),
+    })
+    for page in writer.pages:
+        contents = page.get_contents()
+        if contents is None:
+            continue
+        form = DecodedStreamObject()
+        form.set_data(contents.get_data())
+        form.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): page.mediabox,
+            NameObject("/Resources"): page.get("/Resources", DictionaryObject()),
+            NameObject("/Group"): group,
+        })
+        form_name = NameObject("/HangulPrintPage")
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/XObject"): DictionaryObject({form_name: writer._add_object(form.flate_encode())}),
+        })
+        invocation = DecodedStreamObject()
+        invocation.set_data(b"/HangulPrintPage Do\n")
+        page.replace_contents(invocation)
+
+
+def pdf_response_file(writer):
+    output = io.BytesIO()
+    writer.write(output)
+    output.seek(0)
+    return output
+
+
+@app.template_global()
+def pdf_filename(filename):
+    return f"{Path(filename).stem}.pdf"
+
+
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview")
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/<int:page>.png", endpoint="preview_page")
 @app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf", endpoint="preview_pdf", defaults={"export_pdf": True})
 def visual_preview(document_id, version_id, page=None, export_pdf=False):
+    print_pages = request.args.get("print") == "1"
+    download = export_pdf and print_pages and request.args.get("download") == "1"
     try:
-        item, path, pdf_layout = document_preview(document_id, version_id, with_layout=True)
-        dimensions = page_dimensions(path)
+        item, path, pdf_layout = document_preview(document_id, version_id, with_layout=True, print_pages=print_pages)
+        dimensions = page_dimensions(path, for_print=print_pages and not export_pdf)
         count = len(dimensions)
         if export_pdf:
-            filename = f"{Path(item['filename']).stem}.pdf"
-            response = send_file(path, mimetype="application/pdf", download_name=filename)
+            source = path
+            if print_pages and pdf_layout is not None and pdf_layout.engine == NATIVE_ENGINE:
+                try:
+                    writer = PdfWriter(clone_from=path)
+                    preserve_hangul_print_text(writer)
+                    source = pdf_response_file(writer)
+                except (PyPdfError, OSError, TypeError, ValueError, RecursionError) as error:
+                    raise PreviewError("인쇄용 PDF를 준비할 수 없습니다.") from error
+            response = send_file(source, mimetype="application/pdf",
+                                 download_name=pdf_filename(item["filename"]), as_attachment=download)
             if pdf_layout is not None:
                 response.headers["X-GitDoc-Layout"] = layout_header(pdf_layout)
             return response
@@ -427,18 +500,105 @@ def visual_preview(document_id, version_id, page=None, export_pdf=False):
             return Response(preview_png(path, page, prefer_pdfium=use_pdfium), mimetype="image/png")
         layout = render_saved_hangul_page(record, 1, dimensions).describe() if hangul else None
     except PreviewError as error:
-        if export_pdf:
+        if export_pdf and not download:
             return render_template("error.html", message=str(error)), 422
         return jsonify(error=str(error)), 422
     extra = {"layout": layout} if layout is not None else {}
+    if print_pages:
+        extra["print_dialog_pdf"] = url_for("print_dialog_pdf", document_id=document_id, version_id=version_id)
     return jsonify(
         pages=count,
         dimensions=dimensions,
         requires_poppler=requires_poppler(path),
         sheet_widths=[width for width, _ in dimensions] if item["extension"] in WORKBOOK_EXTENSIONS else [],
-        pdf=url_for("preview_pdf", document_id=document_id, version_id=version_id),
+        pdf=url_for("preview_pdf", document_id=document_id, version_id=version_id, print="1" if print_pages else None),
         **extra,
     )
+
+
+@app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/print-dialog.pdf")
+def print_dialog_pdf(document_id, version_id):
+    """Prepare pages for Safari's system preview without changing the original-size export."""
+    try:
+        item, path, layout = document_preview(document_id, version_id, with_layout=True, print_pages=True)
+        page_dimensions(path)
+        writer = PdfWriter(clone_from=path)
+        if layout is not None and layout.engine == NATIVE_ENGINE:
+            preserve_hangul_print_text(writer)
+        blank_x, blank_y = (workbook_print_blank_insets(path) if item["extension"] in CALC_PRINT_EXTENSIONS else (0, 0))
+        # Safari centers and rotates PDF pages for the selected paper, but does
+        # not shrink them. Fit either orientation inside a 7 × 9.5 inch area,
+        # leaving room for typical A4 and Letter printer margins at 100%.
+        for number, page in enumerate(writer.pages, 1):
+            visible, unit = print_page_geometry(page, number)
+            width, height = float(visible.width), float(visible.height)
+            fit_width, fit_height = (684, 504) if width > height else (504, 684)
+            # Use any shared blank margins before shrinking the laid-out sheet.
+            # Symmetric insets keep the printed body aligned across page breaks.
+            inset_x = min(blank_x, max(0, (width - fit_width / unit) / 2))
+            inset_y = min(blank_y, max(0, (height - fit_height / unit) / 2))
+            if inset_x or inset_y:
+                visible = RectangleObject((float(visible.left) + inset_x, float(visible.bottom) + inset_y,
+                                           float(visible.right) - inset_x, float(visible.top) - inset_y))
+            scale = min(unit, fit_width / float(visible.width), fit_height / float(visible.height))
+            # Safari may use either box when laying out the sheet.
+            page.mediabox = visible
+            page.cropbox = RectangleObject(visible)
+            if scale != 1:
+                page.scale_by(scale)
+            # Express the fitted page in PDF points, keeping its rotation, text
+            # and fonts. The native dialog still controls the final scale.
+            page.pop("/UserUnit", None)
+        root = writer.root_object
+        # The system dialog chooses the page range, paper and scaling for this copy.
+        root.pop("/ViewerPreferences", None)
+        # Keep the laid-out pages, fonts and destinations, and replace the
+        # document-level actions that could run on opening the print copy.
+        root.pop("/AA", None)
+        root.pop("/OpenAction", None)
+        names = root["/Names"] if "/Names" in root else None
+        if not isinstance(names, DictionaryObject):
+            names = root[NameObject("/Names")] = DictionaryObject()
+        # Safari runs the document-level scripts in this name tree after the PDF
+        # finishes loading. It ignores a script in the catalog's OpenAction.
+        names[NameObject("/JavaScript")] = DictionaryObject({
+            NameObject("/Names"): ArrayObject([
+                TextStringObject("GitDocPrint"),
+                DictionaryObject({
+                    NameObject("/S"): NameObject("/JavaScript"),
+                    NameObject("/JS"): TextStringObject("this.print();"),
+                }),
+            ]),
+        })
+        output = pdf_response_file(writer)
+    except (PreviewError, PyPdfError, OSError, TypeError, ValueError, RecursionError) as error:
+        message = str(error) if isinstance(error, PreviewError) else "인쇄용 PDF를 준비할 수 없습니다."
+        return render_template("error.html", message=message), 422
+    return send_file(output, mimetype="application/pdf", download_name=pdf_filename(item["filename"]))
+
+
+@app.get("/documents/<int:document_id>/versions/<int:version_id>/preview/print.css")
+def print_stylesheet(document_id, version_id):
+    """Serve page sizes from this origin because the CSP blocks inline print styles."""
+    try:
+        _, path, _ = document_preview(document_id, version_id, with_layout=True, print_pages=True)
+        dimensions = page_dimensions(path, for_print=True)
+    except PreviewError as error:
+        return jsonify(error=str(error)), 422
+    names = {}
+    rules = []
+    for number, (width, height) in enumerate(dimensions, 1):
+        size = f"{width}pt {height}pt"
+        if size not in names:
+            # The unnamed rule sets the sheet for browsers without named pages.
+            if not names:
+                rules.append(f"@page {{ size: {size}; margin: 0; }}")
+            names[size] = f"gitdoc-print-{len(names)}"
+            rules.append(f"@page {names[size]} {{ size: {size}; margin: 0; }}")
+        # Leave room for sheets rounded down to whole pixels, or the image spills onto an empty page.
+        rules.append(f".print-page:nth-child({number}) {{ page: {names[size]}; "
+                     f"width: {width}pt; height: calc({height}pt - 2px); }}")
+    return Response("\n".join(rules), mimetype="text/css")
 
 
 def layout_header(layout):

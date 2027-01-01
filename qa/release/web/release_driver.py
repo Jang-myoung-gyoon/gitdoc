@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 
+from print_check import installed_print
 from run import (
     BROWSER_EVIDENCE, HERE, MCP_CSV, PLATFORM, WEB, backup_database, browser_arguments,
     digest, package_paths, read_json, require, run_checks, write_json,
@@ -111,11 +112,12 @@ def main():
     if python.resolve() != Path(sys.executable).resolve():
         # The installed Python provides the matching MCP SDK for the stdio client.
         return subprocess.run([str(python), "-E", "-s", "-B", str(HERE / "run.py"), *sys.argv[1:]],
-                              timeout=500, check=False).returncode
+                              timeout=850, check=False).returncode
     report = run_checks(args, lambda identity, destination: desktop_fixture(context, identity, destination),
                         csv_fixture=True)
     write_json(args.result, [
         gate_case("web.docx.compare-saved", WEB, report, output, args.output, build),
         gate_case("mcp.stdio.edit-reopen", MCP_CSV, report, output, args.output, build),
+        installed_print(args, python, engine, build, output),
     ])
     return 0
