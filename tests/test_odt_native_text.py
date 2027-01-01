@@ -14,7 +14,7 @@ from lxml import etree
 from editing import open_package, parse_part, rewrite_package
 from formats import ODF_MIMETYPES
 from odt_edit import (
-    CONTENT, MANIFEST, NS, NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, blank_odt, edit_odt, q,
+    CONTENT, MANIFEST, NS, NATIVE_TEXT_EDIT, NATIVE_TEXT_QA_FIXTURE, STYLES, blank_odt, edit_odt, element, q,
 )
 from qa.vm.odt_cases import BOOKMARK, COLOR, IMAGE, IMAGE_DATA, fixture_data
 
@@ -194,6 +194,33 @@ class OdtNativeTextTests(unittest.TestCase):
                 self.result(request, "save", doc=doc, version=current, path=str(target), format="odt")
                 self.check_package(target.read_bytes(), "🙂345")
 
+    def test_ambiguous_body_is_rejected_without_saving_a_version(self):
+        request = self.bridge()
+        for variant in ("duplicate-body", "duplicate-text", "mixed-body"):
+            with self.subTest(variant=variant), open_package(document("<text:p>수량 12개</text:p>")) as package:
+                content = parse_part(package, CONTENT)
+                body = content.find(q("office:body"))
+                if variant == "duplicate-body":
+                    body = element("office:body", content)
+                if variant == "mixed-body":
+                    element("office:spreadsheet", body)
+                else:
+                    element("text:p", element("office:text", body)).text = "다른 본문"
+                source = rewrite_package(package, {CONTENT: content})
+                path = self.folder / f"{variant}.odt"
+                path.write_bytes(source)
+                doc = self.result(request, "register", file=str(path), title=variant)
+                before = self.result(request, "detail", doc=doc)
+                base = before["branch"]["head_id"]
+                fields = {"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "18"}
+                reply = request("edit", doc=doc, branch="main", base=base, fields=fields, reason="차단 검증")
+                self.assertIn("하나의 텍스트 본문", reply.get("error", ""))
+                after = self.result(request, "detail", doc=doc)
+                self.assertEqual((after["branch"]["head_id"], after["versions"]), (base, before["versions"]))
+                export = self.folder / f"{variant}-unchanged.odt"
+                self.result(request, "save", doc=doc, version=base, path=str(export), format="odt")
+                self.assertEqual((path.read_bytes(), export.read_bytes()), (source, source))
+
     def test_a_different_source_digest_still_allows_a_valid_edit(self):
         source = io.BytesIO(self.source)
         with ZipFile(source, "a") as archive:
@@ -217,15 +244,21 @@ class OdtNativeTextTests(unittest.TestCase):
         link = '<text:a xlink:type="simple" xlink:href="https://example.com/">링크</text:a>'
         general = (
             '<text:h text:outline-level="1">보고서</text:h>'
-            '<text:p>앞 글 ' + link + ' 수량 {}개<draw:frame svg:width="12mm" svg:height="10mm">'
+            '<text:p>앞 글 ' + link + ' 수량 {}개<draw:frame text:anchor-type="as-char" '
+            'svg:width="12mm" svg:height="10mm">'
             f'<draw:image xlink:type="simple" xlink:href="{IMAGE}"/></draw:frame></text:p>'
             '<text:list><text:list-item><text:p>항목</text:p></text:list-item></text:list>'
             '<table:table><table:table-column/><table:table-row><table:table-cell office:value-type="string">'
             '<text:p>표 셀</text:p></table:table-cell></table:table-row></table:table>'
         )
-        members = {IMAGE: IMAGE_DATA, "settings.xml": b"<settings>keep</settings>"}
+        settings = (f'<office:document-settings xmlns:office="{NS["office"]}" office:version="1.3">'
+                    '<office:settings/></office:document-settings>').encode()
+        members = {IMAGE: ("image/png", IMAGE_DATA), "settings.xml": ("text/xml", settings)}
         request = self.bridge()
-        for name, body, extra in (("minimal", "<text:p>수량 {}개</text:p>", {}), ("general", general, members)):
+        for name, body, extra, diff_line in (
+            ("minimal", "<text:p>수량 {}개</text:p>", {}, "수량 {}개"),
+            ("general", general, members, "앞 글 링크 수량 {}개"),
+        ):
             with self.subTest(name=name):
                 source = document(body.format(12), extra)
                 path = self.folder / f"{name}.odt"
@@ -242,6 +275,10 @@ class OdtNativeTextTests(unittest.TestCase):
                 self.assertEqual(self.result(request, "edit_contents", doc=doc, version=base), blocks)
                 self.assertEqual(self.result(request, "edit_contents", doc=doc, version=current),
                                  [after if block == target else block for block in blocks])
+                comparison = self.result(request, "view", doc=doc, ids=[base, current])
+                self.assertEqual((comparison["pages"], comparison["diff_faults"]), (0, []))
+                changed = [line for line in comparison["diff"].splitlines() if line.startswith(("-", "+"))]
+                self.assertEqual(changed, ["-" + diff_line.format(12), "+" + diff_line.format(18)])
                 if name == "minimal":
                     for revision, quantity in ((base, 12), (current, 18)):
                         view = self.result(request, "view", doc=doc, ids=[revision])
@@ -274,7 +311,15 @@ def document(body, members=None):
     content = (f'<office:document-content {names} office:version="1.3"><office:body><office:text>{body}'
                '</office:text></office:body></office:document-content>').encode()
     with open_package(blank_odt()) as package:
-        return rewrite_package(package, {CONTENT: content}, additions=members)
+        parts = {CONTENT: content}
+        additions = {}
+        if members:
+            manifest = parse_part(package, MANIFEST)
+            for name, (media, data) in members.items():
+                element("manifest:file-entry", manifest, manifest_full_path=name, manifest_media_type=media)
+                additions[name] = data
+            parts[MANIFEST] = manifest
+        return rewrite_package(package, parts, additions=additions)
 
 
 def shape(node):

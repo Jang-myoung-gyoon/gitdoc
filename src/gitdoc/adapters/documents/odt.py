@@ -1321,11 +1321,15 @@ def edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file):
     with open_package(data) as package:
         writer = Writer(package, parse_part)
         writer.ensure_editable()
-        blocks = list(writer.blocks())
         if operation == NATIVE_TEXT_EDIT:
             mime = package.infolist()[0]
             require(mime.filename == "mimetype" and mime.compress_type == ZIP_STORED and not mime.extra,
                     "원래 ODT 패키지의 mimetype 항목을 확인하세요.")
+            bodies = writer.content.findall(q("office:body"))
+            require(len(bodies) == 1 and [node for node in bodies[0] if isinstance(node.tag, str)] == [writer.body],
+                    "ODT 본문 편집에는 하나의 텍스트 본문이 필요합니다.")
+        blocks = list(writer.blocks())
+        if operation == NATIVE_TEXT_EDIT:
             writer.replace_native_text(blocks, fields)
         elif operation == "edit_blocks":
             writer.edit_blocks(fields.get("changes"), blocks)
