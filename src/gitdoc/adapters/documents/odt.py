@@ -22,6 +22,11 @@ NS = {name: f"urn:oasis:names:tc:opendocument:xmlns:{part}:1.0" for name, part i
 }.items()} | {"xlink": "http://www.w3.org/1999/xlink", "dc": "http://purl.org/dc/elements/1.1/"}
 Q = {prefix: f"{{{uri}}}" for prefix, uri in NS.items()}
 CONTENT, STYLES, MANIFEST = "content.xml", "styles.xml", "META-INF/manifest.xml"
+NATIVE_TEXT_EDIT = "edit_odt_native_text"
+# Editing never reads this variable. The VM preparation recipes still import its name.
+NATIVE_TEXT_QA_FIXTURE = "GITDOC_ODT_NATIVE_TEXT_QA_SHA256"
+NATIVE_TEXT_SCOPE = "하나의 글자 서식 구간에 속한 ODT 본문 텍스트 한 곳만 바꾸고 저장하세요."
+NATIVE_TEXT_CONTAINERS = {Q["text"] + name for name in ("list", "list-item", "list-header", "section")}
 PARAGRAPHS = {Q["text"] + name for name in ("p", "h")}
 WHITE = {Q["text"] + name: value for name, value in (("s", " "), ("tab", "\t"), ("line-break", "\n"))}
 COLOR = re.compile(r"#?[0-9a-fA-F]{6}")
@@ -124,17 +129,9 @@ class Slot:
         return value
 
     def write(self, value, selection=None, style=None):
-        # Build the replacement at the original text/tail position. Move the
-        # whitespace node's trailing text after the replacement when needed.
         if selection is None and self.field is not None and not re.search(r"[\t\n]| {2,}|^ | $", value):
             setattr(self.node, self.field, value or None)
             return
-        if self.field == "text":
-            parent, index, trailing = self.node, 0, ""
-        else:
-            parent = self.node.getparent()
-            index = parent.index(self.node) + (self.field == "tail")
-            trailing = self.node.tail or "" if self.field is None else ""
         insertion = etree.Element("inline")
         if selection is None:
             write_inline(insertion, value)
@@ -145,6 +142,17 @@ class Slot:
             span.set(q("text:style-name"), style)
             write_inline(span, value[first:last])
             write_inline(insertion, value[last:], span)
+        self.place(insertion)
+
+    def place(self, insertion):
+        # Build the replacement at the original text/tail position. Move the
+        # whitespace node's trailing text after the replacement when needed.
+        if self.field == "text":
+            parent, index, trailing = self.node, 0, ""
+        else:
+            parent = self.node.getparent()
+            index = parent.index(self.node) + (self.field == "tail")
+            trailing = self.node.tail or "" if self.field is None else ""
         previous = parent[index - 1] if index else None
         if self.field is None:
             parent.remove(self.node)
@@ -207,6 +215,68 @@ def replace_range(paragraph, group, first, last, replacement):
         old = slot.text
         slot.write(old[:max(0, first - start)] + (replacement if index == 0 else "") +
                    old[min(last, end) - start:])
+
+
+def rendered_text(group, *, first=True, last=True):
+    """Collapse stored whitespace like an ODF reader; explicit elements stay literal."""
+    pieces = []
+    collapsible = None
+    space = first
+    for slot in group:
+        if slot.field is None:
+            pieces.append(slot.text)
+            if slot.node.tag != q("text:s"):
+                space, collapsible = False, None
+            continue
+        for char in slot.text:
+            if char not in " \t\r\n":
+                pieces.append(char)
+                space, collapsible = False, None
+            elif not space:
+                collapsible = len(pieces)
+                pieces.append(" ")
+                space = True
+    if last and collapsible is not None:
+        del pieces[collapsible]
+    return "".join(pieces)
+
+
+def splice_text(slot, first, last, replacement, previous, following):
+    """Replace part of one text slot, encoding only whitespace a reader would drop.
+
+    previous and following are the characters around the replacement, or None at
+    the edge of the text group.
+    """
+    value = slot.text or ""
+    insertion = etree.Element("inline")
+    insertion.text = value[:first]
+    child = None
+
+    def append(text):
+        if child is None:
+            insertion.text = (insertion.text or "") + text
+        else:
+            child.tail = (child.tail or "") + text
+
+    for match in re.finditer(r" +|\t|\n|[^ \t\n]+", replacement):
+        part = match[0]
+        if part in ("\t", "\n"):
+            child = element("text:tab" if part == "\t" else "text:line-break", insertion)
+        elif part.startswith(" "):
+            before = replacement[match.start() - 1] if match.start() else previous
+            after = replacement[match.end()] if match.end() < len(replacement) else following
+            count = len(part)
+            if all(char is not None and char not in " \t\r\n" for char in (before, after)):
+                append(" ")
+                count -= 1
+            if count:
+                child = element("text:s", insertion)
+                if count > 1:
+                    child.set(q("text:c"), str(count))
+        else:
+            append(part)
+    append(value[last:])
+    slot.place(insertion)
 
 
 def changed_range(before, after):
@@ -304,7 +374,9 @@ class Writer:
         self.styles = parse_part(package, STYLES) if STYLES in package.namelist() else None
         self.manifest = parse_part(package, MANIFEST)
         require(self.manifest.tag == q("manifest:manifest"))
-        require(not any(self.manifest.iter(q("manifest:encryption-data"))), "암호화된 ODT는 편집할 수 없습니다.")
+        # An lxml element without children is falsy, so check for presence instead of truth.
+        require(next(self.manifest.iter(q("manifest:encryption-data")), None) is None,
+                "암호화된 ODT는 편집할 수 없습니다.")
         self.parts = {}
         self.additions = {}
         self.used_names = {value for root in (self.content, self.styles) if root is not None
@@ -540,6 +612,83 @@ class Writer:
                 self.mark(block.part)
             if occurrence is not None and count >= occurrence:
                 break
+
+    def body_paragraph(self, block):
+        if block.part != CONTENT:
+            return False
+        for ancestor in block.paragraph.iterancestors():
+            if ancestor is self.body:
+                return True
+            if ancestor.tag not in NATIVE_TEXT_CONTAINERS:
+                return False
+        return False
+
+    @staticmethod
+    def native_text_slot(block, first, last):
+        """Find the one text position that holds the range without crossing a style run."""
+        ranges = list(slot_ranges(block.group))
+        for slot, start, end in ranges:
+            if slot.field is not None and start <= first and last <= end:
+                return slot, start
+        require(first == last, NATIVE_TEXT_SCOPE)
+        if not ranges:
+            return Slot(block.paragraph, "text"), first
+        # Only explicit whitespace elements touch this insertion point.
+        for slot, _, end in ranges:
+            if end == first:
+                return Slot(slot.node, "tail"), first
+        node = ranges[0][0].node
+        previous = node.getprevious()
+        return (Slot(node.getparent(), "text") if previous is None else Slot(previous, "tail")), first
+
+    def replace_native_text(self, blocks, fields):
+        keys = fields.keys() - {"operation"}
+        if keys == {"changes"}:
+            changes = fields["changes"]
+            require(isinstance(changes, list) and len(changes) == 1, NATIVE_TEXT_SCOPE)
+            change, = changes
+            require(isinstance(change, dict) and change.keys() == {"id", "text"}, NATIVE_TEXT_SCOPE)
+            block = blocks[integer(change["id"], 1, len(blocks)) - 1]
+            before, after = block.text, checked_text(change["text"])
+            first, last, replacement = changed_range(before, after)
+        else:
+            require(keys == {"find", "replacement"}, NATIVE_TEXT_SCOPE)
+            find = checked_text(fields["find"], 300, False)
+            replacement = checked_text(fields["replacement"], 2000, False)
+            require(find and find != replacement, NATIVE_TEXT_SCOPE)
+            matches = []
+            for candidate in blocks:
+                for match in re.finditer(re.escape(find), candidate.text):
+                    matches.append((candidate, *match.span()))
+                    require(len(matches) == 1, NATIVE_TEXT_SCOPE)
+            require(matches, NATIVE_TEXT_SCOPE)
+            (block, first, last), = matches
+            before = block.text
+            after = before[:first] + replacement + before[last:]
+        require(before != after and self.body_paragraph(block), NATIVE_TEXT_SCOPE)
+        slot, start = self.native_text_slot(block, first, last)
+        groups = inline_groups(block.paragraph)
+        index = groups.index(block.group)
+        edges = {"first": index == 0, "last": index == len(groups) - 1}
+        exact = rendered_text(block.group, **edges) == before
+        if exact:
+            # Reconsider the spaces beside the edit, since a deletion can join them.
+            value = slot.text or ""
+            head, tail = value[:first - start], value[last - start:]
+            left = len(head) - len(head.rstrip(" "))
+            right = len(tail) - len(tail.lstrip(" "))
+            replacement = " " * left + replacement + " " * right
+            first, last = first - left, last + right
+        else:
+            # Stored whitespace differs from the displayed text. Change words only.
+            require(first < last and replacement and
+                    not re.search(r"[ \t\r\n]", before[first:last] + replacement), NATIVE_TEXT_SCOPE)
+        splice_text(slot, first - start, last - start, replacement,
+                    before[first - 1] if first else None, before[last] if last < len(before) else None)
+        block.group = inline_groups(block.paragraph)[index] if after else []
+        require(block.text == after and (not exact or rendered_text(block.group, **edges) == after),
+                NATIVE_TEXT_SCOPE)
+        self.mark()
 
     @staticmethod
     def replace_matches(block, matches, replacement):
@@ -1168,12 +1317,21 @@ def inspect_odt(data, open_package, parse_part):
 
 
 def edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file):
+    operation = fields.get("operation")
     with open_package(data) as package:
         writer = Writer(package, parse_part)
         writer.ensure_editable()
+        if operation == NATIVE_TEXT_EDIT:
+            mime = package.infolist()[0]
+            require(mime.filename == "mimetype" and mime.compress_type == ZIP_STORED and not mime.extra,
+                    "원래 ODT 패키지의 mimetype 항목을 확인하세요.")
+            bodies = writer.content.findall(q("office:body"))
+            require(len(bodies) == 1 and [node for node in bodies[0] if isinstance(node.tag, str)] == [writer.body],
+                    "ODT 본문 편집에는 하나의 텍스트 본문이 필요합니다.")
         blocks = list(writer.blocks())
-        operation = fields.get("operation")
-        if operation == "edit_blocks":
+        if operation == NATIVE_TEXT_EDIT:
+            writer.replace_native_text(blocks, fields)
+        elif operation == "edit_blocks":
             writer.edit_blocks(fields.get("changes"), blocks)
         elif operation == "edit_odt":
             if "changes" in fields:
@@ -1187,7 +1345,7 @@ def edit_odt(data, fields, open_package, parse_part, rewrite_package, max_file):
         require(writer.parts, "편집할 ODT 대상 또는 변경 내용을 확인하세요.")
         require(sum(entry.file_size for entry in package.infolist()) +
                 sum(len(payload) for payload in writer.additions.values()) <= 100 * 1024 * 1024)
-        parts = {name: etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+        parts = {name: etree.tostring(root.getroottree(), encoding="UTF-8", xml_declaration=True)
                  for name, root in writer.parts.items()}
         require(all(len(part) <= 16 * 1024 * 1024 for part in parts.values()),
                 "편집된 ODT 문서 구성 요소가 너무 큽니다.")
