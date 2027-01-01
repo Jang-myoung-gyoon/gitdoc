@@ -18,7 +18,7 @@ from pptx.util import Inches, Pt
 
 from blank_documents import blank_bytes
 from desktop.bridge import CanvasSession, detail, register, save_file
-from desktop.paged_editor import PagedEditor
+from desktop.paged_editor import PagedEditor, attach_word_marks
 from desktop.presentation import Deck, find_shape, frame_at, save
 from editing import WORD, office_blocks, open_package, parse_part, rewrite_package
 from page_text import embedded_text
@@ -149,6 +149,43 @@ class CenteredLineTranslationTests(unittest.TestCase):
 
 
 class WordRangePreservationTests(unittest.TestCase):
+    def test_toggle_selection_and_pending_input_preserve_adjacent_word_marks(self):
+        original = blank_bytes("docx")
+        part = "word/document.xml"
+        w = f"{{{WORD}}}"
+        text = "가A나B다"
+        with open_package(original) as archive:
+            root = parse_part(archive, part)
+            paragraph = root.find(f"{w}body/{w}p")
+            paragraph[:] = []
+            for value, active in [("가", ("i",)), ("A나", ("b", "i", "u", "strike")), ("B다", ())]:
+                run = etree.SubElement(paragraph, w + "r")
+                props = etree.SubElement(run, w + "rPr")
+                for mark in active:
+                    etree.SubElement(props, w + mark, {w + "val": "single"} if mark == "u" else {})
+                etree.SubElement(run, w + "t").text = value
+            original = rewrite_package(archive, {part: root})
+
+        def marks(data, value):
+            item = {"id": 1, "text": value}
+            attach_word_marks(data, "docx", [[item]])
+            return item["text_marks"]
+
+        initial = marks(original, text)
+        self.assertEqual(initial, [(0, 2), (1, 15), (3, 0)])
+        with closing(PagedEditor("docx", original)) as editor:
+            editor.page_objects = [{"id": 1, "text": text, "text_marks": initial}]
+            for bit, operation in enumerate(("bold", "italic", "underline", "strike")):
+                off = editor.apply(original, operation, None, {"id": 1}, False, [1, 2])
+                self.assertEqual(marks(off, text), [(0, 2), (1, 15 ^ (1 << bit)), (2, 15), (3, 0)])
+                on = editor.apply(original, operation, None, {"id": 1}, True, [2, 4])
+                self.assertEqual(marks(on, text), [(0, 2), (1, 15), (3, 1 << bit), (4, 0)])
+
+            draft = {"target": {"id": 1}, "text": "가AA나B다", "word_replacement": [2, 2],
+                     "marks": [[2, 3, 9, 0]]}
+            typed = editor.apply(original, None, draft, {"id": 1}, None)
+            self.assertEqual(marks(typed, draft["text"]), [(0, 2), (1, 15), (2, 6), (3, 15), (4, 0)])
+
     def test_line_end_enter_through_canvas_history_and_same_format_save(self):
         for unit in ("body", "table-cell"):
             with self.subTest(unit=unit):

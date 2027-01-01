@@ -5,6 +5,7 @@ import posixpath
 import re
 from copy import deepcopy
 from datetime import date
+from struct import pack
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -24,6 +25,11 @@ DOCUMENT = "word/document.xml"
 RELS = "word/_rels/document.xml.rels"
 TYPES = "[Content_Types].xml"
 SETTINGS = "word/settings.xml"
+CUSTOM_PROPERTIES = "docProps/custom.xml"
+DOCUMENT_SUMMARY = "\x05DocumentSummaryInformation"
+# sprmSClm, sprmSDyaLinePitch and sprmSDxtCharSpace hold the section's document grid.
+GRID_SPRMS = {0x5032, 0x9031, 0x7030}
+SPRM_SIZES = (1, 1, 2, 4, 2, 2, None, 3)  # Operand bytes by spra; None is length-prefixed.
 FLOW = ("keepNext", "keepLines", "pageBreakBefore", "widowControl", "suppressAutoHyphens")
 CORE_TITLE = "{http://purl.org/dc/elements/1.1/}title"
 CORE_CREATED = "{http://purl.org/dc/terms/}created"
@@ -955,22 +961,165 @@ def apply_edits(data, edits):
     return updated
 
 
-def verified_roundtrip(data, *, structure=True, verify_review=False):
+def grid_signature(document):
+    return tuple(None if (grid := section.find(W + "docGrid")) is None else tuple(
+        sorted((key, signed_spacing(value) if key == W + "charSpace" else value)
+               for key, value in grid.attrib.items())
+    ) for section in document.sections())
+
+
+def signed_spacing(value):
+    if value is not None and len(value) == 10 and value.isascii() and value.isdecimal() and 2**31 <= int(value) < 2**32:
+        return str(int(value) - 2**32)
+    return value
+
+
+def signed_grid_spacing(document):
+    # Writer can emit a negative DOC grid offset as an unsigned decimal in
+    # the working DOCX. Its DOCX importer expects a signed 32-bit number.
+    from editing import rewrite_package
+
+    changed = False
+    for section in document.sections():
+        grid = section.find(W + "docGrid")
+        if grid is not None and (value := grid.get(W + "charSpace")) != (normalized := signed_spacing(value)):
+            grid.set(W + "charSpace", normalized)
+            changed = True
+    if changed:
+        return rewrite_package(document.package, {DOCUMENT: document.parts[DOCUMENT]})
+    return None
+
+
+def custom_properties(package):
+    from editing import parse_part
+
+    if CUSTOM_PROPERTIES not in package.namelist():
+        return None
+
+    def property_value(node):
+        return (node.tag, tuple(sorted(node.attrib.items())), node.text or "", tuple(map(property_value, node)))
+
+    return sorted((node.get("name", ""), node.get("linkTarget", ""), tuple(map(property_value, node)))
+                  for node in parse_part(package, CUSTOM_PROPERTIES))
+
+
+def restore_document_summary(source, binary):
+    # A character toggle cannot change document metadata. Preserve the
+    # original OLE property set, which also holds properties opaque to OOXML.
+    with olefile.OleFileIO(io.BytesIO(source)) as original:
+        if original.exists(DOCUMENT_SUMMARY):
+            summary = original.openstream(DOCUMENT_SUMMARY).read()
+        else:
+            # Empty DocumentSummaryInformation property set (MS-OLEPS).
+            fmtid = bytes.fromhex("02d5cdd59c2e1b10939708002b2cf9ae")
+            summary = pack("<HHI16sI", 0xfffe, 0, 0, bytes(16), 1) + fmtid + pack("<III", 48, 8, 0)
+    output = io.BytesIO(binary)
+    with olefile.OleFileIO(output, write_mode=True, raise_defects=olefile.DEFECT_INCORRECT) as exported:
+        if not exported.exists(DOCUMENT_SUMMARY) or len(summary) > exported.get_size(DOCUMENT_SUMMARY):
+            raise ValueError("DOC의 사용자 지정 문서 속성을 안전하게 보존할 수 없습니다.")
+        exported.write_stream(DOCUMENT_SUMMARY, summary.ljust(exported.get_size(DOCUMENT_SUMMARY), b"\0"))
+    return output.getvalue()
+
+
+def section_grids(word, table):
+    """Locate the document grid operands of each section in a Word 97+ binary (MS-DOC PlcfSed)."""
+    def number(data, offset, size):
+        if offset < 0 or offset + size > len(data):
+            raise ValueError("DOC의 구역 정보를 읽을 수 없습니다.")
+        return int.from_bytes(data[offset:offset + size], "little")
+
+    start, length = number(word, 0xCA, 4), number(word, 0xCE, 4)
+    if length < 20 or (length - 4) % 16 or start + length > len(table):
+        raise ValueError("DOC의 구역 정보를 읽을 수 없습니다.")
+    count = (length - 4) // 16
+    sections = []
+    for index in range(count):
+        operands = {}
+        sepx = number(table, start + 4 * (count + 1) + 12 * index + 2, 4)
+        if sepx != 0xFFFFFFFF:
+            offset = sepx + 2
+            end = offset + number(word, sepx, 2)
+            while offset < end:
+                sprm = number(word, offset, 2)
+                offset += 2
+                size = SPRM_SIZES[sprm >> 13]
+                if size is None:
+                    size = 1 + number(word, offset, 1)
+                if offset + size > min(end, len(word)):
+                    raise ValueError("DOC의 구역 정보를 읽을 수 없습니다.")
+                if sprm in GRID_SPRMS:
+                    operands[sprm] = (offset, size)  # The last occurrence applies.
+                offset += size
+        sections.append(operands)
+    return sections
+
+
+def doc_streams(container):
+    word = container.openstream("WordDocument").read()
+    table = "1Table" if int.from_bytes(word[10:12], "little") & 0x0200 else "0Table"
+    return word, container.openstream(table).read()
+
+
+def restore_section_grid(source, binary):
+    # Writer stores the grid as a rounded character width, so another DOCX to DOC
+    # pass can move its spacing. A character toggle cannot change the grid: put the
+    # original operands back. The caller still verifies the reopened document.
+    with olefile.OleFileIO(io.BytesIO(source)) as original:
+        source_word, source_table = doc_streams(original)
+    output = io.BytesIO(binary)
+    with olefile.OleFileIO(output, write_mode=True, raise_defects=olefile.DEFECT_INCORRECT) as exported:
+        word, table = doc_streams(exported)
+        before, after = section_grids(source_word, source_table), section_grids(word, table)
+        if len(before) != len(after):
+            return binary
+        restored = bytearray(word)
+        for left, right in zip(before, after):
+            for sprm in left.keys() & right.keys():
+                (origin, size), (target, _) = left[sprm], right[sprm]
+                restored[target:target + size] = source_word[origin:origin + size]
+        exported.write_stream("WordDocument", bytes(restored))
+    return output.getvalue()
+
+
+def verified_roundtrip(data, *, structure=True, verify_review=False, mark_source=None):
     from editing import open_package
 
     with open_package(data) as intended:
         tracking, revisions, forms = review_signature(intended)
-    binary = convert_for_edit("docx", "doc", data)
+        prepared = None
+        if mark_source is not None:
+            expected = WordStructure(intended)
+            expected_grid = grid_signature(expected)
+            prepared = signed_grid_spacing(expected)
+            expected_custom = custom_properties(intended)
+    binary = convert_for_edit("docx", "doc", data if prepared is None else prepared)
     validate_doc(binary, exported=True)
-    if not (structure or verify_review or tracking is not None or revisions or forms):
+    if not (structure or verify_review or tracking is not None or revisions or forms or mark_source is not None):
         return binary, None
     reopened_data = convert_for_edit("doc", "docx", binary)
+    if mark_source is not None:
+        with open_package(reopened_data) as reopened:
+            restore_summary = custom_properties(reopened) != expected_custom
+            restore_grid = grid_signature(WordStructure(reopened)) != expected_grid
+        if restore_summary:
+            binary = restore_document_summary(mark_source, binary)
+        if restore_grid:
+            binary = restore_section_grid(mark_source, binary)
+        if restore_summary or restore_grid:
+            validate_doc(binary, exported=True)
+            reopened_data = convert_for_edit("doc", "docx", binary)
     with open_package(data) as intended, open_package(reopened_data) as reopened:
         reopened_tracking, reopened_revisions, reopened_forms = review_signature(reopened)
         if (bool(tracking) != bool(reopened_tracking) or revisions != reopened_revisions or forms != reopened_forms):
             raise ValueError("DOC 변환 후 변경 추적 또는 양식이 달라져 저장할 수 없습니다.")
         expected = WordStructure(intended)
         actual = WordStructure(reopened)
+        if mark_source is not None:
+            if (expected.section_state() != actual.section_state()
+                    or expected_grid != grid_signature(actual)):
+                raise ValueError("DOC 변환 후 구역 또는 문서 격자가 달라져 저장할 수 없습니다.")
+            if set(intended.namelist()) != set(reopened.namelist()) or custom_properties(reopened) != expected_custom:
+                raise ValueError("DOC 변환 후 구성 요소 또는 사용자 지정 속성이 달라져 저장할 수 없습니다.")
         if not structure:
             if expected.paragraph_state() != actual.paragraph_state():
                 raise ValueError("DOC 변환 후 본문 또는 참조가 달라져 저장할 수 없습니다.")

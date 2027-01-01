@@ -397,7 +397,7 @@ class WindowsControlTests(unittest.TestCase):
 class PaperLocatorTests(unittest.TestCase):
     def setUp(self):
         # Windows installed QA 47041633939, after opening the blank DOCX.
-        self.bold = Control("Button", ("B",), "", (849, 373, 866, 396), False)
+        self.bold = Control("Button", ("진하게",), "", (849, 373, 866, 396), False)
         self.controls = [self.bold]
         self.bounds = (0, 0, 1200, 950)
         self.api = Mock(focused=Mock(return_value=True), capture=Mock(return_value=self.bounds),
@@ -412,18 +412,26 @@ class PaperLocatorTests(unittest.TestCase):
             self.assertEqual(self.driver.locate_paper(), (740, 510))
         paper.assert_called_once_with(Path("02-blank-docx.png"), self.bounds, 396, rendered_text=False)
         with self.assertRaisesRegex(RuntimeError, "Timed out"):
-            self.driver.button("B")
+            self.driver.button("진하게")
         self.api.click.assert_not_called()
         self.bold.enabled = True
-        self.assertIs(self.driver.button("B"), self.bold)
+        self.assertIs(self.driver.button("진하게"), self.bold)
+
+    def test_bold_state_requires_the_current_accessibility_toggle_value(self):
+        self.bold.enabled = True
+        for toggled, enabled in ((0, False), (1, True)):
+            self.bold.toggled = toggled
+            self.assertIs(self.driver.bold_state(enabled), self.bold)
+            with self.assertRaisesRegex(RuntimeError, "Timed out"):
+                self.driver.bold_state(not enabled)
 
     def test_rejects_duplicate_bold_labels_and_invalid_roles_or_bounds(self):
         for controls in (
-            [self.bold, Control("Button", ("B",), "", (875, 373, 892, 396), True)],
-            [Control("Text", ("B",), "", self.bold.bounds, True)],
-            [Control("Button", ("B",), "", (849, 373, 849, 396), True)],
-            [Control("Button", ("B",), "", (849, 396, 866, 373), True)],
-            [Control("Button", ("B",), "", (849, 373, 866, float("inf")), True)],
+            [self.bold, Control("Button", ("진하게",), "", (875, 373, 892, 396), True)],
+            [Control("Text", ("진하게",), "", self.bold.bounds, True)],
+            [Control("Button", ("진하게",), "", (849, 373, 849, 396), True)],
+            [Control("Button", ("진하게",), "", (849, 396, 866, 373), True)],
+            [Control("Button", ("진하게",), "", (849, 373, 866, float("inf")), True)],
         ):
             with self.subTest(controls=controls):
                 self.controls = controls
@@ -517,7 +525,7 @@ class ReopenLocatorTests(unittest.TestCase):
         opening = Control("Button", ("본문 편집",), "", (730, 106, 793, 125), True)
         header = Control("Text", ("main  ·  v1.0.1",), "", (660, 85, 738, 102), True)
         find = Control("Button", ("찾기·바꾸기",), "", (482, 126, 559, 149), True)
-        bold = Control("Button", ("B",), "", (685, 209, 702, 232), False)
+        bold = Control("Button", ("진하게",), "", (685, 209, 702, 232), False)
         exit_editor = Control("Button", ("편집 종료",), "", (941, 80, 1004, 99), True)
         for result in ("first click", "retry", "unfocused", "wrong value", "wrong version"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as root:
@@ -1134,7 +1142,8 @@ class ControllerTest(unittest.TestCase):
                 raise run.StartupFocusBlocked("Timed out waiting for foreground")
             yield SyntheticDesktop()
             if name == "first-launch":
-                shots = ("02-blank-docx.png", "03-save-dialog.png", "04-saved-version.png")
+                shots = ("02-blank-docx.png", "03-marker-selection.png", "03-bold-applied.png",
+                         "03-bold-removed.png", "03-save-dialog.png", "04-saved-version.png")
             else:
                 shots = () if failure == "missing screenshot" else ("05-reopened-docx.png",)
             for shot in shots:
@@ -1188,7 +1197,16 @@ backup.assert_called_once_with(Path(context["database"]).resolve(), destination)
         self.context("macos")
         stages, case = self.run_controller()
         self.assertEqual((stages, case["status"], case["failure_kind"]), (["first-launch", "reopen"], "pass", None))
-        self.assertEqual(len(case["evidence"]), 5)
+        self.assertEqual([entry["path"] for entry in case["evidence"]], [
+            "desktop-driver/actions.log",
+            "desktop-driver/02-blank-docx.png",
+            "desktop-driver/03-marker-selection.png",
+            "desktop-driver/03-bold-applied.png",
+            "desktop-driver/03-bold-removed.png",
+            "desktop-driver/03-save-dialog.png",
+            "desktop-driver/04-saved-version.png",
+            "desktop-driver/05-reopened-docx.png",
+        ])
         self.assert_web_consumes_handoff()
 
     def test_macos_startup_timeout_retries_only_reopen_and_preserves_handoff(self):
