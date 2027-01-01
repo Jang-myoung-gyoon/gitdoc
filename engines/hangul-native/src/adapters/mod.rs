@@ -421,7 +421,7 @@ impl Session {
         }
         edit.validate_base(&self.doc)?;
         let body = &self.doc.document().sections[edit.section].paragraphs[edit.paragraph];
-        if !body_insert::has_scalar_addresses(body) {
+        if !body_insert::has_paragraph_break_addresses(body, edit.paragraph == 0) {
             return Err("unsupported paragraph break address".into());
         }
         let styles: Vec<_> = body_insert::character_styles(body).collect();

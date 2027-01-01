@@ -1,5 +1,5 @@
 //! Scalar insertion in a body paragraph with existing in-paragraph breaks.
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::{control::Control, paragraph::Paragraph};
 
 fn ordinary_char(c: char) -> bool {
     !c.is_control()
@@ -16,12 +16,27 @@ pub(super) fn preserves_breaks(original: &str, first: usize, last: usize, insert
 }
 
 pub(super) fn has_scalar_addresses(paragraph: &Paragraph) -> bool {
+    paragraph.controls.is_empty() && has_contiguous_text(paragraph, 0, 0)
+}
+
+pub(super) fn has_paragraph_break_addresses(paragraph: &Paragraph, first_in_section: bool) -> bool {
+    if paragraph.controls.is_empty() {
+        return has_scalar_addresses(paragraph);
+    }
+    // Section and column definitions use control code 2 and occupy eight UTF-16
+    // slots each. Accept them only before the visible text of the first paragraph.
+    first_in_section
+        && paragraph.controls.iter().all(|control| {
+            matches!(control, Control::SectionDef(_) | Control::ColumnDef(_))
+        })
+        && has_contiguous_text(paragraph, 8 * paragraph.controls.len() as u32, 1 << 2)
+}
+
+fn has_contiguous_text(paragraph: &Paragraph, mut offset: u32, allowed_controls: u32) -> bool {
     // Some controls are absent from text. The HWP header may mark the existing
     // LF (10) and the paragraph terminator (13).
     const LINE_AND_PARAGRAPH_END: u32 = (1 << 10) | (1 << 13);
-    let mut offset = 0;
-    paragraph.control_mask & !LINE_AND_PARAGRAPH_END == 0
-        && paragraph.controls.is_empty()
+    paragraph.control_mask & !(LINE_AND_PARAGRAPH_END | allowed_controls) == 0
         && paragraph.field_ranges.is_empty()
         && paragraph.orphan_field_ends.is_empty()
         && paragraph.range_tags.is_empty()
