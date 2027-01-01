@@ -21,13 +21,18 @@ class DocumentRevisions(MemoryBranches):
 
 
 @contextmanager
-def document_repository():
-    import app
+def document_repository(*, desktop_only=False):
     import desktop_link
-    import mcp_server
     import page_alignment
     from desktop import bridge
-    from gitdoc.entrypoints.cli import commands
+
+    modules = [store, desktop_link, bridge, page_alignment, bootstrap]
+    if not desktop_only:
+        import app
+        import mcp_server
+        from gitdoc.entrypoints.cli import commands
+
+        modules.extend((app, commands, mcp_server))
 
     repo = DocumentRevisions()
 
@@ -96,7 +101,7 @@ def document_repository():
         "read_full_history": lambda db, branch: db.history(branch),
     }
     with ExitStack() as stack:
-        for module in (store, app, commands, desktop_link, bridge, mcp_server, page_alignment, bootstrap):
+        for module in modules:
             for name, replacement in adapters.items():
                 if hasattr(module, name):
                     stack.enter_context(patch.object(module, name, replacement))
