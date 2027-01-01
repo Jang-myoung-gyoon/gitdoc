@@ -12,6 +12,7 @@ use crate::{
     updates::Updates,
 };
 use eframe::egui::*;
+use eframe::emath::GuiRounding;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
