@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -19,7 +18,7 @@ from odt_edit import CONTENT, NATIVE_TEXT_EDIT, NS, STYLES, edit_odt, element, q
 from gitdoc.adapters.documents.odt_preview import FOLDER, odt_reader_preview
 from preview import unembedded_fonts
 from qa.vm.odt_cases import COLOR, fixture_data
-from tests.test_odt_native_text import BRIDGE_WITH_AUDIT, document
+from tests.test_odt_native_text import document, memory_bridge_command
 
 SCALE = 2
 
@@ -146,7 +145,7 @@ class OdtNativePreviewTests(unittest.TestCase):
         env = dict(os.environ, DOCVERS_DB=str(self.folder / "odt.sqlite3"), GITDOC_VERSION_READER="python",
                    GITDOC_RENDER_TRACE=str(self.folder / "render.jsonl"))
         child = self.enterContext(subprocess.Popen(
-            [sys.executable, "-B", "-c", BRIDGE_WITH_AUDIT],
+            memory_bridge_command(),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
         ))
 

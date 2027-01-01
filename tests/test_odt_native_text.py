@@ -20,10 +20,16 @@ from qa.vm.odt_cases import BOOKMARK, COLOR, IMAGE, IMAGE_DATA, fixture_data
 
 
 BRIDGE_WITH_AUDIT = """
+from contextlib import nullcontext
 import json
 import sys
 import threading
 from desktop.bridge import main
+
+repository = nullcontext()
+if sys.argv[1:] == ["--memory-repository"]:
+    from qa.engine_contracts.document_repository import document_repository
+    repository = document_repository(desktop_only=True)
 
 calls = []
 
@@ -45,12 +51,17 @@ sys.addaudithook(audit)
 sys.setprofile(profile)
 threading.setprofile(profile)
 try:
-    main()
+    with repository:
+        main()
 finally:
     threading.setprofile(None)
     sys.setprofile(None)
     print(json.dumps(calls), file=sys.stderr)
 """
+
+
+def memory_bridge_command():
+    return [sys.executable, "-B", "-c", BRIDGE_WITH_AUDIT, "--memory-repository"]
 
 
 class OdtNativeTextTests(unittest.TestCase):
@@ -68,7 +79,7 @@ class OdtNativeTextTests(unittest.TestCase):
         if qa_digest is not None:
             env[NATIVE_TEXT_QA_FIXTURE] = qa_digest
         child = self.enterContext(subprocess.Popen(
-            [sys.executable, "-B", "-c", BRIDGE_WITH_AUDIT],
+            memory_bridge_command(),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
         ))
 
