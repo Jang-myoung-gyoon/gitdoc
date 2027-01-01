@@ -43,10 +43,11 @@ from gitdoc.bootstrap import (
     reset_branch, resolve_view_branch, restore_revision, review_revision, save_document_edit, save_proposal,
     split_branch,
 )
+from gitdoc.adapters.documents.odt_preview import FOLDER as ODT_READER_FOLDER, bookmark_links, odt_reader_preview
 from gitdoc.adapters.storage.version_objects import CorruptVersion
 from gitdoc.domain.comparison import paragraph_diff
 from gitdoc.domain.formats import REFLOW_COMPARE_EXTENSIONS
-from gitdoc.domain.layout import NATIVE_ENGINE, uses_hangul_layout
+from gitdoc.domain.layout import NATIVE_ENGINE
 from gitdoc.domain.revisions import MissingEntity, require
 from gitdoc.entrypoints.formats import export_version, preview_version, preview_version_with_layout
 from legacy_slides import read_slides, slide_view
@@ -285,6 +286,8 @@ def view(doc, ids, mode="auto", row_key=None):
     return dict(result, pages=len(pairs), pairs=pairs, sources=sources, counts=counts, faults=faults, paths=paths, ratios=ratios,
                 native_hangul=len(layouts) == 1 and (layouts[0] or {}).get("engine") == NATIVE_ENGINE,
                 layouts=layouts,
+                links=[bookmark_links(Path(path)) if path and Path(path).parent.name == ODT_READER_FOLDER else []
+                       for path in paths],
                 footers=footer_regions(paths, pairs), reused=reused_pages(paths, pairs),
                 substitute_fonts=poppler_available() and any(path and unembedded_fonts(Path(path)) for path in paths),
                 delimited_pages=all(row["extension"] in DELIMITED_EXTENSIONS for row in records),
@@ -311,12 +314,13 @@ def inspect_preview(record):
         def load():
             return content(record["document_id"], record["id"])
 
-        extension = record["extension"]
+        extension, digest = record["extension"], record["sha256"]
         layout = None
-        if uses_hangul_layout(extension):
-            path, layout = preview_version_with_layout(extension, record["sha256"], load)
-        else:
-            path = page_path(record)
+        # The desktop ODT reader also handles print-layout views. PDF export
+        # and other formats keep using the shared format entry point.
+        path = odt_reader_preview(digest, load) if extension == "odt" else None
+        if path is None:
+            path, layout = preview_version_with_layout(extension, digest, load)
         dimensions = page_dimensions(path)
         ratios = [height / width if width > 0 and 0 < height / width < 100 else 1.4
                   for width, height in dimensions]
@@ -339,7 +343,8 @@ def font_raster_folder():
 
 def cached_preview_pdf(path):
     cache = CACHE.resolve()
-    return path.suffix == ".pdf" and path.parent in (cache, cache / "docx-rust", cache / "hangul-native")
+    return path.suffix == ".pdf" and path.parent in (cache, cache / "docx-rust", cache / "hangul-native",
+                                                     cache / ODT_READER_FOLDER)
 
 
 def font_raster(path, number, doc=None, version=None, prefer_pdfium=False):

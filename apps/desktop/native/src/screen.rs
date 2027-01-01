@@ -192,6 +192,7 @@ struct Form {
     docx_change: Option<i64>,
     find_mode: bool,
     focus_find: bool,
+    save_pressed: bool,
 }
 
 impl Form {
@@ -225,6 +226,7 @@ impl Form {
             docx_change: None,
             find_mode: false,
             focus_find: false,
+            save_pressed: false,
         }
     }
     fn needs_file(&self) -> bool {
@@ -253,9 +255,22 @@ struct PagePreview {
     text: Option<Vec<Lines>>,
 }
 
+/// Page number, link area, target page number and target point. Coordinates are page fractions.
+type BookmarkLink = (usize, [f32; 4], usize, [f32; 2]);
+
+/// Where to scroll inside the page selected by `page_jump`.
+struct LinkTarget {
+    side: usize,
+    top: f32,
+    /// Distance from the first page's left edge, set when the target is outside the horizontal view.
+    left: Option<f32>,
+}
+
 #[derive(Default)]
 struct Pane {
     data: Value,
+    links: Vec<Vec<BookmarkLink>>,
+    link_target: Option<LinkTarget>,
     doc_body_draft: Option<String>,
     ratios: Vec<Vec<f32>>,
     page_pairs: Vec<Vec<Option<usize>>>,
@@ -524,6 +539,7 @@ impl GitDoc {
             self.pane.page = page;
             self.pane.selected_region = highlight.map(|region| (page, region));
             self.pane.page_jump = Some(page);
+            self.pane.link_target = None;
             self.pane.follow_region = false;
             self.pane.seek = None;
         }
@@ -1067,6 +1083,8 @@ impl GitDoc {
                         .unwrap_or_default();
                     self.pane.page_pairs =
                         serde_json::from_value(self.pane.data["pairs"].clone()).unwrap_or_default();
+                    self.pane.links =
+                        serde_json::from_value(self.pane.data["links"].clone()).unwrap_or_default();
                     let saved_page = self.committed_canvas.as_ref().and_then(|preview| {
                         self.pane.page_pairs.iter().position(|pair| pair.last() == Some(&Some(preview.page)))
                             .map(|index| index + 1)
@@ -1994,6 +2012,7 @@ impl GitDoc {
         let height = paper[pages - 1].bottom;
         let left = ((available - span) / 2.0).max(0.0);
         let jump = self.pane.page_jump.take();
+        let link_target = self.pane.link_target.take();
         let mut area = ScrollArea::both()
             .id_salt("paper")
             .scroll_source(
@@ -2024,6 +2043,16 @@ impl GitDoc {
                     }
                 } else {
                     self.pane.follow_region = true;
+                }
+            }
+            if let Some(target) = link_target
+                && let Some(page_height) = row.heights[target.side]
+            {
+                offset += paper::HEADER + target.top * page_height - 8.0;
+                if let Some(x) = target.left {
+                    area = area.horizontal_scroll_offset(
+                        (left + x - 32.0).clamp(0.0, (left + span - ui.available_width()).max(0.0)),
+                    );
                 }
             }
             area = area.vertical_scroll_offset(
@@ -2109,6 +2138,7 @@ impl GitDoc {
         let preview = self.pane.previews.get(&number).and_then(Option::as_ref);
         let pair = &self.pane.page_pairs[number - 1];
         let gap_label = self.page_gap(number);
+        let mut followed = None;
         for side in 0..self.ids.len() {
             let missing = pair[side].is_none()
                 && self.ids.len() == 2
@@ -2198,6 +2228,25 @@ impl GitDoc {
                         &mut self.pane.text_selection,
                     );
                 }
+                // Added after the text layer so a click reaches the link; drags still select text.
+                let links = self.pane.links.get(side).into_iter().flatten().enumerate();
+                for (index, &(_, area, target, [x, top])) in
+                    links.filter(|(_, link)| pair[side] == Some(link.0))
+                {
+                    let response = ui
+                        .interact(
+                            paper_text::page_box(image, area),
+                            ui.id().with(("bookmark-link", number, side, index)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    if response.clicked() {
+                        let x = image.left() + x * image.width();
+                        let hidden = !ui.clip_rect().x_range().contains(x);
+                        let left = hidden.then_some(x - origin.x);
+                        followed = Some((target, LinkTarget { side, top, left }));
+                    }
+                }
             } else if let Some(saved) = self.committed_canvas.as_ref().filter(|saved| {
                 self.ids[side] == saved.version && pair[side] == Some(saved.page)
             }) {
@@ -2226,6 +2275,14 @@ impl GitDoc {
                 let label = Rect::from_min_size(rect.min, vec2(width, 28.0));
                 ui.put(label, Label::new(RichText::new(message).weak()).truncate());
             }
+        }
+        if let Some((page, target)) = followed
+            && let Some(index) = self.pane.page_pairs.iter()
+                .position(|pair| pair.get(target.side) == Some(&Some(page)))
+        {
+            self.go_to_page(index + 1, None);
+            self.pane.link_target = Some(target);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -3172,10 +3229,10 @@ impl GitDoc {
                         || (!form.selected_pdf_pages.is_empty() && page_count > 0))
                     && (form.action != Action::SplitBranch || form.confirmed)
                     && (form.mode != "blocks" || if form.find_mode {
-                        !form.find.is_empty() && form.find != form.replacement
+                        form.office.is_some() && !form.find.is_empty() && form.find != form.replacement
                     } else { form.office.as_ref().is_some_and(Editor::has_changes) });
                 ui.horizontal(|ui| {
-                    save = ui.add_enabled(valid, Button::new(match form.action {
+                    let response = ui.add_enabled(valid, Button::new(match form.action {
                         Action::Edit if exporting && form.kind == "extract" && form.separate_pdf_pages => "저장 폴더 선택…",
                         Action::Edit if exporting && form.kind == "extract" => "별도 PDF로 저장…",
                         Action::Edit if exporting && form.kind == "image" => "PNG로 저장…",
@@ -3184,7 +3241,19 @@ impl GitDoc {
                         Action::CreateBlank => "만들기",
                         Action::SplitBranch => "분리하기",
                         _ => "확인",
-                    })).clicked() || valid && submit_from_reason;
+                    }));
+                    // egui drops a click when the button is held too long. Save whenever
+                    // the press and the release both land on this button.
+                    let over = valid && response.contains_pointer();
+                    let (pressed, released) = ui.input(|input| (
+                        input.pointer.button_pressed(PointerButton::Primary),
+                        input.pointer.button_released(PointerButton::Primary),
+                    ));
+                    if pressed {
+                        form.save_pressed = over;
+                    }
+                    let held = released && std::mem::take(&mut form.save_pressed) && over;
+                    save = response.clicked() || held || valid && submit_from_reason;
                     cancel = ui.button("취소").clicked();
                 });
             });
@@ -3266,9 +3335,9 @@ impl GitDoc {
                 Action::Edit => {
                     args["fields"] = match form.mode.as_str() {
                         "blocks" if !form.find_mode => form.office.as_ref().map(Editor::fields).unwrap_or_default(),
-                        "blocks" => {
-                            json!({"find":form.find,"replacement":form.replacement})
-                        }
+                        "blocks" => form.office.as_ref()
+                            .map(|editor| editor.replacement_fields(&form.find, &form.replacement))
+                            .unwrap_or_default(),
                         "pdf_text" => form
                             .pdf_text
                             .as_ref()
@@ -3516,6 +3585,91 @@ mod tests {
     use super::*;
 
     #[test]
+    fn odt_body_save_ignores_text_after_the_save_press() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let icon = ctx.load_texture(
+            "test icon", ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR,
+        );
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
+        );
+        while requests.try_recv().is_ok() {}
+        app.doc = 5;
+        app.detail = json!({"branch":{"head_id":82}, "versions":[{"id":82, "extension":"odt"}]});
+        app.open_editor_form();
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.op, "edit_contents");
+        app.receive(&ctx, None, Reply {
+            op: "edit_contents",
+            scope: request.scope,
+            result: Ok(json!([{
+                "id":2, "section":"본문", "text":"수량 12개", "format":"odt", "top_level":true,
+            }])),
+            images: vec![],
+            page: None,
+            preview_font: None,
+        });
+
+        let clock = std::cell::Cell::new(0.0);
+        let frame = |app: &mut GitDoc, events| {
+            clock.set(clock.get() + 1.0 / 60.0);
+            ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 750.0))),
+                time: Some(clock.get()),
+                events,
+                ..Default::default()
+            }, |ctx| app.edit_dialog(ctx))
+        };
+        let visible_text = |output: FullOutput, value: &str| {
+            output.shapes.into_iter().find_map(|entry| match entry.shape {
+                Shape::Text(text) if text.galley.job.text == value => Some(text),
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing text {value}"))
+        };
+        let pointer = |pos, pressed| vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE },
+        ];
+        frame(&mut app, vec![]);
+        let body = visible_text(frame(&mut app, vec![]), "수량 12개");
+        let after_number =
+            body.pos + body.galley.pos_from_cursor(text::CCursor::new(5)).center().to_vec2();
+        frame(&mut app, pointer(after_number, true));
+        frame(&mut app, pointer(after_number, false));
+        frame(&mut app, vec![Event::Key {
+            key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT,
+        }]);
+        frame(&mut app, vec![Event::Text("8".into())]);
+        visible_text(frame(&mut app, vec![]), "수량 18개");
+
+        let save = visible_text(frame(&mut app, vec![]), "수정안 저장");
+        let pos = save.pos + save.galley.size() * 0.5;
+        // Releasing away from the button cancels the save.
+        frame(&mut app, pointer(pos, true));
+        frame(&mut app, pointer(pos2(5.0, 5.0), false));
+        assert!(requests.try_recv().is_err(), "a release outside the button must not save");
+        assert!(app.form.is_some());
+
+        frame(&mut app, pointer(pos, true));
+        frame(&mut app, vec![Event::Text("8".into())]);
+        // Hold the button for longer than egui's click limit.
+        clock.set(clock.get() + 2.0);
+        frame(&mut app, vec![]);
+        assert!(requests.try_recv().is_err(), "save is dispatched on release");
+        frame(&mut app, pointer(pos, false));
+        frame(&mut app, vec![]);
+        let request = requests.try_recv().unwrap();
+        assert!(requests.try_recv().is_err(), "one press saves once");
+        assert_eq!(request.op, "edit");
+        assert_eq!(request.params["fields"], json!({
+            "operation":"edit_odt_native_text", "changes":[{"id":2, "text":"수량 18개"}],
+        }));
+    }
+
+    #[test]
     #[ignore = "requires the Python desktop engine and a new DOCVERS_DB"]
     fn doc_and_odt_body_readers_open_and_reopen_in_the_app() {
         let database = PathBuf::from(std::env::var_os("DOCVERS_DB").expect("isolated DOCVERS_DB"));
@@ -3706,6 +3860,159 @@ mod tests {
                 }).count(), count, "{shown:?} in {result}");
             }
         }
+    }
+
+    #[test]
+    fn clicking_a_reopened_odt_bookmark_link_at_200_percent_reveals_the_title() {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (_, read) = std::sync::mpsc::channel();
+        let ctx = Context::default();
+        let updates = Updates::new(Path::new("."), &"python3".into(), &ctx);
+        let pixel = ColorImage::filled([1, 1], Color32::WHITE);
+        let icon = ctx.load_texture("test icon", pixel.clone(), TextureOptions::LINEAR);
+        let mut app = GitDoc::new(
+            Bridge::from_channels(send, read),
+            Ok(Destination::default()),
+            updates,
+            icon,
+        );
+        app.doc = 5;
+        app.detail = json!({"title":"Synthetic ODT","branch":{"head_id":82},"versions":[
+            {"id":82,"extension":"odt"}
+        ]});
+        app.display(82, None);
+        app.zoom = 200.0;
+        let scope = app.epoch;
+        let reply = |op, result, images, page| Reply {
+            op,
+            scope,
+            result: Ok(result),
+            images,
+            page,
+            preview_font: None,
+        };
+        // Use the narrow link rectangle and title position from the ODT QA fixture.
+        let link = [0.1523, 0.1271, 0.2527, 0.1390];
+        let title = [0.0952, 0.0673, 0.2810, 0.0910];
+        app.receive(&ctx, None, reply("view", json!({
+            "odt_comparison":false,"pages":1,"counts":[1],"faults":[""],"paths":["reader.pdf"],
+            "ratios":[[1.4143]],"pairs":[[1]],"versions":["v1.0.1"],
+            "links":[[[1,link,1,[title[0],title[1]]]]]
+        }), vec![], None));
+        let frame = |app: &mut GitDoc, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 680.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.central(ctx),
+            )
+        };
+        frame(&mut app, vec![]);
+        assert!(requests.try_iter().any(|request| request.op == "page"));
+        app.receive(
+            &ctx,
+            None,
+            reply(
+                "page",
+                json!({}),
+                vec![Some(std::sync::Arc::new(pixel))],
+                Some(1),
+            ),
+        );
+        app.receive(
+            &ctx,
+            None,
+            reply(
+                "page_text",
+                json!([[[["제목", title]], [["제목으로 이동", link]]]]),
+                vec![],
+                Some(1),
+            ),
+        );
+        let texture = app.pane.previews[&1].as_ref().unwrap().textures[0]
+            .as_ref()
+            .unwrap()
+            .id();
+        let page_bounds = |output: FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|entry| {
+                    let Shape::Mesh(mesh) = &entry.shape else {
+                        return None;
+                    };
+                    if mesh.texture_id != texture {
+                        return None;
+                    }
+                    let visible = mesh.calc_bounds();
+                    assert_eq!(mesh.indices.len(), 6);
+                    assert!(entry.clip_rect.contains_rect(visible));
+                    let mut uv = Rect::NOTHING;
+                    for vertex in &mesh.vertices {
+                        uv.extend_with(vertex.uv);
+                    }
+                    // The mesh only covers visible pixels. Recover the full paper for link coordinates.
+                    let paper_size = visible.size() / uv.size();
+                    let paper_origin = visible.min - uv.min.to_vec2() * paper_size;
+                    Some((Rect::from_min_size(paper_origin, paper_size), entry.clip_rect, visible))
+                })
+                .expect("the saved version's page painted directly as a texture mesh")
+        };
+        let (paper, clip, visible) = page_bounds(frame(&mut app, vec![]));
+        let title_area = paper_text::page_box(paper, title);
+        let link_center = paper_text::page_box(paper, link).center();
+        assert!(clip.contains(title_area.center()));
+        assert!(visible.contains(title_area.center()));
+        let scroll = (title_area.bottom() + link_center.y) / 2.0 - clip.top();
+        frame(
+            &mut app,
+            vec![
+                Event::PointerMoved(link_center),
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0.0, -scroll),
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        // Allow egui to settle the wheel motion before clicking the link.
+        for _ in 0..24 {
+            frame(&mut app, vec![]);
+        }
+        let (paper, clip, visible) = page_bounds(frame(&mut app, vec![]));
+        assert!(paper_text::page_box(paper, title).bottom() < clip.top());
+        let pos = paper_text::page_box(paper, link).center();
+        assert!(clip.contains(pos));
+        assert!(visible.contains(pos));
+        frame(&mut app, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        let (paper, clip, visible) = page_bounds(frame(&mut app, vec![]));
+        assert!(clip.contains(paper_text::page_box(paper, title).center()));
+        assert!(visible.contains(paper_text::page_box(paper, title).center()));
+        let (settled_paper, settled_clip, settled_visible) = page_bounds(frame(&mut app, vec![]));
+        assert!(settled_clip.contains(paper_text::page_box(settled_paper, title).center()));
+        assert!(settled_visible.contains(paper_text::page_box(settled_paper, title).center()));
+        let expected = paper::HEADER + title[1] * paper.height() - 8.0;
+        let offset = app.pane.paper_offset.unwrap();
+        assert!(
+            (offset - expected).abs() < 1.5,
+            "expected {expected}, got {offset}"
+        );
+        assert_eq!(app.pane.page, 1);
+        assert_eq!(app.ids, [82]);
+        assert_eq!(app.zoom, 200.0);
     }
 
     #[test]
