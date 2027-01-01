@@ -194,6 +194,25 @@ class OdtNativeTextTests(unittest.TestCase):
                 self.result(request, "save", doc=doc, version=current, path=str(target), format="odt")
                 self.check_package(target.read_bytes(), "🙂345")
 
+    def test_a_different_source_digest_still_allows_a_valid_edit(self):
+        source = io.BytesIO(self.source)
+        with ZipFile(source, "a") as archive:
+            archive.comment = b"Different source package"
+        self.source = source.getvalue()
+        self.digest = hashlib.sha256(self.source).hexdigest()
+        self.original.write_bytes(self.source)
+        request = self.bridge(self.digest)
+        doc, base, _ = self.baseline(request)
+        fields = {"operation": NATIVE_TEXT_EDIT, "find": "12", "replacement": "18"}
+        current = self.result(request, "edit", doc=doc, branch="main", base=base, fields=fields,
+                              reason="수량 수정")["id"]
+        self.assertNotEqual(current, base)
+        target = self.folder / "different-source-edited.odt"
+        self.result(request, "save", doc=doc, version=current, path=str(target), format="odt")
+        self.check_package(target.read_bytes(), "18")
+        with ZipFile(target) as archive:
+            self.assertEqual(archive.comment, b"Different source package")
+
     def test_ordinary_documents_save_a_version_and_reopen(self):
         link = '<text:a xlink:type="simple" xlink:href="https://example.com/">링크</text:a>'
         general = (
@@ -223,6 +242,10 @@ class OdtNativeTextTests(unittest.TestCase):
                 self.assertEqual(self.result(request, "edit_contents", doc=doc, version=base), blocks)
                 self.assertEqual(self.result(request, "edit_contents", doc=doc, version=current),
                                  [after if block == target else block for block in blocks])
+                if name == "minimal":
+                    for revision, quantity in ((base, 12), (current, 18)):
+                        view = self.result(request, "view", doc=doc, ids=[revision])
+                        self.assertEqual((view["pages"], view["odt_body"]), (0, [f"수량 {quantity}개"]))
                 exports = []
                 for version in (base, current):
                     export = self.folder / f"{name}-{version}.odt"
