@@ -21,6 +21,34 @@ CONVERTED = {
 
 
 class FormatMigrationTests(unittest.TestCase):
+    def test_saved_preview_routes_keep_native_readers_and_fallbacks(self):
+        from gitdoc.entrypoints import formats
+
+        native_pdf = Path("native.pdf")
+        fallback_pdf = Path("fallback.pdf")
+        load = Mock()
+        for extension in ("docx", "docm", "doc", "odt", "pptx", "xlsx", "pdf", "hwp", "hwpx"):
+            for native_available in (True, False):
+                with self.subTest(extension=extension, native_available=native_available):
+                    word = extension in ("docx", "docm")
+                    hangul = extension in ("hwp", "hwpx")
+                    native = native_pdf if native_available else None
+                    layout = object() if hangul else None
+                    with patch.object(formats, "docx_reader_preview", return_value=native) as word_preview, \
+                            patch("gitdoc.bootstrap.saved_hangul_preview_pdf",
+                                  return_value=(native, layout)) as hangul_preview, \
+                            patch.object(formats, "preview_path", return_value=fallback_pdf) as fallback:
+                        args = (extension, "synthetic-digest", load)
+                        use_native = native_available and (word or hangul)
+                        expected = native_pdf if use_native else fallback_pdf
+                        self.assertEqual(formats.preview_version_with_layout(*args), (expected, layout))
+                        self.assertEqual(formats.preview_version(*args), expected)
+
+                    for preview, used in ((word_preview, word), (hangul_preview, hangul),
+                                          (fallback, not use_native)):
+                        self.assertEqual([call.args for call in preview.call_args_list], [args, args] if used else [])
+        load.assert_not_called()
+
     def test_mock_route(self):
         from gitdoc.application.use_cases.formats import edit, render_preview
         from gitdoc.domain.formats import FORMAT_FAMILY

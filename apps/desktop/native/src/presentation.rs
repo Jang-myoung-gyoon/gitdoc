@@ -2640,21 +2640,16 @@ impl Editor {
         if let Some(texture) = texture {
             // Keep the Word page quad within the scroll viewport. An expanded
             // ribbon can leave most of a tall page outside the framebuffer.
-            let visible = if self.format == Format::Word {
-                canvas.intersect(ui.clip_rect())
+            if self.format == Format::Word {
+                crate::pages::paint_visible_texture(ui, texture, canvas);
             } else {
-                canvas
-            };
-            if !visible.is_positive() {
-                return;
+                ui.painter().image(
+                    texture,
+                    canvas,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
-            let page_uv = |point: Pos2| ((point - canvas.min) / canvas.size()).to_pos2();
-            ui.painter().image(
-                texture,
-                visible,
-                Rect::from_min_max(page_uv(visible.min), page_uv(visible.max)),
-                Color32::WHITE,
-            );
         } else {
             ui.painter().rect_filled(canvas, 0.0, Color32::WHITE);
         }
@@ -3353,8 +3348,11 @@ impl Editor {
             }
             let viewport_focused = ctx.input(|input| input.focused);
             let focused = rendered.response.has_focus() && viewport_focused;
+            // The Rust DOCX body also paints its own preedit over the page. Without the
+            // retry Apple 2-Set drops the first jamo, so r then k composes ㅏ alone and
+            // the committed compatibility jamo leaves the Rust layout range.
             #[cfg(target_os = "macos")]
-            if hangul && edit.target.cell.is_none() && can_type && !picking
+            if ((hangul && edit.target.cell.is_none()) || rust_docx) && can_type && !picking
                 && (focused || mapped_pointer && body_pointer && viewport_focused)
             {
                 crate::ime_reset::accept_hangul_body_input(&ctx);

@@ -95,6 +95,9 @@ data-version-id="{{ item.id }}" data-version-label="{{ item.version_label }}" da
         <a data-view-link href="{{ url_for('detail', document_id=document_id, version=item.id, view='pages' if item.extension in workbook_extensions else none) }}">문서 보기<span class="sr-only"> {{ item.version_label }}</span></a>
         {% else %}
         <a href="{{ url_for('download', document_id=document_id, version_id=item.id) }}">원본 다운로드<span class="sr-only"> {{ item.version_label }}</span></a>
+        {% if item.extension != 'pdf' %}
+        <a href="{{ url_for('preview_pdf', document_id=document_id, version_id=item.id) }}">미리보기 PDF 열기<span class="sr-only"> {{ item.version_label }}</span></a>
+        {% endif %}
         {% endif %}
       </div>
     </article>

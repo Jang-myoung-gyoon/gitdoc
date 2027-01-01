@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import suppress
 from functools import lru_cache
 from hashlib import sha256
@@ -22,7 +22,7 @@ from pypdfium2 import PdfDocument, PdfiumError, raw
 import render_trace
 from delimited import SEPARATORS, normalized_table
 from font_policy import font_directories, font_environment, generic_fallback, office_replacements, policy_key
-from gitdoc.adapters.documents.docx_worker import docx_layout_worker, render_docx_layout
+from gitdoc.adapters.documents.docx_worker import docx_layout_worker, render_docx_layout, render_sheet_layout
 from gitdoc.adapters.documents.external_tools import (
     BUNDLED_BIN, CONVERTER_TIMEOUT, MACOS_CONVERTER_SANDBOX, MACOS_OFFICE_BIND, MAX_PREVIEW, WORKERS,
     PreviewError, converter_args, executable, macos_office_socket, office_profile, run_converter, run_office_converter,
@@ -215,44 +215,76 @@ def convert_office(source, extension, env, *, page_range, hidden_slides):
     run_office_converter(command, args, profile, folder, env)
 
 
-def docx_reader_preview(digest, load_content):
-    """Use the body compositor for the desktop reader beside the editor."""
+# Outcome per stored DOCX or DOCM, so each page request does not parse the body again.
+# None records a document that needs the existing converter.
+DOCX_READERS = OrderedDict()
+DOCX_READERS_LOCK = Lock()
+
+
+def docx_reader_preview(extension, digest, load_content):
+    """PDF from the body compositor for saved DOCX or DOCM previews, printing and export, or None."""
     worker = docx_layout_worker()
     if worker is None:
         return None
+    try:
+        info = worker.stat()
+    except OSError:
+        return None
+    key = extension, digest, str(CACHE), str(worker), info.st_size, info.st_mtime_ns, policy_key()
+    with DOCX_READERS_LOCK:
+        if key in DOCX_READERS:
+            path = DOCX_READERS[key]
+            if path is None or (path.is_file() and path.with_suffix(".text.json").is_file()):
+                DOCX_READERS.move_to_end(key)
+                return path
+    path, settled = compose_docx_reader(worker, extension, digest, load_content)
+    if settled:
+        with DOCX_READERS_LOCK:
+            DOCX_READERS[key] = path
+            DOCX_READERS.move_to_end(key)
+            while len(DOCX_READERS) > 256:
+                DOCX_READERS.popitem(last=False)
+    return path
+
+
+def compose_docx_reader(worker, extension, digest, load_content):
+    """Return the PDF, or None, and whether a later request would get the same answer."""
     from desktop import docx_layout
     try:
-        model, _ = docx_layout.model(load_content())
+        model, _ = docx_layout.model(load_content(), extension)
         inputs = [worker, *(Path(font["path"]) for font in model["fonts"])]
         fingerprints = []
         for path in inputs:
             info = path.stat()
             fingerprints.append((str(path), info.st_size, info.st_mtime_ns))
-        policy = sha256(json.dumps(["text-v1", fingerprints]).encode()).hexdigest()
+        policy = sha256(json.dumps(["text-v2", fingerprints]).encode()).hexdigest()
         cache = CACHE / "docx-rust"
         cache.mkdir(parents=True, exist_ok=True)
         path = cache / f"{digest}-{policy}.pdf"
         if path.is_file() and path.with_suffix(".text.json").is_file():
-            return path
+            return path, True
         with tempfile.TemporaryDirectory(dir=cache) as folder:
             staged = Path(folder) / "reader.pdf"
             render_docx_layout(worker, dict(model, number=1), staged)
             read_page_dimensions(staged)
-            # The reader PDF paints these paragraphs as one raster per page.
             # Save the effective styles and explicit breaks from the model for comparison.
             paragraphs = []
             for paragraph in model["paragraphs"]:
                 style = {key: value for key, value in paragraph.items() if key not in ("id", "runs")}
                 runs = [[run["text"], model["fonts"][run["font"]], run["size"],
-                         run["color"], run["underline"]] for run in paragraph["runs"]]
+                         run["color"], run["underline"], run["spacing"]] for run in paragraph["runs"]]
                 paragraphs.append([style, runs])
             metadata = staged.with_suffix(".text.json")
             metadata.write_text(json.dumps(paragraphs, ensure_ascii=False), encoding="utf-8")
             metadata.replace(path.with_suffix(".text.json"))
             staged.replace(path)
-        return path
-    except (docx_layout.UnsupportedDocx, OSError, PreviewError, subprocess.SubprocessError, json.JSONDecodeError):
-        return None
+        return path, True
+    except (docx_layout.UnsupportedDocx, PreviewError) as error:
+        render_trace.record("docx_reader_fallback", 0, extension=extension, error=type(error).__name__)
+        return None, True
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+        render_trace.record("docx_reader_fallback", 0, extension=extension, error=type(error).__name__)
+        return None, False
 
 
 def read_page_dimensions(path):
@@ -334,11 +366,32 @@ def render_converted_source(extension, content, destination, *, hangul_editor, w
         convert(source, destination, extension, hangul_editor=hangul_editor)
 
 
+def compose_delimited(extension, content, destination):
+    """Lay out a CSV or TSV table in Rust. False leaves the file to the existing converter."""
+    worker = docx_layout_worker()
+    if worker is None:
+        return False
+    from desktop import sheet_layout
+    try:
+        render_sheet_layout(worker, sheet_layout.model(extension, content), destination, extension)
+        read_page_dimensions(destination)
+        return True
+    except (ValueError, PreviewError, OSError, subprocess.SubprocessError) as error:
+        destination.unlink(missing_ok=True)
+        render_trace.record("sheet_reader_fallback", 0, extension=extension, error=type(error).__name__)
+        return False
+
+
+def render_spreadsheet_source(extension, content, destination, *, hangul_editor, writer):
+    if extension not in DELIMITED_EXTENSIONS or not compose_delimited(extension, content, destination):
+        render_converted_source(extension, content, destination, hangul_editor=hangul_editor, writer=writer)
+
+
 PREVIEW_RENDERERS = {
     "word": render_converted_source,
     "hangul": render_converted_source,
     "presentation": render_converted_source,
-    "spreadsheet": render_converted_source,
+    "spreadsheet": render_spreadsheet_source,
     "pdf": render_pdf_source,
     "odf": render_converted_source,
 }
