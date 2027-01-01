@@ -2154,12 +2154,10 @@ impl GitDoc {
             };
             let rect = Rect::from_min_size(page_origin, vec2(width, page_height.unwrap_or(36.0)));
             let image = rect.round_to_pixels(ui.pixels_per_point());
-            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
             if let Some((preview, texture)) =
                 preview.and_then(|page| Some((page, page.textures.get(side)?.as_ref()?)))
             {
-                // Use the same texture quad as the editor canvas. Selection and marks share its bounds.
-                ui.painter().image(texture.id(), image, uv, Color32::WHITE);
+                paper::paint_visible_texture(ui, texture.id(), image);
                 let shade = if side == 0 {
                     Color32::from_rgba_unmultiplied(207, 49, 65, 59)
                 } else {
@@ -2202,7 +2200,7 @@ impl GitDoc {
             } else if let Some(saved) = self.committed_canvas.as_ref().filter(|saved| {
                 self.ids[side] == saved.version && pair[side] == Some(saved.page)
             }) {
-                ui.painter().image(saved.texture.id(), image, uv, Color32::WHITE);
+                paper::paint_visible_texture(ui, saved.texture.id(), image);
             } else {
                 ui.painter()
                     .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
@@ -4380,15 +4378,18 @@ mod tests {
             Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
         );
         while requests.try_recv().is_ok() {}
-        let frame = |app: &mut GitDoc| {
+        let frame = |app: &mut GitDoc, scale| {
             let mut input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 768.0))),
                 ..Default::default()
             };
-            input.viewports.get_mut(&ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+            input.viewports.get_mut(&ViewportId::ROOT).unwrap().native_pixels_per_point = Some(scale);
             ctx.run(input, |ctx| app.central(ctx))
         };
-        for (extension, total, page) in [("csv", 1, 1), ("tsv", 1, 1), ("csv", 4, 1), ("csv", 4, 4)] {
+        for (extension, total, page, scale) in [
+            ("csv", 1, 1, 1.0), ("tsv", 1, 1, 2.0), ("csv", 4, 1, 2.0),
+            ("csv", 4, 2, 2.0), ("csv", 4, 3, 2.0), ("csv", 4, 4, 2.0),
+        ] {
             while requests.try_recv().is_ok() {}
             app.doc = 5;
             app.detail = json!({"title":"Synthetic sheet", "branch":{"head_id":82}, "versions":[
@@ -4408,7 +4409,10 @@ mod tests {
                     "footers":vec![Value::Null; total], "reused":vec![false; total]
                 })),
             });
-            frame(&mut app);
+            app.zoom = if page == 4 { 175.0 } else { 100.0 };
+            let loading = frame(&mut app, scale);
+            #[cfg(not(target_os = "macos"))]
+            drop(loading);
             let request = requests.try_recv().unwrap();
             assert_eq!(request.op, "page");
             assert_eq!(request.params["pages"], json!([page]));
@@ -4420,19 +4424,46 @@ mod tests {
                 result: Ok(json!({"regions":[]})), images: vec![Some(std::sync::Arc::new(raster))],
             });
             let texture = app.pane.previews[&page].as_ref().unwrap().textures[0].as_ref().unwrap().id();
-            let display = frame(&mut app);
-            assert_eq!(display.pixels_per_point, 2.0);
+            let display = frame(&mut app, scale);
+            assert_eq!(display.pixels_per_point, scale);
             assert!(display.textures_delta.set.iter().any(|(id, delta)| {
                 let ImageData::Color(pixels) = &delta.image;
                 *id == texture && pixels[(5, 5)] == Color32::BLACK
             }), "page texture must contain the supplied body pixel");
-            let primitives = ctx.tessellate(display.shapes, display.pixels_per_point);
-            assert!(primitives.iter().any(|entry| {
-                let epaint::Primitive::Mesh(mesh) = &entry.primitive else { return false };
-                let bounds = mesh.calc_bounds();
-                mesh.texture_id == texture && mesh.indices.len() == 6
-                    && entry.clip_rect.contains(bounds.min + bounds.size() * 0.12)
-            }), "{extension} page {page}/{total} must paint inside the visible paper area");
+            let primitives = ctx.tessellate(display.shapes.clone(), display.pixels_per_point);
+            let (mesh, clip) = primitives.iter().find_map(|entry| match &entry.primitive {
+                epaint::Primitive::Mesh(mesh) if mesh.texture_id == texture => Some((mesh, entry.clip_rect)),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {extension} page {page}/{total} texture"));
+            let painted = mesh.calc_bounds();
+            assert_eq!(mesh.indices.len(), 6);
+            assert!(clip.contains_rect(painted));
+            let mut uv = Rect::NOTHING;
+            for vertex in &mesh.vertices {
+                uv.extend_with(vertex.uv);
+            }
+            let page_width = 790.0 * app.zoom / 100.0;
+            assert!((painted.width() - uv.width() * page_width).abs() <= 1.0);
+            assert!((painted.height() - uv.height() * page_width * 1.4).abs() <= 1.0);
+            assert!(uv.max.y < 1.0);
+            if page == 4 {
+                assert!(uv.max.x < 1.0);
+            }
+            let marker = pos2(5.5 / 50.0, 5.5 / 70.0);
+            assert!(uv.contains(marker));
+
+            #[cfg(target_os = "macos")]
+            if scale == 1.0 {
+                let mut raster = presentation::pixel_qa::Offscreen::new([1024, 768]);
+                let mut capture = display;
+                let mut textures = loading.textures_delta;
+                textures.append(capture.textures_delta);
+                capture.textures_delta = textures;
+                let pixels = raster.render(&ctx, capture);
+                let ink = painted.lerp_inside((marker - uv.min) / uv.size());
+                let [red, green, blue, _] = pixels.get_pixel(ink.x as u32, ink.y as u32).0;
+                assert!(red.max(green).max(blue) < 64, "the desktop painter must display the page marker");
+            }
         }
     }
 
