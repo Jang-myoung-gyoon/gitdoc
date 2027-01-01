@@ -532,12 +532,14 @@ def preview_raster(path, number, *, prefer_pdfium=False):
 
 def _raster_backend(path, number, prefer_pdfium):
     """Return the PNG and the raster backend that produced it, without caching."""
-    use_pdfium = prefer_pdfium and not requires_poppler(path)
+    preferred = prefer_pdfium and not requires_poppler(path)
+    # Poppler is optional. Without it, keep pages viewable and printable with the bundled PDFium.
+    missing = None if preferred or poppler_available() else "poppler-unavailable"
     with WORKERS:
-        if use_pdfium:
+        if preferred or missing:
             try:
                 if data := pdfium_png(path, number):
-                    return data, "pdfium", None
+                    return data, "pdfium", missing
             except (PdfiumError, ImportError, OSError, ValueError, OverflowError, ZeroDivisionError) as error:
                 failure = type(error).__name__
             else:

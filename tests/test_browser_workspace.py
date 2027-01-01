@@ -11,9 +11,12 @@ from urllib.parse import parse_qs, urlsplit
 from unicodedata import normalize
 from unittest.mock import patch
 
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from pypdf.actions import JavaScript
-from pypdf.generic import ArrayObject, DecodedStreamObject, NameObject, NumberObject, RectangleObject
+from pypdf.generic import (
+    ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject, RectangleObject, TextStringObject,
+)
 from pypdfium2 import PdfDocument, raw
 
 from app import aligned_tables, app, approval_token, workbook_token
@@ -27,6 +30,7 @@ from gitdoc import bootstrap
 from gitdoc.application.use_cases import history
 from gitdoc.application.use_cases.revisions import register_initial
 from qa.engine_contracts.memory_revisions import MemoryRevisions
+from qa.engine_contracts.pdf_raster import synthetic_pdf
 from gitdoc.domain.layout import NATIVE_ENGINE, LayoutOutcome
 import preview
 from uploads import prepare_upload
@@ -230,6 +234,62 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 left, bottom, right, top = next(page.get_objects()).get_bounds()
                 for clearance in (left - bounds[0], bottom - bounds[1], bounds[2] - right, bounds[3] - top):
                     self.assertAlmostEqual(clearance, 11 * landscape_scale, places=3)
+
+    def test_print_pages_render_unembedded_fonts_and_forms_without_poppler(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "unembedded.pdf"
+            writer = PdfWriter()
+            for number, size in enumerate(((480, 700), (700, 480)), 1):
+                text = f"BT /F1 32 Tf 60 400 Td (B PAGE {number}) Tj ET".encode("ascii")
+                writer.append(io.BytesIO(synthetic_pdf(text, size=size)))
+            # A saved form value must stay visible on the printed page.
+            appearance = DecodedStreamObject()
+            appearance.set_data(b"0 0 1 rg 0 0 100 40 re f")
+            appearance.update({
+                NameObject("/Type"): NameObject("/XObject"),
+                NameObject("/Subtype"): NameObject("/Form"),
+                NameObject("/BBox"): RectangleObject((0, 0, 100, 40)),
+                NameObject("/Resources"): DictionaryObject(),
+            })
+            field = writer._add_object(DictionaryObject({
+                NameObject("/Type"): NameObject("/Annot"),
+                NameObject("/Subtype"): NameObject("/Widget"),
+                NameObject("/FT"): NameObject("/Tx"),
+                NameObject("/T"): TextStringObject("value"),
+                NameObject("/F"): NumberObject(4),
+                NameObject("/Rect"): RectangleObject((100, 200, 200, 240)),
+                NameObject("/AP"): DictionaryObject({NameObject("/N"): writer._add_object(appearance)}),
+            }))
+            writer.pages[0][NameObject("/Annots")] = ArrayObject([field])
+            writer.root_object[NameObject("/AcroForm")] = DictionaryObject({NameObject("/Fields"): ArrayObject([field])})
+            writer.write(path)
+
+            self.assertTrue(preview.requires_poppler(path))
+            url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview"
+            missing = preview.PreviewError("pdftoppm is not installed")
+            with app.test_client() as client, patch("preview.executable", side_effect=missing), \
+                    patch("app.document_preview",
+                          return_value=({"filename": path.name, "extension": "pdf", "sha256": "synthetic"}, path, None)):
+                info = client.get(url + "?print=1").json
+                self.assertEqual(info["dimensions"], [[480, 700], [700, 480]])
+                images = []
+                for number, (width, height) in enumerate(info["dimensions"], 1):
+                    # Comparisons request Poppler explicitly, so cover that route too.
+                    for query in ("print=1", "renderer=poppler"):
+                        response = client.get(f"{url}/{number}.png?{query}")
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.mimetype, "image/png")
+                        with Image.open(io.BytesIO(response.data)) as page:
+                            image = page.convert("RGB")
+                        self.assertEqual(max(image.size), 1650)
+                        self.assertEqual(image.width > image.height, width > height)
+                        scale = 1650 / max(width, height)
+                        text = image.crop([round(value * scale) for value in (50, height - 440, 300, height - 390)])
+                        self.assertLess(text.convert("L").getextrema()[0], 100)
+                        images.append(image)
+                scale = 1650 / 700
+                for image in images[:2]:
+                    self.assertEqual(image.getpixel((round(150 * scale), round((700 - 220) * scale))), (0, 0, 255))
 
     def test_native_hangul_print_pdfs_keep_sparse_table_values_searchable(self):
         font_path = Path(__file__).resolve().parents[1] / "assets/fonts/nanummyeongjo/NanumMyeongjo-Regular.ttf"
