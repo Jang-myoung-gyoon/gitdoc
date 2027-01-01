@@ -138,6 +138,19 @@ class CIScopeTests(unittest.TestCase):
         self.assertIn("runs-on: windows-latest", windows_probe)
         self.assertIn("-m unittest qa.engine_contracts.test_product_guard", windows_probe)
 
+    def test_format_replay_uses_a_prebuilt_pdf_editor(self):
+        workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
+        job = workflow.split("  rhwp:\n", 1)[1].split("\n  measure_product:", 1)[0]
+        build_step = "Build the PDF editor for the format replay"
+        replay_step = "Replay physical format conversions on synthetic files"
+        build = workflow_step_script(job, build_step)
+        self.assertIn("cargo build --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-pdf", build)
+        self.assertIn('--target-dir "$RUNNER_TEMP/pdf-editor"', build)
+        replay = workflow_step_script(job, replay_step)
+        self.assertIn('export DOCVERS_PDF_EDITOR="$RUNNER_TEMP/pdf-editor/debug/gitdoc-pdf"', replay)
+        self.assertIn("qa.engine_contracts.format_regressions.test_format_replay", replay)
+        self.assertLess(job.index(f"- name: {build_step}"), job.index(f"- name: {replay_step}"))
+
     def test_every_python_product_check_runs_under_the_guard(self):
         workflow = (ROOT / ".github/workflows/engine-contracts.yml").read_text(encoding="utf-8")
         job = workflow.split("\n  product-guard:\n", 1)[1]

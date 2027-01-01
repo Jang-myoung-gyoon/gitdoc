@@ -16,7 +16,7 @@ from zipfile import ZipFile
 from lxml import etree
 
 from desktop import paged_editor
-from desktop.hangul_format import HANGUL, HEADER, HH, set_text_with_breaks
+from desktop.hangul_format import HANGUL, HEADER, HH, declared_character_readers, set_text_with_breaks
 from desktop.hangul_paragraphs import (
     BREAK_MISMATCH, BREAK_UNSUPPORTED, blank_paragraphs, section_structure, sections,
     split_hwpx, split_plan, verify_split,
@@ -343,6 +343,56 @@ class ResidentWorker:
         self.closed = True
 
 
+class EditingWorker:
+    """Hold one revision and apply text and paragraph edits to the bytes it last loaded."""
+
+    resident_protocol, paragraph_break = False, True
+
+    def __init__(self, test, extension, source, *, load_error=None):
+        self.test, self.extension, self.data = test, extension, source
+        self.digest = hashlib.sha256(source).hexdigest()
+        self.load_error = load_error
+        self.calls, self.last_edit, self.catalog, self.closed = [], None, None, False
+
+    def alive(self):
+        return not self.closed
+
+    def close(self):
+        self.closed = True
+
+    def load(self, extension, data, digest):
+        if digest == self.digest:
+            return
+        self.calls.append("open")
+        if self.load_error:
+            raise self.load_error
+        self.data, self.digest = data, digest
+
+    def text(self, identity, original, first, last, inserted):
+        """Edit the last text run of the styled paragraph."""
+        self.calls.append("text")
+        with open_package(self.test.converter.package(self.extension, self.data)) as archive:
+            root = parse_part(archive, SECTION)
+            node = root.findall(HANGUL + "p")[4].findall(f"{HANGUL}run/{HANGUL}t")[-1]
+            offset = len(original) - len(node.text)
+            node.text = node.text[:first - offset] + inserted + node.text[last - offset:]
+            body = rewrite_package(archive, {SECTION: root})
+        self.data = self.test.publish(self.extension, self.data, body)
+        return self.data
+
+    def edit(self, op, identity, text, first, last, *, insert):
+        self.calls.append(op)
+        body = self.test.converter.package(self.extension, self.data)
+        self.catalog = self.test.worker_package(split_hwpx(body, 0, 4, first, last))
+        self.last_edit = {"op": op}
+        self.data = self.test.publish(self.extension, self.data, self.catalog)
+        return self.data
+
+    def render(self, number, catalog, caret, *, follow_caret):
+        self.calls.append("render")
+        return self.test.worker_frame(self.catalog)
+
+
 class DesktopParagraphBreakTests(unittest.TestCase):
     """Desktop Enter rules with worker, converter and storage doubles.
 
@@ -377,6 +427,14 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                 root.find(f"{HANGUL}p/{HANGUL}run/{HANGUL}t").text = neighbor
             return rewrite_package(archive, {SECTION: root})
 
+    def publish(self, extension, source, body):
+        """Wrap an edited body. A spare HWP sector changes the digest and keeps every stream."""
+        if extension == "hwpx":
+            return body
+        data = source + bytes(512)
+        self.converter.bodies[data] = body
+        return data
+
     def structure(self, extension, data):
         header, roots = sections(self.converter.package(extension, data))
         return section_structure(header, roots[0])
@@ -388,9 +446,9 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                 "timings": dict.fromkeys(("layoutMs", "glyphMs", "rasterMs", "catalogMs"), 1)}
         return meta, catalog, b"synthetic pixels"
 
-    def press_enter(self, editor, offset):
+    def press_enter(self, editor, offset, text_edit=None):
         return editor.page(4, operation="hangul_text_break", target={"id": self.TARGET},
-                           value={"digest": editor.current_key}, selection=[offset, offset])
+                           value={"digest": editor.current_key}, selection=[offset, offset], text_edit=text_edit)
 
     def test_native_split_reuses_cached_prefix_and_matches_reference(self):
         # The reference is GitDoc's own package split. Only the isolated case compares pixels and layout.
@@ -476,6 +534,87 @@ class DesktopParagraphBreakTests(unittest.TestCase):
                     self.assertNotIn("hangul_reuse_prefix", result)
                     self.assertEqual((result["selected"], result["hangul_selection"]), ({"id": hwp_id(0, 5)}, [0, 0]))
                     self.assertEqual(self.structure(extension, editor.data), self.structure("hwpx", reference))
+
+    def test_required_native_split_failure_stops_without_the_compatibility_edit(self):
+        body = self.source_package()
+        offset = self.BODY.index("뒤")
+        for extension in ("hwp", "hwpx"):
+            source = body if extension == "hwpx" else self.converter.envelope(body)
+            with self.subTest(format=extension), closing(PagedEditor(extension, source)) as editor:
+                editor.page(4)
+                worker = ResidentWorker(source, None, None, error=BrokenPipeError())
+                worker.alive = lambda: True
+                editor.native, editor.native_executable, editor.native_required = worker, "/synthetic/worker", True
+                self.converter.commands.clear()
+                with self.assertRaisesRegex(preview.PreviewError, paged_editor.NATIVE_HANGUL_REQUIRED):
+                    self.press_enter(editor, offset)
+                self.assertTrue(worker.closed)
+                self.assertEqual(self.converter.commands, [])
+                self.assertEqual((editor.data, editor.position), (source, 0))
+
+    def test_required_native_enter_keeps_pending_marks(self):
+        body = self.source_package()
+        bold, offset = self.BODY.index("굵"), self.BODY.index("뒤")
+        typed = self.BODY[:offset] + "새" + self.BODY[offset:]
+        cases = (
+            ("typed", typed, [[offset, offset + 1, 2, 2]], offset + 1,
+             [(0, 0), (bold, 1), (bold + 4, 0), (offset, 2)], ["text", "open", "paragraphBreak", "render"]),
+            ("format only", self.BODY, [[0, 1, 2, 2]], offset,
+             [(0, 2), (1, 0), (bold, 1), (bold + 4, 0)], ["open", "paragraphBreak", "render"]),
+        )
+
+        def checkpoint(data, _original, planned, _section):
+            return self.publish("hwp", data, planned)
+
+        for extension, (label, text, marks, caret, expected, calls) in product(("hwp", "hwpx"), cases):
+            source = body if extension == "hwpx" else self.converter.envelope(body)
+            with (
+                self.subTest(format=extension, case=label),
+                closing(PagedEditor(extension, source)) as editor,
+                patch.object(PagedEditor, "split_paragraph",
+                             side_effect=AssertionError("Enter used the compatibility editor")),
+                patch.object(paged_editor, "checkpoint_hwp_marks", side_effect=checkpoint),
+            ):
+                editor.page(4)
+                worker = EditingWorker(self, extension, source)
+                editor.native, editor.native_executable, editor.native_required = worker, "/synthetic/worker", True
+                result = self.press_enter(editor, caret, {
+                    "target": {"id": self.TARGET}, "text": text, "marks": marks})
+                self.assertEqual(worker.calls, calls)
+                self.assertFalse(worker.closed)
+                self.assertEqual((result["break_backend"], result["break_render_backend"]), ("native-rhwp",) * 2)
+                self.assertEqual((result["selected"], result["hangul_selection"]), ({"id": hwp_id(0, 5)}, [0, 0]))
+                saved = self.converter.package(extension, editor.data)
+                texts = dict(hwp_paragraphs(saved))
+                self.assertEqual((texts[0, 4], texts[0, 5]), (text[:caret], text[caret:]))
+                marks_at = declared_character_readers(saved)[3]
+                self.assertEqual(marks_at(self.TARGET, text[:caret]), expected)
+                self.assertEqual(marks_at(hwp_id(0, 5), text[caret:]), [(0, 0)])
+
+                editor.page(4, operation="undo")
+                joined = self.converter.package(extension, editor.data)
+                self.assertEqual(dict(hwp_paragraphs(joined))[0, 4], text)
+                self.assertEqual(declared_character_readers(joined)[3](self.TARGET, text)[:4], expected)
+
+    def test_required_native_enter_never_drops_formatting_it_cannot_apply(self):
+        body = self.source_package()
+        edit = {"target": {"id": self.TARGET}, "text": self.BODY, "marks": [[0, 1, 2, 2]]}
+        for label, change, load_error, format_error, message, calls in (
+            ("sizes", {"sizes": [[0, 1, 20]]}, None, None, paged_editor.NATIVE_HANGUL_BREAK_UNSUPPORTED, []),
+            ("worker exit", {}, BrokenPipeError(), None, paged_editor.NATIVE_HANGUL_REQUIRED, ["open"]),
+            ("format", {}, None, ValueError("synthetic format"), "synthetic format", []),
+        ):
+            with self.subTest(case=label), closing(PagedEditor("hwpx", body)) as editor:
+                editor.page(4)
+                worker = EditingWorker(self, "hwpx", body, load_error=load_error)
+                editor.native, editor.native_executable, editor.native_required = worker, "/synthetic/worker", True
+                with patch.object(paged_editor, "format_paragraph", side_effect=format_error,
+                                  wraps=paged_editor.format_paragraph), \
+                        self.assertRaisesRegex((ValueError, preview.PreviewError), message):
+                    self.press_enter(editor, self.BODY.index("뒤"), {**edit, **change})
+                self.assertEqual(worker.calls, calls)
+                self.assertEqual(worker.closed, label != "sizes")
+                self.assertEqual((editor.data, editor.position), (body, 0))
 
     def test_enter_saves_and_reopens_two_paragraphs_in_hwp_and_hwpx(self):
         from desktop.bridge import CanvasSession, content, detail, register, save_file, versions
