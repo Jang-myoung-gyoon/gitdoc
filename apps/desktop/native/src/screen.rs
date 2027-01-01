@@ -2153,13 +2153,13 @@ impl GitDoc {
                 row.heights[side]
             };
             let rect = Rect::from_min_size(page_origin, vec2(width, page_height.unwrap_or(36.0)));
+            let image = rect.round_to_pixels(ui.pixels_per_point());
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
             if let Some((preview, texture)) =
                 preview.and_then(|page| Some((page, page.textures.get(side)?.as_ref()?)))
             {
-                // The paper layout already positions and reserves this page.
-                // Paint into that rectangle so selection and marks share its coordinates.
-                let image = rect.round_to_pixels(ui.pixels_per_point());
-                Image::new(texture).paint_at(ui, image);
+                // Use the same texture quad as the editor canvas. Selection and marks share its bounds.
+                ui.painter().image(texture.id(), image, uv, Color32::WHITE);
                 let shade = if side == 0 {
                     Color32::from_rgba_unmultiplied(207, 49, 65, 59)
                 } else {
@@ -2202,7 +2202,7 @@ impl GitDoc {
             } else if let Some(saved) = self.committed_canvas.as_ref().filter(|saved| {
                 self.ids[side] == saved.version && pair[side] == Some(saved.page)
             }) {
-                Image::new(&saved.texture).paint_at(ui, rect);
+                ui.painter().image(saved.texture.id(), image, uv, Color32::WHITE);
             } else {
                 ui.painter()
                     .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
@@ -4380,44 +4380,60 @@ mod tests {
             Bridge::from_channels(send, read), Ok(Destination::default()), updates, icon,
         );
         while requests.try_recv().is_ok() {}
-        app.doc = 5;
-        app.detail = json!({"title":"Synthetic TSV", "branch":{"head_id":82}, "versions":[
-            {"id":82,"extension":"tsv","filename":"quoted.tsv"}
-        ]});
-        app.open_view(vec![82], Destination { pages: true, page: 4, ..Default::default() });
-        let view = requests.try_recv().unwrap();
-        assert_eq!(view.params["mode"], "pages");
-        assert_eq!(view.params["ids"], json!([82]));
-        app.receive(&ctx, None, Reply {
-            op: "view", scope: view.scope, images: vec![], page: None, preview_font: None,
-            result: Ok(json!({
-                "pages":4, "counts":[4], "pairs":[[1],[2],[3],[4]], "workbook":true,
-                "delimited_pages":true, "paths":["quoted.pdf"], "versions":["v1.0.1"],
-                "ratios":[[1.4,1.4,1.4,1.4]], "sources":[null,null,null,null],
-                "footers":[null,null,null,null], "reused":[false,false,false,false]
-            })),
-        });
-        let frame = |app: &mut GitDoc| ctx.run(RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 768.0))),
-            ..Default::default()
-        }, |ctx| app.central(ctx));
-        frame(&mut app);
-        let request = requests.try_recv().unwrap();
-        assert_eq!(request.op, "page");
-        assert_eq!(request.params["pages"], json!([4]));
-        assert_eq!(request.params["delimited_pages"], true);
-        let mut raster = ColorImage::filled([50, 70], Color32::WHITE);
-        raster.pixels[5 * 50 + 5] = Color32::BLACK;
-        app.receive(&ctx, None, Reply {
-            op: "page", scope: request.scope, page: Some(4), preview_font: None,
-            result: Ok(json!({"regions":[]})), images: vec![Some(std::sync::Arc::new(raster))],
-        });
-        let texture = app.pane.previews[&4].as_ref().unwrap().textures[0].as_ref().unwrap().id();
-        let display = frame(&mut app);
-        assert!(display.shapes.iter().any(|entry| matches!(&entry.shape, Shape::Mesh(mesh)
-            if mesh.texture_id == texture && entry.clip_rect.contains(
-                mesh.calc_bounds().min + mesh.calc_bounds().size() * 0.12
-            ))), "page 4 must paint inside the visible paper area");
+        let frame = |app: &mut GitDoc| {
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 768.0))),
+                ..Default::default()
+            };
+            input.viewports.get_mut(&ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+            ctx.run(input, |ctx| app.central(ctx))
+        };
+        for (extension, total, page) in [("csv", 1, 1), ("tsv", 1, 1), ("csv", 4, 1), ("csv", 4, 4)] {
+            while requests.try_recv().is_ok() {}
+            app.doc = 5;
+            app.detail = json!({"title":"Synthetic sheet", "branch":{"head_id":82}, "versions":[
+                {"id":82,"extension":extension,"filename":format!("sheet.{extension}")}
+            ]});
+            app.open_view(vec![82], Destination { pages: true, page, ..Default::default() });
+            let view = requests.try_recv().unwrap();
+            assert_eq!(view.params["mode"], "pages");
+            assert_eq!(view.params["ids"], json!([82]));
+            app.receive(&ctx, None, Reply {
+                op: "view", scope: view.scope, images: vec![], page: None, preview_font: None,
+                result: Ok(json!({
+                    "pages":total, "counts":[total], "workbook":true,
+                    "pairs":(1..=total).map(|number| [number]).collect::<Vec<_>>(),
+                    "delimited_pages":true, "paths":["sheet.pdf"], "versions":["v1.0.1"],
+                    "ratios":[vec![1.4; total]], "sources":vec![Value::Null; total],
+                    "footers":vec![Value::Null; total], "reused":vec![false; total]
+                })),
+            });
+            frame(&mut app);
+            let request = requests.try_recv().unwrap();
+            assert_eq!(request.op, "page");
+            assert_eq!(request.params["pages"], json!([page]));
+            assert_eq!(request.params["delimited_pages"], true);
+            let mut raster = ColorImage::filled([50, 70], Color32::WHITE);
+            raster[(5, 5)] = Color32::BLACK;
+            app.receive(&ctx, None, Reply {
+                op: "page", scope: request.scope, page: Some(page), preview_font: None,
+                result: Ok(json!({"regions":[]})), images: vec![Some(std::sync::Arc::new(raster))],
+            });
+            let texture = app.pane.previews[&page].as_ref().unwrap().textures[0].as_ref().unwrap().id();
+            let display = frame(&mut app);
+            assert_eq!(display.pixels_per_point, 2.0);
+            assert!(display.textures_delta.set.iter().any(|(id, delta)| {
+                let ImageData::Color(pixels) = &delta.image;
+                *id == texture && pixels[(5, 5)] == Color32::BLACK
+            }), "page texture must contain the supplied body pixel");
+            let primitives = ctx.tessellate(display.shapes, display.pixels_per_point);
+            assert!(primitives.iter().any(|entry| {
+                let epaint::Primitive::Mesh(mesh) = &entry.primitive else { return false };
+                let bounds = mesh.calc_bounds();
+                mesh.texture_id == texture && mesh.indices.len() == 6
+                    && entry.clip_rect.contains(bounds.min + bounds.size() * 0.12)
+            }), "{extension} page {page}/{total} must paint inside the visible paper area");
+        }
     }
 
     #[test]
