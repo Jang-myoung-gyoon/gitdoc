@@ -9,6 +9,8 @@ pub(super) struct Snapshot {
     pub value: String,
     pub cursor: CCursorRange,
     pub sizes: Vec<Option<u16>>,
+    pub marks: Vec<Option<super::text_marks::Override>>,
+    pub typing_marks: super::text_marks::Override,
     pub replacement: Option<[usize; 2]>,
 }
 
@@ -91,19 +93,22 @@ impl History {
             .undo
             .iter()
             .skip(self.undo.len().saturating_sub(MAX_DOCUMENT_STEPS))
+            .filter(|step| step.before.value != step.after.value
+                || step.before.sizes != step.after.sizes || step.before.marks != step.after.marks)
             .peekable();
         if steps
             .peek()
-            .is_some_and(|step| step.before.value == original && step.before.sizes.is_empty())
+            .is_some_and(|step| step.before.value == original && step.before.sizes.is_empty() && step.before.marks.is_empty())
         {
             steps.next();
         }
         steps.map(|step| {
             let before = &step.before;
-            if before.sizes.is_empty() {
+            if before.sizes.is_empty() && before.marks.is_empty() {
                 serde_json::json!(before.value)
             } else {
-                serde_json::json!({"text": before.value, "sizes": super::text_sizes::runs(&before.sizes)})
+                serde_json::json!({"text": before.value, "sizes": super::text_sizes::runs(&before.sizes),
+                    "marks": super::text_marks::runs(&before.marks)})
             }
         }).collect()
     }
@@ -143,11 +148,14 @@ impl History {
         if self.composing() {
             return;
         }
-        if before.value == after.value && before.sizes == after.sizes {
+        if before.value == after.value && before.sizes == after.sizes && before.marks == after.marks {
             if before.cursor != after.cursor {
                 self.join_typing = false;
+                return;
             }
-            return;
+            if before.typing_marks == after.typing_marks {
+                return;
+            }
         }
         let kind = if typing && !separate {
             typing_kind(&before, &after)
@@ -162,6 +170,8 @@ impl History {
             && step.after.cursor == before.cursor
             && step.after.value == before.value
             && step.after.sizes == before.sizes
+            && step.after.marks == before.marks
+            && step.after.typing_marks == before.typing_marks
         {
             step.after = after;
         } else {

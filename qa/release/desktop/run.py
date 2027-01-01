@@ -457,8 +457,8 @@ class DesktopCase:
 
     def locate_paper(self, screenshot="02-blank-docx.png", *, rendered_text=False):
         def select(controls):
-            node = self.unique(controls, lambda node: self.labeled(node, "B"))
-            if node is None or node.role not in self.PUSH_BUTTON:
+            node = self.unique(controls, lambda node: self.labeled(node, "진하게"))
+            if node is None or node.role not in self.BUTTON:
                 return None
             left, top, right, bottom = node.bounds
             if all(map(isfinite, node.bounds)) and right > left and bottom > top:
@@ -466,7 +466,7 @@ class DesktopCase:
             return None
 
         # The blank editor can disable Bold until the body is focused.
-        toolbar = self.find_in_tree("B ribbon anchor", select)
+        toolbar = self.find_in_tree("진하게 ribbon anchor", select)
         bounds = self.shot(screenshot)
         if not contains_rect(bounds, toolbar.bounds):
             raise Blocked("fixture_geometry", "DOCX toolbar is outside the fixture capture")
@@ -693,6 +693,10 @@ class DesktopCase:
                 self.log("Windows 만들기 retry skipped: original idle modal or empty DB could not be confirmed")
         return wait_for(description, created_editor, timeout=30)
 
+    def bold_state(self, enabled):
+        return self.find(f"진하게 toggle {'on' if enabled else 'off'}", lambda node:
+                         self.usable(node, self.BUTTON, "진하게") and node.toggled == int(enabled))
+
     def exercise(self, version, database):
         self.workspace(version, database)
         self.shot("01-installed-workspace.png")
@@ -718,8 +722,16 @@ class DesktopCase:
         self.keys(fixture.NEW)
         self.text(fixture.AFTER)
         self.keys(["left"] * len(fixture.NEW), shift=True)
+        bold = self.bold_state(False)
         self.shot("03-marker-selection.png")
-        self.click(self.button("B").center)
+        self.click(bold.center)
+        bold = self.bold_state(True)
+        self.shot("03-bold-applied.png")
+        self.click(bold.center)
+        bold = self.bold_state(False)
+        self.shot("03-bold-removed.png")
+        self.click(bold.center)
+        self.bold_state(True)
         self.click(self.button("수정안 저장").center)
         self.submit_save_modal()
         self.button("본문 편집")
@@ -1157,7 +1169,8 @@ def controller_main(argv):
             require(digest(package) == build["package_sha256"], "Installer digest changed during desktop QA")
             from PIL import Image
 
-            for name in ("02-blank-docx.png", "03-save-dialog.png", "04-saved-version.png", "05-reopened-docx.png"):
+            for name in ("02-blank-docx.png", "03-marker-selection.png", "03-bold-applied.png",
+                         "03-bold-removed.png", "03-save-dialog.png", "04-saved-version.png", "05-reopened-docx.png"):
                 shot = out / name
                 try:
                     require(shot.resolve(strict=True).is_relative_to(out), "screenshot escapes evidence directory")
@@ -1166,7 +1179,8 @@ def controller_main(argv):
                     captures.append({"path": shot.relative_to(output).as_posix(), "sha256": digest(shot)})
                 except (OSError, ValueError, SyntaxError) as error:
                     raise Blocked("desktop_evidence", f"{name}: {error}") from error
-            observed = "Saved and reopened the revised DOCX with its bold marker and unchanged adjacent text."
+            observed = ("Observed bold off, on, off, and on through accessibility, then saved and reopened "
+                        "the DOCX with only the selected marker bold.")
         except (Exception, KeyboardInterrupt) as error:
             import traceback
 

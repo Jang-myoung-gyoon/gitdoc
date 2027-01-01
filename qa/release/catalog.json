@@ -151,6 +151,7 @@
         "혼합 서식 문단 중간과 빈 문단에서 Enter를 누른 뒤 새 문단에서 입력하고 정렬·줄 간격을 별도로 적용",
         "본문과 일반 표 셀에서 Enter·Shift+Enter를 누르고 커서·인접 서식 및 실행 취소·다시 실행 확인",
         "한글 IME 조합 직후와 Return이 줄바꿈 문자로 전달되는 입력에서 Enter를 눌러 새 문단으로 나뉘는지 확인",
+        "선택 범위에서 진하게의 접근성 상태를 확인하고 적용·해제·다시 적용",
         "DOCX로 저장하고 다시 열어 화면과 원본 XML 확인"
       ],
       "expected_target": "시각 행 이동과 Shift 선택이 동작하고 선택 문자에만 글자색과 글꼴·크기가 적용됨. 다시 연 DOCX에서 Enter는 별도 w:p, Shift+Enter는 같은 w:p의 w:br이며 셀의 문단은 같은 w:tc에 남음",
@@ -2570,31 +2571,53 @@
       "id": "editor.toolbar.caret-format",
       "surface": ["desktop"],
       "platforms": ["macos", "windows"],
-      "formats": ["doc", "docx", "hwp", "hwpx"],
+      "formats": ["doc", "docx", "docm", "hwp", "hwpx"],
       "entry_point": "편집/서식 리본 → 커서 서식 표시",
       "fixture": "한글·영문·숫자·결합 문자와 서로 다른 글꼴·크기·글자색 run, 줄바꿈, 빈 문단, 표 셀이 있는 합성 문서",
       "steps": [
         "선택 없이 각 run 안과 두 run의 경계를 마우스로 클릭하고 좌우·상하 화살표로 이동한다.",
         "줄바꿈 직후, 빈 문단과 표 셀 맨 앞에 커서를 둔다.",
         "범위를 선택해 혼합 표시를 확인하고, 커서에서 크기를 지정한 뒤 다음 글자를 입력한다.",
+        "진하게·기울임·밑줄·취소선의 켜짐·꺼짐·혼합과 다음 동작을 확인한다. 양방향 선택에서 버튼·단축키를 조작하고 선택과 나머지 서식을 대조한다.",
+        "LibreOffice 미리보기를 사용하는 DOCX에서 혼합 범위에 취소선을 적용한 뒤 같은 범위에서 해제한다. 각 클릭 직후 미리보기 갱신을 기다리는 동안에도 리본과 접근성 값이 새 상태를 표시하고 선택과 주변 서식이 유지되는지 확인한다.",
+        "PDF 기반 DOCX 편집에서 바로 다음에 한글 본문이 오는 18 pt 빈 첫 문단을 사용한다. 네 서식 중 진하게만 해제하고 q를 입력한다. 입력과 키보드 다시 실행의 첫 프레임 및 저장 후 재열기 화면에서 q의 글자와 기울임·밑줄·취소선이 잘림 없이 첫 문단에 표시되는지 확인한다. 다음 문단의 첫 글자 ‘가’에 획이나 장식이 겹치지 않는지 입력 전후 픽셀을 대조한다. 키보드 실행 취소의 첫 프레임에서 q가 사라지고 커서가 원래 위치로 돌아오는지 확인한다. 서식 경계에서 취소선 또는 기울임만 해제하고 같은 숫자가 연속되도록 입력한 뒤 새 숫자와 양옆 글자의 서식을 대조한다.",
+        "macOS에서 네 서식이 모두 적용된 범위, 모두 꺼진 범위와 혼합 범위를 각각 선택한다. 네 버튼 각각의 AXValue가 적용 1, 꺼짐 0, 혼합 2인지 확인한다. 불리언으로 보고된 적용과 꺼짐은 각각 1과 0으로 해석한다.",
+        "접근성이 활성화된 HWP·HWPX에서 본문을 클릭한 뒤 서식 경계를 역방향으로 드래그한다. 누름·이동·놓음에 접근성 포커스가 트리 안에 있고, 놓은 직후 본문 포커스와 역방향 선택 및 네 토글의 혼합 표시가 유지되는지 확인한다.",
+        "커서에서 토글을 바꾸고 일반 입력과 한글 IME로 새 글자를 입력해 입력 서식을 확인한다. HWP·HWPX에서 취소선 버튼을 눌러 해제한 직후 대기 없이 숫자를 입력한다. 저장하고 다시 열어 그 숫자만 선택했을 때 숫자는 한 번만 들어가 있고 취소선은 꺼져 있으며, 숫자의 나머지 서식과 주변 글자 서식은 유지되는지 확인한다.",
+        "DOCX·DOCM에서 본문을 선택한 채 편집 리본을 접었다 펼친다. 펼친 상태에서 선택한 글자와 주변 본문이 같은 페이지에 함께 표시되는지 확인한다.",
+        "DOC에서 기울임이 켜진 글자를 선택해 해제하고 저장본을 다시 연다. 리본 크기를 문서의 글자 크기 속성과 대조하고 구역 격자와 사용자 지정 문서 속성을 원본과 비교한다.",
+        "macOS 두벌식에서 합성 HWP·HWPX의 혼합 서식 문단 중간을 처음 클릭하고 대기 없이 g, k, s를 입력한다. 오른쪽 화살표로 확정하고 Enter 뒤 ‘가’를 입력해 저장한다. 재열기한 본문에 한(U+D55C)과 다음 문단 첫 글자 가(U+AC00)가 각각 한 번 있는지 확인한다.",
         "실행 취소·다시 실행 후 원래 확장자로 저장하고 다시 연 뒤 같은 위치를 다시 확인한다."
       ],
-      "expected_target": "리본의 글꼴·크기·글자색 표시가 커서 바로 앞 글자(경계에서는 앞 글자, 단위 시작에서는 그 문단·셀의 입력 서식)와 일치",
-      "expected_unchanged_neighbor": "본문, 선택, 실행 취소 이력과 페이지 렌더. 이전 문단·셀·문서의 서식 값을 표시하지 않음",
-      "evidence": ["위치별 리본 표시와 재열기 후 문자 서식 대조", "커서 이동 중 브리지 요청이 없다는 로그"],
+      "expected_target": "리본의 글꼴·크기·글자색 표시가 커서 바로 앞 글자(경계에서는 앞 글자, 단위 시작에서는 그 문단·셀의 입력 서식)와 일치. 토글은 전체 적용 범위를 해제하고 꺼짐·혼합 범위에는 적용하며, 커서에서는 이후 입력에만 적용",
+      "expected_unchanged_neighbor": "본문, 선택, 실행 취소 이력과 페이지 렌더. PDF 기반 DOCX의 빈 문단에 입력하는 동안 다음 문단의 전체 글자 픽셀 보존. 이전 문단·셀·문서의 서식 값을 표시하지 않음",
+      "evidence": ["위치별 리본 표시와 재열기 후 문자 서식 대조", "커서 이동 중 브리지 요청이 없다는 로그", "토글별 화면과 접근성 상태", "macOS에서 네 토글의 켜짐·꺼짐·혼합을 구별하는 AXValue 원본"],
       "source_evidence": [
         "apps/desktop/native/src/presentation/caret_format.rs",
+        "apps/desktop/native/src/presentation/text_marks.rs",
+        "apps/desktop/native/src/editor_fonts.rs",
         "apps/desktop/native/src/presentation/toolbar.rs",
-        "apps/desktop/native/src/presentation/hangul_ribbon.rs"
+        "apps/desktop/native/src/presentation/hangul_ribbon.rs",
+        "apps/desktop/native/vendor/accesskit_macos/src/node.rs",
+        "desktop/paged_editor.py",
+        "src/gitdoc/adapters/documents/legacy_word.py"
       ],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
       "coverage": {},
-      "regression_sources": ["apps/desktop/native/src/presentation/caret_format.rs"],
+      "regression_sources": [
+        "apps/desktop/native/src/presentation/caret_format.rs",
+        "apps/desktop/native/src/presentation/text_marks.rs",
+        "apps/desktop/native/src/presentation/workspace.rs",
+        "apps/desktop/native/vendor/accesskit_macos/src/node.rs",
+        "tests/test_legacy_word_text.py",
+        "tests/test_office_text_edit_style_ranges.py",
+        "qa/engine_contracts/hangul_regressions/test_hangul_format.py"
+      ],
       "backlog": {
         "owner": "ui",
-        "automation_task": "격리된 데스크톱에서 네 형식의 합성 문서로 클릭·화살표 이동 직후 리본 서식과 재열기한 문자 서식을 대조한다. 굵게·기울임·밑줄 상태는 브리지가 문자별 값을 제공한 뒤 추가한다."
+        "automation_task": "격리된 데스크톱에서 합성 문서의 클릭·화살표 이동·드래그·IME 입력 직후 리본 상태와 재열기한 문자 서식을 대조한다."
       }
     },
     {
@@ -2609,12 +2632,15 @@
         "2·3쪽 본문과 표 셀을 클릭해 각각 입력하고 원래 형식으로 저장·재열기",
         "macOS 상주 렌더러를 켜고 본문 입력 직후 같은 쪽 표 셀에 입력해 확정한 다음 실행 취소·다시 실행 후 원래 형식으로 저장·재열기",
         "한글 조합과 선택을 유지한 채 스크롤하고 이전·다음 및 쪽 번호 이동 확인",
+        "macOS 두벌식에서 스크롤로 도달한 비활성 쪽의 본문을 클릭하고 바로 g, k, s를 입력한 뒤 오른쪽 화살표로 확정한다. 저장하고 열어 한(U+D55C)이 클릭한 문단에 한 번 들어갔는지 확인한다.",
+        "쪽 나눔을 유발하는 붙여넣기 직후 한글을 조합·확정하고 다음 글자를 입력한다. 새 커서가 나타나는 첫 프레임에 확정된 한글과 다음 글자가 순서대로 한 번씩 반영되는지 확인한다.",
+        "Enter로 만든 빈 문단을 저장하고 다시 열어 쪽을 넘는 길이의 합성 텍스트를 붙여넣는다. 텍스트가 한 번 들어가고 문단 목록과 커서가 있는 쪽의 편집 프레임이 함께 갱신되는지 확인한다.",
         "확대와 페이지 추가·실행 취소 전후 위치 및 지연 렌더의 범위를 확인"
       ],
       "expected_target": "한 스크롤 영역에서 페이지가 순서대로 보이고 클릭 위치의 실제 문단이나 셀만 편집됨",
       "expected_unchanged_neighbor": "첫 본문, 스크롤 중의 편집 캐럿과 한글 조합, 읽기 화면과 다른 편집 형식",
       "evidence": ["쪽 경계 화면", "스크롤 오프셋", "문단과 셀 주소", "저장·재열기", "렌더 요청 및 캐시 점유량"],
-      "source_evidence": ["apps/desktop/native/src/presentation/hangul_pages.rs", "desktop/paged_editor.py"],
+      "source_evidence": ["apps/desktop/native/src/presentation.rs", "apps/desktop/native/src/presentation/hangul_pages.rs", "desktop/paged_editor.py"],
       "automation": "source_regression",
       "current_execution": "unverified",
       "required_targets": [],
