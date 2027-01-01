@@ -22,6 +22,7 @@ import store
 from qa.engine_contracts.document_repository import document_repository
 from delimited import SEPARATORS
 from desktop import bridge, sheet_layout
+from uploads import prepare_upload
 
 FIELDS = [
     ["번호", "name", "note"],
@@ -39,6 +40,16 @@ def table_bytes(extension, rows):
 
 
 class SheetModelTests(unittest.TestCase):
+    def test_blank_record_is_a_valid_upload(self):
+        for extension in SEPARATORS:
+            source = table_bytes(extension, [[]])
+            filename = f"empty.{extension}"
+            with self.subTest(extension=extension):
+                self.assertEqual(prepare_upload(filename, source)[-1], source)
+                for invalid in (b"", b"\xef\xbb\xbf", source + b'"unclosed', source + b"\x00"):
+                    with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                        prepare_upload(filename, invalid)
+
     def test_model_keeps_literal_fields_and_addresses(self):
         for extension in ("csv", "tsv"):
             with self.subTest(extension=extension):

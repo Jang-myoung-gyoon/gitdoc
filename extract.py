@@ -37,8 +37,9 @@ ZIP_MARKERS = {
 def matches_format(extension, data):
     if extension in DELIMITED_EXTENSIONS:
         has_records = False
-        for record in records(extension, data):
-            has_records |= bool(record)
+        # A blank line is a valid record. Consume all records to detect malformed input later in the file.
+        for _ in records(extension, data):
+            has_records = True
         return has_records
     if extension == "pdf":
         return b"%PDF-" in data[:1024]
