@@ -190,6 +190,7 @@ struct Form {
     docx_change: Option<i64>,
     find_mode: bool,
     focus_find: bool,
+    save_pressed: bool,
 }
 
 impl Form {
@@ -223,6 +224,7 @@ impl Form {
             docx_change: None,
             find_mode: false,
             focus_find: false,
+            save_pressed: false,
         }
     }
     fn needs_file(&self) -> bool {
@@ -3233,7 +3235,7 @@ impl GitDoc {
                         form.office.is_some() && !form.find.is_empty() && form.find != form.replacement
                     } else { form.office.as_ref().is_some_and(Editor::has_changes) });
                 ui.horizontal(|ui| {
-                    save = ui.add_enabled(valid, Button::new(match form.action {
+                    let response = ui.add_enabled(valid, Button::new(match form.action {
                         Action::Edit if exporting && form.kind == "extract" && form.separate_pdf_pages => "저장 폴더 선택…",
                         Action::Edit if exporting && form.kind == "extract" => "별도 PDF로 저장…",
                         Action::Edit if exporting && form.kind == "image" => "PNG로 저장…",
@@ -3242,7 +3244,19 @@ impl GitDoc {
                         Action::CreateBlank => "만들기",
                         Action::SplitBranch => "분리하기",
                         _ => "확인",
-                    })).clicked() || valid && submit_from_reason;
+                    }));
+                    // egui drops a click when the button is held too long. Save whenever
+                    // the press and the release both land on this button.
+                    let over = valid && response.contains_pointer();
+                    let (pressed, released) = ui.input(|input| (
+                        input.pointer.button_pressed(PointerButton::Primary),
+                        input.pointer.button_released(PointerButton::Primary),
+                    ));
+                    if pressed {
+                        form.save_pressed = over;
+                    }
+                    let held = released && std::mem::take(&mut form.save_pressed) && over;
+                    save = response.clicked() || held || valid && submit_from_reason;
                     cancel = ui.button("취소").clicked();
                 });
             });
@@ -3602,9 +3616,12 @@ mod tests {
             preview_font: None,
         });
 
+        let clock = std::cell::Cell::new(0.0);
         let frame = |app: &mut GitDoc, events| {
+            clock.set(clock.get() + 1.0 / 60.0);
             ctx.run(RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 750.0))),
+                time: Some(clock.get()),
                 events,
                 ..Default::default()
             }, |ctx| app.edit_dialog(ctx))
@@ -3633,11 +3650,22 @@ mod tests {
 
         let save = visible_text(frame(&mut app, vec![]), "수정안 저장");
         let pos = save.pos + save.galley.size() * 0.5;
+        // Releasing away from the button cancels the save.
+        frame(&mut app, pointer(pos, true));
+        frame(&mut app, pointer(pos2(5.0, 5.0), false));
+        assert!(requests.try_recv().is_err(), "a release outside the button must not save");
+        assert!(app.form.is_some());
+
         frame(&mut app, pointer(pos, true));
         frame(&mut app, vec![Event::Text("8".into())]);
+        // Hold the button for longer than egui's click limit.
+        clock.set(clock.get() + 2.0);
+        frame(&mut app, vec![]);
         assert!(requests.try_recv().is_err(), "save is dispatched on release");
         frame(&mut app, pointer(pos, false));
+        frame(&mut app, vec![]);
         let request = requests.try_recv().unwrap();
+        assert!(requests.try_recv().is_err(), "one press saves once");
         assert_eq!(request.op, "edit");
         assert_eq!(request.params["fields"], json!({
             "operation":"edit_odt_native_text", "changes":[{"id":2, "text":"수량 18개"}],

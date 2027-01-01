@@ -19,7 +19,7 @@ from odt_edit import CONTENT, NATIVE_TEXT_EDIT, NS, STYLES, edit_odt, element, q
 from gitdoc.adapters.documents.odt_preview import FOLDER, odt_reader_preview
 from preview import unembedded_fonts
 from qa.vm.odt_cases import COLOR, fixture_data
-from tests.test_odt_native_text import BRIDGE_WITH_AUDIT
+from tests.test_odt_native_text import BRIDGE_WITH_AUDIT, document
 
 SCALE = 2
 
@@ -103,6 +103,22 @@ class OdtNativePreviewTests(unittest.TestCase):
         # The title and the end paragraph with its picture and link stay pixel-identical.
         self.assertGreaterEqual(changed[1], top - 2 * SCALE)
         self.assertLessEqual(changed[3], bottom + 2 * SCALE)
+
+    def test_single_unstyled_paragraph_draws_visible_text(self):
+        source = document("<text:p>수량 12개</text:p>")
+        for data, expected in ((source, "수량12개"), (edited(source), "수량18개")):
+            with self.subTest(expected=expected):
+                path = self.preview(data)
+                self.assertIsNotNone(path)
+                self.assertEqual(page_text(path), expected)
+                # Extractable text can still be invisible, so check the painted line.
+                image = raster(path).convert("L")
+                top, bottom = quantity_box(path)
+                ink = image.point(lambda value: 255 if value < 128 else 0).getbbox()
+                self.assertIsNotNone(ink, "The page must not be blank")
+                self.assertGreaterEqual(ink[1], top - 2 * SCALE)
+                self.assertLessEqual(ink[3], bottom + 2 * SCALE)
+                self.assertGreater(ink[2] - ink[0], 12 * SCALE)
 
     def test_unsupported_odt_keeps_the_existing_preview(self):
         def changed(update):
