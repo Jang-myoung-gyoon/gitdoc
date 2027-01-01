@@ -44,7 +44,7 @@ from desktop.hangul_cell_appearance import (
 from desktop.hangul_cells import (
     CELL_LAYOUT_COMMANDS, GRID_MISMATCH, GRID_OPERATIONS, LAYOUT_MISMATCH, MAX_SUBDIVISION, SPAN_MISMATCH,
     STALE_CELL, SUBDIVISION_MISMATCH, TABLE_PAGINATION_ERROR, TABLE_PAGE_MODES,
-    UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SUBDIVISION,
+    UNSAFE_GRID, UNSAFE_LAYOUT, UNSAFE_SIZE, UNSAFE_SPAN, UNSAFE_SUBDIVISION,
     cell_catalog, cell_properties_command, cell_value, format_cells, replace_cell, replace_inline_cell, set_repeated_header,
     set_table_page_mode,
     subdivision_axes, subdivision_children,
