@@ -193,10 +193,17 @@ jobs:
           mkdir -p "$DOCVERS_QA_ARTIFACTS"
           python -B -m unittest discover -s qa/engine_contracts/hangul_regressions -p 'test_*.py' -v \
             2>&1 | tee "$RUNNER_TEMP/rhwp-regressions.log"
+      # Each format replay has 90 seconds, which a cold Cargo build can exceed.
+      # A separate target keeps the DOCX checks below on LibreOffice.
+      - name: Build the PDF editor for the format replay
+        run: |
+          cargo build --locked --manifest-path apps/desktop/native/Cargo.toml --bin gitdoc-pdf \
+            --target-dir "$RUNNER_TEMP/pdf-editor"
       - name: Replay physical format conversions on synthetic files
         run: |
           set -o pipefail
           export DOCVERS_DB="$RUNNER_TEMP/format-regression.sqlite3"
+          export DOCVERS_PDF_EDITOR="$RUNNER_TEMP/pdf-editor/debug/gitdoc-pdf"
           python -B -m unittest qa.engine_contracts.format_regressions.test_format_replay -v \
             2>&1 | tee "$RUNNER_TEMP/format-regression.log"
       - name: Run the LibreOffice converter contract and isolated Office regressions
