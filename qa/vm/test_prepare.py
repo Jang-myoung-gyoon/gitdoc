@@ -21,7 +21,7 @@ from hangul_paragraph_cases import CASES as HANGUL_CASES, HWP_CLI_EXTRACTION
 from hangul_paragraph_cases import ORIGINAL as HANGUL_ORIGINAL, mixed_hwpx
 from odt_body_cases import CASES as ODT_CASES
 from office_readers import CASE_IDS as READER_CASES, ORDER as READER_ORDER, REOPEN, ROUTES, UNSUPPORTED
-from prepare import PPT_CASES, ROOT, reader_cases, requested_cases, select_cases
+from prepare import DOCM_TABLE, DOCM_WEB, FALLBACK, PPT_CASES, ROOT, reader_cases, requested_cases, select_cases
 
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
@@ -100,6 +100,33 @@ class PrepareTests(unittest.TestCase):
             self.assertEqual(store.find_branch(db, doc, "main")["head_id"], head)
             count = db.execute("SELECT COUNT(*) FROM versions WHERE document_id = ?", (doc,)).fetchone()[0]
         self.assertEqual(count, version_count)
+
+    def test_mixed_ppt_and_word_preview_resume_preserves_passed_fixture(self):
+        negative = FALLBACK + "negative"
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [NATIVE, negative, DOCM_WEB]}),
+                                encoding="utf-8")
+        result = self.run_hook(self.database)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first = self.read_receipt()
+        self.assertEqual(set(first["cases"]), {NATIVE, negative, DOCM_WEB})
+        self.assertEqual(first["launch_env"], {legacy_ppt.ENV: "1"})
+        self.assertEqual(first["launch_environment"]["DOCVERS_DB"], str(self.database))
+        self.assertIn("--body-edit-only", first["cases"][negative]["action"]["args"])
+        macro = first["cases"][DOCM_WEB]
+        self.assertEqual(macro["pdf_path"],
+                         f"/documents/{macro['document_id']}/versions/{macro['base_version_id']}/preview/export.pdf")
+
+        manifest = self.job / "evidence/prepared-fixtures.json"
+        macro.update(status="passed", result="evidence/docm-preview/browser-result.json")
+        manifest.write_text(json.dumps(first), encoding="utf-8")
+        self.request.write_text(json.dumps({
+            "candidate": CANDIDATE, "cases": [NATIVE, negative, DOCM_WEB, DOCM_TABLE],
+        }), encoding="utf-8")
+        result = self.run_hook(self.database)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        final = self.read_receipt()
+        self.assertEqual(final["cases"].pop(DOCM_TABLE)["action"]["args"], ["<job_dir>", "--case", DOCM_TABLE])
+        self.assertEqual(final, first)
 
     def test_guest_hook_prepares_native_and_reports_missing_converter(self):
         for _ in range(2):
@@ -416,7 +443,9 @@ class PrepareTests(unittest.TestCase):
         fixture = {"path": "inputs/hangul-paragraph-break/pending.hwp"}
         receipt["cases"].update({
             SOFT_BREAK: {"status": "passed", "fixtures": [fixture], "evidence": ["soft-break.json"]},
-            FRAMES: {"fixtures": [fixture], "evidence": ["protected-pages.json"]},
+            FRAMES: {"fixtures": [fixture], "evidence": ["protected-pages.json"],
+                     "actions": ["Wait for the Metal presentation producer."],
+                     "presentation_trace": {"status": "unavailable"}},
             CONVERTER: {"fixtures": [fixture], "evidence": ["roundtrip.json"]},
         })
         receipt["launch_environment"]["DOCVERS_RHWP"] = str(self.job / "artifacts/rhwp")
@@ -430,12 +459,14 @@ class PrepareTests(unittest.TestCase):
         updated = self.read_receipt()
         frames = updated["cases"][FRAMES]
         converter = updated["cases"][CONVERTER]
-        self.assertEqual(frames["presentation_trace"]["status"], "unavailable")
+        self.assertNotIn("presentation_trace", frames)
         self.assertIn("protected-pages.json", frames["resume_actions"][0])
+        self.assertIn("guest render latency", frames["resume_actions"][0])
+        self.assertNotIn("frame-prerequisite", " ".join(frames["resume_actions"]))
         self.assertIn("converter-restart", converter["resume_actions"][0])
         self.assertIn("--sha256 RECORDED_SHA256", converter["resume_actions"][1])
-        receipt["cases"][FRAMES].update(resume_actions=frames["resume_actions"],
-                                       presentation_trace=frames["presentation_trace"])
+        del receipt["cases"][FRAMES]["presentation_trace"]
+        receipt["cases"][FRAMES].update(resume_actions=frames["resume_actions"], actions=frames["actions"])
         receipt["cases"][CONVERTER]["resume_actions"] = converter["resume_actions"]
         self.assertEqual(updated, receipt)
 

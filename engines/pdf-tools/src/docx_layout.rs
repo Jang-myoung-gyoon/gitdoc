@@ -5,16 +5,26 @@ use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
+use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 use rustybuzz::{Face, UnicodeBuffer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, env, fs, io, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    fmt::Write as _,
+    fs, io,
+    path::PathBuf,
+};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 use ttf_parser::{GlyphId, OutlineBuilder};
 use unicode_linebreak::linebreaks;
 
+pub(crate) mod sheet;
+
 const SCALE: f32 = 2.0;
 const UNSUPPORTED: &str = "DOCX body exceeds the supported layout range";
+const TEXT_MARKER_HEIGHT: i64 = 4000;
 
 #[derive(Deserialize)]
 struct Request {
@@ -78,6 +88,8 @@ struct RunStyle {
     size: f32,
     color: [u8; 3],
     underline: bool,
+    #[serde(default)]
+    spacing: f32,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -93,17 +105,25 @@ struct Shaped {
     edges: Vec<f32>,
 }
 
-fn shape(face: &Face<'_>, text: &str, size: f32) -> Result<Shaped> {
+fn shape(face: &Face<'_>, text: &str, style: RunStyle) -> Result<Shaped> {
+    if !(0.0..=3.0).contains(&style.spacing) {
+        return Err(UNSUPPORTED.into());
+    }
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
     buffer.set_direction(rustybuzz::Direction::LeftToRight);
     buffer.guess_segment_properties();
     let output = rustybuzz::shape(face, &[], buffer);
-    let scale = size / face.units_per_em() as f32;
+    let scale = style.size / face.units_per_em() as f32;
     let mut clusters = HashMap::new();
     let mut glyphs = Vec::new();
     let mut pen = 0.0;
-    for (info, pos) in output.glyph_infos().iter().zip(output.glyph_positions()) {
+    let mut positions = output
+        .glyph_infos()
+        .iter()
+        .zip(output.glyph_positions())
+        .peekable();
+    while let Some((info, pos)) = positions.next() {
         let id = GlyphId(info.glyph_id as u16);
         let at = info.cluster as usize;
         let whitespace = text[at..].starts_with(char::is_whitespace);
@@ -116,8 +136,22 @@ fn shape(face: &Face<'_>, text: &str, size: f32) -> Result<Shaped> {
             x: pen + pos.x_offset as f32 * scale,
             y: pos.y_offset as f32 * scale,
         });
-        *clusters.entry(at).or_insert(0.0) += advance;
+        let width = clusters.entry(at).or_insert(0.0);
+        *width += advance;
         pen += advance;
+        if style.spacing != 0.0 {
+            let end = positions
+                .peek()
+                .map_or(text.len(), |(next, _)| next.cluster as usize);
+            if end != at {
+                // Tracked ligatures need a different layout.
+                if text[at..end].chars().count() != 1 {
+                    return Err(UNSUPPORTED.into());
+                }
+                *width += style.spacing;
+                pen += style.spacing;
+            }
+        }
     }
     let mut edges = vec![0.0];
     // Ligature clusters have one total advance. Divide it among their source
@@ -182,6 +216,7 @@ fn paragraph_lines<'a>(
         })
         .collect();
     let mut lines = Vec::new();
+    let tracked = paragraph.runs.iter().any(|run| run.style.spacing != 0.0);
     let mut first = 0;
     let mut start = 0;
     for hard_line in text.split('\n') {
@@ -190,7 +225,7 @@ fn paragraph_lines<'a>(
         for segment in overlapping(&segments, first, end) {
             let run = segment.run;
             let piece = &text[first.max(segment.first)..end.min(segment.end)];
-            let shaped = shape(&faces[run.style.font], piece, run.style.size)?;
+            let shaped = shape(&faces[run.style.font], piece, run.style)?;
             advances.extend(shaped.edges.windows(2).map(|pair| pair[1] - pair[0]));
         }
         let mut allowed = linebreaks(hard_line).map(|(at, _)| at).peekable();
@@ -215,6 +250,12 @@ fn paragraph_lines<'a>(
             }
             if to < advances.len() {
                 to = last_break.unwrap_or(to);
+                // Writer can keep a Hangul word together near a margin even
+                // when a syllable or trailing space does not fit. Use the
+                // compatibility renderer for tracked lines at those boundaries.
+                if tracked && !hard_line[..offsets[to]].ends_with(' ') {
+                    return Err(UNSUPPORTED.into());
+                }
             }
             if from == to {
                 return Err(UNSUPPORTED.into());
@@ -295,7 +336,7 @@ fn make_line<'a>(
             let shaped = shape(
                 &faces[run.style.font],
                 &text[first.max(segment.first)..end.min(segment.end)],
-                run.style.size,
+                run.style,
             )?;
             line.width += shaped.edges.last().unwrap();
             line.parts.push((run, shaped));
@@ -569,19 +610,158 @@ fn paint(
     Ok(image)
 }
 
-/// The desktop reader compares and reviews PDFs. Preserve that entry point
-/// with a searchable PDF made from the same layout as the editing canvas.
+/// Glyph outline as PDF path operators in font units.
+#[derive(Default)]
+struct PdfOutline {
+    path: String,
+    last: (f32, f32),
+}
+
+impl PdfOutline {
+    // Formatting into a String cannot fail.
+    fn push(&mut self, points: &[(f32, f32)], operator: &str) {
+        for (x, y) in points {
+            let _ = write!(self.path, "{x:.2} {y:.2} ");
+        }
+        self.path.push_str(operator);
+        self.path.push('\n');
+        if let Some(&point) = points.last() {
+            self.last = point;
+        }
+    }
+}
+
+impl OutlineBuilder for PdfOutline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.push(&[(x, y)], "m");
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.push(&[(x, y)], "l");
+    }
+    fn quad_to(&mut self, x: f32, y: f32, x1: f32, y1: f32) {
+        // PDF paths only have cubic curves.
+        let toward = |from: f32, control: f32| from + (control - from) * 2.0 / 3.0;
+        let (x0, y0) = self.last;
+        self.push(
+            &[
+                (toward(x0, x), toward(y0, y)),
+                (toward(x1, x), toward(y1, y)),
+                (x1, y1),
+            ],
+            "c",
+        );
+    }
+    fn curve_to(&mut self, x: f32, y: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
+        self.push(&[(x, y), (x1, y1), (x2, y2)], "c");
+    }
+    fn close(&mut self) {
+        self.push(&[], "h");
+    }
+}
+
+/// A reusable form for one glyph, or None for glyphs without ink. The form
+/// takes its fill color from the page content that draws it.
+fn glyph_form(face: &Face<'_>, id: u16) -> Result<Option<Stream>> {
+    let mut outline = PdfOutline::default();
+    let Some(bounds) = face.outline_glyph(GlyphId(id), &mut outline) else {
+        return Ok(None);
+    };
+    outline.path.push_str("f\n");
+    let bbox: Vec<Object> = vec![
+        (i64::from(bounds.x_min) - 1).into(),
+        (i64::from(bounds.y_min) - 1).into(),
+        (i64::from(bounds.x_max) + 1).into(),
+        (i64::from(bounds.y_max) + 1).into(),
+    ];
+    let mut form = Stream::new(
+        dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => bbox },
+        outline.path.into_bytes(),
+    );
+    form.compress()?;
+    Ok(Some(form))
+}
+
+/// Draw the placed lines as vector glyphs, at the coordinates `paint` uses.
+fn draw_lines(
+    pdf: &mut Document,
+    forms: &mut Dictionary,
+    known: &mut HashMap<(usize, u16), bool>,
+    page: &Page,
+    request: &Request,
+    faces: &[Face<'_>],
+) -> Result<String> {
+    let mut content = String::new();
+    for placed in &page.lines {
+        let mut pen = placed.left;
+        for (run, shape) in &placed.parts {
+            let face = &faces[run.font];
+            let scale = run.size / face.units_per_em() as f32;
+            let slant = if request.fonts[run.font].slant {
+                scale * 0.22
+            } else {
+                0.0
+            };
+            let [r, g, b] = run.color.map(|channel| f32::from(channel) / 255.0);
+            writeln!(content, "{r:.4} {g:.4} {b:.4} rg")?;
+            for glyph in &shape.glyphs {
+                let key = (run.font, glyph.id);
+                let name = format!("G{}_{}", run.font, glyph.id);
+                let inked = match known.get(&key) {
+                    Some(&inked) => inked,
+                    None => {
+                        let form = glyph_form(face, glyph.id)?;
+                        let inked = form.is_some();
+                        if let Some(form) = form {
+                            forms.set(name.clone(), pdf.add_object(form));
+                        }
+                        known.insert(key, inked);
+                        inked
+                    }
+                };
+                if inked {
+                    let x = pen + glyph.x;
+                    let y = request.height - placed.baseline + glyph.y;
+                    writeln!(
+                        content,
+                        "q {scale:.8} 0 {slant:.8} {scale:.8} {x:.4} {y:.4} cm /{name} Do Q"
+                    )?;
+                }
+            }
+            let width = *shape.edges.last().unwrap();
+            if run.underline && width > 0.0 {
+                let metrics = face.underline_metrics();
+                let top = placed.baseline
+                    - metrics.map_or(-run.size * 0.1, |m| m.position as f32 * scale);
+                let stroke = metrics
+                    .map_or(run.size * 0.05, |m| m.thickness as f32 * scale)
+                    .max(1.0 / SCALE);
+                let bottom = request.height - top - stroke;
+                writeln!(content, "{pen:.4} {bottom:.4} {width:.4} {stroke:.4} re f")?;
+            }
+            pen += width;
+        }
+    }
+    Ok(content)
+}
+
+/// Previews, printing and PDF export share this searchable, tagged PDF. Its
+/// vector glyphs come from the same layout as the editing canvas.
 fn write_reader_pdf(
     output: &std::ffi::OsStr,
     pages: &[Page],
     request: &Request,
     faces: &[Face<'_>],
 ) -> Result<()> {
-    use lopdf::{Dictionary, Document, Object, Stream, dictionary};
-    use std::{collections::BTreeSet, fmt::Write};
     let mut pdf = Document::with_version("1.5");
     let parent = pdf.new_object_id();
+    let resources = pdf.new_object_id();
+    let structure = pdf.new_object_id();
+    let body = pdf.new_object_id();
     let mut page_ids = Vec::new();
+    let mut elements: Vec<Object> = Vec::new();
+    let mut parents: Vec<Object> = Vec::new();
+    let mut forms = Dictionary::new();
+    let mut known = HashMap::new();
     let characters: Vec<_> = request
         .paragraphs
         .iter()
@@ -593,9 +773,14 @@ fn write_reader_pdf(
         .collect();
     let mut font_resources = Dictionary::new();
     let mut codes = HashMap::new();
+    let marker_bottom = -TEXT_MARKER_HEIGHT / 2;
+    let marker_top = TEXT_MARKER_HEIGHT / 2;
     let marker = pdf.add_object(Stream::new(
         dictionary! {},
-        b"1000 0 0 0 1000 1000 d1\n0 0 1000 1000 re f".to_vec(),
+        format!(
+            "1000 0 0 {marker_bottom} 1000 {marker_top} d1\n0 {marker_bottom} 1000 {TEXT_MARKER_HEIGHT} re f"
+        )
+        .into_bytes(),
     ));
     for (subset, group) in characters.chunks(200).enumerate() {
         // Invisible Type 3 glyphs supply selection boundaries and Unicode text.
@@ -623,7 +808,7 @@ fn write_reader_pdf(
         differences.extend((0..group.len()).map(|_| Object::Name(b"mark".to_vec())));
         let font = pdf.add_object(dictionary! {
             "Type" => "Font", "Subtype" => "Type3", "Name" => "GitDocText",
-            "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+            "FontBBox" => vec![0.into(), marker_bottom.into(), 1000.into(), marker_top.into()],
             "FontMatrix" => vec![0.001.into(), 0.into(), 0.into(), 0.001.into(), 0.into(), 0.into()],
             "CharProcs" => dictionary! { "mark" => marker },
             "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => differences },
@@ -634,33 +819,23 @@ fn write_reader_pdf(
         font_resources.set(format!("T{subset}"), font);
     }
 
-    for page in pages {
-        let image = paint(
-            &page.lines,
-            request.width,
-            request.height,
-            &request.fonts,
-            faces,
-        )?;
-        let rgb = image
-            .data()
-            .chunks_exact(4)
-            .flat_map(|rgba| rgba[..3].iter().copied())
-            .collect();
-        let mut stream = Stream::new(
-            dictionary! {
-                "Type" => "XObject", "Subtype" => "Image", "Width" => image.width(), "Height" => image.height(),
-                "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
-            },
-            rgb,
-        );
-        stream.compress()?;
-        let picture = pdf.add_object(stream);
-        let mut content = format!(
-            "q {} 0 0 {} 0 0 cm /Body Do Q\n/Invisible gs BT 3 Tr\n",
-            request.width, request.height
-        );
+    for (index, page) in pages.iter().enumerate() {
+        let page_id = pdf.new_object_id();
+        let drawing = draw_lines(&mut pdf, &mut forms, &mut known, page, request, faces)?;
+        // The invisible text carries the tagged content; its drawing is decoration.
+        let mut content = format!("/Artifact BMC\nq\n{drawing}Q\nEMC\nq /Invisible gs\n");
+        let mut marked: Vec<Object> = Vec::new();
         for placement in &page.placements {
+            if placement.glyph_boxes.is_empty() {
+                continue;
+            }
+            let mark = marked.len() as i64;
+            let element = pdf.add_object(dictionary! {
+                "Type" => "StructElem", "S" => "P", "P" => body, "Pg" => page_id, "K" => mark,
+            });
+            marked.push(element.into());
+            elements.push(element.into());
+            writeln!(content, "/P <</MCID {mark}>> BDC\nBT 3 Tr")?;
             let chars: Vec<_> = request.paragraphs[placement.word_order]
                 .runs
                 .iter()
@@ -669,27 +844,57 @@ fn write_reader_pdf(
             for &(index, [left, top, right, bottom]) in &placement.glyph_boxes {
                 if let Some(&(subset, code)) = codes.get(&chars[index]) {
                     let width = (right - left) * request.width;
-                    let height = (bottom - top) * request.height;
+                    // Keep the full selection box, but give geometric text
+                    // extractors a smaller nominal size so adjacent rows stay separate.
+                    let vertical_scale =
+                        (bottom - top) * request.height * (1000.0 / TEXT_MARKER_HEIGHT as f32);
                     let x = left * request.width;
-                    let y = (1.0 - bottom) * request.height;
+                    let y = (1.0 - (top + bottom) / 2.0) * request.height;
                     writeln!(
                         content,
-                        "/T{subset} 1 Tf {width:.4} 0 0 {height:.4} {x:.4} {y:.4} Tm <{code:02X}> Tj"
+                        "/T{subset} 1 Tf {width:.4} 0 0 {vertical_scale:.4} {x:.4} {y:.4} Tm <{code:02X}> Tj"
                     )?;
                 }
             }
+            content.push_str("ET\nEMC\n");
         }
-        content.push_str("ET\n");
-        let text = pdf.add_object(Stream::new(dictionary! {}, content.into_bytes()));
-        page_ids.push(Object::Reference(pdf.add_object(dictionary! {
-            "Type" => "Page", "Parent" => parent, "Contents" => text,
-            "Resources" => dictionary! {
-                "XObject" => dictionary! { "Body" => picture },
-                "Font" => font_resources.clone(),
-                "ExtGState" => dictionary! { "Invisible" => dictionary! {"ca" => 0, "CA" => 0} },
-            },
-        })));
+        content.push_str("Q\n");
+        let mut stream = Stream::new(dictionary! {}, content.into_bytes());
+        stream.compress()?;
+        let contents = pdf.add_object(stream);
+        parents.push((index as i64).into());
+        parents.push(marked.into());
+        pdf.objects.insert(
+            page_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Page", "Parent" => parent, "Contents" => contents,
+                "Resources" => resources, "StructParents" => index as i64, "Tabs" => "S",
+            }),
+        );
+        page_ids.push(Object::Reference(page_id));
     }
+    pdf.objects.insert(
+        resources,
+        Object::Dictionary(dictionary! {
+            "XObject" => forms,
+            "Font" => font_resources,
+            "ExtGState" => dictionary! { "Invisible" => dictionary! {"ca" => 0, "CA" => 0} },
+        }),
+    );
+    pdf.objects.insert(
+        body,
+        Object::Dictionary(dictionary! {
+            "Type" => "StructElem", "S" => "Document", "P" => structure, "K" => elements,
+        }),
+    );
+    pdf.objects.insert(
+        structure,
+        Object::Dictionary(dictionary! {
+            "Type" => "StructTreeRoot", "K" => body,
+            "ParentTree" => dictionary! { "Nums" => parents },
+            "ParentTreeNextKey" => pages.len() as i64,
+        }),
+    );
     pdf.objects.insert(
         parent,
         Object::Dictionary(dictionary! {
@@ -697,7 +902,10 @@ fn write_reader_pdf(
             "MediaBox" => vec![0.into(), 0.into(), request.width.into(), request.height.into()],
         }),
     );
-    let catalog = pdf.add_object(dictionary! {"Type" => "Catalog", "Pages" => parent});
+    let catalog = pdf.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => parent, "StructTreeRoot" => structure,
+        "MarkInfo" => dictionary! { "Marked" => true },
+    });
     pdf.trailer.set("Root", catalog);
     pdf.save(PathBuf::from(output))?;
     Ok(())

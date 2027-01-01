@@ -96,7 +96,7 @@ use crate::monitor::MonitorHandle;
 use crate::window::{Window, WindowAttributes};
 
 thread_local! {
-    // GitDoc opts in only while the native HWP/HWPX body owns text input.
+    // GitDoc opts in only while the native HWP/HWPX or Rust DOCX body owns text input.
     pub(crate) static KOREAN_FIRST_KEY_RETRY: Cell<bool> = const { Cell::new(false) };
     pub(crate) static KOREAN_BODY_CLICK_AREAS: RefCell<Vec<[f64; 4]>> = const { RefCell::new(Vec::new()) };
     pub(crate) static KOREAN_BODY_CLICK_ARMED: Cell<bool> = const { Cell::new(false) };

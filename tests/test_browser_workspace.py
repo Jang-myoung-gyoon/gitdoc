@@ -9,6 +9,8 @@ from urllib.parse import parse_qs, urlsplit
 from unicodedata import normalize
 from unittest.mock import patch
 
+from pypdf import PdfWriter
+
 from app import aligned_tables, app, approval_token, workbook_token
 from browser_scroll_fixtures import reader_fixture
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
@@ -209,6 +211,46 @@ class BrowserWorkspaceTests(unittest.TestCase):
                                              data={"base": base, "token": stale_token}).status_code, 409)
             self.assertEqual(repo.documents[doc]["current_id"], draft)
             self.assertEqual(repo.version(doc, stale)["status"], "pending")
+
+    def test_page_viewer_links_the_preview_pdf_of_the_open_version(self):
+        with browser_repository() as (repo, _), TemporaryDirectory() as directory:
+            before, after = b"old,value\n", b"new,value\n"
+            previews = {}
+            for source, width in ((before, 200), (after, 300)):
+                writer = PdfWriter()
+                writer.add_blank_page(width, 200)
+                path = Path(directory) / f"{width}.pdf"
+                writer.write(path)
+                previews[source] = path
+            doc, base = register_initial(repo, "Table", prepare_upload("sample.csv", before))
+            original, _ = register_initial(
+                repo, "Original", prepare_upload("sample.pdf", previews[before].read_bytes()))
+            draft = save_proposal(doc, "main", base, prepare_upload("sample.csv", after), "change")
+            documents = f"{WORKSPACE_PREFIX}/documents"
+
+            def convert(extension, digest, load_content):
+                self.assertEqual(extension, "csv")
+                return previews[load_content()]
+
+            with patch("gitdoc.entrypoints.formats.preview_path", side_effect=convert), app.test_client() as client:
+                for number, source in ((base, before), (draft, after)):
+                    response = client.get(f"{documents}/{doc}?version={number}&view=pages")
+                    self.assertEqual(response.status_code, 200)
+                    menu = re.search(r'<details class="reader-more">(.+?)</details>',
+                                     response.get_data(as_text=True), re.DOTALL)
+                    self.assertIsNotNone(menu)
+                    links = re.findall(r'<a href="([^"]+)">미리보기 PDF 열기', menu[1])
+                    self.assertEqual(links, [f"{documents}/{doc}/versions/{number}/preview/export.pdf"])
+                    with client.get(links[0]) as exported:
+                        self.assertEqual((exported.status_code, exported.mimetype), (200, "application/pdf"))
+                        self.assertIn("sample.pdf", exported.headers["Content-Disposition"])
+                        self.assertEqual(exported.data, previews[source].read_bytes())
+                sheet = client.get(f"{documents}/{doc}").get_data(as_text=True)
+                self.assertNotIn("미리보기 PDF 열기", sheet)
+                # A stored PDF already is its preview, so the original download is enough.
+                page = client.get(f"{documents}/{original}").get_data(as_text=True)
+                self.assertIn("원본 다운로드", page)
+                self.assertNotIn("미리보기 PDF 열기", page)
 
     def test_row_key_comparison_preserves_the_original_cell_row(self):
         left = {"extension": "csv", "content": b"id,value\na,first\nb,second\n"}

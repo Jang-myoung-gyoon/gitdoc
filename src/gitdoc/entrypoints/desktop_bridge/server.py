@@ -45,13 +45,13 @@ from gitdoc.bootstrap import (
 )
 from gitdoc.adapters.storage.version_objects import CorruptVersion
 from gitdoc.domain.comparison import paragraph_diff
+from gitdoc.domain.formats import REFLOW_COMPARE_EXTENSIONS
 from gitdoc.domain.layout import NATIVE_ENGINE, uses_hangul_layout
 from gitdoc.domain.revisions import MissingEntity, require
 from gitdoc.entrypoints.formats import export_version, preview_version, preview_version_with_layout
 from legacy_slides import read_slides, slide_view
 from page_alignment import comparison_pages, footer_regions, reused_pages
 from page_text import page_text
-from gitdoc.domain.formats import REFLOW_COMPARE_EXTENSIONS
 from preview import CACHE, PreviewError, page_dimensions, page_sizes, poppler_available, preview_png, unembedded_fonts
 import render_trace
 from store import (
@@ -287,6 +287,7 @@ def view(doc, ids, mode="auto", row_key=None):
                 layouts=layouts,
                 footers=footer_regions(paths, pairs), reused=reused_pages(paths, pairs),
                 substitute_fonts=poppler_available() and any(path and unembedded_fonts(Path(path)) for path in paths),
+                delimited_pages=all(row["extension"] in DELIMITED_EXTENSIONS for row in records),
                 pdfium_directory=str(Path(pypdfium2_raw.__file__).resolve().parent),
                 text_comparison=len(records) == 2 and all(
                     row["extension"] in REFLOW_COMPARE_EXTENSIONS for row in records),
@@ -341,7 +342,7 @@ def cached_preview_pdf(path):
     return path.suffix == ".pdf" and path.parent in (cache, cache / "docx-rust", cache / "hangul-native")
 
 
-def font_raster(path, number, doc=None, version=None):
+def font_raster(path, number, doc=None, version=None, prefer_pdfium=False):
     source = Path(path).resolve()
     if not cached_preview_pdf(source):
         raise ValueError("미리보기 파일 경로를 확인하세요.")
@@ -356,7 +357,7 @@ def font_raster(path, number, doc=None, version=None):
         if layout.page is not None:
             png = layout.page.png
     if png is None:
-        png = preview_png(source, number, prefer_pdfium=source.parent != CACHE.resolve())
+        png = preview_png(source, number, prefer_pdfium=prefer_pdfium or source.parent != CACHE.resolve())
     output = Path(font_raster_folder().name) / "page.png"
     output.write_bytes(png)
     return str(output)

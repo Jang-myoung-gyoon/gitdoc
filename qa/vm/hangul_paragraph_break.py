@@ -317,11 +317,12 @@ CASE_DETAILS = {
         "actions": [
             f"On page 1 in single and page 4 in six-pages, split «{BODY}» before 뒤문단, then repeat "
             "at the end in a separate trial. Keep the mixed Korean/Latin/digit and styled text visible. "
-            "Record each frame sequence at unchanged zoom and viewport from before Return through "
-            "the first confirmed frame, and capture the reopened frame after saving the last trial.",
+            "Capture before and after at unchanged zoom and viewport, and capture the reopened frame "
+            "after saving the last trial.",
             "Correlate hangul_native_break, hangul_break_render, shell_decode, hangul_enter_revision "
-            "and hangul_enter_next_frame. Verify caret and body first appear at the same new revision "
-            "and any intervening frame retains the old caret/body pair.",
+            "and hangul_enter_next_frame for the same request. Record the guest render latency and "
+            "check the captured caret and body against the resulting revision. Metal presentation "
+            "timestamps are measured by the separate release check.",
             f"Compare the pixels and positions of «{GUARD}» above the edit, and glyph positions relative "
             "to their line origins, including font fallback, bold, italic, underline, size and color. "
             "For six-pages capture pages 1–3 before and after and verify their rasters and glyph coordinates "
@@ -379,13 +380,16 @@ def add_resume_actions(job, cases, selected):
         updates = {}
         inspect = join([*command, "saved", case])
         if case == FRAMES:
-            updates["presentation_trace"] = PRESENTATION_TRACE
+            if "presentation_trace" in entry:
+                del entry["presentation_trace"]
+                changed = True
+            if "actions" in entry:
+                updates["actions"] = [OPEN, *CASE_DETAILS[FRAMES]["actions"], SAVE]
             actions = [
-                "Retain the passed protected-pages.json evidence for pages 1–3 and the previous review.json. "
-                f"Run {join([*command, 'frame-prerequisite'])} in the leased guest with the staged "
-                "candidate.txt under evidence/ or pass --candidate-manifest JOB_RELATIVE_PATH. "
-                "Record its JSON output and stop at the missing presentation producer. "
-                "Resume Return input when that producer supplies presentation_trace.required_fields.",
+                "Reuse the same candidate's passed protected-pages.json and review.json when available. "
+                f"For missing protected-page evidence, run {join([*command, 'protected-pages'])} "
+                "in the leased guest and retain its JSON output. Collect missing guest render latency "
+                "from the Return trace for each format and fixture.",
             ]
         else:
             actions = [

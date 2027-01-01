@@ -97,6 +97,7 @@ CRATES = (
     Crate("engines/pdf-tools", ("src/main.rs",), {
         "src/main.rs": "entrypoints",
         "src/docx_layout.rs": "adapters",
+        "src/docx_layout": "adapters",
         "src/pdf.rs": "adapters",
     }),
 )
