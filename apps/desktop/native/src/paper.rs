@@ -1,22 +1,7 @@
-use eframe::egui::{Color32, Pos2, Rect, TextureId, Ui};
 use std::ops::Range;
 
 pub const HEADER: f32 = 30.0;
 pub const GAP: f32 = 20.0;
-
-/// Keep the textured quad inside the viewport and sample the matching part of the page.
-pub fn paint_visible_texture(ui: &Ui, texture: TextureId, page: Rect) {
-    let visible = page.intersect(ui.clip_rect());
-    if visible.is_positive() {
-        let uv = |point: Pos2| ((point - page.min) / page.size()).to_pos2();
-        ui.painter().image(
-            texture,
-            visible,
-            Rect::from_min_max(uv(visible.min), uv(visible.max)),
-            Color32::WHITE,
-        );
-    }
-}
 
 pub struct PaperRow {
     pub top: f32,

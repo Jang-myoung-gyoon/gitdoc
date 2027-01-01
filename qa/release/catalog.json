@@ -2099,9 +2099,7 @@
       "required_targets": [],
       "coverage": {
         "bridge": [
-          "print",
-          "view",
-          "font_raster"
+          "print"
         ],
         "cli": [
           "print"

@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, ColorImage};
+use eframe::egui::{Color32, ColorImage, Pos2, Rect, TextureId, Ui};
 use pdfium_render::prelude::{
     PdfBitmap, PdfBitmapFormat, Pdfium, PdfiumError, PdfiumLibraryBindingsAccessor,
     PdfiumLibraryConfig,
@@ -8,6 +8,20 @@ use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 pub type PageImage = Arc<ColorImage>;
 pub type Region = [f32; 4];
 type Bounds = [usize; 4];
+
+/// Keep the textured quad inside the viewport and sample the matching part of the page.
+pub(crate) fn paint_visible_texture(ui: &Ui, texture: TextureId, page: Rect) {
+    let visible = page.intersect(ui.clip_rect());
+    if visible.is_positive() {
+        let uv = |point: Pos2| ((point - page.min) / page.size()).to_pos2();
+        ui.painter().image(
+            texture,
+            visible,
+            Rect::from_min_max(uv(visible.min), uv(visible.max)),
+            Color32::WHITE,
+        );
+    }
+}
 
 pub fn only_footer(regions: &[Region], footer: Region) -> bool {
     !regions.is_empty()

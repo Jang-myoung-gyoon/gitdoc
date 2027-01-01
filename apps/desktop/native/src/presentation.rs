@@ -2641,7 +2641,7 @@ impl Editor {
             // Keep the Word page quad within the scroll viewport. An expanded
             // ribbon can leave most of a tall page outside the framebuffer.
             if self.format == Format::Word {
-                crate::paper::paint_visible_texture(ui, texture, canvas);
+                crate::pages::paint_visible_texture(ui, texture, canvas);
             } else {
                 ui.painter().image(
                     texture,

@@ -4,6 +4,7 @@ use crate::{
     bridge::{Bridge, Message, Reply},
     bug_report::{self, BugReport},
     office_editor::Editor,
+    pages::paint_visible_texture,
     paper::{self, PaperRow},
     paper_text::{self, Lines},
     pdf_objects::PdfObjects,
@@ -2157,7 +2158,7 @@ impl GitDoc {
             if let Some((preview, texture)) =
                 preview.and_then(|page| Some((page, page.textures.get(side)?.as_ref()?)))
             {
-                paper::paint_visible_texture(ui, texture.id(), image);
+                paint_visible_texture(ui, texture.id(), image);
                 let shade = if side == 0 {
                     Color32::from_rgba_unmultiplied(207, 49, 65, 59)
                 } else {
@@ -2200,7 +2201,7 @@ impl GitDoc {
             } else if let Some(saved) = self.committed_canvas.as_ref().filter(|saved| {
                 self.ids[side] == saved.version && pair[side] == Some(saved.page)
             }) {
-                paper::paint_visible_texture(ui, saved.texture.id(), image);
+                paint_visible_texture(ui, saved.texture.id(), image);
             } else {
                 ui.painter()
                     .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
