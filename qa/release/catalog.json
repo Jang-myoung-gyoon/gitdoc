@@ -2032,8 +2032,7 @@
           "export_document"
         ],
         "routes": [
-          "GET /documents/<int:document_id>/versions/<int:version_id>/file",
-          "GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf"
+          "GET /documents/<int:document_id>/versions/<int:version_id>/file"
         ]
       },
       "backlog": {

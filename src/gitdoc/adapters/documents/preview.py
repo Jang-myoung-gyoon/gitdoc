@@ -574,9 +574,12 @@ def requires_poppler(path):
 
 def pdfium_png(path, number):
     with PDFIUM_LOCK, PdfDocument(path) as document:
+        # PDFium leaves form fields out of the annotation pass. Initialize forms before
+        # loading the page so saved field values are drawn. This does nothing without a form.
+        document.init_forms()
         page = document[number - 1]
         bitmap = page.render(scale=1650 / max(page.get_size()), rev_byteorder=True,
-                             may_draw_forms=False, draw_annots=True)
+                             may_draw_forms=True, draw_annots=True)
         # Copy the pixels so encoding can run after PDFium releases the document.
         image = bitmap.to_pil().convert("RGB")
     buffer = BytesIO()

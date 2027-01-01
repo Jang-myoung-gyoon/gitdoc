@@ -202,7 +202,8 @@ class BrowserWorkspaceTests(unittest.TestCase):
             landscape.cropbox = RectangleObject((50, 20, 650, 760))
             landscape[NameObject("/UserUnit")] = NumberObject(2)
             body = DecodedStreamObject()
-            body.set_data(b"2 w 62 72 526 676 re S\n")
+            # Fill the 2-point border as a ring. PDFium's bounds for a stroked path can exceed its ink.
+            body.set_data(b"61 71 528 678 re 63 73 524 674 re f*\n")
             landscape.replace_contents(body)
             writer.add_blank_page(320, 240)
             writer.write(path)
