@@ -31,7 +31,7 @@ from gitdoc.application.use_cases import history
 from gitdoc.application.use_cases.revisions import register_initial
 from qa.engine_contracts.memory_revisions import MemoryRevisions
 from qa.engine_contracts.pdf_raster import synthetic_pdf
-from gitdoc.domain.layout import NATIVE_ENGINE, LayoutOutcome
+from gitdoc.domain.layout import NATIVE_ENGINE, LayoutFallback, LayoutOutcome, fallback
 import preview
 from uploads import prepare_upload
 from workflow import save_proposal
@@ -346,6 +346,58 @@ class BrowserWorkspaceTests(unittest.TestCase):
                                     with closing(text.search(marker)) as match:
                                         self.assertIsNotNone(match.get_next())
                                         self.assertIsNone(match.get_next())
+
+    def test_hangul_print_without_native_engine_uses_complete_direct_pdf(self):
+        a4, letter = (595.28, 841.89), (612, 792)
+        cases = (
+            ("direct", [a4, a4], True),
+            ("missing page", [a4], False),
+            ("different paper", [a4, letter], False),
+            ("direct failure", None, False),
+        )
+        item = {"filename": "print.hwp", "extension": "hwp", "sha256": "synthetic", "content": b"synthetic hwp"}
+        layout = fallback(LayoutFallback.ENGINE_UNAVAILABLE)
+        url = f"{WORKSPACE_PREFIX}/documents/1/versions/1/preview"
+
+        def write_pages(path, sizes, label):
+            writer = PdfWriter()
+            for number, size in enumerate(sizes, 1):
+                text = f"BT /F1 32 Tf 60 400 Td ({label} PAGE {number}) Tj ET".encode("ascii")
+                writer.append(io.BytesIO(synthetic_pdf(text, size=size)))
+            writer.write(path)
+
+        for name, direct_sizes, uses_direct in cases:
+            with self.subTest(name), TemporaryDirectory() as folder:
+                def convert(args, *_):
+                    direct = args[args.index("--backend") + 1] == "direct" if "--backend" in args else False
+                    if direct and direct_sizes is None:
+                        raise preview.PreviewError("synthetic direct failure")
+                    write_pages(args[args.index("-o") + 1], direct_sizes if direct else [a4, a4],
+                                "DIRECT" if direct else "DEFAULT")
+
+                with app.test_client() as client, patch("preview.CACHE", Path(folder)), \
+                        patch("preview.rhwp_command", return_value="rhwp"), \
+                        patch("preview.run_converter", side_effect=convert) as converter, \
+                        patch.object(bootstrap, "saved_hangul_preview_pdf", return_value=(None, layout)), \
+                        patch("app.database"), patch("app.version", return_value=item):
+                    with client.get(url + "/export.pdf") as response:
+                        self.assertIn("DEFAULT PAGE 1", PdfReader(io.BytesIO(response.data)).pages[0].extract_text())
+                    # Previews outside printing keep the default backend.
+                    self.assertEqual(converter.call_count, 1)
+                    expected = "DIRECT" if uses_direct else "DEFAULT"
+                    for route in ("/export.pdf?print=1&download=1", "/print-dialog.pdf"):
+                        with client.get(url + route) as response:
+                            self.assertEqual(response.status_code, 200)
+                            pages = PdfReader(io.BytesIO(response.data)).pages
+                            self.assertEqual(len(pages), 2)
+                            for number, page in enumerate(pages, 1):
+                                self.assertIn(f"{expected} PAGE {number}", page.extract_text())
+                            if "download=1" in route:
+                                self.assertEqual(response.headers["X-GitDoc-Layout"],
+                                                 "rhwp-pdf; fallback=engine_unavailable")
+                                for page in pages:
+                                    self.assertAlmostEqual(float(page.mediabox.width), a4[0], places=2)
+                                    self.assertAlmostEqual(float(page.mediabox.height), a4[1], places=2)
 
     def test_calc_print_export_keeps_saved_page_settings(self):
         with TemporaryDirectory() as folder, patch("preview.executable", return_value="soffice"), \

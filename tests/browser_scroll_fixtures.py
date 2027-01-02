@@ -328,6 +328,8 @@ def reader_fixture(folder, *, include_print=False):
                 return previews[digest]
 
             stack.enter_context(patch("app.workbook_print_path", render_print_sheet))
+            # The synthetic Hangul bytes cannot be converted, so print their prepared PDF.
+            stack.enter_context(patch("app.hangul_print_path", lambda extension, digest, load, path: path))
         yield (config if include_print else (config["routes"], config["hwp"]))
 
 

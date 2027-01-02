@@ -24,8 +24,8 @@ from formats import DELIMITED_EXTENSIONS, FORMAT_FAMILY, REFLOW_COMPARE_EXTENSIO
 from page_alignment import comparison_pages, footer_regions
 from page_text import page_text
 from preview import (
-    PreviewError, page_dimensions, preview_png, print_page_geometry, requires_poppler, workbook_print_blank_insets,
-    workbook_print_path,
+    PreviewError, hangul_print_path, page_dimensions, preview_png, print_page_geometry, requires_poppler,
+    workbook_print_blank_insets, workbook_print_path,
 )
 from workbook import read_workbook
 from store import (
@@ -374,6 +374,8 @@ def document_preview(document_id, version_id, *, with_layout=False, print_pages=
         path, layout = workbook_print_path(item["extension"], item["sha256"], original_content), None
     elif with_layout and uses_hangul_layout(item["extension"]):
         path, layout = preview_version_with_layout(item["extension"], item["sha256"], original_content)
+        if print_pages and layout.engine != NATIVE_ENGINE:
+            path = hangul_print_path(item["extension"], item["sha256"], original_content, path)
     else:
         path, layout = preview_version(item["extension"], item["sha256"], original_content), None
     return (item, path, layout) if with_layout else (item, path)
@@ -523,7 +525,8 @@ def print_dialog_pdf(document_id, version_id):
         item, path, layout = document_preview(document_id, version_id, with_layout=True, print_pages=True)
         page_dimensions(path)
         writer = PdfWriter(clone_from=path)
-        if layout is not None and layout.engine == NATIVE_ENGINE:
+        if layout is not None:
+            # Quartz rewrites the page when Safari saves it, whichever Hangul engine laid it out.
             preserve_hangul_print_text(writer)
         blank_x, blank_y = (workbook_print_blank_insets(path) if item["extension"] in CALC_PRINT_EXTENSIONS else (0, 0))
         # Safari centers and rotates PDF pages for the selected paper, but does

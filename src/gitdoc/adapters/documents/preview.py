@@ -32,6 +32,7 @@ from gitdoc.adapters.documents.external_tools import (
 from gitdoc.adapters.documents.rhwp import RHWP_CURRENT, rhwp_command, rhwp_version
 from gitdoc.application.use_cases.formats import render_preview
 from gitdoc.domain.formats import DELIMITED_EXTENSIONS, WORKBOOK_EXTENSIONS
+from gitdoc.domain.layout import PAGE_SIZE_TOLERANCE_PT
 from store import DATABASE
 
 CACHE = DATABASE.parent / "previews-v2"
@@ -362,6 +363,26 @@ def publish_preview(extension, digest, staged):
 def preview_path(extension, digest, load_content, *, hangul_editor=False, writer=None, cache=None):
     return preview_with_cache_state(extension, digest, load_content, hangul_editor=hangul_editor,
                                     writer=writer, cache=cache)[0]
+
+
+def hangul_print_path(extension, digest, load_content, preview):
+    """Return rhwp's direct PDF for printing, or `preview` if the direct pages differ or fail.
+
+    PDFium drops characters next to spaces when it extracts text from rhwp's default PDF.
+    The direct backend keeps them, but it can leave out pages.
+    """
+    try:
+        path = preview_path(extension, digest, load_content, hangul_editor=True)
+        pages, expected = page_dimensions(path), page_dimensions(preview)
+    except PreviewError as error:
+        render_trace.record("hangul_print_fallback", 0, extension=extension, error=type(error).__name__)
+        return preview
+    same = len(pages) == len(expected) and all(
+        abs(actual - size) <= PAGE_SIZE_TOLERANCE_PT
+        for page, other in zip(pages, expected) for actual, size in zip(page, other))
+    if not same:
+        render_trace.record("hangul_print_fallback", 0, extension=extension, error="page_geometry_mismatch")
+    return path if same else preview
 
 
 def workbook_print_path(extension, digest, load_content):
