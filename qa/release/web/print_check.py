@@ -22,12 +22,22 @@ import sys
 
 engine, tests, job = map(Path, sys.argv[1:])
 sys.path[:0] = [str(engine), str(tests)]
-from browser_scroll_fixtures import native_print_fixtures
+from browser_scroll_fixtures import installed_print_fixtures
 from browser_viewer import STORE_ID
 
-printing = native_print_fixtures(job)
-print(json.dumps({"workspace": STORE_ID, "printing": printing}))
+print(json.dumps({"workspace": STORE_ID, **installed_print_fixtures(job)}))
 """
+OUTPUTS = [f"{label}-{mode}.pdf"
+           for label in ("switch-b-viewer", "pdf-b-viewer", "hwp-b-viewer", "xlsx-b-viewer",
+                         "pdf-a-comparison", "pdf-b-comparison")
+           for mode in ("original", "chromium", "print-dialog")]
+SCROLL_RESULT = "hwp-comparison-scroll.json"
+
+
+def check_outputs(directory):
+    for name in (*OUTPUTS, SCROLL_RESULT):
+        evidence = directory / name
+        require(evidence.is_file() and evidence.stat().st_size > 0, f"Missing verified output: {name}")
 
 
 def exercise(args, python, engine, directory, log):
@@ -67,11 +77,7 @@ def exercise(args, python, engine, directory, log):
                             process.wait(timeout=5)
             if exit_code:
                 raise subprocess.CalledProcessError(exit_code, command[1])
-    for label in ("switch-b-viewer", "pdf-b-viewer", "hwp-b-viewer", "xlsx-b-viewer",
-                  "pdf-a-comparison", "pdf-b-comparison"):
-        for mode in ("original", "chromium"):
-            evidence = directory / f"{label}-{mode}.pdf"
-            require(evidence.is_file() and evidence.stat().st_size > 0, f"Missing verified output: {evidence.name}")
+    check_outputs(directory)
 
 
 def installed_print(args, python, engine, build, output):
@@ -89,7 +95,8 @@ def installed_print(args, python, engine, build, output):
         else:
             status, kind = "pass", None
             observed = ("The installed viewer printed the chosen versions in Chromium and downloaded the original-size PDFs. "
-                        "See print.log for output checks. Safari system-dialog measurements use the Safari QA cases.")
+                        "The PDF, HWP and XLSX print dialog responses matched on page count, text and paper bounds, "
+                        "and the HWP comparison scrolled through every page. See print.log for output checks. Safari system-dialog measurements use the Safari QA cases.")
         log.write(f"\n{observed}\n".encode("utf-8"))
     files = sorted(file for file in directory.iterdir() if file.is_file() and file.stat().st_size > 0)
     return dict(case_id=CASE, **{key: build[key] for key in ("target", "commit", "version", "package_sha256")},

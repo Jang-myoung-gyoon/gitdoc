@@ -211,7 +211,7 @@ async function checkPrinting(context, config, evidence) {
       url.searchParams.set('print', '1');
       const response = await fetch(url);
       if (!response.ok) throw Error(await response.text());
-      const { dimensions, requires_poppler } = await response.json();
+      const { dimensions, requires_poppler, print_dialog_pdf } = await response.json();
       if (type === 'pdf' && requires_poppler) {
         throw Error('The synthetic PDF should render without Poppler.');
       }
@@ -224,7 +224,7 @@ async function checkPrinting(context, config, evidence) {
         }
         return Array.from(new Uint8Array(await (await fetch(source)).arrayBuffer()));
       }));
-      return {dimensions, references};
+      return {dimensions, references, dialog: print_dialog_pdf};
     }, {preview, type});
     assert.equal(expected.dimensions.length, pages);
     assert.equal(expected.references.length, pages);
@@ -241,6 +241,12 @@ async function checkPrinting(context, config, evidence) {
     writeFileSync(join(fixtures, 'expected.json'), JSON.stringify(expected.dimensions));
     expected.references.forEach((image, i) => writeFileSync(join(fixtures, `expected-${i + 1}.png`), Buffer.from(image)));
     try {
+      // Save the PDF that Safari's print dialog receives. The dialog itself is checked in the Safari QA cases.
+      assert.equal(expected.dialog, preview + '/print-dialog.pdf');
+      const dialog = await page.request.get(new URL(expected.dialog, opened).href);
+      assert.equal(dialog.status(), 200, 'Print dialog PDF request failed');
+      assert.match(dialog.headers()['content-type'], /^application\/pdf/);
+      writeFileSync(join(fixtures, 'print-dialog.pdf'), await dialog.body());
       // This exercises the CSS layout at its requested page sizes. Native Safari QA uses the dialog's selected paper.
       await page.pdf({path: join(fixtures, 'printed.pdf'), preferCSSPageSize: true});
       const arguments_ = [fixtureScript, fixtures, 'verify-print', type, markerVersion];
@@ -256,9 +262,11 @@ async function checkPrinting(context, config, evidence) {
         const label = `${type}-${markerVersion.toLowerCase()}-${comparison ? 'comparison' : 'viewer'}`;
         copyFileSync(join(fixtures, 'original-size.pdf'), join(evidence, `${label}-original.pdf`));
         copyFileSync(join(fixtures, 'printed.pdf'), join(evidence, `${label}-chromium.pdf`));
+        copyFileSync(join(fixtures, 'print-dialog.pdf'), join(evidence, `${label}-print-dialog.pdf`));
       }
     } finally {
       unlinkSync(join(fixtures, 'original-size.pdf'));
+      rmSync(join(fixtures, 'print-dialog.pdf'), {force: true});
     }
     // Finish the intercepted dialog the same way the browser does on cancellation.
     await page.evaluate(selector => {
@@ -651,7 +659,15 @@ async function main() {
       const context = await browser.newContext({acceptDownloads: true, serviceWorkers: 'block'});
       await context.route('**/*', route => new URL(route.request().url()).origin === config.origin ?
         route.continue() : route.abort());
-      await checkPrinting(context, config, process.argv[4]);
+      const evidence = process.argv[4];
+      await checkPrinting(context, config, evidence);
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      const [width, height] = [640, 420];
+      const ratio = await checkWheel(page, config.origin + config.printing.hwp[1], true, width, height, config.hwp);
+      writeFileSync(join(evidence, 'hwp-comparison-scroll.json'),
+        JSON.stringify({status: 'pass', viewport: [width, height], pages: config.hwp.pages, document_viewport_ratio: ratio}));
+      console.log(`HWP comparison scroll checked at ${width}×${height}`);
     } finally {
       await browser.close();
     }

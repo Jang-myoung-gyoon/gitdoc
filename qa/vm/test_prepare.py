@@ -1460,6 +1460,28 @@ class PrepareOdtTests(unittest.TestCase):
         self.assertEqual(resumed["cases"], receipt["cases"])
         self.assertEqual(resumed["dedicated_lease_requests"], leases)
 
+    def test_odt_audit_requests_a_dedicated_lease_when_browser_print_is_selected(self):
+        first = self.prepare([AUDIT_CASE])
+        self.assertNotIn("dedicated_lease_requests", first)
+        print_case = f"{PRINT_CASE}.pdf-output"
+        request = [AUDIT_CASE, print_case]
+        receipt = self.prepare(request)
+        self.assertEqual(set(receipt["cases"]), {AUDIT_CASE, PRINT_CASE, PENDING_CONTROLS, print_case})
+        self.assertEqual(receipt["cases"][AUDIT_CASE], first["cases"][AUDIT_CASE])
+        original = receipt["cases"][print_case]["paper_expectations"]["original_size_pdf"]
+        self.assertEqual(original["page_6_size_pt"], [700, 480])
+        self.assertEqual(receipt["dedicated_lease_requests"],
+                         [{"candidate": self.candidate, "case_ids": [AUDIT_CASE]}])
+
+        published = self.receipt.stat().st_mtime_ns
+        self.assertEqual(self.prepare(request), receipt)
+        self.assertEqual(self.receipt.stat().st_mtime_ns, published)
+
+        # Every input is ready, so the lease request is the only change to save.
+        previous = {key: value for key, value in receipt.items() if key != "dedicated_lease_requests"}
+        self.receipt.write_text(json.dumps(previous), encoding="utf-8")
+        self.assertEqual(self.prepare(request), receipt)
+
     def test_resume_without_odt_cases_does_not_seed_the_default_suite(self):
         result = self.hook(["editor.odt.native-text-save.bridge: Previous bridge pass."], request_field="missing_cases")
         self.assertNotEqual(result.returncode, 0)

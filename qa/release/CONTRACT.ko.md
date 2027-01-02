@@ -16,7 +16,7 @@
 
 ## 보고서와 증거
 
-드라이버는 `--result`에 담당 케이스의 JSON 배열을 기록하고 정상 종료한다. `desktop`은 `desktop.docx.selection-save-reopen`을, `web`은 `web.docx.compare-saved`와 `mcp.stdio.edit-reopen`을 각각 한 건씩 반환한다. 실행을 시도한 뒤 관찰한 제품 결함도 배열에 기록한다. 성공·실패와 차단 모두 관찰 내용과 증거가 있어야 한다.
+드라이버는 `--result`에 담당 케이스의 JSON 배열을 기록하고 정상 종료한다. `desktop`은 `desktop.docx.selection-save-reopen`을, `web`은 `web.docx.compare-saved`, `mcp.stdio.edit-reopen`, `web.viewer.print`를 각각 한 건씩 반환한다. 실행을 시도한 뒤 관찰한 제품 결함도 배열에 기록한다. 성공·실패와 차단 모두 관찰 내용과 증거가 있어야 한다.
 
 | 필드 | 형식 |
 | --- | --- |
@@ -27,6 +27,6 @@
 | `recorded_at` | ISO 8601 UTC, `Z` 접미사 |
 | `evidence` | 비어 있지 않은 배열. 각 원소는 `path`와 파일의 `sha256` |
 
-`evidence.path`는 `output` 기준의 상대 경로로 `/`를 구분자로 사용한다. 데스크톱 통과에는 화면 이미지와 판정 로그를, 웹 비교에는 화면 이미지와 Playwright 트레이스 ZIP을 남긴다. stdio에는 초기화·열거·편집·재조회·오류 응답의 판정 로그를 남긴다. 한 파일 안에 여러 케이스의 결과를 담는다면 해당 케이스의 위치를 `observed`에 기록한다. 합성 값만 증거에 포함한다.
+`evidence.path`는 `output` 기준의 상대 경로로 `/`를 구분자로 사용한다. 데스크톱 통과에는 화면 이미지와 판정 로그를, 웹 비교에는 화면 이미지와 Playwright 트레이스 ZIP을 남긴다. stdio에는 초기화·열거·편집·재조회·오류 응답의 판정 로그를 남긴다. 웹 인쇄에는 PDF·HWP·XLSX의 원본 용지 크기 저장본, Chromium 출력본과 `/print-dialog.pdf` 응답, HWP 비교 스크롤 결과(`hwp-comparison-scroll.json`)를 `print-driver/`에 남긴다. 같은 폴더의 `print.log`에는 응답별 쪽수, 용지 크기, 텍스트와 용지 범위 판정을 기록한다. Safari 시스템 인쇄창은 별도 Safari QA 케이스에서 확인한다. 한 파일 안에 여러 케이스의 결과를 담는다면 해당 케이스의 위치를 `observed`에 기록한다. 합성 값만 증거에 포함한다.
 
 공통 보고서 외피는 `schema_version: 1`, `build`, `cases`다. `build`에는 `repository`, `workflow_ref`, `workflow_sha`, `run_id`, `run_attempt`, `artifact_id`, `commit`, `version`, `package_name`, `package_sha256`, `target`, `signing`, `mode`가 모두 필요하다. 실행·시도·아티팩트 ID는 문자열이다. `v*` 태그에서 시작한 GitHub Actions는 `candidate`를 사용한다. 격리된 로컬 리허설은 `rehearsal`을 사용한다. 검증기는 빌드 작업의 출력과 같은 ID로 받은 패키지에서 기대 식별값을 따로 계산하고, 각 증거 파일의 해시를 읽는다. 보고서 시각은 24시간 이내여야 하며 최대 2분의 미래 시각 오차를 허용한다.
