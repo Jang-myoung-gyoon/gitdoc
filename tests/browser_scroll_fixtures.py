@@ -349,12 +349,20 @@ def native_fixtures(folder):
     return {"routes": routes, "hwp": hwp, "printing": native_print_fixtures(folder, print_hwp=print_hwp)}
 
 
-def native_print_fixtures(folder, *, print_hwp=None):
-    from store import database, initialize
+def installed_print_fixtures(folder):
+    from store import initialize
 
     initialize()
-    if print_hwp is None:
-        print_hwp, _, _ = register_pair(folder, "hwp", make_hwp, "HWP print")
+    # The long title and filenames also exercise the narrow comparison toolbar.
+    title = ("아주 긴 한글 문서 제목에서 확정 버전과 파일 이름 표시를 확인 " * 2).strip()
+    versions, pages, filenames = register_pair(folder, "hwp", make_hwp, title)
+    return {"hwp": {"pages": pages, "title": title, "filenames": filenames},
+            "printing": native_print_fixtures(folder, print_hwp=versions)}
+
+
+def native_print_fixtures(folder, *, print_hwp):
+    from store import database
+
     pdf, _, _ = register_pair(folder, "pdf", lambda *args: make_pdf(*args, for_print=True), "PDF print")
     sheet, _, _ = register_pair(folder, "xlsx", make_print_sheet, "Sheet print")
     unsupported, _, _ = register_pair(folder, "pdf", make_pdf, "Unsupported print")
@@ -364,6 +372,39 @@ def native_print_fixtures(folder, *, print_hwp=None):
 
     switch, _, _ = register_pair(folder, "pdf", make_switch_pdf, "PDF switch")
     return {"pdf": pdf, "switch": switch, "hwp": print_hwp, "xlsx": sheet, "unsupported": unsupported[0]}
+
+
+def verify_print_dialog(path, source, *, framed=False):
+    """Check a saved print dialog response against its original-size pages and return the paper sizes."""
+    if not path.stat().st_size:
+        raise ValueError("The print dialog response is empty")
+    originals, pages = PdfReader(source).pages, PdfReader(path).pages
+    if len(pages) != len(originals):
+        raise ValueError(f"The print dialog PDF has {len(pages)} pages, expected {len(originals)}")
+    papers = []
+    with PdfDocument(source) as original_pdf, PdfDocument(path) as dialog_pdf:
+        for index, (original, page) in enumerate(zip(originals, pages, strict=True)):
+            number = index + 1
+            if "".join(page.extract_text().split()) != "".join(original.extract_text().split()):
+                raise ValueError(f"Print dialog page {number} has different text")
+            width, height = original_pdf.get_page_size(index)
+            max_width, max_height = (684, 504) if width > height else (504, 684)
+            with closing(dialog_pdf[index]) as sheet, closing(sheet.get_textpage()) as text:
+                width, height = sheet.get_size()
+                if not (0 < width <= max_width + 0.01 and 0 < height <= max_height + 0.01):
+                    raise ValueError(f"Print dialog page {number} paper is {width:.2f} × {height:.2f} pt, "
+                                     f"expected at most {max_width} × {max_height} pt")
+                bounds = [text.get_charbox(i) for i in range(text.count_chars())
+                          if not text.get_text_range(i, 1).isspace()]
+                if framed:
+                    bounds.extend(obj.get_bounds() for obj in sheet.get_objects(max_depth=1))
+                left, bottom, right, top = sheet.get_bbox()
+                # Glyph boxes can differ from the ink by a fraction of a point.
+                if not bounds or any(x0 < left - 1 or y0 < bottom - 1 or x1 > right + 1 or y1 > top + 1
+                                     for x0, y0, x1, y1 in bounds):
+                    raise ValueError(f"Print dialog page {number} content is outside the paper")
+            papers.append([round(width, 2), round(height, 2)])
+    return papers
 
 
 def verify_print_output(folder, kind, version):
@@ -407,8 +448,15 @@ def verify_print_output(folder, kind, version):
         assert all(abs(width - 841.89) < 1 and abs(height - 595.28) < 1 for width, height in expected)
         assert len(margin_positions) == 2
         assert all(40 < x < 47 and 42 < 595.28 - y < 60 for x, y in margin_positions), margin_positions
+    dialog = folder / "print-dialog.pdf"
+    papers = verify_print_dialog(dialog, original, framed=kind in {"pdf", "switch"})
+    print(json.dumps({"print_dialog": {
+        "format": "pdf" if kind == "switch" else kind, "fixture": kind, "version": version,
+        "sha256": sha256(dialog.read_bytes()).hexdigest(), "pages": len(papers), "paper_pt": papers,
+        "text": "matches original-size PDF", "content": "inside paper",
+    }}), flush=True)
     output = folder / "printed.pdf"
-    text = "\n".join(page.extract_text() for page in PdfReader(output).pages)
+    text ="\n".join(page.extract_text() for page in PdfReader(output).pages)
     assert all(label not in text for label in ("더보기", "문서 보기", "인쇄할 버전 선택", "비교 버전")), text
     with PdfDocument(output) as printed:
         assert len(printed) == len(expected), (len(printed), expected)

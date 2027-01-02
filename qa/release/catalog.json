@@ -2062,7 +2062,7 @@
       ],
       "expected_target": "시스템 인쇄는 기본으로 선택 버전의 전체 문서를 출력하고 결과 PDF는 인쇄창의 용지·방향·배율을 따른다. Safari 기본 설정과 A4 가로에서 본문 비율이 유지되고 본문과 페이지 테두리가 모두 보인다. 선택 용지에 맞춰 본문은 회전할 수 있다. 원본 용지 크기 PDF 저장은 쪽별 크기, 방향과 여백을 보존한다. 두 출력 모두 뷰어 UI를 제외한다.",
       "expected_unchanged_neighbor": "취소와 실패 후 선택 버전, 읽기 위치 및 단일 문서 스크롤",
-      "evidence": ["시스템 인쇄창 설정과 시스템 저장 PDF", "원본 용지 크기 저장 PDF", "두 PDF 렌더러의 표시 및 글꼴·텍스트 확인 결과", "브라우저 프로필 실행 로그"],
+      "evidence": ["시스템 인쇄창 설정과 시스템 저장 PDF", "원본 용지 크기 저장 PDF", "PDF·HWP·XLSX의 print-dialog.pdf 응답과 쪽수·텍스트·용지 범위 판정 로그", "HWP 비교 스크롤 결과", "두 PDF 렌더러의 표시 및 글꼴·텍스트 확인 결과", "브라우저 프로필 실행 로그"],
       "source_evidence": [
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/print.css",
         "src/gitdoc/entrypoints/web/app.py#GET /documents/<int:document_id>/versions/<int:version_id>/preview/export.pdf",
