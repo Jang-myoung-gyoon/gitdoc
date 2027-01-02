@@ -27,7 +27,10 @@ from odt_cases import (
     CONVERTER_AUDIT, DOCX_CONTROL, SCENARIOS, SERVICE_CONTROL,
 )
 from office_readers import CASE_IDS as READER_CASES, ORDER as READER_ORDER, REOPEN, ROUTES, UNSUPPORTED
-from prepare import DOCM_TABLE, DOCM_WEB, FALLBACK, PPT_CASES, ROOT, reader_cases, requested_cases, select_cases
+from prepare import (
+    ALL_PRINT_CASES, DOCM_TABLE, DOCM_WEB, FALLBACK, HWP_PAGE_COUNT, PENDING_CONTROLS, PPT_CASES, PRINT_CASE,
+    ROOT, reader_cases, requested_cases, select_cases,
+)
 
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
@@ -385,8 +388,183 @@ class PrepareTests(unittest.TestCase):
                         self.assertEqual(data, (self.job / version["path"]).read_bytes())
                         self.assertEqual(sha256(data).hexdigest(), version["sha256"])
 
+    def test_print_retry_completes_shared_receipt_and_retains_prepared_cases(self):
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [NATIVE]}), encoding="utf-8")
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        previous = self.read_receipt()
+        previous["launch_environment"] = {"DOCVERS_DB": str(self.database), "GITDOC_RENDER_TRACE": "render.jsonl"}
+        previous["cases"].update({
+            DOCX_NATIVE: {"fixtures": []},
+            HWP_PAGE_COUNT: {"pages": 2},
+            PRINT_CASE: {
+                "hwp-output": {"pages": 8},
+                "controls-and-cancel": {"start_page": 4},
+                "errors": {"request": "/preview/6.png?print=1",
+                           "safari_console_action": "inputs/print-page-six-failure.js"},
+            },
+        })
+        manifest = self.job / "evidence/prepared-fixtures.json"
+        manifest.write_text(json.dumps(previous), encoding="utf-8")
+        self.request.write_text(json.dumps({
+            "candidate_sha": CANDIDATE,
+            "case_ids": [DOCX_NATIVE, f"{HWP_PAGE_COUNT}: Print both pages.",
+                         {"id": f"{PRINT_CASE}.errors — Retry the page-six error."}],
+        }), encoding="utf-8")
+
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(receipt["launch_env"], previous["launch_env"])
+        self.assertEqual(receipt["launch_environment"], previous["launch_environment"])
+        errors = f"{PRINT_CASE}.errors"
+        self.assertEqual(set(receipt["cases"]), {*previous["cases"], PENDING_CONTROLS, errors})
+        for case, evidence in previous["cases"].items():
+            self.assertEqual(receipt["cases"][case], evidence)
+        pending = receipt["cases"][PENDING_CONTROLS]
+        self.assertEqual(pending["controls-and-cancel"], previous["cases"][PRINT_CASE]["controls-and-cancel"])
+        self.assertEqual(pending["errors"], receipt["cases"][errors])
+        self.assertIn("6쪽", pending["errors"]["expected_message"])
+        script = self.job / pending["errors"]["safari_console_action"]
+        self.assertIn('"/preview/6.png?print=1"', script.read_text(encoding="utf-8"))
+        download_script = self.job / "inputs/print-original-size-failure.js"
+        self.assertIn('"/preview/export.pdf?print=1&download=1"', download_script.read_text(encoding="utf-8"))
+
+        published = manifest.stat().st_mtime_ns
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_receipt(), receipt)
+        self.assertEqual(manifest.stat().st_mtime_ns, published)
+
+        for action in (script, download_script):
+            action.unlink()
+            result = self.run_hook()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(action.is_file())
+            self.assertEqual(self.read_receipt(), receipt)
+
+    def test_guest_hook_prepares_only_the_requested_print_fixtures(self):
+        first, second = (f"{PRINT_CASE}.{name}" for name in ("pdf-output", "xlsx-output"))
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [first]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        initial = self.read_receipt()
+        self.assertEqual(set(initial["cases"]), {PRINT_CASE, PENDING_CONTROLS, first})
+        self.assertEqual(initial["launch_env"], {})
+        self.assertEqual(set(initial["cases"][PRINT_CASE]), {"pdf-output"})
+
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [second]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(set(receipt["cases"]), {PRINT_CASE, PENDING_CONTROLS, first, second})
+        self.assertEqual(receipt["cases"][first], initial["cases"][first])
+        self.assertEqual(receipt["cases"][second]["range"], "A1:H40")
+        for case in (first, second):
+            prepared = receipt["cases"][case]
+            expected = prepared["paper_expectations"]
+            self.assertIn("recorded in Safari's print dialog", expected["system_print"]["expected"])
+            self.assertIn("with the source print layout", expected["original_size_pdf"]["expected"])
+            self.assertEqual(set(expected["system_print"]), {"expected"})
+            for output in expected.values():
+                self.assertTrue(any(output["expected"] in step for step in prepared["steps"]))
+                for field in output.keys() - {"expected"}:
+                    self.assertNotIn(field, prepared)
+        pdf = receipt["cases"][first]["paper_expectations"]["original_size_pdf"]
+        self.assertEqual(pdf["default_size_pt"], [480, 700])
+        self.assertEqual(pdf["page_6_size_pt"], [700, 480])
+        self.assertEqual(pdf["frame_inset_pt"], 12)
+        xlsx = receipt["cases"][second]["paper_expectations"]["original_size_pdf"]
+        self.assertEqual(xlsx["paper"], "A4 landscape")
+        self.assertEqual(xlsx["margin_mm"], 15)
+        with store.database(readonly=True) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0], 4)
+
+    @unittest.skipUnless(os.environ.get("DOCVERS_RHWP"), "Set DOCVERS_RHWP to the candidate HWP converter")
+    def test_print_controls_retry_adds_long_korean_hwp_to_an_existing_receipt(self):
+        pdf, controls = (f"{PRINT_CASE}.{name}" for name in ("pdf-output", "controls-and-cancel"))
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [pdf]}))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        previous = self.read_receipt()
+        pdf_evidence = previous["cases"][pdf]
+        legacy_controls = {"route": pdf_evidence["b"], "viewport_widths": [1280, 375, 390], "start_page": 4}
+        previous["cases"][PRINT_CASE]["controls-and-cancel"] = legacy_controls
+        previous["cases"][controls] = legacy_controls
+        manifest = self.job / "evidence/prepared-fixtures.json"
+        manifest.write_text(json.dumps(previous), encoding="utf-8")
+
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [controls]}))
+        result = self.run_hook(rhwp=os.environ["DOCVERS_RHWP"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        case = receipt["cases"][controls]
+        hwp = case["narrow_hwp"]
+        self.assertEqual(hwp["viewport"], {"width": 640, "height": 420})
+        self.assertGreaterEqual(len([char for char in hwp["title"] if "가" <= char <= "힣"]), 40)
+        self.assertEqual(hwp["filenames"], [f"{hwp['title']} {label}.hwp" for label in ("원본", "수정본")])
+        self.assertEqual(receipt["cases"][PENDING_CONTROLS]["controls-and-cancel"], case)
+        self.assertEqual(receipt["cases"][pdf], pdf_evidence)
+        self.assertEqual(receipt["launch_env"], {})
+
+        compare = urlsplit(hwp["compare"])
+        document = int(compare.path.split("/")[-2])
+        ids = [parse_qs(urlsplit(hwp[side]).query)["version"][0] for side in ("a", "b")]
+        self.assertEqual(parse_qs(compare.query), {"base": ids[:1], "target": ids[1:]})
+        with store.database(readonly=True) as db:
+            self.assertEqual(store.find_document(db, document)["title"], hwp["title"])
+            for version, filename, path in zip(ids, hwp["filenames"], hwp["files"], strict=True):
+                stored = store.find_version(db, document, int(version), "filename, extension, content")
+                self.assertEqual(stored["filename"], filename)
+                self.assertEqual(stored["extension"], "hwp")
+                self.assertEqual(stored["content"], (self.job / path).read_bytes())
+
+        published = manifest.stat().st_mtime_ns
+        result = self.run_hook(rhwp=os.environ["DOCVERS_RHWP"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(manifest.stat().st_mtime_ns, published)
+
+    @unittest.skipUnless(os.environ.get("DOCVERS_RHWP"), "Set DOCVERS_RHWP to the candidate HWP converter")
+    def test_guest_hook_prepares_print_routes_in_the_ppt_and_doc_workspace(self):
+        self.request.write_text(json.dumps({
+            "candidate": CANDIDATE, "cases": [NATIVE, "compare.doc-body", PRINT_CASE],
+        }), encoding="utf-8")
+        result = self.run_hook(rhwp=os.environ["DOCVERS_RHWP"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        self.assertEqual(set(receipt["cases"]), {NATIVE, *DOC_CASES, PRINT_CASE, PENDING_CONTROLS, *ALL_PRINT_CASES})
+        self.assertEqual(receipt["launch_env"], {legacy_ppt.ENV: "1"})
+        self.assertEqual(receipt["launch_environment"]["DOCVERS_DB"], str(self.database))
+        printing = receipt["cases"][PRINT_CASE]
+        self.assertEqual(printing["pdf-output"]["pages"], 8)
+        self.assertEqual(printing["hwp-output"]["pages"], 8)
+        self.assertEqual(printing["xlsx-output"]["range"], "A1:H40")
+        self.assertEqual(printing["xlsx-output"]["break_after_row"], 20)
+        table = receipt["cases"][HWP_PAGE_COUNT]
+        self.assertEqual(table["pages"], 2)
+        for hwp in (printing["hwp-output"], table):
+            self.assertNotIn("paper", hwp)
+            self.assertNotIn("paper", hwp["paper_expectations"]["system_print"])
+            self.assertEqual(hwp["paper_expectations"]["original_size_pdf"]["paper"], "A4 portrait")
+        comparison = receipt["cases"][f"{PRINT_CASE}.compare-version"]
+        self.assertEqual(set(comparison["paper_expectations"]), {"system_print", "original_size_pdf"})
+
+        for output, extension in (("pdf-output", "pdf"), ("hwp-output", "hwp"), ("xlsx-output", "xlsx")):
+            case = printing[output]
+            compare = urlsplit(case["compare"])
+            ids = [parse_qs(urlsplit(case[side]).query)["version"][0] for side in ("a", "b")]
+            self.assertEqual(parse_qs(compare.query), {"base": ids[:1], "target": ids[1:]})
+            document = int(compare.path.split("/")[-2])
+            with store.database(readonly=True) as db:
+                for version, path in zip(ids, case["files"], strict=True):
+                    stored = store.find_version(db, document, int(version), "content, extension")
+                    self.assertEqual(stored["extension"], extension)
+                    self.assertEqual(stored["content"], (self.job / path).read_bytes())
+
     def test_hook_rejects_a_request_without_supported_cases(self):
-        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": ["other-case"]}), encoding="utf-8")
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": ["web.viewer.printing", "other-case"]}),
+                                encoding="utf-8")
         result = self.run_hook()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no supported VM cases", result.stderr)
@@ -620,6 +798,34 @@ class PrepareTests(unittest.TestCase):
         with store.database(readonly=True) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM documents").fetchone()[0], 0)
 
+    def test_guest_hook_shares_a_receipt_for_odt_and_print_and_preserves_passed_cases(self):
+        open_case, _, reopen_case = ODT_CASES
+        print_case = f"{PRINT_CASE}.pdf-output"
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [open_case, print_case]}),
+                                encoding="utf-8")
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first = self.read_receipt()
+        self.assertEqual(set(first["cases"]), {open_case, PRINT_CASE, PENDING_CONTROLS, print_case})
+        original = first["cases"][print_case]["paper_expectations"]["original_size_pdf"]
+        self.assertEqual(original["page_6_size_pt"], [700, 480])
+        self.assertEqual(first["launch_environment"], {
+            "DOCVERS_DB": str(self.database), "GITDOC_RENDER_TRACE": str(self.job / "evidence/render.jsonl"),
+        })
+
+        first["cases"][open_case].update(status="passed", evidence=["open.png"])
+        manifest = self.job / "evidence/prepared-fixtures.json"
+        manifest.write_text(json.dumps(first), encoding="utf-8")
+        self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [open_case, reopen_case, print_case]}),
+                                encoding="utf-8")
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = self.read_receipt()
+        reopened = receipt["cases"][reopen_case]
+        self.assertEqual(reopened["source"], first["cases"][open_case]["source"])
+        self.assertEqual(reopened["expected_converter_calls"], 0)
+        self.assertEqual(receipt, dict(first, cases={**first["cases"], reopen_case: reopened}))
+
     def test_mixed_doc_save_and_odt_preview_share_a_workspace_and_launch_environment(self):
         open_case = next(iter(ODT_CASES))
         self.request.write_text(json.dumps({"candidate": CANDIDATE, "cases": [open_case, DOC_SAVE_ROUNDTRIP]}))
@@ -660,7 +866,7 @@ class OfficeReaderPreparationTest(unittest.TestCase):
         described = [f"{case} · 문서함 → 문서 등록" for case in READER_CASES]
         requested = requested_cases({"cases": described})
         self.assertEqual(reader_cases(requested), list(READER_CASES))
-        self.assertEqual(select_cases(requested), (set(), {}, [], [], [], {}, set()))
+        self.assertEqual(select_cases(requested), (set(), {}, [], [], [], {}, set(), set()))
         self.assertEqual(reader_cases(None), [])
         with self.assertRaisesRegex(ValueError, "no supported VM cases"):
             select_cases(requested_cases({"cases": ["other-case"]}))
@@ -668,10 +874,10 @@ class OfficeReaderPreparationTest(unittest.TestCase):
     def test_reader_and_hangul_enter_requests_select_independently(self):
         requested = requested_cases({"cases": [f"{READER_ORDER} · 문서함 → 문서 등록", f"{FRAMES} · 한글 Enter"]})
         self.assertEqual(reader_cases(requested), [READER_ORDER])
-        self.assertEqual(select_cases(requested), (set(), {}, [], [], [], {}, {FRAMES}))
+        self.assertEqual(select_cases(requested), (set(), {}, [], [], [], {}, {FRAMES}, set()))
         enter_only = requested_cases({"cases": [FRAMES]})
         self.assertEqual(reader_cases(enter_only), [])
-        self.assertEqual(select_cases(enter_only), (set(), {}, [], [], [], {}, {FRAMES}))
+        self.assertEqual(select_cases(enter_only), (set(), {}, [], [], [], {}, {FRAMES}, set()))
 
     def test_reader_fixtures_reach_their_product_readers(self):
         import office_readers
@@ -752,11 +958,26 @@ class DocxPreparationTest(unittest.TestCase):
 
     def test_case_ids_and_recipe_aliases(self):
         both = {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}
-        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, [], [], [], {}, set()))
-        self.assertEqual(self.selected(), (set(PPT_CASES), both, [], [], [], {}, set()))
+        self.assertEqual(self.selected(case_ids=[DOCX_NATIVE, DOCX_BROWSER]), (set(), both, [], [], [], {}, set(), set()))
+        self.assertEqual(self.selected(), (set(PPT_CASES), both, [], [], [], {}, set(), ALL_PRINT_CASES))
         alias = "docx.compare.insert-reflow.browser-gui"
         self.assertEqual(self.selected(cases=[{"case_id": alias}, {"id": "other-case"}]),
-                         (set(), {alias: DOCX_BROWSER}, [], [], [], {}, set()))
+                         (set(), {alias: DOCX_BROWSER}, [], [], [], {}, set(), set()))
+
+    def test_print_subcases_select_only_the_requested_recipes(self):
+        compare = f"{PRINT_CASE}.compare-version"
+        self.assertEqual(self.selected(cases=[f"{HWP_PAGE_COUNT}: Print both pages.",
+                                              f"{compare} | failed_step: Print version B."]),
+                         (set(), {}, [], [], [], {}, set(), {HWP_PAGE_COUNT, compare}))
+        self.assertEqual(self.selected(cases=[DOCX_NATIVE, PRINT_CASE]),
+                         (set(), {DOCX_NATIVE: DOCX_NATIVE}, [], [], [], {}, set(), ALL_PRINT_CASES))
+
+    def test_print_acceptance_retry_without_case_ids(self):
+        retry = ("Complete the actual behaviors still unverified in this candidate's acceptance plan. "
+                 "Use existing passing evidence and the recorded local error to determine the remaining scope.")
+        self.assertEqual(self.selected(cases=[retry]), (set(), {}, [], [], [], {}, set(), ALL_PRINT_CASES))
+        compare = f"{PRINT_CASE}.compare-version"
+        self.assertEqual(self.selected(cases=[retry, compare]), (set(), {}, [], [], [], {}, set(), {compare}))
 
     def test_described_cases_use_case_ids(self):
         self.assertEqual(self.selected(required=True, cases=[
@@ -764,47 +985,47 @@ class DocxPreparationTest(unittest.TestCase):
             f"{DOCX_BROWSER}: Verify the browser comparison.",
             f"{NATIVE}: Seed the PPT deck.",
             f"other-case: See also {ROUNDTRIP}.",
-        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, [], [], [], {}, set()))
+        ]), ({NATIVE}, {DOCX_NATIVE: DOCX_NATIVE, DOCX_BROWSER: DOCX_BROWSER}, [], [], [], {}, set(), set()))
 
     def test_hangul_retry_details_and_grouped_case_ids(self):
         hwpx, hwp = (case for case in HANGUL_CASES if case.endswith(".native"))
         self.assertEqual(self.selected(cases=[f"{hwp}, {hwpx}: Reopen both originals."]),
-                         (set(), {}, [], [], [hwpx, hwp], {}, set()))
+                         (set(), {}, [], [], [hwpx, hwp], {}, set(), set()))
         self.assertEqual(self.selected(cases=[f"{hwp} | failed_step: Compare after saving."]),
-                         (set(), {}, [], [], [hwp], {}, set()))
+                         (set(), {}, [], [], [hwp], {}, set(), set()))
         self.assertEqual(self.selected(cases=[f"{hwp}, {hwpx} · Reopen both originals."]),
-                         (set(), {}, [], [], [hwpx, hwp], {}, set()))
+                         (set(), {}, [], [], [hwpx, hwp], {}, set(), set()))
         self.assertEqual(self.selected(cases=[f"{hwp}, {FRAMES} | failed_step: Compare protected pages."]),
-                         (set(), {}, [], [], [hwp], {}, {FRAMES}))
+                         (set(), {}, [], [], [hwp], {}, {FRAMES}, set()))
 
     def test_grouped_reader_and_docx_retry_selects_both(self):
         reader = READER_CASES[0]
         requested = requested_cases({"cases": [f"{reader}, {DOCX_NATIVE} · 문서함 → 문서 등록"]})
         self.assertEqual(requested, {reader, DOCX_NATIVE})
         self.assertEqual(reader_cases(requested), [reader])
-        self.assertEqual(select_cases(requested), (set(), {DOCX_NATIVE: DOCX_NATIVE}, [], [], [], {}, set()))
+        self.assertEqual(select_cases(requested), (set(), {DOCX_NATIVE: DOCX_NATIVE}, [], [], [], {}, set(), set()))
 
     def test_hangul_retry_request_selects_only_the_two_native_recipes(self):
         native = ["editor.hangul.paragraph-break.hwpx.native", "editor.hangul.paragraph-break.hwp.native"]
         self.assertEqual(self.selected(cases=[f"{case}: Missing synthetic original" for case in native]),
-                         (set(), {}, [], [], native, {}, set()))
+                         (set(), {}, [], [], native, {}, set(), set()))
 
     def test_hwp_cli_retry_selects_its_case_without_native_actions(self):
         case = HWP_CLI_EXTRACTION
         self.assertEqual(self.selected(cases=[f"{case} — Retry HWP conversion and extraction."]),
-                         (set(), {}, [], [], [case], {}, set()))
+                         (set(), {}, [], [], [case], {}, set(), set()))
 
     def test_hangul_and_styled_odt_select_together(self):
         hangul = "editor.hangul.paragraph-break.hwpx.native"
         styled = {AUDIT_CASE: (CONVERTER_AUDIT,)}
-        self.assertEqual(self.selected(cases=[hangul, AUDIT_CASE]), (set(), {}, [], [], [hangul], styled, set()))
+        self.assertEqual(self.selected(cases=[hangul, AUDIT_CASE]), (set(), {}, [], [], [hangul], styled, set(), set()))
         self.assertEqual(self.selected(cases=[hangul, AUDIT_CASE, FRAMES]),
-                         (set(), {}, [], [], [hangul], styled, {FRAMES}))
+                         (set(), {}, [], [], [hangul], styled, {FRAMES}, set()))
 
     def test_hangul_shift_return_and_enter_recipes_select_independently(self):
         native = "editor.hangul.paragraph-break.hwpx.native"
         self.assertEqual(self.selected(cases=[native, f"{FRAMES} — Return frame coverage"]),
-                         (set(), {}, [], [], [native], {}, {FRAMES}))
+                         (set(), {}, [], [], [native], {}, {FRAMES}, set()))
 
     def test_mixed_request_expands_doc_group_alongside_docx_alias(self):
         repeated = "compare.doc-body.native.repeated-paragraph"
@@ -812,25 +1033,25 @@ class DocxPreparationTest(unittest.TestCase):
         alias = "docx.compare.insert-reflow.browser-gui"
         group_request = "compare.doc-body.macos.native-display — Show the binary DOC comparison."
         self.assertEqual(self.selected(cases=[alias, group_request]),
-                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged], [], [], {}, set()))
+                         (set(), {alias: DOCX_BROWSER}, [repeated, damaged], [], [], {}, set(), set()))
         self.assertEqual(self.selected(cases=[alias, group_request, {"id": damaged}]),
-                         (set(), {alias: DOCX_BROWSER}, [damaged], [], [], {}, set()))
+                         (set(), {alias: DOCX_BROWSER}, [damaged], [], [], {}, set(), set()))
 
     def test_hangul_verification_handoff_uses_only_fixture_case_ids(self):
         self.assertEqual(self.selected(cases=[
             *(f"{case} — macOS QA VM 준비: 합성 HWP 및 HWPX" for case in sorted(HANGUL_BREAK_CASES)),
             "CI release-catalog · 기존 작업 152406670376 — Run dependency checks",
             "CI document-objects (core) · 기존 작업 152406808262 — Run editor regressions",
-        ]), (set(), {}, [], [], [], {}, HANGUL_BREAK_CASES))
+        ]), (set(), {}, [], [], [], {}, HANGUL_BREAK_CASES, set()))
 
     def test_doc_save_group_and_comparison_select_independently(self):
         self.assertEqual(self.selected(cases=[DOC_SAVE_GROUP]),
-                         (set(), {}, [DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED], [], [], {}, set()))
+                         (set(), {}, [DOC_SAVE_ROUNDTRIP, DOC_SAVE_EXCLUDED], [], [], {}, set(), set()))
         comparison = next(iter(DOC_CASES))
         odt = next(iter(ODT_CASES))
         hangul = "editor.hangul.paragraph-break.hwpx.native"
         self.assertEqual(self.selected(cases=[comparison, DOC_SAVE_GROUP, DOC_SAVE_EXCLUDED, odt, hangul]),
-                         (set(), {}, [comparison, DOC_SAVE_EXCLUDED], [odt], [hangul], {}, set()))
+                         (set(), {}, [comparison, DOC_SAVE_EXCLUDED], [odt], [hangul], {}, set(), set()))
 
     @unittest.skipUnless(os.environ.get("DOCVERS_DOCX_LAYOUT"), "Set DOCVERS_DOCX_LAYOUT to the candidate helper")
     def test_seed_and_resume_in_scratch_workspace(self):

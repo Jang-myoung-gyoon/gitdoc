@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 PLAYWRIGHT_PACKAGE = "playwright@1.63.0"
 DRIVERS = {
     "desktop": ("desktop.docx.selection-save-reopen",),
-    "web": ("web.docx.compare-saved", "mcp.stdio.edit-reopen"),
+    "web": ("web.docx.compare-saved", "mcp.stdio.edit-reopen", "web.viewer.print"),
 }
 
 
@@ -155,7 +155,7 @@ def drive(name, cases, context_path, output, env, build):
     try:
         require(script.is_file(), f"missing installed {name} driver: {script.relative_to(ROOT)}")
         command(log, [sys.executable, "-B", script, "--context", context_path, "--result", fragment],
-                env=env, timeout=600)
+                env=env, timeout=900 if name == "web" else 600)
         results = read_json(fragment)
         require(isinstance(results, list) and sorted(case["case_id"] for case in results) == sorted(cases),
                 f"{name}: missing, unexpected or duplicate driver cases")
