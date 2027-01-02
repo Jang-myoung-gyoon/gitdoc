@@ -20,7 +20,7 @@ from pypdf.generic import (
 from pypdfium2 import PdfDocument, raw
 
 from app import aligned_tables, app, approval_token, workbook_token
-from browser_scroll_fixtures import make_print_sheet, reader_fixture
+from browser_scroll_fixtures import make_print_sheet, reader_fixture, verify_print_dialog, write_fixture_pdf
 from browser_viewer import STORE_ID, WORKSPACE_PREFIX, viewer_ports, viewer_url, workspace_port
 from delimited import TABLE_NAME, table_rows
 from desktop.bridge import desktop_workspace, open_browser_view
@@ -235,6 +235,28 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 left, bottom, right, top = next(page.get_objects()).get_bounds()
                 for clearance in (left - bounds[0], bottom - bounds[1], bounds[2] - right, bounds[3] - top):
                     self.assertAlmostEqual(clearance, 11 * landscape_scale, places=3)
+
+    def test_print_dialog_check_reports_page_text_and_paper_errors(self):
+        first = (480, 680, [("PRINT PAGE 1", 38, 600)])
+        second = (680, 480, [("PRINT PAGE 2", 38, 400)])
+        with TemporaryDirectory() as folder:
+            source, response = (Path(folder) / name for name in ("original.pdf", "dialog.pdf"))
+            write_fixture_pdf(source, [first, second], framed=True)
+            write_fixture_pdf(response, [first, second], framed=True)
+            self.assertEqual(verify_print_dialog(response, source, framed=True), [[480, 680], [680, 480]])
+            for pages, message in (
+                ([first], "has 1 pages, expected 2"),
+                ([first, (680, 480, [("PRINT PAGE", 38, 400)])], "page 2 has different text"),
+                ([(612, 792, first[2]), second], "page 1 paper is 612.00 × 792.00 pt"),
+                ([(480, 680, [("PRINT PAGE 1", 440, 600)]), second], "page 1 content is outside the paper"),
+            ):
+                with self.subTest(message):
+                    write_fixture_pdf(response, pages)
+                    with self.assertRaisesRegex(ValueError, message):
+                        verify_print_dialog(response, source)
+            response.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "response is empty"):
+                verify_print_dialog(response, source)
 
     def test_print_pages_render_unembedded_fonts_and_forms_without_poppler(self):
         with TemporaryDirectory() as folder:

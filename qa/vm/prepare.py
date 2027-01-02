@@ -797,7 +797,7 @@ def prepare(job, request, candidate):
     if pending_break:
         prepare_hangul_break(job, receipt, pending_break)
         update_workspace(receipt, database)
-    if add_resume_actions(job, cases, hangul_break) or pending_break:
+    if add_resume_actions(job, cases, hangul_break) or pending_break or lease_requests_changed:
         write_json(manifest, receipt)
 
     if printing:

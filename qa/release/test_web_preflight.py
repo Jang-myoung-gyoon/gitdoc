@@ -8,6 +8,31 @@ from unittest.mock import patch
 from verify import sha256, verify_evidence
 from web import run
 
+# The installed driver imports run as a top-level module from its own directory.
+with patch.dict(sys.modules, run=run):
+    from web import print_check
+
+
+class PrintEvidenceTests(unittest.TestCase):
+    def test_every_print_response_and_scroll_result_is_required(self):
+        for kind in ("pdf", "hwp", "xlsx"):
+            self.assertIn(f"{kind}-b-viewer-print-dialog.pdf", print_check.OUTPUTS)
+        with TemporaryDirectory(prefix="gitdoc-qa-print-") as folder:
+            directory = Path(folder)
+            names = [*print_check.OUTPUTS, "hwp-comparison-scroll.json"]
+            for name in names:
+                (directory / name).write_bytes(b"synthetic")
+            print_check.check_outputs(directory)
+            for name in names:
+                with self.subTest(name=name):
+                    (directory / name).write_bytes(b"")
+                    with self.assertRaisesRegex(ValueError, name):
+                        print_check.check_outputs(directory)
+                    (directory / name).unlink()
+                    with self.assertRaisesRegex(ValueError, name):
+                        print_check.check_outputs(directory)
+                    (directory / name).write_bytes(b"synthetic")
+
 
 class PreviewHostTests(unittest.TestCase):
     def setUp(self):
